@@ -174,6 +174,14 @@ pub struct NodeConfig {
     /// the slots on a machine's own group.
     #[serde(default)]
     pub sandbox_kept_max: Option<u32>,
+    /// How long a sandbox waits for a message once a person begins to type,
+    /// in ms: a new one for a new chat, or the suspended one of the thread
+    /// (see [`crate::kept`]). It has no rights before the message. At most
+    /// one per person; a run takes its slot. On a cloud group it costs
+    /// compute for this time. 0: no sandbox starts before a message.
+    /// Default 2 min.
+    #[serde(default = "default_sandbox_typing_ms")]
+    pub sandbox_typing_ms: u64,
     /// An Azure Container Apps sandbox group that this node also makes
     /// sandboxes in (kind `aca` in its sandbox group): the group's resource
     /// ID, its region or endpoint, and the sign-in (a managed identity, or
@@ -629,6 +637,9 @@ fn default_sandbox_warm_ms() -> u64 {
 fn default_sandbox_keep_ms() -> u64 {
     48 * 3_600_000
 }
+fn default_sandbox_typing_ms() -> u64 {
+    2 * 60_000
+}
 
 fn default_run_lease_ms() -> u64 {
     30_000
@@ -687,6 +698,7 @@ impl NodeConfig {
             sandbox_idle_ms: default_sandbox_idle_ms(),
             sandbox_warm_ms: default_sandbox_warm_ms(),
             sandbox_keep_ms: default_sandbox_keep_ms(),
+            sandbox_typing_ms: default_sandbox_typing_ms(),
             sandbox_kept_max: None,
             aca: None,
             entra: None,

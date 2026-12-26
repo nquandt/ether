@@ -7,6 +7,7 @@ import { agentOptions, projectForAgent } from '../lib/agents';
 import { modelOptions, ownGit, ownModels } from '../lib/picker';
 import { allRepos, listProblem, ownerOf, reposText, sameRepo } from '../lib/repos';
 import { useReach } from '../lib/reach';
+import { useTyping } from '../lib/typing';
 import { spaceName, useCtx } from '../shell/me';
 import { ErrorLine } from './bits';
 import { AgentIc, ArrowUp, BranchIc, Close, CubeIc, Plus } from './icons';
@@ -126,14 +127,16 @@ export function StartComposer({
 
   const problem = scope === PERSONAL ? listProblem(picked) : null;
 
+  // The text that the field started with is not typed.
+  const place = { project: scope || null, agent: chosen || null, repos: scope === PERSONAL ? picked : [] };
+  useTyping(text === first ? '' : text, noModel || problem != null ? null : place);
+
   const start = useAct(() =>
     call(
       api.POST('/threads', {
         body: {
           text: text.trim(),
-          project: scope || null,
-          agent: chosen || null,
-          repos: scope === PERSONAL ? picked : [],
+          ...place,
           backend: scope === PERSONAL && be ? be.id : null,
           model: scope === PERSONAL && be ? model || be.default_model : null,
         },

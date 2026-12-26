@@ -425,8 +425,9 @@ After a turn its sandbox stays for the next message of the thread ([design/remot
 | `ETHER_SANDBOX_WARM_MS` (`sandbox_warm_ms`) | `900000` (15 min) | A warm sandbox runs: it costs compute for up to 15 minutes after each last turn of a thread. A follow-up in this time starts at once |
 | `ETHER_SANDBOX_KEEP_MS` (`sandbox_keep_ms`) | `172800000` (48 h) | A suspended sandbox keeps its disk and memory state and bills no compute, only storage. A follow-up resumes it: installed tools and build output are there, but the private path takes 11 to 14 s again |
 | `ETHER_SANDBOX_KEPT_MAX` (`sandbox_kept_max`) | 20 per gateway | The most suspended ones; at the cap the one that is idle longest is deleted |
+| `ETHER_SANDBOX_TYPING_MS` (`sandbox_typing_ms`) | `120000` (2 min) | A sandbox starts, or resumes, when a person begins to type a message, with no rights until the message is sent. With no message it runs for up to 2 minutes (less than $0.01), one for each person at a time |
 
-`0` turns a window off. To save compute, make the warm window shorter; `0` suspends the sandbox right after the turn.
+`0` turns a window off, and with `ETHER_SANDBOX_TYPING_MS` the start before the message. To save compute, make the warm window shorter; `0` suspends the sandbox right after the turn.
 
 - The auto-suspend interval (`aca.auto_suspend_secs`, 300 s) does not end the warm window early: the gateway's `keepalive` goes on until the window ends, then the gateway suspends the sandbox itself. If the gateway is gone, the sandbox suspends after the interval.
 - The gateway deletes a suspended sandbox at the end of its window. Azure deletes it an hour later by itself (the auto-delete policy that each create sets, counted from the suspend), if no gateway runs.

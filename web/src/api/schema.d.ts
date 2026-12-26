@@ -2032,6 +2032,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/typing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Says that the person begins to write a message, so that its sandbox can
+         *     start. A hint: 204 also when nothing starts. The sandbox has no rights
+         *     before the message, and goes after about two minutes without one.
+         */
+        post: operations["typing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/updates": {
         parameters: {
             query?: never;
@@ -5197,6 +5218,16 @@ export interface components {
         /** @description The node whose issuer key is now published. */
         TrustedKey: {
             node: string;
+        };
+        /** @description Where the person writes: in a thread, or the first message of a new one. */
+        Typing: {
+            agent?: string | null;
+            /** @description For a new thread: as in the request that makes it. */
+            project?: string | null;
+            repos?: components["schemas"]["ThreadRepo"][];
+            /** @description The space of `thread`. */
+            space?: string | null;
+            thread?: string | null;
         };
         /** @description What people asked for: "Check now" and "Update now". */
         UpdateAsk: {
@@ -9322,6 +9353,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+        };
+    };
+    typing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Typing"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

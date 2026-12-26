@@ -10,6 +10,10 @@
 //!   no rights: the run's token and egress key are dead before it is idle.
 //! - **Reuse.** [`Keeper::pick`] hands an idle sandbox to the next run of
 //!   its thread, if the run would make the same one ([`print`]).
+//! - **While a person types.** A new sandbox can wait for the first message
+//!   ([`Keeper::wait_for`]), and a suspended one is woken early
+//!   ([`Keeper::wake`]). Both have no rights, a person has one at most, and
+//!   any run takes their slot. [`crate::runner::waiting`] starts them.
 //! - **The end.** [`Keeper::tick`] ends the windows; [`Keeper::check`] gives
 //!   up what lost its thread, project or access, and takes over what a
 //!   stopped gateway left; [`Keeper::make_room`] and
@@ -17,7 +21,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -29,11 +33,11 @@ use crate::app::App;
 use crate::harness::SandboxKind;
 use crate::model::{CHANGED, Cmd, DEPLOYMENT, Obj};
 use crate::remote::Keepalive;
-use crate::runner_conn::RunnerConn;
+use crate::runner_conn::{self, Expect, RunnerConn};
 use crate::runner_protocol::Down;
 use crate::sandbox::egress::Secret;
 use crate::sandbox::sweep::RunView;
-use crate::sandbox::{Capabilities, SandboxGroup, SandboxRef};
+use crate::sandbox::{Capabilities, SandboxGroup, SandboxRef, SandboxState};
 use crate::spaces::{Res, SpaceError};
 use crate::types::{Agent, KeptSandbox, Person, Project, Run, RunState, Thread};
 
@@ -169,6 +173,16 @@ pub struct Held {
     /// The egress key that was set when it went idle, and when. No run has
     /// it yet. None: not known here (a takeover), or no egress layer.
     pub key: Option<(Secret, Instant)>,
+    /// No run had it yet: its runner has no stage.
+    pub fresh: bool,
+}
+
+/// For whose message a sandbox waits.
+#[derive(Clone)]
+struct Waits {
+    person: String,
+    /// The space and the print of a new one; none for one that was suspended.
+    fresh: Option<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +206,7 @@ struct Item {
     id: String,
     space: String,
     look: Mutex<Look>,
+    waits: Mutex<Option<Waits>>,
     /// None: taken by a run, or given up.
     held: Arc<tokio::sync::Mutex<Option<Held>>>,
 }
@@ -203,6 +218,20 @@ impl Item {
 
     fn set(&self, at: At) {
         self.look.lock().expect("lock").at = at;
+    }
+
+    fn waits(&self) -> Option<Waits> {
+        self.waits.lock().expect("lock").clone()
+    }
+
+    fn fresh(&self) -> bool {
+        self.waits().is_some_and(|w| w.fresh.is_some())
+    }
+
+    /// The order in which sandboxes give way to a run: first the ones that
+    /// only wait for a message, then the one that is idle longest.
+    fn rank(&self) -> (bool, u64) {
+        (self.waits().is_none(), self.look().idle)
     }
 }
 
@@ -222,6 +251,13 @@ pub struct Keeper {
     warm_ms: u64,
     keep_ms: u64,
     max: Option<u32>,
+    /// How long a sandbox waits for the message of a person who types; 0:
+    /// none waits.
+    typing_ms: u64,
+    /// One decision at a time on the sandboxes that wait.
+    deciding: Mutex<()>,
+    /// Who starts the sandboxes that wait.
+    pub runner: OnceLock<Weak<crate::runner::Runner>>,
     probed: Mutex<Option<Probed>>,
     items: Mutex<BTreeMap<String, Arc<Item>>>,
     /// The node stops: it takes over nothing more.
@@ -254,11 +290,12 @@ impl Drop for Taken {
 }
 
 impl Keeper {
-    pub fn new(warm_ms: u64, keep_ms: u64, max: Option<u32>) -> Arc<Keeper> {
+    pub fn new(warm_ms: u64, keep_ms: u64, max: Option<u32>, typing_ms: u64) -> Arc<Keeper> {
         Arc::new(Keeper {
             warm_ms,
             keep_ms,
             max,
+            typing_ms,
             ..Keeper::default()
         })
     }
@@ -351,6 +388,10 @@ impl Keeper {
                     warm_until: rec.warm_until,
                     until: rec.until,
                 }),
+                waits: Mutex::new(rec.waits().then(|| Waits {
+                    person: rec.person.clone(),
+                    fresh: Some((rec.space.clone(), rec.print.clone())),
+                })),
                 held,
             }),
         );
@@ -371,17 +412,20 @@ impl Keeper {
     /// and who it acts for are there. None: not known now.
     async fn allowed(&self, app: &App, rec: &KeptSandbox) -> Option<bool> {
         let ok = async {
-            let Some(t) = app.spaces.get::<Thread>(&rec.space, &rec.thread).await? else {
-                return Ok(false);
-            };
-            if t.created_by != rec.person || t.project != rec.project {
-                return Ok(false);
+            // One that waits has no thread yet.
+            if !rec.waits() {
+                let Some(t) = app.spaces.get::<Thread>(&rec.space, &rec.thread).await? else {
+                    return Ok(false);
+                };
+                if t.created_by != rec.person || t.project != rec.project {
+                    return Ok(false);
+                }
             }
             // A thread that its project started has no person.
             let person = match rec.person.as_str() {
                 "" => None,
                 id => match app.spaces.get::<Person>(DEPLOYMENT, id).await? {
-                    Some(p) if !p.removed => Some(p),
+                    Some(p) if !p.removed && !(rec.waits() && p.inactive) => Some(p),
                     _ => return Ok(false),
                 },
             };
@@ -436,19 +480,35 @@ impl Keeper {
             conn: None,
             keepalive: warm.then(|| Keepalive::start(p.group.clone(), sb)),
             key: None,
+            fresh: false,
         });
         self.item(&id)
     }
 
+    /// Takes the idle sandbox out of `item`, once a suspend or a create that
+    /// is under way is over.
+    async fn take(self: &Arc<Self>, item: &Item) -> Option<Taken> {
+        let h = item.held.lock().await.take()?;
+        item.set(At::Taken);
+        Some(Taken {
+            keeper: self.clone(),
+            id: item.id.clone(),
+            held: Some(h),
+        })
+    }
+
     /// The idle sandbox for `run`, a new run of `thread`, if one fits. It
-    /// gives up those of the thread that do not.
+    /// gives up those of the thread that do not. With none, the one that
+    /// waits for the message of `typist`: a person, and the print of the run
+    /// with no thread.
     pub async fn pick(
         self: &Arc<Self>,
-        app: &App,
+        app: &Arc<App>,
         space: &str,
         thread: &str,
         run: &str,
         print: &str,
+        typist: Option<(&str, &str)>,
     ) -> Option<Taken> {
         self.group()?;
         let mut recs = app
@@ -485,18 +545,33 @@ impl Keeper {
                     .await;
                 continue;
             }
-            // Waits for a suspend that is under way.
-            let mut held = item.held.lock().await;
-            if let Some(h) = held.take() {
-                item.set(At::Taken);
-                best = Some(Taken {
-                    keeper: self.clone(),
-                    id: rec.id.clone(),
-                    held: Some(h),
-                });
+            best = self.take(&item).await;
+        }
+        if best.is_some() {
+            return best;
+        }
+        let (person, print) = typist?;
+        for item in self.items() {
+            let Some(Waits {
+                person: p,
+                fresh: Some(made),
+            }) = item.waits()
+            else {
+                continue;
+            };
+            if p != person || item.look().at != At::Warm {
+                continue;
+            }
+            if made == (space.to_string(), print.to_string()) {
+                if let Some(t) = self.take(&item).await {
+                    return Some(t);
+                }
+            } else {
+                // The run does not wait for its end.
+                self.end_waits(app, vec![item], "the message needs another one");
             }
         }
-        best
+        None
     }
 
     /// Deletes the record, then the sandbox. False if the record changed
@@ -573,6 +648,10 @@ impl Keeper {
         let failed = {
             let mut held = item.held.lock().await;
             let Some(h) = held.as_mut() else { return };
+            // Someone typed again, or it is suspended already.
+            if item.look().at != At::Suspended || (h.conn.is_none() && h.keepalive.is_none()) {
+                return;
+            }
             // A keepalive wakes a suspended sandbox: it ends first.
             h.keepalive = None;
             let now = app.now();
@@ -609,7 +688,146 @@ impl Keeper {
         self.items()
             .into_iter()
             .filter(|i| i.look().at == at)
-            .min_by_key(|i| i.look().idle)
+            .min_by_key(|i| i.rank())
+    }
+
+    /// Whether a sandbox may wait here for the message of a person.
+    pub fn may_wait(&self, app: &App) -> bool {
+        self.typing_ms > 0
+            && self.group().is_some()
+            && !self.closing.load(Ordering::SeqCst)
+            && app.roles.gateway
+            && !app.updater.draining()
+            && !app.image_missing.load(Ordering::SeqCst)
+    }
+
+    /// Until when a sandbox waits that starts to do so `now`.
+    pub fn waits_until(&self, now: u64) -> u64 {
+        now + self.typing_ms
+    }
+
+    /// The other sandboxes that wait for `person`, no longer counted as warm,
+    /// and whether a slot is free then: only a run makes room.
+    fn others_of(&self, app: &App, person: &str, but: &str) -> (Vec<Arc<Item>>, bool) {
+        let old: Vec<_> = self
+            .items()
+            .into_iter()
+            .filter(|i| i.id != but && i.look().at == At::Warm)
+            .filter(|i| i.waits().is_some_and(|w| w.person == person))
+            .collect();
+        for i in &old {
+            i.set(At::Suspended);
+        }
+        let free = crate::runner::running_count(app) + self.count().0 < app.slots;
+        (old, free)
+    }
+
+    /// Ends the waits of `old` in the background: a new sandbox goes, one
+    /// that was suspended is suspended again.
+    fn end_waits(self: &Arc<Self>, app: &Arc<App>, old: Vec<Arc<Item>>, why: &'static str) {
+        for i in old {
+            i.set(At::Suspended);
+            let (me, app) = (self.clone(), app.clone());
+            tokio::spawn(async move {
+                if i.fresh() {
+                    me.give_up(&app, &i, why).await;
+                } else {
+                    *i.waits.lock().expect("lock") = None;
+                    me.suspend(&app, &i).await;
+                }
+            });
+        }
+    }
+
+    /// The place of the new sandbox `rec`, which waits for the first message
+    /// of its person. None: an equal one waits already, or no slot is free.
+    /// What else waits for the person ends.
+    pub fn wait_for(self: &Arc<Self>, app: &Arc<App>, rec: &KeptSandbox) -> Option<Reserved> {
+        let _one = self.deciding.lock().expect("lock");
+        let same = self.items().into_iter().any(|i| {
+            i.look().at == At::Warm
+                && i.waits().is_some_and(|w| {
+                    w.person == rec.person
+                        && w.fresh == Some((rec.space.clone(), rec.print.clone()))
+                })
+        });
+        if same {
+            return None;
+        }
+        let (old, free) = self.others_of(app, &rec.person, "");
+        self.end_waits(app, old, "its person writes something else");
+        if !free {
+            return None;
+        }
+        let place = self.add(rec, At::Warm);
+        // Either the stop of the node sees the place, or this sees the stop.
+        if self.closing.load(Ordering::SeqCst) {
+            self.forget_one(&rec.id);
+            return None;
+        }
+        Some(place)
+    }
+
+    /// Wakes the suspended sandbox of `thread` that this node holds, because
+    /// `person` types there. It gets no rights: they come with the run. With
+    /// no message it is suspended again.
+    pub async fn wake(self: &Arc<Self>, app: &Arc<App>, rec: &KeptSandbox, person: &str) {
+        let (Some(p), Some(item)) = (self.group(), self.item(&rec.id)) else {
+            return;
+        };
+        let until = self.waits_until(app.now()).min(rec.until);
+        {
+            let _one = self.deciding.lock().expect("lock");
+            if item.look().at != At::Suspended {
+                return;
+            }
+            let (old, free) = self.others_of(app, person, &item.id);
+            self.end_waits(app, old, "its person writes something else");
+            if !free {
+                return;
+            }
+            *item.waits.lock().expect("lock") = Some(Waits {
+                person: person.into(),
+                fresh: None,
+            });
+            let mut look = item.look.lock().expect("lock");
+            look.at = At::Warm;
+            look.warm_until = until;
+        }
+        // After a suspend that is under way.
+        let mut held = item.held.lock().await;
+        let Some(h) = held.as_mut() else { return };
+        if item.look().at != At::Warm {
+            return;
+        }
+        match change(app, &h.rec, json!({"warm_until": until})).await {
+            Ok(r) => h.rec = r,
+            // A run or another node has it.
+            Err(SpaceError::Refused(_)) => {
+                *held = None;
+                self.forget_one(&item.id);
+                return;
+            }
+            Err(SpaceError::Unavailable(_)) => {
+                item.set(At::Suspended);
+                return;
+            }
+        }
+        let sb = SandboxRef {
+            name: item.id.clone(),
+            kind: p.kind,
+        };
+        h.conn = Some(no_rights(app, &h.rec));
+        if let Err(e) = p.group.resume(&sb).await {
+            crate::log_line(&format!("[{}] it was not woken early: {e}", item.id));
+            let state = p.group.inspect(&sb).await.ok().flatten().map(|i| i.state);
+            if matches!(state, Some(SandboxState::Suspended | SandboxState::Stopped)) {
+                h.conn = None;
+                item.set(At::Suspended);
+                return;
+            }
+        }
+        h.keepalive = Some(Keepalive::start(p.group.clone(), sb));
     }
 
     /// Ends the windows that are over.
@@ -628,6 +846,7 @@ impl Keeper {
             }
             Some(async move {
                 if suspend {
+                    *i.waits.lock().expect("lock") = None;
                     self.suspend(app, &i).await;
                 } else {
                     self.give_up(app, &i, "its time is over").await;
@@ -638,14 +857,16 @@ impl Keeper {
     }
 
     /// Before a run starts here: while the runs and the warm sandboxes are
-    /// more than the slots, the oldest warm one is suspended (in the
-    /// background) or given up.
+    /// more than the slots, one is suspended (in the background) or given up:
+    /// first one that only waits for a message, then the oldest.
     pub async fn make_room(self: &Arc<Self>, app: &Arc<App>) {
         while crate::runner::running_count(app) + self.count().0 > app.slots {
             let Some(old) = self.longest(At::Warm) else {
                 return;
             };
-            if self.suspends(app) {
+            if old.waits().is_some() {
+                self.end_waits(app, vec![old], "a run needs its slot");
+            } else if self.suspends(app) {
                 old.set(At::Suspended);
                 let (me, app) = (self.clone(), app.clone());
                 tokio::spawn(async move { me.suspend(&app, &old).await });
@@ -657,15 +878,15 @@ impl Keeper {
         }
     }
 
-    /// The group is full: gives up the sandbox that is idle longest. False
-    /// if there is none.
+    /// The group is full: gives up a sandbox that waits for a message, or
+    /// the one that is idle longest. False if there is none.
     pub async fn give_oldest(&self, app: &App) -> bool {
         loop {
             let Some(old) = self
                 .items()
                 .into_iter()
                 .filter(|i| i.look().at != At::Taken)
-                .min_by_key(|i| i.look().idle)
+                .min_by_key(|i| i.rank())
             else {
                 return false;
             };
@@ -719,7 +940,11 @@ impl Keeper {
             return;
         }
         let Some(item) = self.item(&rec.id) else {
-            if self.free(app, rec) {
+            // One that waits is of no use to another node, or to this one
+            // after a restart.
+            if rec.waits() && (mine || self.free(app, rec)) {
+                self.drop_rec(app, rec, "its node stopped").await;
+            } else if self.free(app, rec) {
                 self.take_over(app, rec).await;
             } else if !p.shared && mine {
                 self.drop_rec(app, rec, "this node started again").await;
@@ -733,9 +958,12 @@ impl Keeper {
             return;
         }
         // Its thread went on in a newer sandbox.
-        let newer = all
-            .iter()
-            .any(|o| o.thread == rec.thread && o.id != rec.id && o.born > rec.born);
+        let newer = all.iter().any(|o| {
+            o.thread == rec.thread
+                && (!rec.waits() || o.person == rec.person)
+                && o.id != rec.id
+                && o.born > rec.born
+        });
         if newer || self.allowed(app, rec).await == Some(false) {
             self.give_up(app, &item, "its thread moved on, or it lost its access")
                 .await;
@@ -743,12 +971,13 @@ impl Keeper {
     }
 
     /// The node stops. In a shared group another gateway takes the idle
-    /// sandboxes over; a machine's own are deleted.
+    /// sandboxes over; a machine's own are deleted, and so are the ones that
+    /// wait for a first message.
     pub async fn drain(&self, app: &App) {
         self.closing.store(true, Ordering::SeqCst);
         let shared = self.group().is_some_and(|p| p.shared);
         let work = self.items().into_iter().map(|i| async move {
-            if !shared {
+            if !shared || i.fresh() {
                 self.give_up(app, &i, "this node stops").await;
                 return;
             }
@@ -796,9 +1025,25 @@ fn live(app: &App, node: &str) -> bool {
     app.board.live(app.now()).iter().any(|(n, _)| n == node)
 }
 
-/// The node that holds an idle sandbox of `thread`: its next run is best
-/// there.
-pub async fn holder(app: &App, space: &str, thread: &str) -> Option<String> {
+/// The place of an idle sandbox for a runner that dials: it has no rights,
+/// as no run token, no step files and no egress key go with it.
+pub(crate) fn no_rights(app: &App, rec: &KeptSandbox) -> RunnerConn {
+    runner_conn::expect(Expect {
+        run: rec.id.clone(),
+        epoch: 1,
+        gateway_token: None,
+        node: app.node_id.clone(),
+        sandbox: Some(rec.id.clone()),
+        since: rec.since,
+        acked: rec.acked,
+        files: None,
+        origin: Some(rec.origin.clone()),
+        ..Expect::default()
+    })
+}
+
+/// The newest idle sandbox of `thread`.
+pub async fn idle_of(app: &App, space: &str, thread: &str) -> Option<KeptSandbox> {
     let now = app.now();
     app.spaces
         .list::<KeptSandbox>(space, Some(thread))
@@ -807,7 +1052,27 @@ pub async fn holder(app: &App, space: &str, thread: &str) -> Option<String> {
         .into_iter()
         .filter(|r| r.run.is_none() && r.until > now && !r.node.is_empty())
         .max_by_key(|r| r.idle)
+}
+
+/// The node where the next run of `thread` is best: it holds an idle sandbox
+/// of the thread, or the one that waits for the message of `person`.
+pub async fn holder(app: &App, space: &str, thread: &str, person: &str) -> Option<String> {
+    if let Some(r) = idle_of(app, space, thread).await {
+        return Some(r.node);
+    }
+    waiting_for(app, space, person)
+        .await
+        .into_iter()
+        .find(|r| r.until > app.now() && !r.node.is_empty())
         .map(|r| r.node)
+}
+
+/// The sandboxes in `space` that wait for the first message of `person`.
+pub async fn waiting_for(app: &App, space: &str, person: &str) -> Vec<KeptSandbox> {
+    let all = app.spaces.list::<KeptSandbox>(space, Some("")).await;
+    let mut v = all.unwrap_or_default();
+    v.retain(|r| r.person == person && r.run.is_none());
+    v
 }
 
 #[cfg(test)]

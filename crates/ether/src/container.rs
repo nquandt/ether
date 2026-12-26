@@ -92,6 +92,7 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_SANDBOX_WARM_MS` | `900000`: a sandbox stays up for 15 min after each turn (0: not) |
 /// | `ETHER_SANDBOX_KEEP_MS` | `172800000`: then it stays suspended for 48 h (0: not) |
 /// | `ETHER_SANDBOX_KEPT_MAX` | the most suspended sandboxes per node: 20 on the ACA group |
+/// | `ETHER_SANDBOX_TYPING_MS` | `120000`: a sandbox starts when a person begins to type, and waits 2 min for the message (0: not) |
 /// | `ETHER_AUDIT_DAYS` | `0`: the audit records stay for ever; `365`: for 365 days |
 /// | `ETHER_WEB` | `web/dist` next to the program |
 /// | `ETHER_ACA_GROUP` | none: the ACA sandbox group's ARM resource ID (the node setting `aca`) |
@@ -165,6 +166,9 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     }
     if let Some(n) = number(env, "ETHER_SANDBOX_KEEP_MS")? {
         cfg.sandbox_keep_ms = n;
+    }
+    if let Some(n) = number(env, "ETHER_SANDBOX_TYPING_MS")? {
+        cfg.sandbox_typing_ms = n;
     }
     cfg.sandbox_kept_max = number(env, "ETHER_SANDBOX_KEPT_MAX")?;
     if let Some(n) = number(env, "ETHER_AUDIT_DAYS")? {
@@ -545,6 +549,7 @@ mod tests {
         assert_eq!(c.base_url, None);
         assert_eq!(c.gateway_http, None);
         assert_eq!(c.slots, 0);
+        assert_eq!(c.sandbox_typing_ms, 120_000);
         assert_eq!(c.web, None);
 
         let c = config_from_env(&env_of(&[
@@ -559,6 +564,7 @@ mod tests {
             ("ETHER_SANDBOX_WARM_MS", "0"),
             ("ETHER_SANDBOX_KEEP_MS", "60000"),
             ("ETHER_SANDBOX_KEPT_MAX", "3"),
+            ("ETHER_SANDBOX_TYPING_MS", "0"),
             ("ETHER_AUDIT_DAYS", "365"),
             ("ETHER_WEB", "/opt/ether/web/dist"),
         ]))
@@ -572,6 +578,7 @@ mod tests {
         assert_eq!(c.slots, 4);
         assert_eq!((c.sandbox_warm_ms, c.sandbox_keep_ms), (0, 60_000));
         assert_eq!(c.sandbox_kept_max, Some(3));
+        assert_eq!(c.sandbox_typing_ms, 0);
         assert_eq!(c.audit_days, 365);
         assert_eq!(c.web, Some(PathBuf::from("/opt/ether/web/dist")));
         assert_eq!(c.aca, None);

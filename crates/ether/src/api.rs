@@ -4590,19 +4590,21 @@ pub struct ThreadView {
     pub parent: Option<crate::helpers::ParentThread>,
 }
 
-#[utoipa::path(post, path = "/threads", tag = "threads", request_body = NewThread,
-    responses((status = 200, body = ThreadView)))]
-async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<ThreadView> {
-    let text = b.text.trim();
-    if text.is_empty() {
-        return Err(bad("describe the task"));
-    }
-    let t = team(&app).await?;
-    let (space, project) = match &b.project {
+/// Where a new thread of `p` goes: its space, its project, and for a
+/// personal thread its repositories. An error if `p` may not start one
+/// there.
+pub(crate) async fn place_of(
+    app: &App,
+    p: &Person,
+    project: Option<&str>,
+    agent: Option<&str>,
+    repos: &[ThreadRepo],
+) -> Result<(String, Option<Project>, Vec<ThreadRepo>), Fail> {
+    let (space, project) = match project {
         Some(id) if !id.starts_with("me-") => {
-            let (_, pr) = readable_project(&app, &p, id).await?;
+            let (t, pr) = readable_project(app, p, id).await?;
             writable(&pr)?;
-            (t.clone(), Some(pr))
+            (t, Some(pr))
         }
         _ => {
             // A company's servers hold everyone's space (Entra sign-in).
@@ -4616,30 +4618,43 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
             (p.space.clone(), None)
         }
     };
-    if let Some(a) = &b.agent {
+    if let Some(a) = agent {
         let Some(pr) = &project else {
             return Err(bad(
                 "an agent works in a project only: choose a project, or leave out the agent",
             ));
         };
-        progress::agent_of(&app, &t, a, pr).await?;
+        progress::agent_of(app, &space, a, pr).await?;
     }
+    if project.is_some() {
+        return Ok((space, project, Vec::new()));
+    }
+    let mut repos = repos.to_vec();
+    for r in &mut repos {
+        r.name = repo_name(&r.name);
+    }
+    check_repos(repos.iter().map(|r| r.name.as_str())).map_err(bad)?;
+    Ok((space, None, repos))
+}
+
+#[utoipa::path(post, path = "/threads", tag = "threads", request_body = NewThread,
+    responses((status = 200, body = ThreadView)))]
+async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<ThreadView> {
+    let text = b.text.trim();
+    if text.is_empty() {
+        return Err(bad("describe the task"));
+    }
+    let mut repos = b.repos.clone();
+    if let (true, Some(name)) = (repos.is_empty(), b.repo.filter(|r| r.contains('/'))) {
+        repos.push(ThreadRepo {
+            host: GitHost::Github,
+            name,
+        });
+    }
+    let (space, project, repos) =
+        place_of(&app, &p, b.project.as_deref(), b.agent.as_deref(), &repos).await?;
     let title = crate::runner::title_of(text);
     let now = now_ms();
-    let mut repos = Vec::new();
-    if project.is_none() {
-        repos = b.repos.clone();
-        if let (true, Some(name)) = (repos.is_empty(), b.repo.filter(|r| r.contains('/'))) {
-            repos.push(ThreadRepo {
-                host: GitHost::Github,
-                name,
-            });
-        }
-        for r in &mut repos {
-            r.name = repo_name(&r.name);
-        }
-        check_repos(repos.iter().map(|r| r.name.as_str())).map_err(bad)?;
-    }
     let thread = Thread {
         source: None,
         id: new_id("th"),
@@ -6204,6 +6219,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .merge(crate::reach::routes())
         .merge(crate::tools::api::routes())
         .merge(crate::files::routes())
+        .merge(crate::typing::routes())
         .merge(crate::certs::routes())
         .merge(crate::import::server::routes())
         .split_for_parts()

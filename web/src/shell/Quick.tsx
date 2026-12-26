@@ -24,7 +24,8 @@ import { outbox } from '../lib/outbox';
 import { ownModels } from '../lib/picker';
 import { closedPanel, fabPlace, pageContext, panel, refsOf, type Panel } from '../lib/quick';
 import { isMac, withKeys } from '../lib/shortcuts';
-import { answerRun } from '../pages/Thread';
+import { useTyping, type Typing } from '../lib/typing';
+import { answerRun, isLive } from '../pages/Thread';
 import { ErrorLine } from '../ui/bits';
 import { NoOwnModel, TextBox } from '../ui/Composer';
 import { ArrowUp, AskIc, Check, Close, DockIc, External, FloatIc, MinIc, Plus, SelectionIc } from '../ui/icons';
@@ -242,15 +243,19 @@ function Field({
   hint,
   busy,
   queues,
+  typing = null,
   onSend,
 }: {
   placeholder: string;
   hint?: string;
   busy?: boolean;
   queues?: boolean;
+  /** Where the message goes, if a sandbox can start for it now. */
+  typing?: Typing | null;
   onSend: (text: string) => void;
 }) {
   const [text, setText] = useState('');
+  useTyping(text, typing);
   const go = () => {
     const t = text.trim();
     if (!t || busy) return;
@@ -304,6 +309,8 @@ function Chip({ text, here }: { text: string; here?: boolean }) {
   );
 }
 
+const NEW_CHAT: Typing = {};
+
 /** A new quick chat: the page as context, and the first question. */
 function NewChat({
   onStarted,
@@ -344,7 +351,7 @@ function NewChat({
         <ErrorLine error={start.error} />
       </div>
       <div className="q-foot">
-        <Field placeholder="Ask about this page" hint={model} busy={start.blocked || none} onSend={send} />
+        <Field placeholder="Ask about this page" hint={model} busy={start.blocked || none} typing={start.blocked || none ? null : NEW_CHAT} onSend={send} />
         <div className="q-note">
           {bar.docked ? 'Docked chats stay open when you change pages.' : 'Quick chats close after 24 h.'}
         </div>
@@ -379,6 +386,7 @@ function OpenChat({ head, onKept, ...bar }: Bar & { head: Head; onKept: () => vo
           placeholder={bar.docked ? 'Ask a follow-up' : 'Ask about this page'}
           hint={v?.run?.model ?? model}
           queues
+          typing={v && !(v.run && isLive(v.run)) ? { space: head.space, thread: head.id } : null}
           onSend={(text) => outbox.add(head.space, head.id, text)}
         />
         <div className="q-note">

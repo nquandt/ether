@@ -85,6 +85,7 @@ pub mod throttle;
 pub mod tools;
 pub mod triggers;
 pub mod types;
+pub mod typing;
 pub mod update;
 pub mod usage;
 pub mod web;
