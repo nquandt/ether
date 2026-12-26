@@ -4,7 +4,6 @@
  */
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { Link, useRouter } from '@tanstack/react-router';
-import { fileText } from '../lib/files';
 import { agoWords } from '../lib/format';
 import { paneKey, paneRange, paneWidth } from '../lib/pane';
 import { DownloadLink } from '../ui/files';
@@ -37,7 +36,7 @@ export function FilePane({
   const from = useRef({ x: 0, width: 0 });
   const width = paneWidth(moving ?? kept, area);
   const { min, max } = paneRange(area);
-  const { f, versions, body } = useOneFile(space, id, file);
+  const { f, name = 'File', about, versions, body } = useOneFile(space, id, file);
 
   useLayoutEffect(() => {
     const all = pane.current?.parentElement;
@@ -79,7 +78,7 @@ export function FilePane({
   };
 
   return (
-    <aside ref={pane} className="side-pane file-pane" style={{ width }} aria-label={f ? `File ${f.name}` : 'File'}>
+    <aside ref={pane} className="side-pane file-pane" style={{ width }} aria-label={f ? `File ${name}` : 'File'}>
       <div
         className={'pane-grip' + (dragging ? ' on' : '')}
         role="separator"
@@ -103,8 +102,8 @@ export function FilePane({
             <Back size={18} />
           </button>
         )}
-        <b title={f && `${f.name} · ${fileText(f, versions.length)} · ${f.worker} saved it ${agoWords(f.created)}`}>{f?.name ?? 'File'}</b>
-        {f && <span className="muted fp-d">{fileText(f)}</span>}
+        <b title={f && `${name} · ${about} · ${f.worker} saved it ${agoWords(f.created)}`}>{name}</b>
+        {f && <span className="muted fp-d">{about}</span>}
         <span className="grow" />
         {f && versions.length > 1 && <VersionPicker space={space} f={f} versions={versions} beside />}
         {f && <DownloadLink space={space} f={f} />}

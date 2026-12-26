@@ -1,7 +1,8 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useLocation, useParams } from '@tanstack/react-router';
 import type { Agent, ListedItem, MeInfo, Project, ThreadFile, ThreadView } from '../api/client';
 import { keys, useKnown } from '../api/hooks';
+import { namedCanvas, parseCanvas } from '../lib/canvas';
 import { pageOf, tabTitle } from '../lib/title';
 
 /**
@@ -16,13 +17,16 @@ export function TabTitle() {
   const me = useKnown<MeInfo>(keys.me);
   const thread = useKnown<ThreadView>(keys.thread(space, id));
   const files = useKnown<ThreadFile[]>(keys.files(space, id));
+  const open = file ? files?.find((f) => f.id === file) : undefined;
+  const text = useKnown<string>(keys.fileText(open && namedCanvas(open) ? open.id : ''));
+  const canvas = useMemo(() => (text ? parseCanvas(text)?.title : undefined), [text]);
   const projects = useKnown<Project[]>(keys.projects);
   const work = useKnown<ListedItem[]>(keys.work);
   const agents = useKnown<Agent[]>(keys.agents);
   const what =
     page === 'threads'
       ? file
-        ? files?.find((f) => f.id === file)?.name
+        ? canvas || open?.name
         : thread?.thread.title
       : page === 'projects'
         ? projects?.find((p) => p.id === id)?.name

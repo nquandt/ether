@@ -1,6 +1,8 @@
-import { useCallback, useSyncExternalStore } from 'react';
-import { notifyManager, type QueryKey, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { notifyManager, type QueryKey, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { api, call } from './client';
+import { namedCanvas, parseCanvas, shelfOf, type Shelf } from '../lib/canvas';
+import { MAX_SHOWN } from '../lib/files';
 import { guarded, RETRY_MS, useReach, useUpdating } from '../lib/reach';
 import { pushState } from '../lib/push';
 import { mergeRepos } from '../lib/repos';
@@ -103,19 +105,39 @@ export const useThreadFiles = (space: string, id: string) =>
     queryFn: () => call(api.GET('/s/{space}/threads/{id}/files', { params: { path: { space, id } } })),
   });
 /** The text of one version. A version never changes, so a change elsewhere does not load it again. */
-export const useFileText = (space: string, f: ThreadFile, enabled = true) =>
-  useQuery({
-    queryKey: keys.fileText(f.id),
-    queryFn: () =>
-      call(
-        api.GET('/s/{space}/threads/{id}/files/{file}/content', {
-          params: { path: { space, id: f.thread, file: f.id } },
-          parseAs: 'text',
-        }),
-      ),
-    staleTime: 'static',
-    enabled,
-  });
+const fileTextQuery = (space: string, f: ThreadFile) => ({
+  queryKey: keys.fileText(f.id),
+  queryFn: () =>
+    call(
+      api.GET('/s/{space}/threads/{id}/files/{file}/content', {
+        params: { path: { space, id: f.thread, file: f.id } },
+        parseAs: 'text',
+      }),
+    ),
+  staleTime: 'static' as const,
+});
+export const useFileText = (space: string, f: ThreadFile, enabled = true) => useQuery({ ...fileTextQuery(space, f), enabled });
+
+const NO_FILES: ThreadFile[] = [];
+const textsOf = (all: UseQueryResult<string>[]) => ({ texts: all.map((q) => q.data ?? null), wait: all.some((q) => q.isLoading) });
+
+/**
+ * The saved files of a thread, and its canvases with their boards. The files
+ * wait for the first read of the canvases: else each board shows for a moment.
+ */
+export function useSaved(space: string, id: string): { files: ThreadFile[]; shelf: Shelf } {
+  const files = useThreadFiles(space, id).data ?? NO_FILES;
+  const named = useMemo(() => files.filter((f) => namedCanvas(f) && f.size <= MAX_SHOWN), [files]);
+  const { texts, wait } = useQueries({ queries: named.map((f) => fileTextQuery(space, f)), combine: textsOf });
+  const shelf = useMemo(() => {
+    const read = named.flatMap((f, i) => {
+      const c = texts[i] == null ? null : parseCanvas(texts[i]);
+      return c ? [[f.id, c] as const] : [];
+    });
+    return shelfOf(files, new Map(read));
+  }, [files, named, texts]);
+  return { files: wait && shelf.canvases.size === 0 ? NO_FILES : files, shelf };
+}
 export const useComments = (item: string) =>
   useQuery({
     queryKey: keys.comments(item),

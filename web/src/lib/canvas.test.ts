@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { ThreadFile } from '../api/client';
+import type { Message, ThreadFile } from '../api/client';
 import {
   boardFiles,
+  boardOf,
   boundsOf,
   fit,
   keepIn,
@@ -12,11 +13,15 @@ import {
   parseCanvas,
   resized,
   roomAbove,
+  shelfOf,
+  shownName,
   wheelPixels,
   wheelZoom,
   zoomAt,
   type Board,
 } from './canvas';
+import { feedOf } from './feed';
+import { newestFiles, savedText, versionsOf } from './files';
 
 const SOURCE = {
   v: 3,
@@ -204,5 +209,67 @@ describe('liveBoards', () => {
     expect(all.has('b4')).toBe(true);
     expect(all.has('b9')).toBe(false);
     expect(liveBoards(boards, { x: 0, y: 0, z: 1 }, size, all, 3).has('b0')).toBe(true);
+  });
+});
+
+describe('the canvases of a thread', () => {
+  const canvas = (title: string, ...names: string[]) => parse({ title, boards: Object.fromEntries(names.map((n) => [n, { x: 0, y: 0, w: 720, h: 700 }])) })!;
+  const save = (id: string, name: string, version: number, created: number) => file({ id, name, version, created, kind: name.endsWith('.json') ? 'json' : 'html' });
+  // Two canvases with one file name, and a board name that both have.
+  const files = [
+    save('a', 'canvas.json', 1, 10),
+    save('a-main', 'Main.dc.html', 1, 11),
+    save('a-act', 'Act.dc.html', 1, 12),
+    save('b', 'canvas.json', 2, 20),
+    save('b-main', 'Main.dc.html', 2, 21),
+    save('note', 'notes.html', 1, 22),
+    save('a-act2', 'Act.dc.html', 2, 30),
+  ];
+  const read = new Map([
+    ['a', canvas('Scenarios', 'Main.dc.html', 'Act.dc.html')],
+    ['b', canvas('Query options', 'Main.dc.html')],
+  ]);
+  const shelf = shelfOf(files, read);
+  const by = (id: string) => files.find((f) => f.id === id)!;
+  const ids = (list: ThreadFile[]) => list.map((f) => f.id);
+
+  it('are different files when their titles are', () => {
+    expect(shownName(by('b'), shelf)).toBe('Query options');
+    expect(ids(versionsOf(files, 'b', shelf))).toEqual(['b']);
+    expect(savedText(files, by('b'), shelf)).toBe('Canvas · 1 board');
+    expect(savedText(files, by('a'), shelf)).toBe('Canvas · 2 boards');
+  });
+
+  it('are versions of one file when the title is the same', () => {
+    const same = shelfOf(files, new Map([...read, ['b', canvas('Scenarios', 'Main.dc.html')]]));
+    expect(ids(versionsOf(files, 'a', same))).toEqual(['b', 'a']);
+    expect(savedText(files, by('b'), same)).toBe('Canvas · 1 board · Version 2');
+  });
+
+  it('keep their own boards', () => {
+    expect(shelf.of(by('a-main'))?.f.id).toBe('a');
+    expect(shelf.of(by('b-main'))?.f.id).toBe('b');
+    expect(ids(versionsOf(files, 'b-main', shelf))).toEqual(['b-main']);
+    expect(boardFiles(read.get('a')!.boards, files, by('a'), read).get('Main.dc.html')?.id).toBe('a-main');
+    // The other canvas has no such board: its time does not end there.
+    expect(boardFiles(read.get('a')!.boards, files, by('a'), read).get('Act.dc.html')?.id).toBe('a-act2');
+    expect(boardOf(by('a-act2'), shelf)).toMatchObject({ w: 720, h: 700 });
+    expect(shelf.of(by('note'))).toBeUndefined();
+  });
+
+  it('stand for their boards in the outputs', () => {
+    expect(ids(newestFiles(files, shelf).map((n) => n.file))).toEqual(['note', 'b', 'a']);
+  });
+
+  it('are one card for each message of a person', () => {
+    const ask = (id: string, created: number) => ({ id, author: 'person', author_id: 'p', body: id, created }) as unknown as Message;
+    const feed = feedOf([ask('one', 1), ask('two', 25)], [], null, files, shelf);
+    expect(feed.map((i) => (i.type === 'file' ? i.f.id : i.key))).toEqual(['one', 'a', 'b', 'note', 'two', 'a']);
+    expect(new Set(feed.map((i) => i.key)).size).toBe(feed.length);
+  });
+
+  it('find a board that came before its canvas', () => {
+    const early = [save('m', 'Main.dc.html', 1, 5), save('c', 'canvas.json', 1, 6)];
+    expect(shelfOf(early, new Map([['c', read.get('b')!]])).of(early[0]!)?.f.id).toBe('c');
   });
 });

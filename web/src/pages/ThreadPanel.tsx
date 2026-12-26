@@ -7,7 +7,8 @@ import { Link } from '@tanstack/react-router';
 import type { ThreadFile, ThreadView } from '../api/client';
 import { useAgents, useCompany, useNodes } from '../api/hooks';
 import { pushedText } from '../lib/branch';
-import { fileText } from '../lib/files';
+import { shownName, type Shelf } from '../lib/canvas';
+import { savedText } from '../lib/files';
 import { LEVELS, nextLevel, type Level } from '../lib/feed';
 import { agoWords, capital, money, plural } from '../lib/format';
 import { helpersSpend } from '../lib/helpers';
@@ -21,13 +22,14 @@ import { FileKindIc, FileLink } from '../ui/files';
 import { BranchIc, ChevRight, Close, CubeIc, External, FileIc, FolderIc, PrIc, WorkIc } from '../ui/icons';
 
 /** Whether the panel has more to say than the facts of the run: it then opens by itself. */
-export function panelContent(v: ThreadView, files: readonly ThreadFile[]): boolean {
-  return (v.run?.plan.length ?? 0) > 0 || outputsOf(v, files).length > 0 || v.work_item != null || v.thread.source != null;
+export function panelContent(v: ThreadView, files: readonly ThreadFile[], shelf: Shelf): boolean {
+  return (v.run?.plan.length ?? 0) > 0 || outputsOf(v, files, shelf).length > 0 || v.work_item != null || v.thread.source != null;
 }
 
 export function ThreadPanel({
   v,
   saved,
+  shelf,
   close,
   phone,
   openDiff,
@@ -39,6 +41,7 @@ export function ThreadPanel({
   v: ThreadView;
   /** The files that the runs saved for people. */
   saved: readonly ThreadFile[];
+  shelf: Shelf;
   close: () => void;
   phone: boolean;
   openDiff: () => void;
@@ -50,7 +53,8 @@ export function ThreadPanel({
   stop?: ReactNode;
 }) {
   const plan = v.run?.plan ?? [];
-  const outputs = outputsOf(v, saved);
+  const outputs = outputsOf(v, saved, shelf);
+  const about = (f: ThreadFile) => ({ name: shownName(f, shelf), text: savedText(saved, f, shelf) });
   const shownPlan = (
     <>
       {plan.length > 0 && v.run && (
@@ -78,7 +82,7 @@ export function ThreadPanel({
           {made.length > 0 && (
             <Section title="Outputs">
               {made.map((o) => (
-                <OutputRow space={v.thread.space} key={o.key} o={o} openDiff={openDiff} />
+                <OutputRow space={v.thread.space} key={o.key} o={o} about={about} openDiff={openDiff} />
               ))}
             </Section>
           )}
@@ -103,7 +107,7 @@ export function ThreadPanel({
       {outputs.length > 0 && (
         <Section title="Outputs">
           {outputs.map((o) => (
-            <OutputRow space={v.thread.space} key={o.key} o={o} openDiff={openDiff} />
+            <OutputRow space={v.thread.space} key={o.key} o={o} about={about} openDiff={openDiff} />
           ))}
         </Section>
       )}
@@ -147,7 +151,7 @@ export function PlanBar({ plan, runState }: { plan: { state: string }[]; runStat
   );
 }
 
-function OutputRow({ space, o, openDiff }: { space: string; o: Output; openDiff: () => void }) {
+function OutputRow({ space, o, about, openDiff }: { space: string; o: Output; about: (f: ThreadFile) => { name: string; text: string }; openDiff: () => void }) {
   switch (o.kind) {
     case 'pr':
       return (
@@ -178,8 +182,8 @@ function OutputRow({ space, o, openDiff }: { space: string; o: Output; openDiff:
             <FileKindIc f={o.file} />
           </span>
           <span className="tx">
-            <span className="t">{o.file.name}</span>
-            <span className="d">{fileText(o.file, o.versions)}</span>
+            <span className="t">{about(o.file).name}</span>
+            <span className="d">{about(o.file).text}</span>
           </span>
           <span className="go">
             <ChevRight />

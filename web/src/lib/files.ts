@@ -4,6 +4,7 @@
  * pages/File.tsx and the canvas in ui/Canvas.tsx show it.
  */
 import type { ThreadFile } from '../api/client';
+import { NO_CANVAS, type Shelf } from './canvas';
 import { plural } from './format';
 
 /** The largest text that the viewer shows. Larger ones are for download. */
@@ -18,20 +19,38 @@ export function contentUrl(space: string, f: Pick<ThreadFile, 'thread' | 'id'>, 
   return `/api/v1/s/${s}/threads/${t}/files/${id}/content${how ? `?${how}=1` : ''}`;
 }
 
-/** The files, each with its newest version and the count of its versions; the last saved is first. */
-export function newestFiles(files: readonly ThreadFile[]): { file: ThreadFile; versions: number }[] {
+/**
+ * The files, each with its newest version and the count of its versions; the
+ * last saved is first. Canvases with different titles are different files, and
+ * the boards that the newest version of a canvas shows are not in the list.
+ */
+export function newestFiles(files: readonly ThreadFile[], shelf: Shelf = NO_CANVAS): { file: ThreadFile; versions: number }[] {
+  const last = new Map([...shelf.canvases.values()].map((c) => [c.key, c]));
+  const boards = new Set([...last.values()].flatMap((c) => [...c.boards.keys()]));
   const names = new Map<string, { file: ThreadFile; versions: number }>();
   for (const f of files) {
-    const n = names.get(f.name);
-    names.set(f.name, { file: n && n.file.version > f.version ? n.file : f, versions: (n?.versions ?? 0) + 1 });
+    const canvas = shelf.canvases.get(f.id);
+    if (!canvas && boards.has(f.name)) continue;
+    const key = canvas?.key ?? f.name;
+    const n = names.get(key);
+    names.set(key, { file: n && n.file.version > f.version ? n.file : f, versions: (n?.versions ?? 0) + 1 });
   }
   return [...names.values()].sort((a, b) => b.file.created - a.file.created);
 }
 
 /** The versions of the file that one version is of, the newest first. Empty for one that is gone. */
-export function versionsOf(files: readonly ThreadFile[], id: string): ThreadFile[] {
-  const name = files.find((f) => f.id === id)?.name;
-  return files.filter((f) => f.name === name).sort((a, b) => b.version - a.version);
+export function versionsOf(files: readonly ThreadFile[], id: string, shelf: Shelf = NO_CANVAS): ThreadFile[] {
+  const one = files.find((f) => f.id === id);
+  if (!one) return [];
+  const key = shelf.of(one)?.key;
+  return files.filter((f) => f.name === one.name && shelf.of(f)?.key === key).sort((a, b) => b.version - a.version);
+}
+
+/** The number of a version. Two canvases can share a file name: each then counts its own versions. */
+export function versionNumber(files: readonly ThreadFile[], f: ThreadFile, shelf: Shelf): number {
+  const own = versionsOf(files, f.id, shelf);
+  const shared = files.some((x) => x.name === f.name && !own.includes(x));
+  return shared ? own.length - own.findIndex((x) => x.id === f.id) : f.version;
 }
 
 const KIND: Record<ThreadFile['kind'], string> = {
@@ -55,9 +74,12 @@ export function sizeText(bytes: number): string {
   return `${(bytes / (1 << 20)).toFixed(1)} MB`;
 }
 
-/** What a file is, in a few words: "Page · 3 KB · Version 2". A file with one version does not count them. */
-export function fileText(f: ThreadFile, versions = f.version): string {
-  return [kindText(f), sizeText(f.size), (versions > 1 || f.version > 1) && `Version ${f.version}`].filter(Boolean).join(' · ');
+/** What a file is, in a few words: "Page · 3 KB · Version 2", "Canvas · 6 boards". The first version says its number only when it is not the newest. */
+export function savedText(files: readonly ThreadFile[], f: ThreadFile, shelf: Shelf, newest = true): string {
+  const canvas = shelf.canvases.get(f.id)?.canvas;
+  const n = versionNumber(files, f, shelf);
+  const what = canvas ? ['Canvas', plural(canvas.boards.length, 'board')] : [kindText(f), sizeText(f.size)];
+  return [...what, (n > 1 || !newest) && `Version ${n}`].filter(Boolean).join(' · ');
 }
 
 export type Shown = 'image' | 'page' | 'markdown' | 'text' | 'large' | 'none';

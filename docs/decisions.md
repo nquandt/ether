@@ -752,7 +752,9 @@ All steps are in: the terminal and its thread, the web app, and a resume on anot
 - **A board has the rules of a page with its scripts off**: a frame with an empty `sandbox`, the policy of the node, no way to turn the scripts on in the canvas. The frame gets no input, so it cannot take a drag.
 - **A board shows the version of its file that the thread had when the canvas was saved**, not a later one.
 - **No runtime for `<x-dc>` pages.** The design tool that makes `*.dc.html` fills its templates with its own script (`support.js`). Ether does not have it and does not copy it, so the templates show as they are. An agent that saves a design for Ether should save finished HTML.
-- **The boards of a canvas stay in the feed as files of their own**, with no group around them. Nothing is hidden; the canvas is the view that brings them together.
+- **A canvas stands for its boards** (owner, 2026-12-26). The feed and the outputs show one card with the title of the canvas, not `canvas.json` and each page. In the feed there is one card for each message of a person, at the last save. A page that is in no canvas keeps its own card, and a board opens from its canvas.
+- **The title makes a canvas, not the file name** (owner, 2026-12-26). Each canvas is saved as `canvas.json`, so two titles are two files, each with its own versions and its own boards. The store does not know this: the web app reads the canvases of the thread and sorts them. A canvas with a new title is a new canvas.
+- **The page of a board is as large as its board at most**, in the middle of the window. A page without a color of its own is white around its content, and that was a large white area in dark mode. Other pages fill the window.
 
 ## Reading a thread (owner, 2026-12-22)
 
