@@ -980,6 +980,41 @@ body {
   line-height: 23px;
   white-space: pre-wrap;
 }
+.o .box.helpers {
+  padding: 14px 0 6px;
+  gap: 4px;
+}
+.o .box.helpers .bt {
+  padding: 0 20px;
+}
+/* One row on each size: the title over its state, and the arrow at the end. */
+.o .box.helpers .list-row,
+.o.ph-app .box.helpers .c-row {
+  min-height: 56px;
+  gap: 12px;
+  padding: 8px 12px;
+  margin: 0 8px;
+  width: calc(100% - 16px);
+}
+.o .box.helpers .list-row::before,
+.o.ph-app .box.helpers .c-row::before {
+  left: 12px;
+  right: 12px;
+}
+.o .box.helpers .tx {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.o .box.helpers .t,
+.o .box.helpers .d {
+  flex: none;
+}
+.o.ph-app .box.helpers .t {
+  font-size: 15px;
+}
 .o .box .bs {
   font-size: 14px;
   line-height: 21px;

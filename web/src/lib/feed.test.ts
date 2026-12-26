@@ -225,6 +225,11 @@ describe('rows', () => {
     expect(stepsLabel(rows([step('tool', 'Edited a', 1), step('tool', 'Wrote a', 2), step('tool', 'Edited b', 3)]))).toBe('Changed 2 files');
   });
 
+  it('says how many helpers started, apart from the other tools', () => {
+    const s = [step('tool', 'Started a helper: Read the logs', 1), step('tool', 'Started a helper: Read the tests', 2), step('tool', 'Waited for 2 helpers', 3)];
+    expect(stepsLabel(rows(s))).toBe('Started 2 helpers · used 1 other tool');
+  });
+
   it('names a group of model calls only', () => {
     expect(stepsLabel(rows([step('model', 'Model call', 13_000)]))).toBe('Thought 12s');
   });
@@ -285,7 +290,7 @@ describe('importedFeed', () => {
     const m = [msg('person', 'Look', 1), { ...msg('agent', '', 2, 'import'), tools }, msg('agent', 'Done', 20)] as Message[];
     const file = { id: 'f', name: 'a.html', version: 1, created: 5 } as unknown as ThreadFile;
     const f = importedFeed(m, [file], (ms) => (ms < 10 ? 'day 1' : 'day 2'));
-    expect(short(f)).toEqual(['(day 1)', 'Look', '[Ran 1 command · used 1 other tool]', '{a.html 1 newest}', '(day 2)', 'Done']);
+    expect(short(f)).toEqual(['(day 1)', 'Look', '[Ran 1 command · started 1 helper]', '{a.html 1 newest}', '(day 2)', 'Done']);
     const g = groups(f)[0];
     expect(g?.rows.map((r) => [r.tool, r.text, r.hint, r.thread ?? null])).toEqual([
       ['Shell', 'ls src', '2 KB', null],

@@ -12,6 +12,7 @@ export function HelperList({ space, helpers }: { space: string; helpers: HelperI
   if (helpers.length === 0) return null;
   return (
     <section className="box helpers" aria-label="Helpers">
+      <div className="bt">Helpers</div>
       {helpers.map((h) => (
         <Link key={h.id} className={phone ? 'c-row' : 'list-row'} to="/threads/$space/$id" params={{ space, id: h.id }}>
           <Dot tone={helperState(h).tone} />
