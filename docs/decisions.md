@@ -743,6 +743,17 @@ All steps are in: the terminal and its thread, the web app, and a resume on anot
 - **Only its author** sees, controls and resumes it; the owner of the deployment has no exception.
 - **On in a company deployment too.** Who runs the servers can read a session; the guide and the command say so.
 
+### A file next to the conversation, and the design canvas (owner, 2026-12-25)
+
+- **On a computer a file opens next to the conversation**, which stays where the reader was. Its left edge changes the width; the width is per person, in the browser. The file takes the place of the panel and of the changes, and closing it brings them back. On a phone, and in a window under 1024 pixels, it has its own page.
+- **The open file is in the address** (`?file=`), so a reload, a link and Back work. Each file that a person opens is one step in the history. Close goes back over these steps, so the next Back leaves the thread.
+- **Back restores the place in a thread**, for each entry in the history, in the session storage of the tab. The place is an item of the feed and a part of it, not a number of pixels: the text wraps in another way when the width changes, and files and pictures load late. A thread that a person opens anew still starts at its end.
+- **`canvas.json` shows as a canvas, to look at only.** It is recognized by its name and its shape; one with another shape is plain JSON. It is untrusted like each file, so it only gives positions and text, and has limits: 200 boards, 500 notes, 24 live boards at a time.
+- **A board has the rules of a page with its scripts off**: a frame with an empty `sandbox`, the policy of the node, no way to turn the scripts on in the canvas. The frame gets no input, so it cannot take a drag.
+- **A board shows the version of its file that the thread had when the canvas was saved**, not a later one.
+- **No runtime for `<x-dc>` pages.** The design tool that makes `*.dc.html` fills its templates with its own script (`support.js`). Ether does not have it and does not copy it, so the templates show as they are. An agent that saves a design for Ether should save finished HTML.
+- **The boards of a canvas stay in the feed as files of their own**, with no group around them. Nothing is hidden; the canvas is the view that brings them together.
+
 ## Reading a thread (owner, 2026-12-22)
 
 - **Three detail levels:** Compact, Detailed and Verbose (the boards have the first two). A level changes what is open, not what is in the feed. The choice is per person, kept in the browser.
