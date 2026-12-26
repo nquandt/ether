@@ -1041,7 +1041,7 @@ async fn call(
 ) -> Result<Response, Fail> {
     let (thread, local) = mine(&app, &p, &space, &id, conn).await?;
     if let Some(name) = rest.strip_prefix("ether/")
-        && helpers::is_helper_tool(name)
+        && helpers::is_tool(name)
     {
         return helper_call(app, thread, local, name.to_string(), req).await;
     }

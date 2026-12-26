@@ -892,7 +892,7 @@ async fn on_tool(
     let headers = axum::http::HeaderMap::new();
     let args = Bytes::from(b["args"].to_string());
     if let Some(files) = &chat.place.files
-        && helpers::is_helper_tool(&name)
+        && helpers::is_tool(&name)
     {
         let (text, is_error) = match chat.helper(files, &name, args).await {
             Ok(t) => (t, false),

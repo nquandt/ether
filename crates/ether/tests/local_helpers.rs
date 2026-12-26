@@ -53,7 +53,7 @@ async fn with_files(p: &Person, tmp: &std::path::Path) -> Terminal {
 
 fn names(t: &Terminal) -> Vec<&str> {
     let all = t.chat.setup.tools.iter().map(|t| t.name.as_str());
-    all.filter(|n| helpers::is_helper_tool(n)).collect()
+    all.filter(|n| helpers::is_tool(n)).collect()
 }
 
 fn text(r: &Value) -> &str {

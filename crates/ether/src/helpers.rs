@@ -46,10 +46,6 @@ pub const MESSAGE: &str = "ether_helper_message";
 pub const TAKE: &str = "ether_helper_take";
 pub const STOP: &str = "ether_helper_stop";
 
-pub fn is_helper_tool(name: &str) -> bool {
-    [START, WAIT, MESSAGE, TAKE, STOP].contains(&name)
-}
-
 pub fn is_tool(name: &str) -> bool {
     matches!(name, START | WAIT | MESSAGE | TAKE | STOP)
 }
@@ -1494,7 +1490,7 @@ mod tests {
     fn a_session_has_the_same_tools_with_texts_of_its_own() {
         let names = |t: Vec<Tool>| t.into_iter().map(|t| t.name).collect::<Vec<_>>();
         assert_eq!(names(local_tools()), names(tools()));
-        assert!(names(tools()).iter().all(|n| is_helper_tool(n)));
+        assert!(names(tools()).iter().all(|n| is_tool(n)));
         for t in local_tools() {
             assert!(!t.description.contains("your sandbox"), "{}", t.name);
         }
