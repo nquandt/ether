@@ -937,6 +937,11 @@ impl Tui {
                 self.keys.write_all(b"\x1b[1;1R").unwrap();
             }
             let now = self.screen.lock().unwrap().screen().contents();
+            // Some systems keep the spaces that Pi writes to the end of a line.
+            let now: String = now
+                .lines()
+                .map(|l| l.trim_end().to_string() + "\n")
+                .collect();
             if now.contains(what) {
                 return;
             }
