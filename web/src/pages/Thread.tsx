@@ -7,6 +7,7 @@ import { follows } from '../lib/follow';
 import { stepsOf, useHasSplit } from '../lib/pane';
 import { anchorAt, goToAnchor, places, type Anchor, type Place } from '../lib/place';
 import { liveText } from '../lib/runline';
+import { waitsText } from '../lib/helpers';
 import { keptText } from '../lib/kept';
 import { clock, longDay, plural, since, useIsPhone } from '../lib/format';
 import { openCards, ownLinks } from '../lib/cards';
@@ -27,6 +28,7 @@ import { Markdown } from '../ui/Markdown';
 import { StepGroup } from '../ui/steps';
 import { FileCard, OpensFiles, type Opens } from '../ui/files';
 import { FilePane } from './FilePane';
+import { HelperFailed, HelperFoot, HelperList, HelperQuestion, ParentLink } from '../ui/helpers';
 import { panelContent, PlanBar, ThreadPanel } from './ThreadPanel';
 import { pushedText } from '../lib/branch';
 import { failureText } from '../lib/failure';
@@ -50,7 +52,8 @@ export function ThreadPage() {
 /** Archives the open thread for this person, or puts it back. The page stays, so a second press undoes it. */
 function ArchiveThread({ v }: { v: ThreadView }) {
   const act = useArchive();
-  if (isActive(v.thread)) return null;
+  // A helper is in no list.
+  if (isActive(v.thread) || v.parent) return null;
   const label = v.archived ? 'Unarchive this thread' : 'Archive this thread';
   return (
     <button
@@ -209,6 +212,12 @@ function OneThread({ space, id, open }: { space: string; id: string; open: OpenF
                 </>
               )}
               <span className="sep">/</span>
+              {v.parent && (
+                <>
+                  <ParentLink space={space} parent={v.parent} />
+                  <span className="sep">/</span>
+                </>
+              )}
             </span>
             <b title={v.thread.title} role="heading" aria-level={1}>{v.thread.title}</b>
             <span className="st" title={stateText(v)}>
@@ -266,6 +275,8 @@ function OneThread({ space, id, open }: { space: string; id: string; open: OpenF
           <ImportedFoot v={v} />
         ) : v.thread.local && !localControl(v.thread.local) ? (
           <LocalFoot v={v} />
+        ) : v.parent ? (
+          <HelperFoot space={space} parent={v.parent} />
         ) : v.project?.archived != null ? (
           <p className="muted" style={{ textAlign: 'center', padding: '10px 24px 18px', fontSize: 14 }}>
             {v.project.name} is archived: this thread is read-only.
@@ -518,7 +529,7 @@ function runText(v: ThreadView): string {
     case 'running':
       return `${r.worker} is working · ${since(r.started)}`;
     case 'needs_input':
-      return `${r.worker} asks you`;
+      return waitsText(r) ?? (v.parent ? 'Asks its agent' : `${r.worker} asks you`);
     case 'paused':
       return 'Paused';
     case 'failed':
@@ -526,7 +537,7 @@ function runText(v: ThreadView): string {
     case 'stopped':
       return 'Stopped';
     case 'done':
-      return runPrs(r).length > 0 ? `${prsText(runPrs(r))} open` : 'Done';
+      return v.parent ? 'Finished' : runPrs(r).length > 0 ? `${prsText(runPrs(r))} open` : 'Done';
   }
 }
 
@@ -534,7 +545,7 @@ function runText(v: ThreadView): string {
 function shortState(v: ThreadView): string {
   const r = v.run;
   if (r?.state === 'running') return `Working · ${since(r.started)}`;
-  if (r?.state === 'needs_input') return 'Asks you';
+  if (r?.state === 'needs_input') return waitsText(r) ?? (v.parent ? 'Asks its agent' : 'Asks you');
   if (r?.state === 'queued') return 'Waiting';
   if (r?.state === 'failed') return `Failed at step ${Math.max(r.step, 1)}`;
   return runText(v);
@@ -547,7 +558,7 @@ function StateDot({ v }: { v: ThreadView }) {
     return now === 'closed' ? null : <Dot tone={now === 'working' ? 'info' : 'ok'} />;
   }
   const s = v.run?.state;
-  if (s === 'running' || s === 'queued') return <Dot tone="info" />;
+  if (s === 'running' || s === 'queued' || waitsText(v.run)) return <Dot tone="info" />;
   if (s === 'needs_input') return <Dot tone="warn" />;
   if (s === 'failed') return <Dot tone="danger" />;
   if (s === 'done') return <Dot tone="ok" />;
@@ -719,6 +730,7 @@ function Conversation({
         </div>
       ))}
       <LocalQuestionBox key={v.thread.local?.question?.id} v={v} />
+      <HelperList space={v.thread.space} helpers={v.helpers ?? []} />
       {run && (
         <>
           {changes.files.length > 0 && (
@@ -731,16 +743,21 @@ function Conversation({
           {prs.map((pr) => (
             <PrCard key={pr.url} v={v} pr={pr} run={run} inRepo={(run.repos ?? []).length > 1} />
           ))}
-          <KeptBox v={v} run={run} openDiff={openDiff} />
-          {run.state === 'needs_input' && run.question && <QuestionBox v={v} run={run} />}
-          {run.state === 'failed' && <FailedBox v={v} run={run} showDetails={() => setLevel('detailed')} />}
-          {run.state === 'stopped' && <p className="sys-msg">Stopped. The work so far is saved on the branch.</p>}
+          {!v.parent && <KeptBox v={v} run={run} openDiff={openDiff} />}
+          {run.state === 'needs_input' && run.question && (v.parent ? <HelperQuestion text={run.question.text} /> : <QuestionBox v={v} run={run} />)}
+          {run.state === 'failed' &&
+            (v.parent ? (
+              <HelperFailed {...failureText(run, false)} />
+            ) : (
+              <FailedBox v={v} run={run} showDetails={() => setLevel('detailed')} />
+            ))}
+          {run.state === 'stopped' && <p className="sys-msg">{v.parent ? 'Stopped.' : 'Stopped. The work so far is saved on the branch.'}</p>}
           {/* While the sandbox starts, its block says what the run does. */}
-          {(run.state === 'running' || run.state === 'queued') && !(run.start && isStarting(run.start)) && (
+          {(run.state === 'running' || run.state === 'queued' || waitsText(run)) && !(run.start && isStarting(run.start)) && (
             <div className="live-line">
               <span className="f-live" />
               <span>
-                <Ticks text={liveText(run)} />
+                <Ticks text={waitsText(run) ?? liveText(run)} />
               </span>
             </div>
           )}
@@ -1136,7 +1153,7 @@ function ThreadComposer({ v }: { v: ThreadView }) {
     ? local.working
       ? `Steer the agent on ${local.computer}`
       : `Write to the agent on ${local.computer}`
-    : run?.state === 'needs_input'
+    : run?.state === 'needs_input' && !waitsText(run)
       ? 'Reply'
       : run && isLive(run)
         ? `Steer ${run.worker}`

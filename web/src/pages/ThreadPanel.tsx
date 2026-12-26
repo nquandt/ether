@@ -10,6 +10,7 @@ import { pushedText } from '../lib/branch';
 import { fileText } from '../lib/files';
 import { LEVELS, nextLevel, type Level } from '../lib/feed';
 import { agoWords, capital, money, plural } from '../lib/format';
+import { helpersSpend } from '../lib/helpers';
 import { hostName } from '../lib/host';
 import { outputsOf, type Output } from '../lib/outputs';
 import { planMarks, planProgress } from '../lib/plan';
@@ -317,7 +318,7 @@ function SheetRows({ v, level, setLevel }: { v: ThreadView; level: Level; setLev
       )}
       {run && (
         <div className="rs-r">
-          <Fact k="Spend" more={acts.month}>
+          <Fact k="Spend" more={helpersSpend(v.helpers ?? []) ?? acts.month}>
             {money(run.spent_cents)} · {run.model}
           </Fact>
         </div>
@@ -374,7 +375,7 @@ function Facts({ v }: { v: ThreadView }) {
     if (pushed) rows.push(['Pushed', capital(pushed)]);
     rows.push(['Model', run.model]);
     if (run.holder_name && !company) rows.push(['Node', run.holder_name]);
-    rows.push(['Spent', money(run.spent_cents)]);
+    rows.push(['Spent', [money(run.spent_cents), helpersSpend(v.helpers ?? [])].filter(Boolean).join(' ')]);
     rows.push(['Tokens', run.tokens.toLocaleString()]);
     rows.push(['Step', String(run.step)]);
     rows.push(['Started', capital(agoWords(run.started))]);
