@@ -711,7 +711,7 @@ function Conversation({
   const item = (i: FeedItem) => {
     if (i.type === 'line') return <p className="sys-msg">{i.text}</p>;
     if (i.type === 'start') return <StartBlock key={level} start={i.start} where={i.where} level={level} />;
-    if (i.type === 'file') return <FileCard space={v.thread.space} f={i.f} name={shownName(i.f, shelf)} text={savedText(saved, i.f, shelf, i.newest)} newest={i.newest} />;
+    if (i.type === 'file') return <FileCard space={v.thread.space} f={i.f} name={shownName(i.f, shelf)} text={savedText(saved, i.f, shelf, i.newest)} canvas={shelf.canvases.has(i.f.id)} newest={i.newest} />;
     if (i.type !== 'message') return <StepGroup key={level} g={i} level={level} space={v.thread.space} />;
     const { m } = i;
     const mine = m.author_id === me.person.id;

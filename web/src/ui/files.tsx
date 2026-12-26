@@ -2,9 +2,10 @@ import { createContext, useContext, type ReactNode } from 'react';
 import { Link, type HistoryState } from '@tanstack/react-router';
 import type { ThreadFile } from '../api/client';
 import { contentUrl, shownAs } from '../lib/files';
-import { DownloadIc, FileIc, ImageIc } from './icons';
+import { DownloadIc, FileIc, ImageIc, CanvasIc } from './icons';
 
-export function FileKindIc({ f, size }: { f: ThreadFile; size?: number }) {
+export function FileKindIc({ f, canvas, size }: { f: ThreadFile; canvas: boolean; size?: number }) {
+  if (canvas) return <CanvasIc size={size} />;
   return shownAs(f) === 'image' ? <ImageIc size={size} /> : <FileIc size={size} />;
 }
 
@@ -43,7 +44,7 @@ export function DownloadLink({ space, f, label }: { space: string; f: ThreadFile
  * A file in the thread, where the run saved it. An image shows itself, the
  * rest is a row. An older version is only a row, and always says its number.
  */
-export function FileCard({ space, f, name, text, newest }: { space: string; f: ThreadFile; name: string; text: string; newest: boolean }) {
+export function FileCard({ space, f, name, text, canvas, newest }: { space: string; f: ThreadFile; name: string; text: string; canvas: boolean; newest: boolean }) {
   const shown = shownAs(f);
   return (
     <div className="fl-card" role="group" aria-label={`File ${name}`}>
@@ -54,7 +55,7 @@ export function FileCard({ space, f, name, text, newest }: { space: string; f: T
       )}
       <div className="fl-r">
         <span className="i">
-          <FileKindIc f={f} />
+          <FileKindIc f={f} canvas={canvas} />
         </span>
         <span className="tx">
           <span className="t" title={name}>

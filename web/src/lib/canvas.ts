@@ -218,9 +218,9 @@ export function boardOf(f: ThreadFile, shelf: Shelf): Board | undefined {
   return shelf.of(f)?.boards.get(f.name);
 }
 
-/** The name that people see: a canvas has a title. */
+/** The name that people see: a canvas and its boards have titles. */
 export function shownName(f: ThreadFile, shelf: Shelf): string {
-  return shelf.canvases.get(f.id)?.canvas.title || f.name;
+  return shelf.canvases.get(f.id)?.canvas.title || boardOf(f, shelf)?.title || f.name;
 }
 
 // ---- The view: `x` and `y` are where the point 0,0 of the canvas is in the window, `z` is the scale. ----
