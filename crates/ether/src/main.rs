@@ -352,7 +352,7 @@ enum NodeCmd {
         #[arg(long)]
         name: Option<String>,
         /// Where runs run. Without this flag the node keeps its setting; a
-        /// new data folder uses microsandbox if it runs here, else Docker.
+        /// new data folder uses microsandbox.
         #[arg(long, value_enum)]
         sandbox: Option<Sandbox>,
         /// The referee, as in `ether setup`. Without this flag the node keeps
@@ -618,10 +618,10 @@ enum AccountArg {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Sandbox {
-    /// A microsandbox microVM per run (the default where `msb` runs).
+    /// A microsandbox microVM per run (the default).
+    // A start command of an older version may still say "docker".
+    #[value(alias = "docker")]
     Microsandbox,
-    /// A Docker container per run.
-    Docker,
     /// Pi as a plain process on this computer, with no sandbox.
     Host,
 }
@@ -1524,7 +1524,7 @@ async fn setup(
     if let Some(note) = ether::harness::check_slots(&mut cfg).await {
         eprintln!("{note}");
     }
-    print_checks(&name, &cfg).await;
+    print_checks(&name, &cfg);
     println!("Data folder: {}", data.display());
     println!("Node ID: {id}");
     println!();
@@ -1540,8 +1540,8 @@ async fn setup(
 }
 
 /// What the node found at its first start.
-async fn print_checks(name: &str, cfg: &NodeConfig) {
-    let checks = ether::first_start::checks(name, cfg).await;
+fn print_checks(name: &str, cfg: &NodeConfig) {
+    let checks = ether::first_start::checks(name, cfg);
     for line in ether::first_start::lines(env!("CARGO_PKG_VERSION"), &checks) {
         println!("{line}");
     }
@@ -1725,7 +1725,6 @@ async fn up(data: &Path, o: UpOptions) -> Res {
     let owner_dir = data.join("owner");
     let sandbox = sandbox.map(|s| match s {
         Sandbox::Microsandbox => ether::harness::SandboxKind::Microsandbox,
-        Sandbox::Docker => ether::harness::SandboxKind::Docker,
         Sandbox::Host => ether::harness::SandboxKind::Host,
     });
     let referee = referee.map(|r| keep_credential(data, r)).transpose()?;
@@ -1754,9 +1753,6 @@ async fn up(data: &Path, o: UpOptions) -> Res {
                 vec!["default".into()],
                 NetworkKind::Public,
             );
-            if sandbox.is_none() && ether::harness::msb_state(None).await.is_err() {
-                cfg.sandbox = ether::harness::SandboxKind::Docker;
-            }
             apply_up_flags(&mut cfg, flags);
             cfg.save(data)?;
             cfg
@@ -1833,26 +1829,12 @@ async fn up(data: &Path, o: UpOptions) -> Res {
                 }
                 Err(e) => {
                     eprintln!(
-                        "This node cannot run sandboxes: {e}. It serves and leads, and runs no agents. Run `msb doctor`, or use `--sandbox docker`."
+                        "This node cannot run sandboxes: {e}. It serves and leads, and runs no agents. `ether doctor` says how to fix it. Then restart the node."
                     );
                     cfg.slots = 0;
                 }
             }
         }
-        ether::harness::SandboxKind::Docker => match ether::harness::docker_state().await {
-            Ok(true) => {}
-            Ok(false) => {
-                println!("Getting the sandbox image (one time)...");
-                ether::sandbox_image::get(cfg.sandbox, &data.join("sandbox-build"), None).await?;
-            }
-            Err(e) => {
-                // No sandbox, no runs: the node still serves and leads.
-                eprintln!(
-                    "This node cannot run sandboxes: {e}. It serves and leads, and runs no agents. Start Docker (or Podman with a Docker-compatible socket), then restart the node."
-                );
-                cfg.slots = 0;
-            }
-        },
         ether::harness::SandboxKind::Host => eprintln!(
             "warning: runs use no sandbox (--sandbox host). The agent can read and change this computer's files. Use this only for tests."
         ),
@@ -1881,7 +1863,7 @@ async fn up(data: &Path, o: UpOptions) -> Res {
         match node.app().deployment().await {
             Ok(Some(_)) => break,
             Ok(None) => {
-                print_checks(&name, &cfg).await;
+                print_checks(&name, &cfg);
                 let (code, link) = node.app().new_claim(true).await?;
                 println!("Claim this deployment: open {link}");
                 if let Some(note) = note {
@@ -2204,7 +2186,7 @@ mod tests {
             vec!["default".into()],
             NetworkKind::Public,
         );
-        cfg.sandbox = SandboxKind::Docker;
+        cfg.sandbox = SandboxKind::Microsandbox;
         cfg
     }
 
@@ -2384,11 +2366,25 @@ mod tests {
             changed,
             [
                 "http: 127.0.0.1:4747 -> 127.0.0.1:4850",
-                "sandbox: docker -> host",
+                "sandbox: microsandbox -> host",
                 "bucket: referee -> bucket",
                 "base_url: (none) -> https://ether.example.com",
             ]
         );
+    }
+
+    #[test]
+    fn a_start_command_of_an_older_version_with_docker_means_microsandbox() {
+        let cli = parse(&["ether", "up", "--sandbox", "docker"]);
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Node {
+                cmd: NodeCmd::Up {
+                    sandbox: Some(Sandbox::Microsandbox),
+                    ..
+                }
+            }
+        ));
     }
 
     #[test]
@@ -2398,13 +2394,13 @@ mod tests {
         assert!(apply_up_flags(&mut cfg, UpFlags::default()).is_empty());
         let same = UpFlags {
             http: Some("127.0.0.1:4850".into()),
-            sandbox: Some(SandboxKind::Docker),
+            sandbox: Some(SandboxKind::Microsandbox),
             referee: Some(Location::Folder(PathBuf::from("referee"))),
             ..UpFlags::default()
         };
         assert!(apply_up_flags(&mut cfg, same).is_empty());
         assert_eq!(cfg.http, "127.0.0.1:4850");
-        assert_eq!(cfg.sandbox, SandboxKind::Docker);
+        assert_eq!(cfg.sandbox, SandboxKind::Microsandbox);
     }
 
     #[test]

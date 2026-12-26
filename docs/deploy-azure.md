@@ -568,7 +568,7 @@ An entry with a dot is a host name: `npm,rust,crates,packages.example.com`.
 - Remove the presets that your projects do not use. Set `''` if no run may reach a public host.
 - The audit records name each host that a sandbox called, not the URL.
 
-The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`, `pip`, `cargo`, `go`, `dotnet`); the same feeds apply. `apt-get install` needs root. The sandbox image names no user, so its processes are root in Docker and microsandbox; on Azure this is not checked.
+The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`, `pip`, `cargo`, `go`, `dotnet`); the same feeds apply. `apt-get install` needs root. The sandbox image names no user, so its processes are root in microsandbox; on Azure this is not checked.
 
 **What does not work through the presets:** a .NET channel such as `LTS` (it needs `aka.ms`; pin the SDK in `global.json`); `npm audit` (a `POST`; `npm install` works without it); packages that download a binary from their own host at install. Private Azure Artifacts feeds have their own setting (below); other private feeds do not work.
 

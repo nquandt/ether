@@ -194,8 +194,8 @@ jobs:
       - run: 'ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture'
         env:
           ETHER_TEST_PI: "1"
-      # The sandbox-group conformance suite on host processes. Docker and
-      # microsandbox run it by hand (tests/sandbox_group.rs).
+      # The sandbox-group conformance suite on host processes.
+      # sandbox-image.yml runs it on microsandbox.
       - run: "cargo test --locked -p ether --test it sandbox_group:: -- --nocapture"
         env:
           ETHER_TEST_HOST_GROUP: "1"

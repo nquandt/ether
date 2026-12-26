@@ -34,10 +34,7 @@ pub struct NodeConfig {
     ///
     /// Default (none): `127.0.0.1` at port [`GATEWAY_PORT`] (a free port
     /// when `http` has port 0). Microsandbox and the host sandbox reach the
-    /// host on loopback; Docker Desktop sends `host.docker.internal` to the
-    /// host's loopback too. With the Docker sandbox on Linux the node also
-    /// listens on the Docker bridge gateway (where `host-gateway` points),
-    /// which only the host and its containers reach.
+    /// host on loopback.
     ///
     /// All addresses share one port: a later address with port 0 takes the
     /// port of the first.
@@ -72,7 +69,7 @@ pub struct NodeConfig {
     /// Default: the referee.
     #[serde(default)]
     pub bucket: Option<Location>,
-    /// Where runs run: `docker` (default) or `host`.
+    /// Where runs run: `microsandbox` (default), `aca`, or `host` (tests).
     #[serde(default = "default_sandbox")]
     pub sandbox: crate::harness::SandboxKind,
     /// The folder of the built web app. Default: `web/dist` next to the binary.
@@ -732,10 +729,9 @@ impl NodeConfig {
     }
 
     /// The addresses of the gateway listener: `gateway_http`, else loopback
-    /// and, when given, the Docker bridge gateway `bridge` (only with the
-    /// Docker sandbox), at [`GATEWAY_PORT`], or at port 0 when `http` has
-    /// port 0 (a test, or a node that takes a free port).
-    pub fn gateway_addrs(&self, bridge: Option<std::net::IpAddr>) -> Vec<String> {
+    /// at [`GATEWAY_PORT`], or at port 0 when `http` has port 0 (a test, or
+    /// a node that takes a free port).
+    pub fn gateway_addrs(&self) -> Vec<String> {
         if let Some(a) = &self.gateway_http {
             return a.clone();
         }
@@ -745,13 +741,7 @@ impl NodeConfig {
             .rsplit_once(':')
             .is_some_and(|(_, p)| p == "0");
         let port = if free { 0 } else { GATEWAY_PORT };
-        let mut out = vec![format!("127.0.0.1:{port}")];
-        if self.sandbox == crate::harness::SandboxKind::Docker
-            && let Some(ip) = bridge
-        {
-            out.push(std::net::SocketAddr::new(ip, port).to_string());
-        }
-        out
+        vec![format!("127.0.0.1:{port}")]
     }
 }
 
@@ -764,7 +754,11 @@ impl NodeConfig {
                 e
             }
         })?;
-        let cfg: Self = serde_json::from_slice(&raw).map_err(io::Error::other)?;
+        let raw: serde_json::Value = serde_json::from_slice(&raw).map_err(io::Error::other)?;
+        if raw["sandbox"] == "docker" {
+            crate::log_line(OLD_DOCKER);
+        }
+        let cfg: Self = serde_json::from_value(raw).map_err(io::Error::other)?;
         // A wrong name stops the start, and does not close or open a host.
         cfg.egress
             .all_feeds()
@@ -778,6 +772,9 @@ impl NodeConfig {
         fs::write(dir.join("config.json"), raw)
     }
 }
+
+/// For a config of an older version: its "docker" reads as microsandbox.
+const OLD_DOCKER: &str = "config.json says \"sandbox\": \"docker\", which is no longer there: this node uses microsandbox. docs/install.md says how to remove what the old sandboxes left in Docker";
 
 /// The default data folder of a node, in the user's own profile.
 pub fn default_data_dir() -> PathBuf {
@@ -813,8 +810,8 @@ mod tests {
     fn the_gateway_listens_on_loopback_by_default() {
         let c = cfg();
         assert_eq!(c.gateway_http, None);
-        assert_eq!(c.gateway_addrs(None), vec!["127.0.0.1:4748"]);
-        assert_ne!(c.gateway_addrs(None)[0], c.http);
+        assert_eq!(c.gateway_addrs(), vec!["127.0.0.1:4748"]);
+        assert_ne!(c.gateway_addrs()[0], c.http);
 
         // A config.json from before the gateway listener has the default.
         let mut raw = serde_json::to_value(&c).unwrap();
@@ -825,36 +822,26 @@ mod tests {
         // A public `http` does not make the gateway public.
         let mut public = cfg();
         public.http = "0.0.0.0:4747".into();
-        assert_eq!(public.gateway_addrs(None), vec!["127.0.0.1:4748"]);
+        assert_eq!(public.gateway_addrs(), vec!["127.0.0.1:4748"]);
     }
 
     #[test]
-    fn the_docker_sandbox_adds_the_bridge_gateway() {
-        let bridge = Some("172.17.0.1".parse().unwrap());
-        let mut c = cfg();
-        c.sandbox = SandboxKind::Docker;
-        assert_eq!(
-            c.gateway_addrs(bridge),
-            vec!["127.0.0.1:4748", "172.17.0.1:4748"]
-        );
-        // No bridge found: loopback only.
-        assert_eq!(c.gateway_addrs(None), vec!["127.0.0.1:4748"]);
-        // Microsandbox and the host sandbox reach the host on loopback.
-        for kind in [SandboxKind::Microsandbox, SandboxKind::Host] {
-            c.sandbox = kind;
-            assert_eq!(c.gateway_addrs(bridge), vec!["127.0.0.1:4748"]);
-        }
+    fn a_config_with_docker_of_an_older_version_loads_as_microsandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut raw = serde_json::to_value(cfg()).unwrap();
+        raw["sandbox"] = "docker".into();
+        fs::write(dir.path().join("config.json"), raw.to_string()).unwrap();
+        let c = NodeConfig::load(dir.path()).unwrap();
+        assert_eq!(c.sandbox, SandboxKind::Microsandbox);
+        assert_eq!(c.slots, cfg().slots);
     }
 
     #[test]
     fn the_gateway_takes_a_free_port_with_http_and_follows_its_setting() {
         let mut c = cfg();
         c.http = "127.0.0.1:0".into();
-        assert_eq!(c.gateway_addrs(None), vec!["127.0.0.1:0"]);
+        assert_eq!(c.gateway_addrs(), vec!["127.0.0.1:0"]);
         c.gateway_http = Some(vec!["127.0.0.1:5000".into(), "10.0.0.1:0".into()]);
-        assert_eq!(
-            c.gateway_addrs(Some("172.17.0.1".parse().unwrap())),
-            vec!["127.0.0.1:5000", "10.0.0.1:0"]
-        );
+        assert_eq!(c.gateway_addrs(), vec!["127.0.0.1:5000", "10.0.0.1:0"]);
     }
 }

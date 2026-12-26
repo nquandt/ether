@@ -267,7 +267,6 @@ impl World {
             pr_poll: Duration::from_secs(3600),
             msb_home: None,
             gateway_limits: Default::default(),
-            bind_docker_source: false,
             git_limits: Default::default(),
             git_mirror: None,
             idle: Duration::from_secs(600),

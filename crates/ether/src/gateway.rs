@@ -15,8 +15,6 @@
 //!   query that is not Pi's own is refused with 403 and never sent upstream.
 //! - At most [`GatewayLimits::max_calls`] calls per run (429 after it) and
 //!   requests of at most [`GatewayLimits::max_request_bytes`] (413).
-//! - A run in Docker on Linux: only from its container's address
-//!   ([`source_ok`]).
 //! - A run with a runner in its sandbox: only over that runner's connection
 //!   ([`bind_conn`], `/runner` in [`crate::runner_conn`]); a plain `/gw`
 //!   call with the token is refused.
@@ -27,13 +25,13 @@
 //! same run tokens (see [`crate::git_route`]).
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
@@ -50,9 +48,7 @@ use crate::usage::Meter;
 
 /// The service of the gateway listener (the sandbox listener):
 /// `/gw/<run token>/...`, `/git/<run token>/...` and the runner's WebSocket
-/// `/runner`, nothing else (no web app, no API). Serve it with
-/// `into_make_service_with_connect_info::<SocketAddr>()`: a token bound to
-/// its sandbox needs the caller's address.
+/// `/runner`, nothing else (no web app, no API).
 /// `egress` takes the calls that the ACA egress proxy rewrote from a ruled
 /// host (see [`crate::egress_gw::middleware`]).
 ///
@@ -84,13 +80,8 @@ pub fn service(app: Arc<App>, egress: Option<Arc<crate::egress_gw::NodeEgress>>)
 }
 
 /// Binds the gateway listener on each of `addrs`. They share one port: a
-/// later address with port 0 takes the port of the first. An address whose
-/// IP is `soft` (the Docker bridge that the node found by itself) may fail:
-/// the node then warns and goes on without it.
-pub async fn bind(
-    addrs: &[String],
-    soft: Option<IpAddr>,
-) -> Result<Vec<TcpListener>, crate::Error> {
+/// later address with port 0 takes the port of the first.
+pub async fn bind(addrs: &[String]) -> Result<Vec<TcpListener>, crate::Error> {
     let mut out: Vec<TcpListener> = Vec::new();
     for a in addrs {
         let mut addr: SocketAddr = match a.trim().parse() {
@@ -116,9 +107,6 @@ pub async fn bind(
         }
         match crate::supervised::bind(addr).await {
             Ok(l) => out.push(l),
-            Err(e) if soft == Some(addr.ip()) => eprintln!(
-                "gateway: cannot listen on the Docker bridge {addr} ({e}); Docker runs may not reach the model gateway. Set \"gateway_http\" in config.json"
-            ),
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
                 return Err(format!(
                     "the model gateway cannot listen on {addr}: the port is in use. Stop what uses it, or set \"gateway_http\" in config.json to another loopback address (for example [\"127.0.0.1:4758\"])"
@@ -177,8 +165,6 @@ struct Entry {
     limits: GatewayLimits,
     /// The calls of the run so far, over all its tokens.
     calls: u64,
-    /// The only address that may use the token, if bound.
-    source: Option<IpAddr>,
     /// The only runner connection that may use the token, if bound.
     conn: Option<u64>,
     /// Where the audit records of the calls go.
@@ -333,7 +319,6 @@ fn insert(
             route,
             limits,
             calls,
-            source: None,
             conn: None,
             audit,
             run,
@@ -479,7 +464,7 @@ pub(crate) fn public_git(token: &str, name: &str, upstream: &str) -> Option<Arc<
     Some(Arc::new(base.public_read(name, upstream)))
 }
 
-/// The Git routes of a token for a caller at `peer`, at least one. An unknown
+/// The Git routes of a token for `caller`, at least one. An unknown
 /// token, or one with no Git route, is a 404 (never a 401, so no credential prompt in the
 /// sandbox).
 pub(crate) fn git_states(token: &str, caller: Caller) -> Result<Vec<Arc<GitState>>, Response> {
@@ -508,28 +493,12 @@ pub(crate) fn git_states(token: &str, caller: Caller) -> Result<Vec<Arc<GitState
             )
                 .into_response());
         }
-        (None, Caller::Http(peer)) => {
-            if !source_ok(e.source, peer) {
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    "this run token works only from its own sandbox",
-                )
-                    .into_response());
-            }
-        }
+        (None, Caller::Http) => {}
     }
     if e.git.is_empty() {
         return Err((StatusCode::NOT_FOUND, "this run has no Git route").into_response());
     }
     Ok(e.git.clone())
-}
-
-/// Binds a run token to the address of its sandbox: from now on the gateway
-/// takes it only from `ip`.
-pub fn bind_source(token: &str, ip: IpAddr) {
-    if let Some(e) = ROUTES.lock().expect("lock").get_mut(token) {
-        e.source = Some(ip);
-    }
 }
 
 /// Binds a run token to a runner connection (its slot in
@@ -544,8 +513,8 @@ pub fn bind_conn(token: &str, conn: u64) {
 /// Who calls the gateway.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Caller {
-    /// A plain HTTP call on the gateway listener, from this address.
-    Http(Option<IpAddr>),
+    /// A plain HTTP call on the gateway listener.
+    Http,
     /// A model call over a runner connection (its slot).
     Conn(u64),
     /// A call to a ruled host that the egress layer took (Git only; never a
@@ -567,16 +536,6 @@ pub async fn finish(token: &str) {
     let writer = WRITERS.lock().expect("lock").remove(token);
     if let Some(w) = writer {
         let _ = w.await;
-    }
-}
-
-/// Whether a caller at `peer` may use a token bound to `bound`. A token that
-/// is not bound works from any caller that reaches the gateway listener.
-/// An IPv4 address in IPv6 form counts as the IPv4 address.
-pub fn source_ok(bound: Option<IpAddr>, peer: Option<IpAddr>) -> bool {
-    match bound {
-        None => true,
-        Some(b) => peer.is_some_and(|p| p.to_canonical() == b.to_canonical()),
     }
 }
 
@@ -838,7 +797,7 @@ struct Admitted {
     live: watch::Receiver<()>,
 }
 
-/// Looks up a token for a caller at `peer` and counts the call. A wrong
+/// Looks up a token for `caller` and counts the call. A wrong
 /// caller or a run over its calls is not counted (and leaves no record).
 fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
     let mut routes = ROUTES.lock().expect("lock");
@@ -864,23 +823,7 @@ fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
             )
                 .into_response());
         }
-        (None, Caller::Http(_)) => {}
-    }
-    let peer = match caller {
-        Caller::Http(p) => p,
-        Caller::Conn(_) | Caller::Egress => None,
-    };
-    if e.conn.is_none() && !source_ok(e.source, peer) {
-        eprintln!(
-            "gateway: a call for a run token from {} refused: the token is bound to its sandbox",
-            peer.map(|p| p.to_string())
-                .unwrap_or_else(|| "an unknown address".into())
-        );
-        return Err((
-            StatusCode::FORBIDDEN,
-            "this run token works only from its own sandbox",
-        )
-            .into_response());
+        (None, Caller::Http) => {}
     }
     if e.calls >= e.limits.max_calls {
         return Err((
@@ -907,12 +850,8 @@ fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
 }
 
 pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
-    let peer = req
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0.ip());
     // A caller that hangs up drops this call.
-    serve(&app, Caller::Http(peer), req, std::future::pending()).await
+    serve(&app, Caller::Http, req, std::future::pending()).await
 }
 
 /// One gateway call, from the listener or from a runner connection: `req`
@@ -1903,25 +1842,6 @@ mod tests {
     }
 
     #[test]
-    fn a_bound_token_works_only_from_its_sandbox() {
-        let container: IpAddr = [172, 17, 0, 5].into();
-        let other: IpAddr = [172, 17, 0, 6].into();
-        let bridge: IpAddr = [172, 17, 0, 1].into();
-        let loopback: IpAddr = [127, 0, 0, 1].into();
-        let mapped: IpAddr = "::ffff:172.17.0.5".parse().unwrap();
-        // Not bound: any caller that reaches the listener.
-        for p in [Some(container), Some(loopback), None] {
-            assert!(source_ok(None, p));
-        }
-        // Bound: only the container, also in IPv6 form.
-        assert!(source_ok(Some(container), Some(container)));
-        assert!(source_ok(Some(container), Some(mapped)));
-        for p in [Some(other), Some(bridge), Some(loopback), None] {
-            assert!(!source_ok(Some(container), p), "{p:?}");
-        }
-    }
-
-    #[test]
     fn a_wrong_caller_and_a_run_over_its_calls_are_refused_and_not_counted() {
         let token = "unit-admit-token";
         insert(
@@ -1944,20 +1864,15 @@ mod tests {
             0,
             None,
         );
-        let container: IpAddr = [172, 17, 0, 5].into();
-        bind_source(token, container);
-        let http = |ip: IpAddr| Caller::Http(Some(ip));
-        let r = admit(token, http([127, 0, 0, 1].into())).err().unwrap();
-        assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        assert_eq!(admit(token, http(container)).ok().unwrap().seq, 1);
+        assert_eq!(admit(token, Caller::Http).ok().unwrap().seq, 1);
         // A runner connection may not use a token that is not bound to it.
         let r = admit(token, Caller::Conn(7)).err().unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        assert_eq!(admit(token, http(container)).ok().unwrap().seq, 2);
-        let r = admit(token, http(container)).err().unwrap();
+        assert_eq!(admit(token, Caller::Http).ok().unwrap().seq, 2);
+        let r = admit(token, Caller::Http).err().unwrap();
         assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
         close(token);
-        let r = admit(token, http(container)).err().unwrap();
+        let r = admit(token, Caller::Http).err().unwrap();
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -1981,11 +1896,7 @@ mod tests {
             None,
         );
         bind_conn(token, 11);
-        for c in [
-            Caller::Http(Some([127, 0, 0, 1].into())),
-            Caller::Http(None),
-            Caller::Conn(12),
-        ] {
+        for c in [Caller::Http, Caller::Conn(12)] {
             let r = admit(token, c).err().unwrap();
             assert_eq!(r.status(), StatusCode::FORBIDDEN, "{c:?}");
         }
@@ -2026,12 +1937,11 @@ mod tests {
             mirror: None,
         };
         assert!(open_git(token, route, 0));
-        let lo = Caller::Http(Some([127, 0, 0, 1].into()));
-        assert!(git_states(token, lo).is_ok());
+        assert!(git_states(token, Caller::Http).is_ok());
         let r = git_states(token, Caller::Conn(11)).err().unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
         bind_conn(token, 11);
-        let r = git_states(token, lo).err().unwrap();
+        let r = git_states(token, Caller::Http).err().unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
         assert!(git_states(token, Caller::Conn(11)).is_ok());
         let r = git_states(token, Caller::Conn(12)).err().unwrap();
@@ -2043,7 +1953,7 @@ mod tests {
     async fn a_port_in_use_is_a_clear_error() {
         let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = taken.local_addr().unwrap().to_string();
-        let e = bind(std::slice::from_ref(&addr), None)
+        let e = bind(std::slice::from_ref(&addr))
             .await
             .expect_err("the port is taken")
             .to_string();
@@ -2054,27 +1964,17 @@ mod tests {
 
     #[tokio::test]
     async fn the_addresses_share_the_port_of_the_first() {
-        let ls = bind(&["127.0.0.1:0".into()], None).await.unwrap();
+        let ls = bind(&["127.0.0.1:0".into()]).await.unwrap();
         assert_eq!(ls.len(), 1);
         let port = ls[0].local_addr().unwrap().port();
         assert_ne!(port, 0);
         drop(ls);
 
-        let e = bind(&["127.0.0.1:0".into(), "127.0.0.1:1".into()], None)
+        let e = bind(&["127.0.0.1:0".into(), "127.0.0.1:1".into()])
             .await
             .expect_err("two ports")
             .to_string();
         assert!(e.contains("one port"), "{e}");
-
-        // A soft address that cannot be bound (here: the port of the first,
-        // taken by the first) is left out with a warning.
-        let ls = bind(
-            &["127.0.0.1:0".into(), "127.0.0.1:0".into()],
-            Some([127, 0, 0, 1].into()),
-        )
-        .await
-        .unwrap();
-        assert_eq!(ls.len(), 1);
     }
 
     #[test]

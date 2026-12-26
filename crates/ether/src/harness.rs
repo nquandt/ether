@@ -47,10 +47,9 @@ pub const DOCKERFILE: &str = include_str!("../../../sandbox/Dockerfile");
 #[serde(rename_all = "snake_case")]
 pub enum SandboxKind {
     /// A microsandbox microVM per run (the default): `msb run --stream`.
+    /// Also what an older config or record means with "docker".
+    #[serde(alias = "docker")]
     Microsandbox,
-    /// A Docker container per run: the fallback where microsandbox does not
-    /// run.
-    Docker,
     /// Pi as a plain process on the node, with no sandbox. Only for tests;
     /// the agent can read the node's files. Ether never picks it by itself.
     Host,
@@ -90,8 +89,8 @@ pub struct Pi {
     child: Child,
     stdin: ChildStdin,
     events: mpsc::Receiver<Value>,
-    container: Option<String>,
-    kind: SandboxKind,
+    /// The name of the run's microVM, if it has one.
+    vm: Option<String>,
     msb_home: Option<PathBuf>,
     pub home: PathBuf,
     /// The last lines that Pi wrote to stderr, for the error of a failed run.
@@ -100,12 +99,10 @@ pub struct Pi {
 
 /// The gateway base as a sandbox of `kind` sees it, for the gateway listener
 /// at `port` (see `gateway_http` in the node config). Each name points at the
-/// host: Docker maps `host.docker.internal` to `host-gateway` (the bridge
-/// gateway on Linux, the host's loopback on Docker Desktop); microsandbox
-/// sends `host.microsandbox.internal` to the host's loopback.
+/// host: microsandbox sends `host.microsandbox.internal` to the host's
+/// loopback.
 pub fn gateway_base(kind: SandboxKind, port: u16) -> String {
     match kind {
-        SandboxKind::Docker => format!("http://host.docker.internal:{port}"),
         SandboxKind::Microsandbox => format!("http://host.microsandbox.internal:{port}"),
         SandboxKind::Host | SandboxKind::Aca => format!("http://127.0.0.1:{port}"),
     }
@@ -135,71 +132,6 @@ pub fn provider(base: &str, key: &str, api: &str, entry: &Value) -> Value {
 /// longer than Pi's own 5 minutes.
 pub fn settings_json() -> Value {
     json!({"httpIdleTimeoutMs": 0})
-}
-
-/// The gateway address of the default Docker bridge (where `host-gateway`
-/// points on Linux), if Docker answers.
-pub async fn docker_bridge() -> Option<std::net::IpAddr> {
-    let out = Command::new("docker")
-        .args([
-            "network",
-            "inspect",
-            "bridge",
-            "--format",
-            "{{range .IPAM.Config}}{{.Gateway}} {{end}}",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .split_whitespace()
-        .filter_map(|s| s.parse::<std::net::IpAddr>().ok())
-        .find(|ip| ip.is_ipv4())
-}
-
-/// The address of a running Docker container on its network, as the host
-/// sees its calls on the bridge. `docker run` creates the container a moment
-/// after it starts, so this asks again for up to 10 s; none if Docker does
-/// not tell (the run then goes on with an unbound token).
-pub async fn container_ip(name: &str) -> Option<std::net::IpAddr> {
-    for _ in 0..100 {
-        let out = Command::new("docker")
-            .args([
-                "inspect",
-                "--format",
-                "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
-                name,
-            ])
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .ok()?;
-        if out.status.success()
-            && let Some(ip) = parse_ips(&String::from_utf8_lossy(&out.stdout))
-        {
-            return Some(ip);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    None
-}
-
-/// The one IPv4 address in `docker inspect` output; none for no address or
-/// for more than one network (the gateway could not tell which one calls).
-fn parse_ips(s: &str) -> Option<std::net::IpAddr> {
-    let ips: Vec<std::net::IpAddr> = s
-        .split_whitespace()
-        .filter_map(|w| w.parse().ok())
-        .filter(|ip: &std::net::IpAddr| ip.is_ipv4() && !ip.is_unspecified())
-        .collect();
-    match ips.as_slice() {
-        [ip] => Some(*ip),
-        _ => None,
-    }
 }
 
 impl Pi {
@@ -232,9 +164,7 @@ impl Pi {
         };
 
         let (agent_dir, work_dir) = match spec.kind {
-            SandboxKind::Docker | SandboxKind::Microsandbox => {
-                ("/root/.pi/agent".to_string(), "/work".to_string())
-            }
+            SandboxKind::Microsandbox => ("/root/.pi/agent".to_string(), "/work".to_string()),
             SandboxKind::Host | SandboxKind::Aca => (
                 spec.home.to_string_lossy().into_owned(),
                 spec.workspace.to_string_lossy().into_owned(),
@@ -270,24 +200,7 @@ impl Pi {
 
         let memory = format!("{}M", spec.size.memory_mib);
         let cpus = spec.size.cpu_milli.div_ceil(1000).max(1).to_string();
-        let pids = spec.size.pids.unwrap_or(512).to_string();
-        let (mut cmd, container) = match spec.kind {
-            SandboxKind::Docker => {
-                let name = format!("ether-{}", spec.run);
-                let mut c = Command::new("docker");
-                c.args(["run", "-i", "--rm", "--name", &name])
-                    .args(["--add-host", "host.docker.internal:host-gateway"])
-                    .args(["--memory", &memory, "--cpus", &cpus, "--pids-limit", &pids])
-                    .arg("-v")
-                    .arg(format!("{}:/work", spec.workspace.display()))
-                    .arg("-v")
-                    .arg(format!("{}:/root/.pi/agent", spec.home.display()))
-                    .args(["-e", "PI_CODING_AGENT_DIR=/root/.pi/agent", "-w", &work_dir])
-                    .arg(crate::sandbox_image::reference())
-                    .arg("pi")
-                    .args(&pi_args);
-                (c, Some(name))
-            }
+        let (mut cmd, vm) = match spec.kind {
             SandboxKind::Microsandbox => {
                 let name = format!("ether-{}", spec.run);
                 let mut c = msb_command(spec.msb_home.as_deref());
@@ -354,8 +267,7 @@ impl Pi {
             child,
             stdin,
             events,
-            container,
-            kind: spec.kind,
+            vm,
             msb_home: spec.msb_home.clone(),
             home: spec.home.clone(),
             errors,
@@ -387,11 +299,6 @@ impl Pi {
         }
     }
 
-    /// The name of the run's container or microVM, if it has one.
-    pub fn container(&self) -> Option<&str> {
-        self.container.as_deref()
-    }
-
     /// The saved session, to resume from on any node.
     pub fn session(&self) -> Option<String> {
         newest_jsonl(&self.home.join("sessions")).and_then(|p| std::fs::read_to_string(p).ok())
@@ -399,26 +306,21 @@ impl Pi {
 
     pub async fn stop(mut self) {
         let _ = self.stdin.shutdown().await;
-        if let Some(name) = &self.container {
-            match self.kind {
-                SandboxKind::Microsandbox => {
-                    let home = self.msb_home.as_deref();
-                    quiet(msb_command(home).args(["stop", name])).await;
-                    let _ = self.child.kill().await;
-                    quiet(msb_command(home).args(["rm", name])).await;
-                    return;
-                }
-                _ => quiet(Command::new("docker").args(["kill", name])).await,
-            }
+        if let Some(name) = &self.vm {
+            let home = self.msb_home.as_deref();
+            quiet(msb_command(home).args(["stop", name])).await;
+            let _ = self.child.kill().await;
+            quiet(msb_command(home).args(["rm", name])).await;
+        } else {
+            let _ = self.child.kill().await;
         }
-        let _ = self.child.kill().await;
     }
 }
 
 /// The working folder as Pi sees it.
 fn work_dir_of(spec: &Spec) -> String {
     match spec.kind {
-        SandboxKind::Docker | SandboxKind::Microsandbox => "/work".into(),
+        SandboxKind::Microsandbox => "/work".into(),
         SandboxKind::Host | SandboxKind::Aca => spec.workspace.to_string_lossy().into_owned(),
     }
 }
@@ -615,13 +517,10 @@ pub fn start_slots(
         ),
         (kind, Err(e)) => {
             let fix = match kind {
-                SandboxKind::Docker => {
-                    "Start Docker (or Podman with a Docker-compatible socket), then restart the node"
-                }
                 SandboxKind::Aca => {
                     "Set the ACA group's image and the node's address for its sandboxes (docs/deploy-azure.md), then restart the node"
                 }
-                _ => "Run `msb doctor`, or set \"sandbox\": \"docker\" in config.json",
+                _ => "`ether doctor` says how to fix it. Then restart the node",
             };
             (
                 0,
@@ -641,7 +540,6 @@ pub async fn check_slots(cfg: &mut crate::NodeConfig) -> Option<String> {
     }
     let probe = match cfg.sandbox {
         SandboxKind::Microsandbox => msb_state(cfg.msb_home.as_deref()).await,
-        SandboxKind::Docker => docker_state().await,
         SandboxKind::Host => Ok(true),
         SandboxKind::Aca => aca_state(cfg.aca.as_ref()).await,
     };
@@ -727,9 +625,8 @@ pub async fn pi_token(provider: &str) -> Option<String> {
     }
 }
 
-/// Whether Docker runs and has the sandbox image.
-/// Whether the sandbox image is there: `Err` when no Docker engine answers,
-/// `Ok(false)` when the image must be built.
+/// Whether Docker, which builds the sandbox image here, has it: `Err` when no
+/// Docker engine answers, `Ok(false)` when the image must be built.
 pub async fn docker_state() -> Result<bool, String> {
     let info = Command::new("docker")
         .args(["info", "--format", "{{.ServerVersion}}"])
@@ -893,12 +790,7 @@ mod tests {
         assert!(note.contains("no `msb` command"), "{note}");
         assert!(note.contains("runs no agents"), "{note}");
 
-        let no_docker = Err("the Docker engine does not answer".to_string());
-        let (slots, note) = start_slots(SandboxKind::Docker, 2, no_docker);
-        assert_eq!(slots, 0);
-        assert!(note.unwrap().contains("Start Docker"));
-
-        let (slots, note) = start_slots(SandboxKind::Docker, 2, Ok(false));
+        let (slots, note) = start_slots(SandboxKind::Microsandbox, 2, Ok(false));
         assert_eq!(slots, 2);
         assert!(note.unwrap().contains("gets it now"));
 
@@ -917,7 +809,6 @@ mod tests {
     #[test]
     fn the_harness_gets_the_gateway_base_for_each_sandbox_kind() {
         let cases = [
-            (SandboxKind::Docker, "http://host.docker.internal:4748"),
             (
                 SandboxKind::Microsandbox,
                 "http://host.microsandbox.internal:4748",
@@ -950,14 +841,13 @@ mod tests {
         }
     }
 
+    /// Configs, project settings and the records of nodes of an older
+    /// version can still say "docker".
     #[test]
-    fn a_container_address_is_its_one_ipv4_address() {
-        assert_eq!(parse_ips("172.17.0.5 \n"), Some([172, 17, 0, 5].into()));
-        assert_eq!(parse_ips(""), None);
-        assert_eq!(parse_ips(" \n"), None);
-        assert_eq!(parse_ips("invalid IP"), None);
-        // Two networks: the gateway could not tell which one calls.
-        assert_eq!(parse_ips("172.17.0.5 172.18.0.2 "), None);
+    fn docker_of_an_older_version_reads_as_microsandbox() {
+        let k: SandboxKind = serde_json::from_str("\"docker\"").unwrap();
+        assert_eq!(k, SandboxKind::Microsandbox);
+        assert_eq!(serde_json::to_string(&k).unwrap(), "\"microsandbox\"");
     }
 
     #[test]

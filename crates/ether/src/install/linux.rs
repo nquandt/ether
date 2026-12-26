@@ -218,9 +218,6 @@ pub fn install(env: &Env, opts: &Options, layout: &Layout) -> Result<Plan, Strin
             plan.run(cmd(&["systemctl", "daemon-reload"]));
             plan.run(cmd(&["systemctl", "enable", "ether.service"]));
             plan.run(cmd(&["systemctl", "restart", "ether.service"]));
-            plan.note(
-                "Docker is the fallback where microsandbox does not run. To let the node use it, run: sudo usermod -aG docker ether (the docker group is as strong as root)",
-            );
             if opts.from_user.is_some() {
                 plan.note(
                     "the user-scope node must not start again: run `ether uninstall --scope user` as that person",
@@ -319,13 +316,8 @@ mod tests {
         assert!(plan.file(Path::new("/opt/ether/current.json")).is_some());
         assert!(cmds.contains(&"ln -sf /opt/ether/ether /usr/local/bin/ether".to_string()));
         assert_eq!(cmds.last().unwrap(), "systemctl restart ether.service");
-        // Docker is only printed: the docker group is root-equivalent.
+        // The docker group is root-equivalent, and the node needs no Docker.
         assert!(!cmds.iter().any(|c| c.contains("docker")));
-        assert!(
-            plan.notes()
-                .iter()
-                .any(|n| n.contains("usermod -aG docker ether"))
-        );
         // msb is installed and pulled into the machine data folder.
         assert!(plan.steps.iter().any(|s| matches!(s,
             Step::InstallMsb { home, .. } if *home == Path::new("/var/lib/ether/microsandbox"))));
