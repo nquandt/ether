@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "ether"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "ether-aca"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "ether-bucket",
  "ether-os",
@@ -1069,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "ether-bucket"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "data-encoding",
  "ether-lease",
@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "ether-lease"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -1099,7 +1099,7 @@ dependencies = [
 
 [[package]]
 name = "ether-mesh"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "data-encoding",
  "ether-os",
@@ -1115,7 +1115,7 @@ dependencies = [
 
 [[package]]
 name = "ether-os"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "tempfile",
  "tokio",
@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "ether-release"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "aws-lc-rs",
  "data-encoding",
@@ -1143,7 +1143,7 @@ dependencies = [
 
 [[package]]
 name = "ether-store"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "data-encoding",
  "ether-lease",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "ether-supervisor"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "clap",
  "data-encoding",
@@ -1181,7 +1181,7 @@ dependencies = [
 
 [[package]]
 name = "ether-trust"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "data-encoding",
  "getrandom 0.3.4",
