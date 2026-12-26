@@ -1,8 +1,8 @@
 # Helpers: an agent gives a part of its work to a second agent
 
-Status: steps 1 and 2 are built ([architecture.md, Helpers](../architecture.md#helpers)); step 3 is not. Decision: [decisions.md, Helpers](../decisions.md#helpers-owner-2026-12-25).
+Status: built ([architecture.md, Helpers](../architecture.md#helpers)). Decision: [decisions.md, Helpers](../decisions.md#helpers-owner-2026-12-25).
 
-An agent in a sandbox can start a **helper**: a second agent, with one task, in its own new sandbox. It is not a process next to the first agent and not a worktree in the same sandbox. So a helper cannot break the files of its parent, it can run on another computer, and it goes on when a node stops, as each run does.
+An agent can start a **helper**: a second agent, with one task, in its own new sandbox. It is not a process next to the first agent and not a worktree in the same sandbox. So a helper cannot break the files of its parent, it can run on another computer, and it goes on when a node stops, as each run does.
 
 There is **one level**. A helper cannot start a helper. The node refuses it; it is not only a rule in the instructions.
 
@@ -30,7 +30,7 @@ A thread with a parent. It has its own run, messages, steps and sandbox, so ever
 | `ether_helper_take` | [takes the change](#take-the-change-of-a-helper) of one that does not work any more into the parent's own files |
 | `ether_helper_stop` | stops one |
 
-Only a run through the runner has them (each sandbox kind that Ether starts today; not the older stdio path).
+Only a run through the runner has them (each sandbox kind that Ether starts today; not the older stdio path), and a [local session](#from-a-local-session).
 
 The agent decides when to use one. Its instructions say when that is good (large reading, a second opinion on a change, parts that do not depend on each other) and when not (a small task: a start costs a sandbox and a new context).
 
@@ -74,11 +74,33 @@ After a take, the change is the parent's own work. The parent reads it, tests it
 
 **Limits.** A file that Git ignores, but that the helper put into a commit, goes into the parent's work folder. There Git ignores it again, so it is not in the PR until the parent adds it. The page of a helper shows its files against the base, so the change of its parent is in that list too.
 
+## From a local session
+
+The agent of `ether chat` works on a person's computer. Its helper works in a sandbox, as each other helper, with the same egress, limits and one level. The tools have the same names. This is different:
+
+| | Helper of a local session |
+| --- | --- |
+| Gets | the task text and, if the agent names one, a clone of one repository. **Nothing of the computer:** no files, no changes that are not committed or not pushed, no tools, no sign-ins, no network |
+| Repository | `ether_helper_start` also takes `repository`, `host` and `branch`. The person must have a connection that can use it, as for a chat of their own. The base is the default branch, or a branch that is pushed |
+| Gives back | its report and, if it changed files, a patch. **Nothing changes on the computer by itself** |
+| Setting | the one of the person's own space |
+
+**Wait.** The run of a session is always `done`, so it cannot be in `needs_input`. The call itself waits: it ends when a helper finishes or asks, or after 2 minutes with "still works", and then the agent calls again. It reads only the store. So when the connection breaks or another node becomes the leader, the terminal sends the same call again, and nothing is lost. Each call has an ID that the terminal makes, so a start that comes twice starts one helper. A stop of the agent (Esc) or a message of the person ends the wait at once; the helpers go on.
+
+**Take.** `ether_helper_take` writes the change as a patch into a folder of Ether for this start of `ether chat`, never into the project. The answer has the path, the start commit, and each file with its lines. The agent reads the patch and applies it with its normal tools, for example `git apply --3way`, so the normal questions of the terminal apply. The folder goes when `ether chat` ends; the change stays in the thread of the helper, so a later session can take it again. After more work of the helper, the next patch has its whole change. The limit is 20 MB.
+
+**The end.** Helpers stop when the person closes the session. A terminal that is silent, or has no connection, stops nothing: they finish, and the report waits. If the terminal never comes back, the normal limits of a run end a helper. One that asked a question stays parked: it has no sandbox and costs nothing.
+
+**Versions.** The terminal says that it can serve the tools when it asks for them (`helpers=true`). An older `ether chat` or an older node gives a session with no helpers.
+
+**The page.** The thread of the session shows its helpers, as each thread does. A helper sends no notification.
+
 ## Ends
 
 - **The parent ends or is stopped:** its helpers that still work are stopped. A failure with an automatic retry is not an end. The instructions tell the agent to wait before it ends its message.
 - **A helper fails:** the wait says so, with the reason. The parent decides what to do. No Inbox item.
 - **The parent moves to another node:** the helpers go on.
+- **A local session:** [they stop when the person closes it](#from-a-local-session).
 
 ## Limits and settings
 
@@ -112,6 +134,8 @@ A helper takes a normal slot of a node. Its cost counts for the same agent budge
 - **Conflict marks in the files of the parent.** The agent would have to repair files that worked before, and a build in between fails. A patch to read is enough.
 - **A record of what was taken.** The merge finds it from the files.
 - **Processes or worktrees in the parent's sandbox.** Cheap, but they share memory, ports and packages, and one of them can stop the others. A harness can still do this by itself; Ether does not see it.
+- **For a local session: subagents in the process of the terminal, or files of the computer in the sandbox.** The first has no walls. The second sends files away that Ether promised to leave on the computer.
+- **For a local session: Ether applies the change.** It would change files of a person with no question.
 - **More levels.** Hard to follow and to pay for. One level covers what people do with them now.
 - **Questions of a helper to the person.** The person sees a question with no context, from an agent that they did not start.
 - **On by default.** Each helper costs a sandbox and a new context. A project turns it on when it wants that.
