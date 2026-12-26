@@ -14,9 +14,9 @@ Open the agent and select **Ask**. The start page opens with that agent and its 
 
 ## Helpers
 
-An agent can give a part of its work to a **helper**: a second agent with one task, in its own sandbox. It is good for a large reading task, or for a second opinion on a change. The agent decides when it needs one. You can also ask for it in your message.
+An agent can give a part of its work to a **helper**: a second agent with one task, in its own sandbox. It is good for a large reading task, for a second opinion on a change, or for a separate part of a change. The agent decides when it needs one. You can also ask for it in your message.
 
-A helper reads and reports. It sees the changes that its agent made until then, but no ignored files and no secret files. It changes nothing in your project and never pushes.
+A helper reads and reports, or it changes files. It sees the changes that its agent made until then, but no ignored files and no secret files. It works on its own copy and never pushes. When it finished, its agent can take the change into its own files. If the two changed the same lines, Ether changes nothing and tells the agent which files do not fit. What the agent took is in its pull request, as its own work.
 
 Helpers are off at first, because each one costs a sandbox and its own model calls. Its cost counts for the budget of the agent.
 
@@ -26,7 +26,7 @@ Helpers are off at first, because each one costs a sandbox and its own model cal
 | For your own chats | **Settings**, **My models** |
 | The most for everyone in this Ether, or off for all | **Settings**, **Sandboxes**. Only an owner sees it |
 
-In the thread, each helper has a line with its state, its time and its cost. Select it to read all that it did. While the agent waits, the thread says **Waits for 2 helpers**. You need to do nothing. If you write a message, the agent reads it at once and can wait again.
+In the thread, each helper has a line with its state, its time, its cost and how many files it changed. Select it to read all that it did. While the agent waits, the thread says **Waits for 2 helpers**. You need to do nothing. If you write a message, the agent reads it at once and can wait again.
 
 You cannot write to a helper: write in the thread of its agent. You can stop one on its own page. When the agent finishes or you stop it, its helpers stop too.
 

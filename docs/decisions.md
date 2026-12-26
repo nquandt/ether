@@ -954,6 +954,14 @@ Decided in the build of step 1 (2026-12-25):
 - **A local commit that has a secret file is not copied.** The other changes of that commit are there as changes that are not committed.
 - **A run that already has helpers keeps the tools** when the setting goes off, so that it can still hear and stop them. It starts no new one.
 
+Decided in the build of step 2 (2026-12-26), helpers that change code:
+
+- **The parent takes a change with a tool; nothing comes by itself.** The answer of the wait names the changed files, and the agent decides.
+- **A take is all or nothing.** If one file does not fit, no file of the parent changes. There are no conflict marks.
+- **The change comes as uncommitted work,** without the commits of the helper. The parent makes the commits of its PR.
+- **When Ether cannot tell what the helper itself changed, it refuses the take.** A wrong guess could remove work of the parent.
+- **The change stays as long as the thread of the helper,** in the step files, not on a branch.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):
