@@ -24,7 +24,10 @@ export function threadLine(t: Thread & Progress, where: string, meId: string, by
   const worker = t.worker || 'Assistant';
   const at = where && ` · ${where}`;
   if (t.imported) return { text: `Imported from ${t.imported.kind}${at}` };
-  if (t.local) return { tone: localState(t.local) === 'working' ? 'info' : undefined, text: `${localText(t.local)}${at}` };
+  if (t.local) {
+    const now = localState(t.local);
+    return { tone: now === 'working' ? 'info' : now === 'asks' ? 'warn' : undefined, text: `${localText(t.local)}${at}` };
+  }
   switch (t.state) {
     case 'running':
       return { tone: 'info', text: [`${worker}${at}`, stepText(t)].filter(Boolean).join(' · ') };

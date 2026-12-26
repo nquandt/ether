@@ -11,6 +11,7 @@ pub mod authors;
 pub mod azure_models;
 pub mod certs;
 pub mod chat;
+pub mod chat_session;
 pub mod checkpoint_key;
 pub mod client;
 pub mod config;

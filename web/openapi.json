@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.1.26"
+    "version": "0.1.27"
   },
   "servers": [
     {
@@ -4190,6 +4190,90 @@
         }
       }
     },
+    "/s/{space}/local/{id}": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "A session to resume, also on another computer.",
+        "operationId": "saved",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalSaved"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/s/{space}/local/{id}/answer": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Answers the question that the agent asks now. The first answer counts,\nhere or in the terminal.",
+        "operationId": "answer",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocalAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/s/{space}/local/{id}/call/{conn}/{*rest}": {
       "post": {
         "tags": [
@@ -4270,6 +4354,115 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/LocalEvents"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/s/{space}/local/{id}/orders/{conn}": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "What the person does in the web app, for the terminal: a line for each\norder, and empty lines while there is none. It stays open.",
+        "operationId": "orders",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "conn",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The number of the last order that the terminal has.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One JSON object in a line for each order"
+          }
+        }
+      }
+    },
+    "/s/{space}/local/{id}/session/{conn}": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Saves the agent's session (JSONL, gzip) after a turn.",
+        "operationId": "save",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "conn",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/gzip": {
+              "schema": {
+                "type": "string"
               }
             }
           },
@@ -8448,6 +8641,22 @@
         ],
         "description": "A thread as one person sees it in a list."
       },
+      "LocalAnswer": {
+        "type": "object",
+        "required": [
+          "question",
+          "answer"
+        ],
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "One of the options."
+          },
+          "question": {
+            "type": "string"
+          }
+        }
+      },
       "LocalEvents": {
         "type": "object",
         "required": [
@@ -8468,6 +8677,17 @@
             "items": {
               "$ref": "#/components/schemas/LocalMessage"
             }
+          },
+          "question": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LocalQuestion",
+                "description": "What the agent asks the person now."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "working": {
             "type": "boolean",
@@ -8501,12 +8721,87 @@
           }
         }
       },
+      "LocalModel": {
+        "type": "object",
+        "description": "A model that the person can use in a local session.",
+        "required": [
+          "backend",
+          "backend_name",
+          "model",
+          "api",
+          "entry"
+        ],
+        "properties": {
+          "api": {
+            "type": "string"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "backend_name": {
+            "type": "string"
+          },
+          "entry": {
+            "type": "object",
+            "description": "The model as an entry of Pi's model list."
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      },
+      "LocalQuestion": {
+        "type": "object",
+        "description": "A question before an action on the person's computer.",
+        "required": [
+          "id",
+          "text",
+          "options"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
       "LocalRole": {
         "type": "string",
         "enum": [
           "person",
           "agent"
         ]
+      },
+      "LocalSaved": {
+        "type": "object",
+        "description": "A session as Ether has it, to resume it.",
+        "required": [
+          "local",
+          "title"
+        ],
+        "properties": {
+          "local": {
+            "$ref": "#/components/schemas/LocalSession"
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent's session (JSONL), without secrets of known shapes. None:\nit was not saved yet."
+          },
+          "title": {
+            "type": "string"
+          }
+        }
       },
       "LocalSession": {
         "type": "object",
@@ -8541,6 +8836,10 @@
             "description": "The number of the newest connection. An older one may write no more.",
             "minimum": 0
           },
+          "control": {
+            "type": "boolean",
+            "description": "The person may write, answer and stop from the web app while the\nterminal is open."
+          },
           "folder": {
             "type": "string",
             "description": "The folder where it started."
@@ -8548,6 +8847,17 @@
           "open": {
             "type": "boolean",
             "description": "The terminal did not end the session. With an old `seen`, it stopped\nwithout a word."
+          },
+          "question": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LocalQuestion",
+                "description": "What the agent asks the person now, in the terminal and in the thread."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "seen": {
             "type": "integer",
@@ -8597,6 +8907,13 @@
           "model": {
             "type": "string"
           },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocalModel"
+            },
+            "description": "All models that the person can change to in the session, this one\nfirst."
+          },
           "rules": {
             "type": "string",
             "description": "What the instructions say about the session and its tools."
@@ -8638,6 +8955,10 @@
           },
           "computer": {
             "type": "string"
+          },
+          "control": {
+            "type": "boolean",
+            "description": "The person may write, answer and stop from the web app."
           },
           "folder": {
             "type": "string"

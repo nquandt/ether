@@ -4,17 +4,18 @@
 //
 // - It gives Pi the person's model, through Ether.
 // - It tells what is said and done, for the thread in Ether.
+// - It takes what the person writes, answers or stops in the web app.
 // - It asks the person before a command, and before a change outside the
-//   start folder. ETHER_CHAT_AUTO=1 (`ether chat --auto`) turns that off.
+//   start folder. ETHER_CHAT_AUTO=1 (`ether chat --auto`) or `/auto` turns that off.
 
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const base = process.env.ETHER_CHAT_URL ?? "";
-const auto = process.env.ETHER_CHAT_AUTO === "1";
-/** The provider as a sandbox has it in its models.json. */
-const provider = JSON.parse(process.env.ETHER_CHAT_MODEL ?? '{"models":[]}');
+const startsAuto = process.env.ETHER_CHAT_AUTO === "1";
+/** The providers as a sandbox has its one in its models.json. */
+const providers = JSON.parse(process.env.ETHER_CHAT_MODELS ?? "{}");
 
 const YES = "Yes";
 const ALWAYS = "Yes, and do not ask again in this session";
@@ -45,15 +46,26 @@ export function outside(cwd: string, path: string): boolean {
 }
 
 export default function (pi) {
-  pi.registerProvider("ether", {
-    ...provider,
-    // Pi fills these in for a model in its models.json, but not here.
-    models: provider.models.map((m) => ({ reasoning: false, input: ["text"], ...m })),
-  });
+  for (const [name, provider] of Object.entries<any>(providers)) {
+    pi.registerProvider(name, {
+      ...provider,
+      // Pi fills these in for a model in its models.json, but not here.
+      models: provider.models.map((m) => ({ reasoning: false, input: ["text"], ...m })),
+    });
+  }
 
   let ctx = null;
   /** Kinds of questions that the person answered for the whole session. */
   let always = new Set<string>();
+  /** No questions at all. */
+  let auto = startsAuto;
+  const showAuto = () => ctx?.ui.setStatus("ether-auto", auto ? "Auto: no questions (/auto off)" : undefined);
+  /** Messages from the web app: Ether has them, so Pi's report of them is no news. */
+  const fromWeb: string[] = [];
+  /** The question that is open now, and how the web app answers it. */
+  let open: { id: string; answer: (a: string) => void } | null = null;
+  let polling: AbortController | null = null;
+  let asked = 0;
   const send = async (e) => {
     try {
       const r = await fetch(`${base}/event`, {
@@ -68,18 +80,91 @@ export default function (pi) {
     }
   };
 
-  pi.on("session_start", (_e, c) => {
+  const obey = (o) => {
+    if (o.type === "say") {
+      ctx.ui.notify("A message from the web app", "info");
+      fromWeb.push(o.text.trim());
+      // While the agent works, this comes before its next step; else it starts a turn.
+      pi.sendUserMessage(o.text, { deliverAs: "steer" });
+    } else if (o.type === "stop") {
+      ctx.ui.notify("Stopped from the web app", "info");
+      open?.answer(NO);
+      ctx.abort();
+    } else if (o.type === "answer" && open?.id === o.question) {
+      ctx.ui.notify(`Answered in the web app: ${o.answer}`, "info");
+      open.answer(o.answer);
+    }
+  };
+  const poll = async (signal: AbortSignal) => {
+    while (!signal.aborted) {
+      try {
+        const r = await fetch(`${base}/orders`, { signal });
+        for (const o of await r.json()) obey(o);
+      } catch {
+        if (!signal.aborted) await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
+  };
+
+  /** Asks in the terminal and in the web app: the first answer counts. */
+  const ask = async (c, text: string, options: string[]): Promise<string | undefined> => {
+    const id = `${Date.now()}-${++asked}`;
+    const dialog = new AbortController();
+    const web = new Promise<string>((done) => {
+      open = { id, answer: (a) => (done(a), dialog.abort()) };
+    });
+    void send({ type: "question", question: { id, text, options } });
+    // A dialog that the web app closes gives no answer: then `web` has it.
+    const here = c.ui.select(text, options, { signal: dialog.signal }).then((a) => (dialog.signal.aborted ? web : a));
+    try {
+      return await Promise.race([web, here]);
+    } finally {
+      open = null;
+      void send({ type: "question", question: null });
+    }
+  };
+
+  // Only the terminal runs this: a message from the web app is never a command.
+  pi.registerCommand("auto", {
+    description: "Turn the questions before commands and changes off or on (/auto on, /auto off)",
+    handler: async (text, c) => {
+      const want = text.trim().toLowerCase();
+      if (!["", "on", "off"].includes(want)) return c.ui.notify("Use /auto, /auto on or /auto off", "warning");
+      auto = want ? want === "on" : !auto;
+      // Off means that it asks about everything again.
+      if (!auto) always.clear();
+      ctx = c;
+      showAuto();
+      c.ui.notify(
+        auto
+          ? "Auto is on: the agent does not ask before commands and changes in this session"
+          : "Auto is off: the agent asks before commands, and before changes outside the start folder",
+        auto ? "warning" : "info",
+      );
+    },
+  });
+
+  pi.on("session_start", async (_e, c) => {
     ctx = c;
     always = new Set();
-    return send({ type: "session", id: c.sessionManager.getSessionId(), cwd: c.cwd });
+    auto = startsAuto;
+    showAuto();
+    await send({ type: "session", id: c.sessionManager.getSessionId(), file: c.sessionManager.getSessionFile() });
+    polling?.abort();
+    polling = new AbortController();
+    void poll(polling.signal);
   });
+  pi.on("session_shutdown", () => polling?.abort());
   pi.on("agent_start", () => send({ type: "working", on: true }));
   pi.on("agent_settled", () => send({ type: "working", on: false }));
   pi.on("message_end", (e) => {
     const m = e.message;
     if (m.role !== "user" && m.role !== "assistant") return;
     const error = m.stopReason === "error" ? (m.errorMessage ?? "the model call failed") : undefined;
-    return send({ type: "message", role: m.role, text: textOf(m.content), error });
+    const text = textOf(m.content);
+    const web = m.role === "user" ? fromWeb.indexOf(text.trim()) : -1;
+    if (web >= 0) return void fromWeb.splice(web, 1);
+    return send({ type: "message", role: m.role, text, error });
   });
   const args = new Map();
   pi.on("tool_execution_start", (e) => void args.set(e.toolCallId, e.args));
@@ -102,7 +187,7 @@ export default function (pi) {
       title = `The agent wants to run a command:\n${e.input.command}`;
     }
     if (always.has(kind)) return;
-    const answer = await c.ui.select(title, [YES, ALWAYS, NO]);
+    const answer = await ask(c, title, [YES, ALWAYS, NO]);
     if (answer === ALWAYS) always.add(kind);
     if (answer !== YES && answer !== ALWAYS) {
       return { block: true, reason: "The person refused this. Ask them what to do instead." };

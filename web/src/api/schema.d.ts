@@ -1599,6 +1599,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/s/{space}/local/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A session to resume, also on another computer. */
+        get: operations["saved"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/local/{id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answers the question that the agent asks now. The first answer counts,
+         *     here or in the terminal.
+         */
+        post: operations["answer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/s/{space}/local/{id}/call/{conn}/{*rest}": {
         parameters: {
             query?: never;
@@ -1635,6 +1672,43 @@ export interface paths {
          *     request again changes nothing.
          */
         post: operations["events"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/local/{id}/orders/{conn}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the person does in the web app, for the terminal: a line for each
+         *     order, and empty lines while there is none. It stays open.
+         */
+        get: operations["orders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/local/{id}/session/{conn}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Saves the agent's session (JSONL, gzip) after a turn. */
+        post: operations["save"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3264,12 +3338,18 @@ export interface components {
              */
             archived: boolean;
         };
+        LocalAnswer: {
+            /** @description One of the options. */
+            answer: string;
+            question: string;
+        };
         LocalEvents: {
             /** @description The terminal ends the session. */
             closed?: boolean;
             /** Format: int64 */
             conn: number;
             messages?: components["schemas"]["LocalMessage"][];
+            question?: components["schemas"]["LocalQuestion"] | null;
             /** @description The agent works now. */
             working?: boolean;
         };
@@ -3283,8 +3363,33 @@ export interface components {
             text: string;
             tools?: components["schemas"]["ToolLine"][];
         };
+        /** @description A model that the person can use in a local session. */
+        LocalModel: {
+            api: string;
+            backend: string;
+            backend_name: string;
+            /** @description The model as an entry of Pi's model list. */
+            entry: Record<string, never>;
+            model: string;
+        };
+        /** @description A question before an action on the person's computer. */
+        LocalQuestion: {
+            id: string;
+            options: string[];
+            text: string;
+        };
         /** @enum {string} */
         LocalRole: "person" | "agent";
+        /** @description A session as Ether has it, to resume it. */
+        LocalSaved: {
+            local: components["schemas"]["LocalSession"];
+            /**
+             * @description The agent's session (JSONL), without secrets of known shapes. None:
+             *     it was not saved yet.
+             */
+            session?: string | null;
+            title: string;
+        };
         /** @description Where the agent of a local session works. */
         LocalSession: {
             branch?: string | null;
@@ -3296,6 +3401,11 @@ export interface components {
              * @description The number of the newest connection. An older one may write no more.
              */
             conn: number;
+            /**
+             * @description The person may write, answer and stop from the web app while the
+             *     terminal is open.
+             */
+            control?: boolean;
             /** @description The folder where it started. */
             folder: string;
             /**
@@ -3303,6 +3413,7 @@ export interface components {
              *     without a word.
              */
             open: boolean;
+            question?: components["schemas"]["LocalQuestion"] | null;
             /**
              * Format: int64
              * @description The last sign of life of the terminal.
@@ -3323,6 +3434,11 @@ export interface components {
             /** @description The model as an entry of Pi's model list. */
             entry: Record<string, never>;
             model: string;
+            /**
+             * @description All models that the person can change to in the session, this one
+             *     first.
+             */
+            models?: components["schemas"]["LocalModel"][];
             /** @description What the instructions say about the session and its tools. */
             rules: string;
             tools: Record<string, never>[];
@@ -3332,6 +3448,8 @@ export interface components {
             branch?: string | null;
             commit?: string | null;
             computer: string;
+            /** @description The person may write, answer and stop from the web app. */
+            control?: boolean;
             folder: string;
             /**
              * @description The ID of the agent's session. The same key again continues the same
@@ -8384,6 +8502,54 @@ export interface operations {
             };
         };
     };
+    saved: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalSaved"];
+                };
+            };
+        };
+    };
+    answer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocalAnswer"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     call: {
         parameters: {
             query?: never;
@@ -8420,6 +8586,58 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["LocalEvents"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    orders: {
+        parameters: {
+            query?: {
+                /** @description The number of the last order that the terminal has. */
+                after?: number;
+            };
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+                conn: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One JSON object in a line for each order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    save: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+                conn: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/gzip": string;
             };
         };
         responses: {

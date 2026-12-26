@@ -6,13 +6,19 @@ export type Local = NonNullable<Thread['local']>;
 const LOST = 3 * 60_000;
 
 /** What the terminal of a local session does now. `lost`: it stopped without a word, or it has no network. */
-export function localState(l: Local, now = Date.now()): 'working' | 'open' | 'lost' | 'closed' {
+export function localState(l: Local, now = Date.now()): 'asks' | 'working' | 'open' | 'lost' | 'closed' {
   if (!l.open) return 'closed';
   if (now - l.seen > LOST) return 'lost';
+  if (l.question) return 'asks';
   return l.working ? 'working' : 'open';
 }
 
-const WORDS = { working: 'Working', open: 'Open', lost: 'Not connected', closed: 'Closed' };
+/** The person can write, answer and stop from here now. */
+export function localControl(l: Local, now = Date.now()): boolean {
+  return !!l.control && !['lost', 'closed'].includes(localState(l, now));
+}
+
+const WORDS = { asks: 'Asks you', working: 'Working', open: 'Open', lost: 'Not connected', closed: 'Closed' };
 
 /** "Working · terminal on STUDIO". */
 export function localText(l: Local, now = Date.now()): string {

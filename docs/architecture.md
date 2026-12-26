@@ -417,6 +417,8 @@ sequenceDiagram
 
 - **On the computer** ([chat.rs](../crates/ether/src/chat.rs)): the CLI asks `GET /s/{space}/local` for the model, the tools and the rules, and starts the pinned Pi with its own TUI. Pi talks to it on loopback, with a random token for that start. [local-session.ts](../runner/local/local-session.ts) reports what is said and done, and asks before commands and before changes outside the start folder. [ether-tools.ts](../runner/assets/ether-tools.ts) is the file that sandboxes use.
 - **On the leader of the space** ([local_session.rs](../crates/ether/src/local_session.rs)): `POST /s/{space}/local` makes the thread and its run, `.../events` saves messages by an ID that the terminal makes (so a repeat changes nothing), and `.../call/{conn}/...` gives a model or tool call to the gateway code. The gateway's token never leaves the process.
+- **From the web app:** a message, an answer and a stop go to the terminal on `GET .../orders/{conn}`, which it keeps open. They wait in the memory of the leader only, for 60 seconds at most; with no terminal the web app gets a 409.
+- **Another computer:** the terminal saves Pi's session file after each turn (`POST .../session/{conn}`, in the `runstate` of the run, without secrets of known shapes). [chat_session.rs](../crates/ether/src/chat_session.rs) compares it with the file on the disk by the IDs of the entries, and puts the right one in the right folder.
 - **The run** is always `done`: it holds the model calls and their count, and no node takes it. Only the person who started the session passes the checks, in their own space.
 
 ### Files that an agent shows
