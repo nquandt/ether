@@ -1278,14 +1278,15 @@ fn lock_data_dir(dir: &Path) -> Result<fs::File, Error> {
     }
 }
 
-/// Whether a node holds the lock of the data folder now.
+/// Whether a node holds the lock of the data folder now. Two that look at the
+/// same time do not see each other.
 pub fn data_dir_locked(dir: &Path) -> io::Result<bool> {
     let file = match fs::OpenOptions::new().write(true).open(dir.join(LOCK_FILE)) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
-    match file.try_lock() {
+    match file.try_lock_shared() {
         Ok(()) => Ok(false),
         Err(fs::TryLockError::WouldBlock) => Ok(true),
         Err(fs::TryLockError::Error(e)) => Err(e),

@@ -177,18 +177,36 @@ impl Lock {
     }
 }
 
-/// One try. None: somebody has it.
-fn one_try(file: &Path) -> io::Result<Option<File>> {
-    let f = OpenOptions::new()
+fn open(file: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(file)?;
-    match f.try_lock() {
+        .open(file)
+}
+
+/// `f` when it got its lock. None: somebody has it.
+fn got(f: File, tried: Result<(), TryLockError>) -> io::Result<Option<File>> {
+    match tried {
         Ok(()) => Ok(Some(f)),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
     }
+}
+
+/// One try. None: somebody has it, or looks at it just now.
+fn one_try(file: &Path) -> io::Result<Option<File>> {
+    let f = open(file)?;
+    let tried = f.try_lock();
+    got(f, tried)
+}
+
+/// One look, with a lock that others who look can have at the same time:
+/// they do not take each other for the process that has it.
+fn one_look(file: &Path) -> io::Result<Option<File>> {
+    let f = open(file)?;
+    let tried = f.try_lock_shared();
+    got(f, tried)
 }
 
 /// Takes the lock at `file`. None: another process has it.
@@ -219,7 +237,7 @@ pub async fn lock(dir: &Path, key: &str) -> io::Result<Option<Lock>> {
 
 /// Whether a process has the lock at `file` now.
 pub fn is_locked(file: &Path) -> bool {
-    one_try(file).is_ok_and(|f| f.is_none())
+    one_look(file).is_ok_and(|f| f.is_none())
 }
 
 /// Whether this computer had the session `key` before.
@@ -235,6 +253,19 @@ pub fn runs(dir: &Path, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn two_that_look_at_a_session_do_not_see_each_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("s-1.lock");
+        let look = one_look(&file).unwrap().expect("free");
+        assert!(!runs(tmp.path(), "s-1"), "it only looks");
+        drop(look);
+        let has = one_try(&file).unwrap().expect("free");
+        assert!(runs(tmp.path(), "s-1"));
+        drop(has);
+        assert!(!runs(tmp.path(), "s-1"));
+    }
 
     #[tokio::test]
     async fn one_process_has_a_session_and_its_record_goes_with_the_end() {
