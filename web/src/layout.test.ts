@@ -89,6 +89,13 @@ describe('composer', () => {
     expect(bar).toMatch(/min-height:\s*0/);
   });
 
+  it('grows on the phone, in a thread too', () => {
+    const field = rules(app, '.o.ph-app .c-field:has(textarea)');
+    expect(field).toMatch(/height:\s*auto/);
+    expect(field).toMatch(/align-items:\s*flex-end/);
+    expect(rules(app, '.o.ph-app .c-field textarea')).toMatch(/max-height:/);
+  });
+
   it('has no resize grip in the phone field', () => {
     expect(rules(app, '.o.ph-app .c-field textarea')).toMatch(/resize:\s*none/);
     expect(rules(app, '.o .f-composer textarea')).toMatch(/resize:\s*none/);

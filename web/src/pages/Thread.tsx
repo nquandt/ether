@@ -901,7 +901,7 @@ function PrCard({ v, pr, run, inRepo }: { v: ThreadView; pr: PrRef; run: Run; in
   return (
     <div className="box">
       <div className="bt">
-        <span className="grow">
+        <span className="grow" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
           PR #{pr.number}
           {inRepo && (
             <>
