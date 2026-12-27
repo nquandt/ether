@@ -1,0 +1,3 @@
+# The sandboxes of Ether run Linux; see the script.
+[target.'cfg(target_os = "linux")']
+runner = "scripts/clean-env.sh"

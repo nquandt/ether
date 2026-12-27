@@ -11,7 +11,8 @@ process.env.ETHER_RUNNER_PI ??=
   process.env.ETHER_TEST_RUNNER_PI ?? JSON.stringify(["node", fileURLToPath(new URL("./fake-pi.ts", import.meta.url))]);
 // The repository of the tests declares a tool: a fake mise "installs" it.
 process.env.ETHER_RUNNER_MISE ??= JSON.stringify(["node", fileURLToPath(new URL("./fake-mise.ts", import.meta.url))]);
-process.env.MISE_DATA_DIR ??= resolve(process.env.ETHER_RUNNER_STATE ?? "state", "mise");
+// Never the tools of a sandbox that the test itself runs in.
+process.env.MISE_DATA_DIR = resolve(process.env.ETHER_RUNNER_STATE ?? "state", "mise");
 process.env.ETHER_RUNNER_BACKOFF_MS ??= "20";
 
 run(settingsFromEnv()).then(

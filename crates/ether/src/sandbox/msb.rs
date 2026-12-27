@@ -9,8 +9,11 @@
 //! Checked by hand with msb 0.8.7 on Windows: labels on `run` and
 //! `ls --label`, `inspect --format json` (labels, cpus, memory, status), and
 //! the egress rule (the allowed host port answered; another host port and a
-//! public address did not). Not checked: `pause` and `resume`, and the
-//! process cap (`--rlimit nproc`, which root in the VM may pass).
+//! public address did not). Not checked: `pause` and `resume`.
+//!
+//! **Limits of processes and open files:** msb 0.8.7 takes `--rlimit` and does
+//! not apply it. The memory of the VM limits the processes, and
+//! `sandbox/Dockerfile` raises the number of open files.
 //!
 //! **Disk:** `msb` gives 4 GB if nobody asks, too little for a build. The
 //! file of a larger disk takes only the room that the sandbox used, until the
