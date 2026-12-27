@@ -155,6 +155,7 @@ async fn follow_up(node: &Node, p: &Posted, text: &str) -> Posted {
 
 /// Another thread of the same person, with a queued run.
 async fn other_thread(node: &Node, p: &Posted, id: &str) -> Posted {
+    only_here(id);
     let s = &node.app().spaces;
     let mut t = thread(node, &p.thread).await;
     t.id = format!("th-{id}");
@@ -382,7 +383,7 @@ async fn starts_anew(
 async fn a_kept_sandbox_that_is_gone_gives_a_new_one_from_the_checkpoint() {
     let (w, mut creates) = world(4, true);
     let a = w.start("node-a", Roles::BOTH).await;
-    let (p, spec, _ws, _) = first_turn(&a, &mut creates, "run-gone").await;
+    let (p, spec, _ws, _) = first_turn(&a, &mut creates, "run-kept-gone").await;
     let sb = SandboxRef {
         name: spec.name.clone(),
         kind: SandboxKind::Host,
@@ -426,7 +427,7 @@ async fn a_work_folder_that_cannot_be_brought_up_to_date_gives_a_new_sandbox() {
 async fn a_kept_sandbox_never_serves_another_person() {
     let (w, mut creates) = world(4, true);
     let a = w.start("node-a", Roles::BOTH).await;
-    let (p, spec, _ws, _) = first_turn(&a, &mut creates, "run-ana").await;
+    let (p, spec, _ws, _) = first_turn(&a, &mut creates, "run-of-ana").await;
     // Another person writes in the same thread: the run acts for them.
     let bob: Person = serde_json::from_value(json!({
         "id": "p-bob", "name": "Bob", "email": null, "owner": false,
@@ -582,13 +583,13 @@ async fn a_run_never_waits_for_an_idle_sandbox() {
 async fn a_full_group_gives_up_the_sandbox_that_is_idle_longest() {
     let (w, mut creates) = world(2, true);
     let a = w.start("node-a", Roles::BOTH).await;
-    let (p, one, _ws, _) = first_turn(&a, &mut creates, "run-one").await;
-    let q = other_thread(&a, &p, "run-two").await;
+    let (p, one, _ws, _) = first_turn(&a, &mut creates, "run-full-one").await;
+    let q = other_thread(&a, &p, "run-full-two").await;
     let two = next_create(&mut creates).await;
     let (_ws2, _) = whole_turn(&a, &two, &q.run, S3).await;
     idle(&a, &q).await;
     // Two of two: the group answers the third create with its quota.
-    let r = other_thread(&a, &p, "run-three").await;
+    let r = other_thread(&a, &p, "run-full-three").await;
     let three = next_create(&mut creates).await;
     gone(&w, &a, &one.name, &p.thread).await;
     let mut names = w.group.fake.names();
