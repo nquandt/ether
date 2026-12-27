@@ -929,6 +929,9 @@ impl Chat {
             k.failed = a.failed;
             inner.started = a.started;
             inner.title = a.title;
+            // The agent goes on in a moment. A crash before that changes
+            // nothing.
+            inner.working = a.working || a.asks;
         }
         let new = Arc::new(Session {
             key,

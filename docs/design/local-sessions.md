@@ -85,7 +85,7 @@ Built on 2026-12-26 (issue #265). A session that lost its process comes back on 
 | in auto mode | it goes on, but asks before its first command or change. A "Yes" to that question turns auto mode on again; the question says so. Only a person can answer. |
 | continued on another computer | nothing. The number of its connection is old, and the record goes away. |
 
-**A failed start** is one where Pi did not come up. After three of them in a row the starter stops. The session stays in `ether chat list` as "could not start", and the thread gets a question with the reason and the answer "Try again", so the phone gets the usual notice. Not signed in, or no answer from Ether, is not a failed start: the starter waits and tries again, each 30 seconds at most.
+**A failed start** is one where Pi did not come up, or where Pi ended again before the agent finished a turn. So work that ends Pi each time does not start again for ever. After three of them in a row the starter stops. The session stays in `ether chat list` as "could not start", and the thread gets a question with the reason and the answer "Try again", so the phone gets the usual notice. Not signed in, or no answer from Ether, is not a failed start: the starter waits and tries again, each 30 seconds at most.
 
 **The record** is a private file in `chat/kept` in Ether's folder: folder, thread, connection number, Pi's session file, model, web control, auto mode, at work or not, open question or not, failed starts, the PATH. It has no sign-in, no token and no other variable. The sign-in comes from the CLI's own file at each start. The record goes away when the person ends the session: Pi's quit, Ctrl+D or `ether chat kill`. It stays after a crash, a signal of the computer, and the 24 hours.
 

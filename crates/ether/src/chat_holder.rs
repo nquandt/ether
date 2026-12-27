@@ -362,6 +362,8 @@ struct Holder {
     folder: String,
     since: u64,
     pi: Pi,
+    /// The socket where Pi listens while it lives.
+    pi_address: String,
     from_pi: mpsc::UnboundedReceiver<FromPi>,
     window: Option<Window>,
     /// Who asked for the end, and wants to know when it is done.
@@ -463,6 +465,7 @@ impl Holder {
             pi: wire::new_address(&dir),
             first,
         };
+        let pi_address = held.pi.clone();
         let mut open = start.open(Some(held)).await?;
         let from_pi = open.chat.hold();
         let record = Record::new(&dir, id);
@@ -486,6 +489,7 @@ impl Holder {
             folder,
             since,
             pi,
+            pi_address,
             from_pi,
             window: None,
             enders: Vec::new(),
@@ -536,7 +540,11 @@ impl Holder {
         let error = loop {
             let next = self.ending.map(|(_, at)| at);
             tokio::select! {
-                end = &mut self.pi.end => break end.ok().flatten(),
+                end = &mut self.pi.end => {
+                    // One that was ended hard leaves it.
+                    ether_os::socket::remove(&self.pi_address);
+                    break end.ok().flatten();
+                }
                 Some(b) = self.pi.out.recv() => self.output(b),
                 c = self.listener.accept(), if listens => match c {
                     Ok(Some(c)) => {
@@ -557,11 +565,14 @@ impl Holder {
                     if idle.over(busy, Instant::now()) {
                         self.leave();
                     }
-                    // It is there for a full round.
-                    if self.ready && looked {
+                    // It is there for a full round. The agent at work proves
+                    // nothing: only the end of its turn does. Else work that
+                    // ends Pi each time starts again for ever.
+                    let rests = self.ready && (!g.working || g.asks);
+                    if rests && looked {
                         self.chat().well();
                     }
-                    looked = self.ready;
+                    looked = rests;
                 }
                 // The computer goes down, or the person ends this process.
                 () = &mut stop, if !stopped => {

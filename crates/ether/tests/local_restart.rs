@@ -387,6 +387,35 @@ async fn work_goes_on_by_itself_after_a_crash() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn work_that_ends_the_process_each_time_does_not_start_for_ever() {
+    if !with_pi() {
+        return;
+    }
+    let mut w = world().await;
+    let m = Machine::new(&w.ben, "one", &w.tmp.path().join("one"));
+    let mut tui = m.chat(&[]);
+    tui.see("the thread starts with your first message").await;
+    tui.write("STUCK").await;
+    for n in 0..=TRIES {
+        let begun = Instant::now();
+        while w.asked.lock().unwrap().len() <= n as usize {
+            assert!(begun.elapsed() < GUARD, "no model call {n}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        m.recorded("the work", |k| k.is_some_and(|k| k.working && k.tries == n))
+            .await;
+        m.crash();
+    }
+    assert!(!tui.end("of this session is gone").await);
+    w.ben
+        .thread("the question", |v| {
+            question(v).contains("could not start again")
+        })
+        .await;
+    assert_eq!(w.asked.lock().unwrap().len(), TRIES as usize + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_open_question_is_asked_again() {
     if !with_pi() {
         return;

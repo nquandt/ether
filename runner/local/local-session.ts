@@ -18,7 +18,7 @@
 // - It listens at ETHER_CHAT_PI while Pi lives: a new Pi of the same session
 //   waits for that end.
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -224,9 +224,12 @@ export default function (pi) {
     },
   });
 
-  if (process.env.ETHER_CHAT_PI) {
+  const alive = process.env.ETHER_CHAT_PI;
+  if (alive) {
     // An error is not worth the session: then a new Pi does not wait.
-    createServer().on("error", () => {}).listen(process.env.ETHER_CHAT_PI).unref();
+    createServer().on("error", () => {}).listen(alive).unref();
+    // Pi's end does not close it. On Windows it is no file.
+    if (process.platform !== "win32") process.on("exit", () => rmSync(alive, { force: true }));
   }
   // SIGHUP: Windows has it for a closed console, but there Pi does not hear it.
   for (const s of process.platform === "win32" ? ["SIGTERM"] : ["SIGTERM", "SIGHUP"]) {

@@ -135,7 +135,8 @@ type Asked = Arc<Mutex<Vec<Value>>>;
 /// A model that speaks the OpenAI chat API. The words of the last message
 /// say what it does: `RUN <command>`, `SAVE <file>`, `CALL <tool> <input>`,
 /// `WAIT` (it answers when `gate` lets it), else it answers. After a restart
-/// it runs its last `RUN` again, if there was one.
+/// it runs its last `RUN` again, if there was one. `STUCK` never gets an
+/// answer, also not after a restart.
 async fn model(gate: Arc<Semaphore>) -> (String, Asked) {
     let asked = Asked::default();
     let seen = asked.clone();
@@ -151,7 +152,10 @@ async fn model(gate: Arc<Semaphore>) -> (String, Asked) {
             let last = all.last().unwrap();
             let mut text: String = text_of(last);
             if text.starts_with(restart::NOTE) {
-                let run = all.iter().map(text_of).rfind(|t| t.starts_with("RUN "));
+                let run = all
+                    .iter()
+                    .map(text_of)
+                    .rfind(|t| t.starts_with("RUN ") || t == "STUCK");
                 text = run.unwrap_or(text);
             }
             let tool = |name: &str, args: Value| {
@@ -159,6 +163,9 @@ async fn model(gate: Arc<Semaphore>) -> (String, Asked) {
                     "function": {"name": name, "arguments": args.to_string()}}]})
             };
             let user = last["role"] == "user";
+            if user && text == "STUCK" {
+                std::future::pending::<()>().await;
+            }
             if user && text == "WAIT" {
                 gate.acquire().await.unwrap().forget();
             }
@@ -1534,5 +1541,10 @@ async fn a_window_ends_with_its_background_process() {
     assert!(!tui.end(what).await, "it is an error");
     let list = tokio::task::block_in_place(|| m.run(&["list"]));
     assert!(list.starts_with("No session"), "{list}");
-    assert_eq!(m.records(), 0);
+    // Pi ends itself a moment later.
+    let begun = Instant::now();
+    while m.records() > 0 {
+        assert!(begun.elapsed() < GUARD, "Pi did not end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
