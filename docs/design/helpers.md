@@ -25,7 +25,7 @@ A thread with a parent. It has its own run, messages, steps and sandbox, so ever
 | Tool | Does |
 | --- | --- |
 | `ether_helper_start` | starts one with a short title and the task; answers at once with its ID |
-| `ether_helper_wait` | waits until one (or all) of the named helpers finished, or one asks something |
+| `ether_helper_wait` | waits until one (or all) of the named helpers finished, or one asks something. With no names it is for each one that works, and each one that finished and the parent did not hear of it |
 | `ether_helper_message` | answers the question of a helper, or gives a finished one more work: it goes on with what it knows and with its own files. One that works takes no message |
 | `ether_helper_take` | [takes the change](#take-the-change-of-a-helper) of one that does not work any more into the parent's own files |
 | `ether_helper_stop` | stops one |
@@ -39,6 +39,8 @@ The agent decides when to use one. Its instructions say when that is good (large
 A wait uses the same way as a question to a person. The run is in `needs_input`, with the list of the helpers in `waits_on` and no question. It makes no Inbox item and no notification. When the wait is long, or a queued run needs the slot, the parent **parks**: it gives back its sandbox and its slot. So a computer with one slot can run a parent and its helper, and there is no deadlock.
 
 The end of a wait is a state that any node can find again from the store, not an event: a node looks if the helpers of a waiting run finished or ask. A stop of a node between the two loses nothing.
+
+The run of a finished helper keeps the ID of the call that first told the parent (`heard`). So a wait with no names does not miss a helper that finished before the call, and tells each end once. The same call again, after a lost connection, gets the same answer.
 
 A message of a person in the parent's thread ends the wait. The agent reads the message, and can wait again.
 

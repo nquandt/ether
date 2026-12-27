@@ -1157,7 +1157,7 @@ async fn wait_for(
     newest: usize,
 ) -> Out<HelperWait> {
     let begun = std::time::Instant::now();
-    let out = wait_of(app, run, args, newest).await;
+    let out = wait_of(app, run, call, args, newest).await;
     if let Ok(c) = access::caller(app, &run.space, &run.id).await {
         let said = out.as_ref().map(|_| String::new()).map_err(No::clone);
         record(app, &c, call, WAIT, args, &said, begun).await;
@@ -1183,13 +1183,16 @@ pub async fn wait_here(
     loop {
         let all = waited(app, &run.space, &w).await?;
         if ended(&w, &all) {
-            return Ok(outcomes(app, &all).await?.join(BETWEEN));
+            let text = outcomes(app, &all).await?.join(BETWEEN);
+            heard(app, &run.space, call, &told(&all)).await?;
+            return Ok(text);
         }
         let now = tokio::time::Instant::now();
         if now >= until {
-            let all = outcomes(app, &all).await?.join("\n");
+            let text = outcomes(app, &all).await?.join("\n");
+            heard(app, &run.space, call, &told(&all)).await?;
             return Ok(format!(
-                "{all}\n\nCall ether_helper_wait again, or do other work first."
+                "{text}\n\nCall ether_helper_wait again, or do other work first."
             ));
         }
         // A write on this node ends the pause at once. Another node can lead
@@ -1201,7 +1204,23 @@ pub async fn wait_here(
     }
 }
 
-async fn wait_of(app: &App, run: &Run, args: &Value, newest: usize) -> Out<HelperWait> {
+/// The runs in `all` that finished.
+fn told(all: &[Waited]) -> Vec<Run> {
+    let runs = all.iter().filter_map(|(_, _, r)| r.clone());
+    runs.filter(|r| !r.state.active()).collect()
+}
+
+/// The parent heard with `call` that `runs` finished. The first call stays:
+/// when it comes again after a lost connection, it gets the same answer.
+pub async fn heard(app: &App, space: &str, call: &str, runs: &[Run]) -> Res<()> {
+    for r in runs.iter().filter(|r| r.heard.is_none()) {
+        let patch = json!({ "heard": call });
+        app.spaces.patch::<Run>(space, &r.id, patch).await?;
+    }
+    Ok(())
+}
+
+async fn wait_of(app: &App, run: &Run, call: &str, args: &Value, newest: usize) -> Out<HelperWait> {
     let all = args["all"].as_bool().unwrap_or(false);
     let mut ids: Vec<String> = Vec::new();
     for id in args["helpers"].as_array().into_iter().flatten() {
@@ -1213,14 +1232,19 @@ async fn wait_of(app: &App, run: &Run, args: &Value, newest: usize) -> Out<Helpe
     }
     if ids.is_empty() {
         let mine = of_thread(app, &run.space, &run.thread).await?;
+        let last = |t: &&Thread| t.helper.as_ref().is_some_and(|h| h.parent_run == run.id);
+        // Those that work, and those that finished with no word to the parent.
         for t in &mine {
-            if run_of(app, t).await?.is_some_and(|r| r.state.active()) {
+            let news = |r: &Run| last(&t) && r.heard.as_ref().is_none_or(|c| c == call);
+            if run_of(app, t)
+                .await?
+                .is_some_and(|r| r.state.active() || news(&r))
+            {
                 ids.push(t.id.clone());
             }
         }
-        // They all finished before the call: it answers with what they said.
+        // It heard of them all: the call answers with what they said last.
         if ids.is_empty() {
-            let last = |t: &&Thread| t.helper.as_ref().is_some_and(|h| h.parent_run == run.id);
             ids.extend(
                 mine.iter()
                     .rev()
@@ -1238,12 +1262,14 @@ async fn wait_of(app: &App, run: &Run, args: &Value, newest: usize) -> Out<Helpe
 }
 
 /// The end of a wait.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct WaitEnd {
     /// The answer for the agent.
     pub text: String,
     /// The last message of a person that is in it.
     pub seen: Option<u64>,
+    /// The finished runs that are in it, for [`heard`].
+    pub told: Vec<Run>,
 }
 
 /// A helper that a wait is for, with its newest run.
@@ -1325,6 +1351,7 @@ pub async fn wait_end(app: &App, run: &Run) -> Res<Option<WaitEnd>> {
     Ok(Some(WaitEnd {
         text: parts.join(BETWEEN),
         seen: said.last().map(|m| m.created),
+        told: told(&all),
     }))
 }
 

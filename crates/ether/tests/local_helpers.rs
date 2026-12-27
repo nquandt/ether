@@ -285,13 +285,50 @@ async fn a_wait_ends_with_a_report_a_question_or_its_time() {
     // The questions of helpers are not for the person.
     let inbox = w.ben.ok("GET", "/inbox", Value::Null).await;
     assert!(!inbox.to_string().contains("Which one?"), "{inbox}");
-    // Both finished before the call.
+    // The parent heard of the first one, not of the second one.
     w.finish(&two, "The first it is.").await;
+    let r = good(&t, WAIT, json!({})).await;
+    assert!(r.contains("The first it is."), "{r}");
+    assert!(!r.contains("It is blue."), "{r}");
+    // It heard of both: the answer has the last reports.
     let r = good(&t, WAIT, json!({})).await;
     assert!(
         r.contains("It is blue.") && r.contains("The first it is."),
         "{r}"
     );
+    w.node.stop().await;
+}
+
+/// One helper finishes before the call, and another one still works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_with_no_names_tells_each_end_once() {
+    let mut w = world().await;
+    let t = session(&mut w).await;
+    let (one, _two) = (start(&t, json!({})).await, start(&t, json!({})).await);
+    w.finish(&one, "It is blue.").await;
+    let run = w.run().await;
+    let now = |call: &'static str| {
+        let (app, run) = (w.node.app(), &run);
+        async move {
+            let r = wait_here(app, run, call, &json!({}), Duration::ZERO).await;
+            r.map_err(|e| format!("{e:?}")).unwrap()
+        }
+    };
+    // The connection was lost, and the same call comes again.
+    for _ in 0..2 {
+        let said = now("c-first").await;
+        assert!(said.contains("It is blue."), "{said}");
+        assert!(!said.contains("Call ether_helper_wait again"), "{said}");
+    }
+    let said = now("c-second").await;
+    assert!(!said.contains("It is blue."), "{said}");
+    assert!(said.contains("Call ether_helper_wait again"), "{said}");
+
+    // More work for the first one: its next end is new.
+    good(&t, MESSAGE, json!({"helper": one, "message": "And now?"})).await;
+    w.set(&one, json!({"state": RunState::Done})).await;
+    let said = now("c-third").await;
+    assert!(!said.contains("Call ether_helper_wait again"), "{said}");
     w.node.stop().await;
 }
 
