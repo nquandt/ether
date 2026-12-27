@@ -193,6 +193,8 @@ async fn a_run_over_the_runner_connection() {
     let fake_pi = root().join("runner/test/fake-pi.ts");
     let mut runner = tokio::process::Command::new("node")
         .arg(root().join("runner/src/main.ts"))
+        // Not the proxy of a sandbox that this test itself runs in.
+        .env_remove(ether::sandbox::EGRESS_ENV)
         .env("ETHER_RUNNER_URL", format!("ws://{gw}/runner"))
         .env("ETHER_RUNNER_TOKEN", runner_token)
         .env("ETHER_RUNNER_RUN", run)
