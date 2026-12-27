@@ -265,11 +265,17 @@ pub async fn start_next(app: &App, person: &Person, run: &Run) -> Res<Option<Run
     if thread.is_none_or(|t| t.run.as_ref() != Some(&run.id)) {
         return Ok(None);
     }
-    let key = Some(key_id("run", &[&run.id, "next"]));
+    let key = key_id("run", &[&run.id, "next"]);
     let (space, id, why) = (&run.space, &run.thread, Why::Late);
-    start_run_as(app, Some(person), space, id, None, None, key, why)
-        .await
-        .map(Some)
+    let once = Some(key.clone());
+    match start_run_as(app, Some(person), space, id, None, None, once, why).await {
+        Ok(r) => Ok(Some(r)),
+        // Another caller saved it at the same moment.
+        Err(e) => match app.spaces.get::<Run>(space, &key).await? {
+            Some(r) => Ok(Some(r)),
+            None => Err(e),
+        },
+    }
 }
 
 /// A message can come after the last look of a run at its thread and before

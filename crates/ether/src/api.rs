@@ -4853,24 +4853,23 @@ async fn post_message(
         return Ok(Json(thread_view(&app, &p, &space, &id).await?));
     }
     // Read again: the run can have ended since then, and it did not read this
-    // message.
+    // message. The next run has the ID that the tick for late messages gives
+    // it, so the two never start two runs for one message.
     let run = match &view.run {
         Some(r) => app.spaces.get::<Run>(&space, &r.id).await?,
         None => None,
     };
-    let was_active = view.run.as_ref().is_some_and(|r| r.state.active());
-    if let Some(r) = run.as_ref().filter(|r| was_active && !r.state.active()) {
-        crate::runner::start_next(&app, &p, r).await?;
-    } else if !was_active {
-        crate::runner::start_run(&app, &p, &space, &id, None, None).await?;
-    } else if let Some(r) = &run
-        && r.state == RunState::NeedsInput
-    {
-        match r.waits_on {
+    match &run {
+        None => drop(crate::runner::start_run(&app, &p, &space, &id, None, None).await?),
+        Some(r) if !r.state.active() => {
+            crate::runner::start_next(&app, &p, r).await?;
+        }
+        Some(r) if r.state == RunState::NeedsInput => match r.waits_on {
             // The message ends the wait: the run finds it in the thread.
             Some(_) => app.wake_runs.notify_one(),
             None => crate::runner::answer(&app, &space, &r.id, text).await?,
-        }
+        },
+        Some(_) => {}
     }
     Ok(Json(thread_view(&app, &p, &space, &id).await?))
 }

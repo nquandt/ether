@@ -1130,13 +1130,26 @@ async fn the_tick_finds_a_late_message_and_starts_one_run() {
     ether::runner::late_tick(c.app(), &all).await.unwrap();
     let next = thread_of(&c, &p.thread).await.run.unwrap();
     assert_ne!(next, p.run);
+    // The post of a message and the tick can find it at the same moment.
+    let run = spaces.get::<Run>(SPACE, &next).await.unwrap().unwrap();
+    let end = json!({"state": RunState::Done, "seen_message": seen + 1});
+    spaces.patch::<Run>(SPACE, &next, end).await.unwrap();
+    let who = spaces.get::<Person>(DEPLOYMENT, &t.created_by).await;
+    let who = who.unwrap().unwrap();
+    let start = || ether::runner::start_next(c.app(), &who, &run);
+    let (a, b, d) = tokio::join!(start(), start(), start());
+    let next = a.unwrap().unwrap().id;
+    // One that comes after the start finds that the thread went on.
+    for r in [b, d] {
+        assert!(r.unwrap().is_none_or(|r| r.id == next));
+    }
     // The next run reads the thread when it starts.
     (m.id, m.created) = ("msg-late-2".into(), seen + 2);
     c.app().put_message(SPACE, &m).await.unwrap();
     ether::runner::late_tick(c.app(), &all).await.unwrap();
     assert_eq!(thread_of(&c, &p.thread).await.run, Some(next));
     let runs = spaces.list::<Run>(SPACE, None).await.unwrap();
-    assert_eq!(runs.iter().filter(|r| r.thread == p.thread).count(), 2);
+    assert_eq!(runs.iter().filter(|r| r.thread == p.thread).count(), 3);
     c.stop().await;
 }
 
