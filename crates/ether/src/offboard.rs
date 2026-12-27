@@ -491,16 +491,12 @@ async fn active_runs(app: &App, space: &str, p: &Person) -> Res<Vec<Run>> {
     Ok(out)
 }
 
-/// Asks the person's runs to stop. True once none of them is left: a node
-/// that takes over a run of a lost node starts it without the request, so
-/// the next pass asks again.
+/// Asks the person's runs to stop. True once none of them is left. It asks
+/// again in each pass: a node can have died before it did the request.
 async fn stop_runs(app: &App, space: &str, p: &Person) -> Res<bool> {
     let runs = active_runs(app, space, p).await?;
     let clean = runs.is_empty();
     for r in runs {
-        if r.stop_requested {
-            continue;
-        }
         match crate::runner::request_stop(app, space, &r.id).await {
             // It ended just now.
             Ok(()) | Err(SpaceError::Refused(_)) => {}
