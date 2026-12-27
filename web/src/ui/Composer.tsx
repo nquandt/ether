@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { api, call, isOffline } from '../api/client';
 import { useAct, useAgents, useBackends, useComputers, useGit, useProjects, useRepos } from '../api/hooks';
@@ -21,6 +21,8 @@ import { Picker } from './Picker';
  * no node answers, because nothing new can be saved; with `queues`, it stays
  * on, because what it sends waits in the browser. With a speech engine it
  * has a microphone (see dictate.tsx); wrap `onSend` in `finishFirst`.
+ * `bar` is the row under the text: it puts the microphone next to its send
+ * button. Without it, the microphone is next to the text.
  */
 export function TextBox({
   value,
@@ -30,6 +32,7 @@ export function TextBox({
   autoFocus,
   focusOn,
   queues,
+  bar,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -38,6 +41,7 @@ export function TextBox({
   autoFocus?: boolean;
   focusOn?: string;
   queues?: boolean;
+  bar?: (mic: ReactNode) => ReactNode;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const off = useReach() !== 'live' && !queues;
@@ -56,7 +60,8 @@ export function TextBox({
     window.addEventListener(focusOn, f);
     return () => window.removeEventListener(focusOn, f);
   }, [focusOn]);
-  return (
+  const button = <MicButton d={mic} disabled={off} />;
+  const box = (
     <div className="tb">
       <textarea
         ref={ref}
@@ -76,9 +81,16 @@ export function TextBox({
         }}
         style={{ flex: 1, width: '100%' }}
       />
-      <MicButton d={mic} disabled={off} />
+      {!bar && button}
       <MicLine d={mic} />
     </div>
+  );
+  if (!bar) return box;
+  return (
+    <>
+      {box}
+      {bar(button)}
+    </>
   );
 }
 
@@ -331,14 +343,18 @@ export function StartComposer({
           autoFocus
           focusOn="ether:compose"
           placeholder={placeholder ?? asks ?? 'Describe a task or ask a question'}
+          bar={(mic) => (
+            <div className="bar">
+              {pills}
+              <span className="bar-end">
+                {mic}
+                <button className="send" disabled={!text.trim() || start.blocked || noModel || problem != null} onClick={send} aria-label="Start">
+                  <ArrowUp />
+                </button>
+              </span>
+            </div>
+          )}
         />
-        <div className="bar">
-          {pills}
-          <span className="grow" />
-          <button className="send" disabled={!text.trim() || start.blocked || noModel || problem != null} onClick={send} aria-label="Start">
-            <ArrowUp />
-          </button>
-        </div>
       </div>
       {noModel && <NoOwnModel />}
       {starting}
