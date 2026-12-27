@@ -628,15 +628,24 @@ pub async fn answer(app: &App, space: &str, run: &str, text: &str) -> Res<()> {
         .await
 }
 
+/// Stops run `run`. The request is in the store before the look at the run,
+/// and a node that takes or parks a run looks at the request after its own
+/// write: one of the two always sees the other, so no Stop is lost.
 pub async fn request_stop(app: &App, space: &str, run: &str) -> Res<()> {
-    let r = app
-        .spaces
-        .get::<Run>(space, run)
-        .await?
-        .ok_or_else(|| refused("no such run"))?;
-    // No node runs a queued, a parked or a seeded run: it stops at once.
-    let parked = r.parked && r.state == RunState::NeedsInput && r.lease_until < app.now();
-    if r.state == RunState::Queued || parked || crate::seed::is_seed(&r.id) {
+    let get = || async {
+        let r = app.spaces.get::<Run>(space, run).await?;
+        r.ok_or_else(|| refused("no such run"))
+    };
+    get().await?;
+    app.spaces
+        .patch::<Run>(space, run, json!({"stop_requested": true}))
+        .await?;
+    let r = get().await?;
+    // No node runs a queued, a parked or a seeded run: it stops at once. A
+    // taken run is queued until its first commit: its node stops it.
+    let free = r.lease_until < app.now();
+    let parked = r.parked && r.state == RunState::NeedsInput;
+    if (free && (r.state == RunState::Queued || parked)) || crate::seed::is_seed(&r.id) {
         app.spaces
             .patch::<Run>(
                 space,
@@ -650,11 +659,17 @@ pub async fn request_stop(app: &App, space: &str, run: &str) -> Res<()> {
             .await?;
         crate::helpers::parent_ended(app, &r).await?;
         app.wake_runs.notify_one();
-        return Ok(());
     }
-    app.spaces
-        .patch::<Run>(space, run, json!({"stop_requested": true}))
-        .await
+    Ok(())
+}
+
+/// A Stop that came while run `run` parked: it stops now. It must not wait
+/// for a free slot, because the helpers of the run can hold all of them.
+pub async fn stop_parked(app: &App, space: &str, run: &str) -> Res<()> {
+    match app.spaces.get::<Run>(space, run).await? {
+        Some(r) if r.parked && r.stop_requested => request_stop(app, space, run).await,
+        _ => Ok(()),
+    }
 }
 
 /// `person` starts a failed run again: with the same checks as a new run.
@@ -2140,9 +2155,8 @@ impl Job {
             !adopt && self.run.state == RunState::NeedsInput && self.run.ui_request.is_some();
         let moved = moved_text(&self.run, &app.node_name, app.company());
         let mut patch = json!({"holder_name": app.node_name, "parked": false, "waiting": null});
-        // A parked run may come back for its Stop: keep the request.
+        // A Stop can come between the take and this write: keep the request.
         if !waiting && !adopt {
-            patch["stop_requested"] = json!(false);
             patch["state"] = json!(RunState::Running);
             patch["activity"] = json!("Setting up");
             // An earlier try can have stopped in the middle of a wait.
@@ -4819,6 +4833,9 @@ impl Job {
                         None,
                     )
                     .await;
+                if let Err(e) = stop_parked(self.app(), &self.space, &self.run.id).await {
+                    self.app().spaces.log_failed("stop of a parked run", &e);
+                }
             }
             Ok(End::Fenced) => {
                 eprintln!(
