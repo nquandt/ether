@@ -16,7 +16,7 @@ Open the agent and select **Ask**. The start page opens with that agent and its 
 
 An agent can give a part of its work to a **helper**: a second agent with one task, in its own sandbox. It is good for a large reading task, for a second opinion on a change, or for a separate part of a change. The agent decides when it needs one. You can also ask for it in your message.
 
-A helper reads and reports, or it changes files. It sees the changes that its agent made until then, but no ignored files and no secret files. It works on its own copy and never pushes. When it finished, its agent can take the change into its own files. If the two changed the same lines, Ether changes nothing and tells the agent which files do not fit. What the agent took is in its pull request, as its own work.
+A helper reads and reports, or it changes files. It sees the changes that its agent made until then, but no ignored files and no secret files. It works on its own copy and never pushes. When it finished, its agent can take the change into its own files. If the two changed the same lines, Ether changes nothing and tells the agent which files do not fit. The agent then brings the two together with Git: the work of the helper is on a local branch in its sandbox, which never goes to your Git host. What the agent took is in its pull request, as its own work.
 
 Helpers are off at first, because each one costs a sandbox and its own model calls. Its cost counts for the budget of the agent.
 

@@ -485,6 +485,10 @@ pub struct TakeRepo {
     pub before: Vec<String>,
     /// What it has now.
     pub after: Vec<String>,
+    /// The local branch that gets the work of the helper. An older runner
+    /// makes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 /// A repository of a stage.
@@ -1021,6 +1025,7 @@ mod tests {
                     start: "b".into(),
                     before: Vec::new(),
                     after: vec!["p0".into()],
+                    branch: Some("ether/helper-a".into()),
                 }]),
             },
             Down::ModelHead {

@@ -553,7 +553,7 @@ export async function run(s: Settings): Promise<number> {
           };
           const into = repos
             .filter((r) => existsSync(join(r.dir, ".git")))
-            .map(({ folder, dir, git }) => ({ folder, dir, base: git?.base ?? null }));
+            .map(({ folder, dir, git }) => ({ folder, dir, base: git?.base ?? null, author: git?.author }));
           forward.onDown({ ...d, ...(await take(stage.work, into, d.take, join(s.state, "take-index"), fetch)) });
         });
         return;

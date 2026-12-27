@@ -647,6 +647,7 @@ pub async fn from_helper(
             start: start.into(),
             before,
             after,
+            branch: None,
         });
     }
     Ok(Some(out))

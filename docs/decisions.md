@@ -623,7 +623,7 @@ Issue #122. Design: [design/remote-runner.md](design/remote-runner.md#before-the
 - **It is a kept sandbox with no thread,** not a new kind of thing: the claim, the checks and the cleanup were there. Nothing depends on it.
 - **No rights before the message.** The run brings the token, the egress key's binding and the stage. We do not clone the repository early: that needs a Git right, and only a run has one.
 - **On by default, also for paid cloud sandboxes.** One sandbox for each person, for two minutes at most, costs less than one cent (about $0.22 an hour), far below the 15 warm minutes after each turn. The cloud is also where a start takes longest. `ETHER_SANDBOX_TYPING_MS=0` turns it off.
-- **It takes only a free slot.** It does not suspend the warm sandbox of a thread for a message that perhaps never comes.
+- **It takes a free slot, or that of the person's own idle sandbox** (changed on 2026-12-26, issue #273). The first rule was: only a free slot. With 2 slots and 15 warm minutes, a person who had used two threads never had the early start. Now their own sandbox that is idle longest is suspended for it: that thread keeps everything and wakes in a moment. It never takes the slot of another person or of a run, and it deletes nothing for a message that perhaps never comes.
 
 ## Egress layer (2026-12-21)
 
@@ -1000,6 +1000,7 @@ Decided in the build of step 2 (2026-12-26), helpers that change code:
 - **The parent takes a change with a tool; nothing comes by itself.** The answer of the wait names the changed files, and the agent decides.
 - **A take is all or nothing.** If one file does not fit, no file of the parent changes. There are no conflict marks.
 - **The change comes as uncommitted work,** without the commits of the helper. The parent makes the commits of its PR.
+- **The work of a helper is also a local branch of its parent** (owner, 2026-12-26, issue #274). The merge stays with Ether, and a helper still pushes nothing: a push would need a branch on the Git host for each helper, with its rights, checks and cleanup. The local branch gives the agent the Git tools for a conflict. A semantic merge driver (`weave`) is a later option, only if conflicts between helpers are frequent.
 - **When Ether cannot tell what the helper itself changed, it refuses the take.** A wrong guess could remove work of the parent.
 - **The change stays as long as the thread of the helper,** in the step files, not on a branch.
 

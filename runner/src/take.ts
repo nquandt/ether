@@ -2,8 +2,9 @@
 // (docs/design/helpers.md, "Take the change of a helper"). It is a merge with
 // three sides: what the helper started with, what it has now, and the files
 // of the parent. Git does it in temporary trees, so the agent's index, its
-// refs and its commits stay as they are, and the work folder changes only
-// when the change of every repository fits.
+// branches and its commits stay as they are, and the work folder changes only
+// when the change of every repository fits. The work of the helper is also a
+// local branch of its own, for the Git tools of the agent.
 
 import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,6 +15,8 @@ import type { GitOut } from "./workspace.ts";
 
 /** Files named one by one in an answer. */
 const NAMED = 50;
+/** Who commits the branches with the work of helpers: a branch with another one at its end is the agent's own. */
+const HELPER = "helper@ether.invalid";
 
 const DIFF = ["-c", "core.quotepath=off", "diff", "--no-ext-diff", "--no-textconv", "--no-renames"];
 const PATCH = ["--binary", "--src-prefix=a/", "--dst-prefix=b/"];
@@ -99,10 +102,18 @@ export interface Into {
   folder: string;
   dir: string;
   base: string | null;
+  author?: { name: string; email: string };
 }
 
 interface Merged {
   at: Into;
+  /** The files of the parent before the take, and with the change, as trees. */
+  mine: string;
+  tree: string;
+  /** What the helper has, as a commit on what it started with. */
+  tip: string;
+  /** The local branch with that commit; null: there is none. */
+  branch: string | null;
   /** What changes in the work folder; empty: it has the change already. */
   patch: Buffer;
   stat: string;
@@ -118,11 +129,17 @@ async function merge(at: Into, index: string, start: string, before: Buffer, aft
   const now = await treeOf(work, index, start, after);
   const paths = split(good("git diff", await git(work, [...DIFF, "--name-only", "-z", was, now])).out);
   const mine = await ours(work, index, paths);
-  const who = ["-c", "user.name=Ether", "-c", "user.email=agent@ether.invalid"];
-  const commit = async (tree: string, on: string[]): Promise<string> =>
-    good("git commit-tree", await git(work, [...who, "commit-tree", tree, ...on, "-m", "x"])).out.trim();
-  const from = await commit(was, []);
-  const [a, b] = [await commit(mine, ["-p", from]), await commit(now, ["-p", from])];
+  // With the date of the start, the same work is the same commit.
+  const date = good("git show", await git(work, ["show", "-s", "--format=%ct +0000", start])).out.trim();
+  const { name, email } = at.author ?? { name: "Ether agent", email: "agent@ether.invalid" };
+  const who = {
+    GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date,
+    GIT_COMMITTER_NAME: "Ether", GIT_COMMITTER_EMAIL: HELPER, GIT_COMMITTER_DATE: date,
+  };
+  const commit = async (tree: string, on: string, text: string): Promise<string> =>
+    good("git commit-tree", await git(work, ["commit-tree", tree, "-p", on, "-m", text], who)).out.trim();
+  const from = before.length ? await commit(was, start, "The files that the helper started with") : start;
+  const [a, b] = [await commit(mine, from, "x"), await commit(now, from, "The work of the helper")];
   const m = await git(work, ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", a, b]);
   if (m.code !== 0 && m.code !== 1) throw new Error(`git merge-tree failed: ${m.err.trim()}`);
   const [tree, ...names] = split(m.out);
@@ -130,8 +147,50 @@ async function merge(at: Into, index: string, start: string, before: Buffer, aft
   const conflicts = [...new Set(names.map((n) => n.replace(`~${a}`, "").replace(`~${b}`, "")))];
   const diff = async (a: string, b: string): Promise<Buffer> => good("git diff", await git(work, [...DIFF, ...PATCH, a, b])).raw;
   const theirs = await diff(was, now);
-  if (m.code === 1) return { at, patch: Buffer.alloc(0), stat: "", conflicts, theirs };
-  return { at, patch: await diff(mine, tree), stat: await numstat(work, mine, tree), conflicts: [], theirs };
+  const all = { at, mine, tree, tip: b, branch: null, theirs };
+  if (m.code === 1) return { ...all, patch: Buffer.alloc(0), stat: "", conflicts };
+  return { ...all, patch: await diff(mine, tree), stat: await numstat(work, mine, tree), conflicts: [] };
+}
+
+/**
+ * Puts the work of the helper on the local branch `name`. A branch where the
+ * agent has commits of its own, or that is checked out, stays: the next free
+ * name is used. The agent can only push its run branch, so this one stays
+ * here. Null: it was not possible, and the take goes on without it.
+ */
+async function branch(work: string, name: string, tip: string): Promise<string | null> {
+  for (let i = 1; i < 10; i++) {
+    const as = i === 1 ? name : `${name}-${i}`;
+    const ref = `refs/heads/${as}`;
+    const has = await git(work, ["for-each-ref", "--format=%(objectname) %(committeremail:trim) %(worktreepath)", ref]);
+    const [id = "", by = "", at = ""] = has.out.trim().split(" ");
+    if (id === tip) return as;
+    if (id && (by !== HELPER || at)) continue;
+    const r = await git(work, ["update-ref", "--create-reflog", ref, tip, id || "0".repeat(tip.length)]);
+    return r.code === 0 ? as : null;
+  }
+  return null;
+}
+
+/** Puts the files that the take of `m` writes back as they were, each on its own: the ones where that failed. */
+async function undo(m: Merged, index: string): Promise<string[]> {
+  const work = m.at.dir;
+  const paths = split((await git(work, [...DIFF, "--name-only", "-z", m.mine, m.tree])).out);
+  const left: string[] = [];
+  try {
+    const now = await ours(work, index, paths);
+    // What the change added goes first: it can be in the place of a folder.
+    for (const which of ["A", "a"]) {
+      const names = split(good("git diff", await git(work, [...DIFF, "--name-only", "-z", `--diff-filter=${which}`, m.mine, now])).out);
+      for (const p of names.filter((n) => paths.includes(n))) {
+        const back = good("git diff", await git(work, ["--literal-pathspecs", ...DIFF, ...PATCH, now, m.mine, "--", p])).raw;
+        if ((await git(work, ["apply", "--binary", "--whitespace=nowarn", "-"], {}, back)).code !== 0) left.push(p);
+      }
+    }
+    return left;
+  } catch {
+    return paths;
+  }
 }
 
 const under = (folder: string, path: string): string => (folder ? `${folder}/${path}` : path);
@@ -186,6 +245,14 @@ export async function take(
       all.push(await merge(at, index, c.start, await fetch(c.before), await fetch(c.after)));
     }
     if (!all.some((m) => m.theirs.length)) return { text: "The helper changed no file.", is_error: false };
+    for (const [i, m] of all.entries()) {
+      const name = change[i].branch;
+      if (name && m.theirs.length) m.branch = await branch(m.at.dir, name, m.tip);
+    }
+    const on = all.filter((m) => m.branch).map((m) => m.branch + (m.at.folder && ` in ${m.at.folder}`));
+    const where = on.length
+      ? `\n\nThe work of the helper is also on a local branch, as its last commit: ${on.join(", ")}. It is only here, and you cannot push it.`
+      : "";
     const both = all.flatMap((m) => m.conflicts.map((p) => under(m.at.folder, p)));
     const todo = all.filter((m) => m.patch.length);
     const why: string[] = [];
@@ -198,14 +265,26 @@ export async function take(
       return no(
         `Nothing was taken, and your files are as they were. ${what}\n\n` +
           `The whole change of the helper is here as a patch, to read: ${patches.join(", ")}. Make the changes that you want by hand. ` +
-          "If you took this change before and then edited the same lines, you have it already.",
+          `If you took this change before and then edited the same lines, you have it already.${where}`,
       );
     }
     if (!todo.length) return { text: "You have the whole change of this helper already. Nothing changed.", is_error: false };
-    for (const m of todo) good("git apply", await git(m.at.dir, ["apply", "--binary", "--whitespace=nowarn", "-"], {}, m.patch));
+    for (const [i, m] of todo.entries()) {
+      const r = await git(m.at.dir, ["apply", "--binary", "--whitespace=nowarn", "-"], {}, m.patch);
+      if (r.code === 0) continue;
+      // It fitted, but a file could not be written: back to none.
+      const left: string[] = [];
+      for (const d of todo.slice(0, i + 1)) {
+        for (const p of await undo(d, index)) left.push(`${under(d.at.folder, p)} (before: \`git show ${d.mine}:${p}\`${d.at.folder && ` in ${d.at.folder}`})`);
+      }
+      const state = left.length
+        ? `These files are not as they were. They can have the change, a part of it, or be gone:\n${list(left)}\nAll other files are as they were.`
+        : "Nothing was taken, and your files are as they were.";
+      return no(`The change of the helper could not be written: ${r.err.trim()}\n\n${state}${where}`);
+    }
     const l = todo.flatMap((m) => files(m.at.folder, m.stat));
     return {
-      text: `The change of the helper is in your files now. It is in no commit:\n${list(l)}\n\nIt is your change from here: read it and test it.`,
+      text: `The change of the helper is in your files now. It is in no commit:\n${list(l)}\n\nIt is your change from here: read it and test it.${where}`,
       is_error: false,
     };
   } catch (e) {

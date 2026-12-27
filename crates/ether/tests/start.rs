@@ -57,6 +57,7 @@ async fn put_project(node: &Node, sandbox: Value) {
 
 /// The next run of the thread, in the project.
 async fn next_run(node: &Node, p: &Posted, id: &str) -> Posted {
+    only_here(id);
     let s = &node.app().spaces;
     let mut t: Thread = s.get(SPACE, &p.thread).await.unwrap().unwrap();
     t.state = ThreadState::Running;
@@ -101,8 +102,12 @@ struct Staged {
 }
 
 /// The first turn of a thread, with no project, played to its end.
-async fn first(node: &Node, creates: &mut mpsc::UnboundedReceiver<SandboxSpec>) -> Posted {
-    let p = post_run(node, "run-first").await;
+async fn first(
+    node: &Node,
+    creates: &mut mpsc::UnboundedReceiver<SandboxSpec>,
+    id: &str,
+) -> Posted {
+    let p = post_run(node, id).await;
     let spec = next_create(creates).await;
     let mut s = staged(node, &spec, &p.run, 1, &["ready"]).await;
     turn(&mut s.ws, 1).await;
@@ -148,7 +153,7 @@ fn row(what: StartWhat, state: StartState, title: &str) -> Row {
 async fn a_start_is_told_step_by_step_and_a_failed_setup_command_does_not_end_the_run() {
     let (w, mut creates) = World::new(shared_group(SandboxKind::Aca));
     let a = aca_node(&w).await;
-    let p = first(&a, &mut creates).await;
+    let p = first(&a, &mut creates, "run-first-told").await;
     put_project(
         &a,
         json!({"setup": "dotnet restore", "setup_minutes": 5, "cpus": 3, "memory_gb": 6,
@@ -249,7 +254,7 @@ async fn a_start_is_told_step_by_step_and_a_failed_setup_command_does_not_end_th
 async fn a_runner_too_old_for_the_setup_command_says_so_and_works() {
     let (w, mut creates) = World::new(shared_group(SandboxKind::Aca));
     let a = aca_node(&w).await;
-    let p = first(&a, &mut creates).await;
+    let p = first(&a, &mut creates, "run-first-same").await;
     put_project(&a, json!({"setup": "make"})).await;
     let p = next_run(&a, &p, "run-old").await;
     let spec = next_create(&mut creates).await;
@@ -275,7 +280,7 @@ async fn a_runner_too_old_for_the_setup_command_says_so_and_works() {
 async fn only_the_same_settings_take_the_kept_sandbox() {
     let (w, mut creates) = World::new(shared_group(SandboxKind::Aca));
     let a = aca_node(&w).await;
-    let p = first(&a, &mut creates).await;
+    let p = first(&a, &mut creates, "run-first-other").await;
     let names = |w: &World| w.group.fake.names();
     let mut before = names(&w);
     for (id, sandbox) in [
