@@ -828,7 +828,7 @@ Issue #264. Design: [design/local-sessions.md](design/local-sessions.md#a-start-
 - **The setup command is a setting of the project, not a file of the repository.** The admin of the project sets it, so a pull request cannot change what the next sandbox runs. It has the rights of the run and no more.
 - **A setup command that fails does not end the run**, as with the tools: the agent often can go on or repair it. The thread shows the output.
 - **The deployment has the limits, the project its values.** Only an owner sets the limits (4 CPUs, 8 GB of memory, 50 GB of disk, 30 minutes for the setup command to begin with). A lower limit also counts for a project that has a higher value.
-- **A disk size is for Azure only.** microsandbox has no disk limit here. The settings page says so.
+- **A disk has 20 GB when nobody sets a size**, in each kind of sandbox (changed on 2026-12-26). Before, a size counted on Azure only, and we thought that microsandbox uses the free disk of the machine. It gives 4 GB, too little for a build of Ether. The file of a larger disk takes only the room that the sandbox used, and goes with the sandbox.
 - **"Retry with N GB" is for the thread, not for the project.** One heavy task does not make each sandbox of the project larger. The size is double what the sandbox had, up to the limit.
 - **An empty repository is an error in plain words.** To start from an empty tree, the run would push the first commit of the base branch, which the Git route does not permit. A person makes the first commit.
 

@@ -142,6 +142,10 @@ pub fn kind_of(name: &str) -> Option<SandboxKind> {
     }
 }
 
+/// The disk of a sandbox when nobody set a size, in GB: what the Azure service
+/// gives, so a project has the same room in each kind.
+pub const DISK_GB: u32 = 20;
+
 /// The size of a sandbox. The local default: 2 CPUs, 4 GiB of memory and
 /// 512 processes (section 9 of the design).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,7 +153,7 @@ pub struct Size {
     /// CPUs in thousandths (2000 = 2 CPUs).
     pub cpu_milli: u32,
     pub memory_mib: u64,
-    /// A disk cap, where the backend has one.
+    /// The disk, where the backend has one; else [`DISK_GB`].
     pub disk_mib: Option<u64>,
     /// A process cap, where the backend has one.
     pub pids: Option<u32>,

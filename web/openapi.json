@@ -12411,7 +12411,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Only an Azure sandbox group has a disk limit.",
+            "description": "20 GB with none.",
             "minimum": 0
           },
           "memory_gb": {

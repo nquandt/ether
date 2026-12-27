@@ -4802,7 +4802,7 @@ export interface components {
             cpus?: number | null;
             /**
              * Format: int32
-             * @description Only an Azure sandbox group has a disk limit.
+             * @description 20 GB with none.
              */
             disk_gb?: number | null;
             /** Format: int32 */
