@@ -29,7 +29,7 @@ pub fn new_address(dir: &Path, file: &str, pipe: &str) -> io::Result<String> {
     #[cfg(unix)]
     if at.len() > LONGEST {
         use std::os::unix::fs::DirBuilderExt;
-        let short = Path::new(SHORT).join(pipe);
+        let short = std::path::PathBuf::from(format!("{SHORT}{pipe}"));
         // Refused if it is there: another user could have made it.
         std::fs::DirBuilder::new().mode(0o700).create(&short)?;
         return Ok(address(&short, file, pipe));
@@ -37,10 +37,10 @@ pub fn new_address(dir: &Path, file: &str, pipe: &str) -> io::Result<String> {
     Ok(at)
 }
 
-/// Where the sockets with a too long path go. The temporary folder of a
-/// person on macOS is itself long.
+/// How the folder of a socket with a too long path starts. The temporary
+/// folder of a person on macOS is itself long.
 #[cfg(unix)]
-const SHORT: &str = "/tmp";
+const SHORT: &str = "/tmp/ether-socket-";
 
 /// Connects to the socket at `address`.
 pub async fn connect(
@@ -99,9 +99,10 @@ pub fn remove(address: &str) {
     }
     #[cfg(unix)]
     if let Some(dir) = Path::new(address).parent()
-        && dir.parent() == Some(Path::new(SHORT))
+        && dir.to_string_lossy().starts_with(SHORT)
+        && dir.parent() == Some(Path::new("/tmp"))
     {
-        // Only an empty folder goes.
+        // Only a folder of `new_address`, and only an empty one.
         let _ = std::fs::remove_dir(dir);
     }
 }
@@ -273,7 +274,10 @@ mod tests {
         drop(l);
         remove(&at);
         assert!(!dir.exists());
-        assert!(Path::new(SHORT).exists());
+        // Another folder stays, an empty one too.
+        let other = tempfile::tempdir_in("/tmp").unwrap();
+        remove(other.path().join("t.sock").to_str().unwrap());
+        assert!(other.path().exists());
     }
 
     #[tokio::test]
