@@ -559,3 +559,63 @@ async fn a_web_node_passes_the_hint_to_a_node_with_sandboxes() {
     c.stop().await;
     a.stop().await;
 }
+
+/// A Stop that comes while a node takes or parks a run is not lost, and it
+/// waits for no free slot. The node here takes no runs, so the test plays the
+/// node that has them, one write at a time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_while_a_run_starts_or_parks_is_kept() {
+    let (w, _creates) = world(1, true);
+    let a = w.start("node-a", Roles::CONTROL).await;
+    let ana = a_writer(&a).await;
+    let app = a.app();
+    let s = &app.spaces;
+    let put = |id: &str, state: &str, helper: bool| {
+        let run: Run = serde_json::from_value(json!({
+            "id": format!("run-{id}"), "space": SPACE, "thread": format!("th-{id}"),
+            "acts_as": {"kind": "owner", "person": ana.person.id},
+            "worker": "Rook", "backend": ana.backend, "model": "echo", "state": state,
+            "step": 0, "plan": [], "holder": "node-x", "holder_name": "node-x",
+            "lease_epoch": 1, "lease_until": app.now() + 60 * MIN,
+            "started": 1, "updated": 1, "tokens": 0, "spent_cents": 0,
+            "helper": helper.then_some("th-parent"),
+        }))
+        .unwrap();
+        let of = json!({"parent": "th-parent", "parent_run": "run-parent"});
+        let thread: Thread = serde_json::from_value(json!({
+            "id": run.thread, "space": SPACE, "title": id, "created_by": ana.person.id, "worker": "Rook",
+            "state": "running", "run": run.id, "created": 1, "updated": 1,
+            "helper": helper.then_some(of),
+        }))
+        .unwrap();
+        async move {
+            s.put(SPACE, &thread).await.unwrap();
+            s.put(SPACE, &run).await.unwrap();
+        }
+    };
+    let stop = |id: &'static str| ether::runner::request_stop(app, SPACE, id);
+    let state = |id: &'static str| async move {
+        let r = s.get::<Run>(SPACE, id).await.unwrap().unwrap();
+        (r.state, r.stop_requested)
+    };
+
+    // Taken, and before its first commit: its node stops it.
+    put("new", "queued", false).await;
+    stop("run-new").await.unwrap();
+    assert_eq!(state("run-new").await, (RunState::Queued, true));
+
+    // The node parks the parent when the Stop comes.
+    put("parent", "needs_input", false).await;
+    put("one", "running", true).await;
+    stop("run-parent").await.unwrap();
+    assert_eq!(state("run-parent").await, (RunState::NeedsInput, true));
+    assert_eq!(state("run-one").await, (RunState::Running, false));
+    let parked = json!({"parked": true, "lease_until": 0});
+    s.patch::<Run>(SPACE, "run-parent", parked).await.unwrap();
+    ether::runner::stop_parked(app, SPACE, "run-parent")
+        .await
+        .unwrap();
+    assert_eq!(state("run-parent").await.0, RunState::Stopped);
+    assert_eq!(state("run-one").await, (RunState::Running, true));
+    a.stop().await;
+}

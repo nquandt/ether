@@ -1475,7 +1475,8 @@ async fn parent_works(app: &App, run: Option<Run>) -> Res<bool> {
 
 /// Stops each helper whose parent does not work any more, in the spaces that
 /// this node leads. [`parent_ended`] does it at once; this finds the ones that
-/// a stop of a node left.
+/// a stop of a node left. One with a request too: its node can have died
+/// before it did it.
 pub async fn tick(app: &App, spaces: &[String]) -> Res<()> {
     for space in spaces.iter().filter(|s| app.spaces.leads(s)) {
         let q = Query::List {
@@ -1486,7 +1487,7 @@ pub async fn tick(app: &App, spaces: &[String]) -> Res<()> {
             desc: true,
         };
         for r in app.spaces.list_q::<Run>(space, q).await? {
-            if r.helper.is_none() || !r.state.active() || r.stop_requested {
+            if r.helper.is_none() || !r.state.active() {
                 continue;
             }
             let t = app.spaces.get::<Thread>(space, &r.thread).await?;
