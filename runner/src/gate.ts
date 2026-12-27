@@ -38,6 +38,8 @@ export interface Ask {
   query: URLSearchParams;
   /** The protocol that the client wants the connection to change to. */
   upgrade: string | null;
+  /** Each `Content-Type` of the request, as one text. */
+  type: string;
   /** Reads the JSON body, once. No body: null. */
   json(): Promise<Record<string, unknown> | null>;
   /** The request's bytes, for a gate that answers it by itself. */
@@ -104,6 +106,11 @@ export async function readJson(from: AsyncIterable<Buffer>, max = JSON_MAX): Pro
   if (v === null) return null;
   if (typeof v !== "object" || Array.isArray(v)) throw new Refusal(400, "the body is not a JSON object");
   return v as Record<string, unknown>;
+}
+
+/** Each value of the header `name`: a later one counts for some reader. */
+function every(m: IncomingMessage, name: string): string {
+  return m.rawHeaders.filter((_, i) => i % 2 === 1 && m.rawHeaders[i - 1].toLowerCase() === name).join(", ");
 }
 
 /** The headers that go on, in their order. */
@@ -212,6 +219,7 @@ export function gate(o: GateOptions): Server {
         path,
         query,
         upgrade: null,
+        type: every(req, "content-type"),
         json: async () => (json = await readJson(req)),
         body: req,
       };
@@ -290,7 +298,7 @@ export function gate(o: GateOptions): Server {
       const none = (): never => {
         throw new Refusal(400, "this request takes no upgrade");
       };
-      const ask: Ask = { method: req.method ?? "GET", ...pathOf(req.url ?? ""), upgrade: proto, json: none, body: sock };
+      const ask: Ask = { method: req.method ?? "GET", ...pathOf(req.url ?? ""), upgrade: proto, type: every(req, "content-type"), json: none, body: sock };
       const v = await o.look(ask);
       if (v && "stream" in v) {
         sock.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${proto}\r\n\r\n`);

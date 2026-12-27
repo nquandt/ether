@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
@@ -85,10 +86,10 @@ interface Answer {
 }
 
 /** A call of the Docker client; `at`: the sandbox's socket, or directly the broker. */
-function call(method: string, path: string, body?: unknown, at: "door" | "broker" = "door", raw?: string): Promise<Answer> {
+function call(method: string, path: string, body?: unknown, at: "door" | "broker" = "door", raw?: string, type = "application/json"): Promise<Answer> {
   return new Promise((ok, fail) => {
     const to = at === "door" ? { host: "127.0.0.1", port } : { socketPath: BROKER };
-    const r = request({ ...to, method, path, agent: false, headers: { "Content-Type": "application/json" } }, (res) => {
+    const r = request({ ...to, method, path, agent: false, headers: { "Content-Type": type } }, (res) => {
       let t = "";
       res.on("data", (b: Buffer) => (t += b.toString()));
       res.on("end", () => ok({ code: res.statusCode!, body: t ? JSON.parse(t) : {} }));
@@ -127,6 +128,7 @@ test("the broker refuses what reaches the VM", async () => {
     [{ Runtime: "io.containerd.runc.v2" }, /runtime/],
     [{ VolumeDriver: "other" }, /volume driver/],
     [{ NewField: true }, /NewField/],
+    [{ LogConfig: { type: "syslog", Config: { "syslog-address": "unix:///run/docker.sock" } } }, /log driver/],
     [{ Binds: ["/:/host"] }, /mount of the path/],
     [{ Binds: ["/ether/mounts/0123456789abcdef/../x:/a"] }, /mount of the path/],
     [{ Binds: ["../x:/a"] }, /mount of the path/],
@@ -158,6 +160,12 @@ test("the broker refuses the other ways to the VM", async () => {
     ["POST", "/build?networkmode=host", undefined],
     ["POST", "/build?networkmode=default&networkmode=host", undefined],
     ["POST", "/v1.51/build?allow=security.insecure", undefined],
+    // The engine takes the name of a linked container: `web/db`.
+    ["POST", "/containers/web/db/exec", { Cmd: ["sh"], Privileged: true }],
+    ["POST", "/containers/web/db/update", { Devices: [{ PathOnHost: "/dev/sda" }] }],
+    ["POST", "/containers/web%2Fdb/exec", { Cmd: ["sh"], Privileged: true }],
+    ["POST", "/containers/web/exec/exec", { Cmd: ["sh"], Privileged: true }],
+    ["POST", "/containers/x/checkpoints", {}],
     ["POST", "/swarm/init", {}],
     ["GET", "/plugins", undefined],
     ["GET", "/v1/plugins", undefined],
@@ -166,6 +174,14 @@ test("the broker refuses the other ways to the VM", async () => {
     assert.equal((await call(method, path, body, "broker")).code, 403, `${method} ${path}`);
     assert.equal(calls.length, n, "it did not reach the engine");
   }
+  // The engine reads the options of a build from a form too.
+  for (const type of ["application/x-www-form-urlencoded", "Multipart/Form-Data; boundary=a"]) {
+    const n = calls.length;
+    assert.equal((await call("POST", "/build", undefined, "broker", "networkmode=host", type)).code, 403);
+    assert.equal(calls.length, n, "it did not reach the engine");
+  }
+  await call("POST", "/containers/x/update", { PidsLimit: -1 }, "broker");
+  assert.equal(JSON.parse(calls.at(-1)!.body).PidsLimit, 8192, "an update does not take the limit away");
   for (const path of ["//containers/create", "/containers/../swarm", "/containers/%2e%2e/swarm", "/a\\b", "/%zz"]) assert.throws(() => pathOf(path), path);
   assert.equal(pathOf("/v1.51/images/ghcr.io%2Fa%2Fb/json").path, "/images/ghcr.io/a/b/json");
 });
@@ -238,6 +254,33 @@ test("a copy does not leave its folder by a link of a container", { skip: linux 
   assert.ok(!existsSync(join(out, "a")));
   assert.equal(readFileSync(join(at, "f/s/a"), "utf8"), "2");
   for (const path of ["../x", "a/../../x", "/etc/x", "a//b"]) assert.throws(() => store(join(dir, "mounts-y"), { hash: path, entries: [{ path: "", mode: 0o755, dir: true }, { path, mode: 0o644, data: "" }] }), path);
+});
+
+test("a mount itself is a file or a folder, and only a file gets content", { skip: linux }, async () => {
+  const id = "/ether/mounts/0123456789abcdef";
+  const bind = { Binds: [`${id}/f:/host`] };
+  const link = { hash: "l", entries: [{ path: "", mode: 0o777, link: "/" }] };
+  assert.equal((await call("PUT", id, link, "broker")).code, 400);
+  assert.equal((await create(bind)).code, 404);
+  const file = { hash: "f", entries: [{ path: "", mode: 0o644, data: "" }] };
+  assert.equal((await call("PUT", id, file, "broker")).code, 200);
+  assert.equal((await create(bind)).code, 201);
+  const at = sent().HostConfig.Binds[0].split(":")[0] as string;
+  assert.equal((await call("PUT", id, link, "broker")).code, 400);
+  assert.ok(statSync(at).isFile(), "the file did not become a link");
+  rmSync(at);
+  symlinkSync("/", at);
+  assert.equal((await create(bind)).code, 403, "also not by another way");
+
+  // A pipe is here what a device is there: a container can make either one.
+  const to = join(dir, "mounts-p");
+  const files = (hash: string): Parameters<typeof store>[1] => ({ hash, entries: [{ path: "", mode: 0o755, dir: true }, { path: "a", mode: 0o644, data: "YQ==" }] });
+  store(to, files("1"));
+  rmSync(join(to, "f/a"));
+  execFileSync("mkfifo", [join(to, "f/a")]);
+  store(to, files("2"));
+  assert.ok(statSync(join(to, "f/a")).isFile());
+  assert.equal(readFileSync(join(to, "f/a"), "utf8"), "a");
 });
 
 test("the project folder is not a mount, and an empty folder is a volume", async () => {

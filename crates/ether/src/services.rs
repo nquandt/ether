@@ -22,8 +22,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -167,11 +167,14 @@ static LINES: LazyLock<Mutex<HashMap<String, Line>>> = LazyLock::new(Default::de
 static OPENED: LazyLock<Notify> = LazyLock::new(Notify::new);
 /// Connections that wait for the services VM to dial, by ID.
 static WAITING: LazyLock<Mutex<HashMap<String, Waiting>>> = LazyLock::new(Default::default);
+/// Who makes, wakes or removes a services VM now, by its name.
+static TURNS: LazyLock<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(Default::default);
 
 #[derive(Clone)]
 struct Line {
     id: u64,
-    tx: mpsc::UnboundedSender<String>,
+    tx: mpsc::Sender<String>,
 }
 
 struct Waiting {
@@ -197,6 +200,22 @@ pub struct Site {
     /// Whether the VM has this run's egress key.
     bound: tokio::sync::Mutex<bool>,
     streams: Arc<tokio::sync::Semaphore>,
+    /// The run ended, or its sandbox goes away.
+    closed: AtomicBool,
+    /// This VM's lock of [`TURNS`]: a start that was slow and the next run
+    /// must not act on it at the same time.
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+fn turn_of(vm: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut all = TURNS.lock().expect("lock");
+    if let Some(t) = all.get(vm).and_then(Weak::upgrade) {
+        return t;
+    }
+    all.retain(|_, t| t.strong_count() > 0);
+    let t = Arc::new(tokio::sync::Mutex::new(()));
+    all.insert(vm.into(), Arc::downgrade(&t));
+    t
 }
 
 /// Lets a sandbox use Docker until its drop.
@@ -204,6 +223,7 @@ pub struct Open(Arc<Site>);
 
 impl Drop for Open {
     fn drop(&mut self) {
+        self.0.closed.store(true, Ordering::SeqCst);
         let mut sites = SITES.lock().expect("lock");
         let name = &self.0.spec.labels[LABEL_SERVES];
         if sites.get(name).is_some_and(|s| Arc::ptr_eq(s, &self.0)) {
@@ -285,6 +305,8 @@ pub fn open(spec: &RemoteSpec, layer: &Layer, sb: &SandboxRef) -> Option<Open> {
             e: since,
             x: 0,
         },
+        turn: turn_of(&vm.name),
+        closed: AtomicBool::new(false),
         vm,
         key,
         bound: Default::default(),
@@ -306,6 +328,8 @@ impl Site {
             return Ok(l);
         }
         let start = tokio::time::Instant::now();
+        let turn = self.turn.lock().await;
+        self.is_open()?;
         let c = &self.claims;
         let token = crate::runner_token::issue(app, &c.d, &c.s, &c.r, &c.b, c.e)
             .await
@@ -334,12 +358,24 @@ impl Site {
                 .services_image(self.vm.kind, &tmp)
                 .await
                 .map_err(is)?;
+            // The image can take minutes.
+            self.is_open()?;
             let spec = SandboxSpec {
                 egress,
                 ..self.spec.clone()
             };
             self.group.create(&spec).await.map_err(is)?;
         }
+        // The sandbox sleeps or is gone, and nobody saw this VM then: it
+        // must not go on alone.
+        if let Err(e) = self.is_open() {
+            match made {
+                true => self.group.destroy(&self.vm).await.map_err(is)?,
+                false => self.group.stop(&self.vm).await.map_err(is)?,
+            }
+            return Err(e);
+        }
+        drop(turn);
         *bound = true;
         let l = tokio::time::timeout(LINE_WAIT, async {
             loop {
@@ -363,6 +399,13 @@ impl Site {
         Ok(l)
     }
 
+    fn is_open(&self) -> Result<(), String> {
+        match self.closed.load(Ordering::SeqCst) {
+            true => Err("the run of this sandbox ended".into()),
+            false => Ok(()),
+        }
+    }
+
     /// One connection to the engine.
     async fn connect(&self, app: &App) -> Result<WebSocket, String> {
         let l = self.ready(app).await?;
@@ -375,12 +418,16 @@ impl Site {
                 tx,
             },
         );
-        let _ =
-            l.tx.send(format!("{}\n", serde_json::json!({ "open": id })));
-        let got = tokio::time::timeout(STREAM_WAIT, rx).await;
+        // A line with no room: nobody reads it.
+        let sent =
+            l.tx.try_send(format!("{}\n", serde_json::json!({ "open": id })));
+        let got = match sent {
+            Ok(()) => tokio::time::timeout(STREAM_WAIT, rx).await.ok(),
+            Err(_) => None,
+        };
         WAITING.lock().expect("lock").remove(&id);
         match got {
-            Ok(Ok(ws)) => Ok(ws),
+            Some(Ok(ws)) => Ok(ws),
             _ => {
                 // Nobody is at the other end of this line. The next
                 // connection looks at the VM again.
@@ -461,7 +508,15 @@ pub async fn docker(
         )
             .into_response();
     };
-    match site.connect(&app).await {
+    // In a task of its own: a client that goes away must not leave a VM that
+    // is half made, or an entry of a connection that nobody waits for.
+    let (at, to) = (site.clone(), app.clone());
+    let work = tokio::spawn(async move { (at.connect(&to).await, one) });
+    let (got, one) = match work.await {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("{e}\n")).into_response(),
+    };
+    match got {
         Ok(vm) => sized(ws).on_upgrade(move |sb| async move {
             let _one = one;
             join(sb, vm).await;
@@ -491,7 +546,7 @@ pub async fn services(
 }
 
 async fn hold(vm: String, mut socket: WebSocket) {
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::channel(STREAMS_MAX);
     let id = next_id();
     // A newer line replaces an older one, whose connection broke.
     LINES
@@ -507,7 +562,9 @@ async fn hold(vm: String, mut socket: WebSocket) {
             },
             t = rx.recv() => match t {
                 Some(t) => {
-                    if socket.send(Message::Binary(t.into())).await.is_err() {
+                    // A VM that does not read must not hold the node.
+                    let sent = socket.send(Message::Binary(t.into()));
+                    if !matches!(tokio::time::timeout(STREAM_WAIT, sent).await, Ok(Ok(()))) {
                         break;
                     }
                 }

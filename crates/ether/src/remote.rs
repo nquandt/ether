@@ -614,7 +614,7 @@ pub struct Remote {
     /// folder (see [`crate::step_files::carried`]).
     finished: Vec<(String, String)>,
     /// The sandbox may use Docker while this run is live.
-    _docker: Option<crate::services::Open>,
+    docker: Option<crate::services::Open>,
 }
 
 impl Remote {
@@ -665,7 +665,7 @@ impl Remote {
                     eprintln!("[{}] the new egress key was not set: {e}", sb.name);
                 }
             }
-            let _docker = crate::services::open(&spec, &layer, &sb);
+            let docker = crate::services::open(&spec, &layer, &sb);
             return Ok(Remote {
                 conn,
                 group: spec.group,
@@ -686,7 +686,7 @@ impl Remote {
                 list,
                 setup,
                 finished: spec.finished,
-                _docker,
+                docker,
             });
         }
         if let Some(e) = &spec.egress
@@ -725,7 +725,7 @@ impl Remote {
             start.elapsed().as_millis()
         ));
         let keepalive = Keepalive::start(spec.group.clone(), sb.clone());
-        let _docker = crate::services::open(&spec, &layer, &sb);
+        let docker = crate::services::open(&spec, &layer, &sb);
         Ok(Remote {
             conn,
             group: spec.group,
@@ -746,7 +746,7 @@ impl Remote {
             list,
             setup,
             finished: spec.finished,
-            _docker,
+            docker,
         })
     }
 
@@ -842,7 +842,7 @@ impl Remote {
             list: spec.stage.repos.is_some(),
             setup: fresh && spec.stage.setup.is_some() && !spec.stage.ship_only,
             finished: spec.finished.clone(),
-            _docker: None,
+            docker: None,
         };
         tokio::time::timeout_at(start + REUSE_CONNECT, async {
             while !matches!(r.conn.next().await, Some(Incoming::Connected(_)) | None) {}
@@ -885,7 +885,7 @@ impl Remote {
                 return Err("the run token is not live".into());
             }
             // After the bind: its key hangs on the one of the sandbox.
-            r._docker = crate::services::open(&spec, &r.layer, &r.sb);
+            r.docker = crate::services::open(&spec, &r.layer, &r.sb);
             // A new sandbox had this key from its create on.
             if !fresh {
                 tokio::time::sleep_until(set + r.group.egress_settle(r.sb.kind)).await;
@@ -1390,6 +1390,8 @@ impl Remote {
     /// Stops the runner and destroys its sandbox.
     pub async fn stop(mut self) {
         self.keepalive.stop();
+        // Before the destroy: no services VM starts after it.
+        self.docker = None;
         self.conn.send(&Down::Stop);
         if let Err(e) = self.group.destroy(&self.sb).await {
             eprintln!("[{}] the sandbox was not removed: {e}", self.sb.name);

@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::extract::Request;
@@ -341,6 +342,36 @@ async fn a_services_vm_that_slept_or_ended_serves_the_next_run() {
         .await
         .expect("the node closes the line");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_services_vm_does_not_start_after_the_run_ended() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let g = Arc::new(FakeGroup::new(SandboxKind::Microsandbox, 4));
+    let r = Remote::start(spec(&node, g.clone(), "run-svc-4", "services-test-token-4").await)
+        .await
+        .unwrap();
+    let name = r.sandbox().to_string();
+    let own = g.env(&name).unwrap();
+    // The download of the image is slow; the run ends in that time.
+    let slow = g.images.write().await;
+    let (got, ()) = tokio::join!(dial(&own, &node, "/docker"), async {
+        tokio::time::timeout(GUARD, async {
+            while g.image_asks.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the start begins");
+        drop(r);
+        drop(slow);
+    });
+    let (status, why) = got.unwrap_err();
+    assert_eq!(status, 502);
+    assert!(why.contains("ended"), "{why}");
+    assert_eq!(g.names(), [name], "no services VM without its run");
+    assert_eq!(g.creates(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

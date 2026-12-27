@@ -12,7 +12,7 @@
 //        /ether/connect?container=&port=   to a port of a container (`Upgrade`)
 //   PUT  /ether/mounts/<id>              the files of a small bind mount
 
-import { closeSync, constants, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import type { Server } from "node:http";
 import { connect } from "node:net";
@@ -33,6 +33,8 @@ const UPLOAD_MAX = 16 * 1024 * 1024;
 /** An upload that no container uses goes away after this. */
 const UNUSED_MS = 10 * 60_000;
 const ID = /^[0-9a-f]{16}$/;
+/** The most processes of a container that gives no number. */
+const PIDS = 8192;
 
 export interface BrokerOptions {
   /** The engine's socket. */
@@ -78,14 +80,14 @@ export function fold(o: unknown, known: string[], what: string): Obj {
 
 /** Fields of `HostConfig` that act in the container only, or that the engine checks. */
 const FREE = [
-  "ContainerIDFile", "LogConfig", "PortBindings", "RestartPolicy", "AutoRemove", "VolumesFrom", "ConsoleSize", "Annotations", "CapDrop",
+  "ContainerIDFile", "PortBindings", "RestartPolicy", "AutoRemove", "VolumesFrom", "ConsoleSize", "Annotations", "CapDrop",
   "Dns", "DnsOptions", "DnsSearch", "ExtraHosts", "GroupAdd", "Cgroup", "Links", "OomScoreAdj", "PublishAllPorts", "ReadonlyRootfs",
   "StorageOpt", "Tmpfs", "ShmSize", "Sysctls", "Isolation", "CpuShares", "NanoCpus", "BlkioWeight", "CpuPeriod", "CpuQuota",
   "CpusetCpus", "CpusetMems", "KernelMemory", "KernelMemoryTCP", "MemoryReservation", "MemorySwappiness", "Ulimits", "CpuCount",
   "CpuPercent", "IOMaximumIOps", "IOMaximumBandwidth", "Init",
 ];
 /** Fields with a rule in `host`. */
-const RULED = ["Binds", "Mounts", "NetworkMode", "PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode", "CapAdd", "SecurityOpt", "Runtime", "VolumeDriver", "Memory", "MemorySwap", "PidsLimit"];
+const RULED = ["LogConfig", "Binds", "Mounts", "NetworkMode", "PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode", "CapAdd", "SecurityOpt", "Runtime", "VolumeDriver", "Memory", "MemorySwap", "PidsLimit"];
 /** Fields that must not be set, and what to tell. */
 const NEVER: Record<string, string> = {
   Privileged: "privileged containers are not permitted",
@@ -115,6 +117,15 @@ const MODES: Record<string, RegExp> = {
 const NET_OPTIONS = new Set(["com.docker.network.driver.mtu", "com.docker.network.bridge.enable_icc", "com.docker.network.container_iface_prefix"]);
 /** The parts of the API that an agent may use. */
 const AREAS = new Set(["_ping", "version", "info", "events", "auth", "system", "containers", "exec", "images", "commit", "build", "session", "grpc", "networks", "volumes", "distribution"]);
+
+/**
+ * What an agent may do with one container. The engine takes a name with
+ * slashes too (`web/db`, by a link), so a path of another shape is refused:
+ * the rules below must see the same action as the engine.
+ */
+const CONTAINER = new Set(["json", "top", "logs", "changes", "stats", "attach", "export", "archive", "start", "stop", "restart", "kill", "pause", "unpause", "wait", "resize", "rename", "exec", "update"]);
+/** Drivers that keep the log in the VM; others dial, or read files. */
+const LOGS = new Set(["json-file", "local", "none"]);
 
 export class Broker {
   private readonly o: BrokerOptions;
@@ -160,9 +171,14 @@ export class Broker {
   }
 
   async look(a: Ask): Promise<Verdict> {
-    const [, area = "", ref = "", act = ""] = a.path.split("/");
+    const [, area = "", ref = "", act = "", ...more] = a.path.split("/");
     if (area === "ether") return this.own(a, ref, act);
     if (!AREAS.has(area)) no(`/${area} is not available in a sandbox`);
+    // The engine reads options from such a body as from the query.
+    if (/form/i.test(a.type)) no("a form is not a request of the Docker API");
+    if (area === "containers" && a.path.split("/").length > 3 && !(CONTAINER.has(act) && more.length === 0) && !(act === "attach" && more.join("/") === "ws")) {
+      no(`the path ${a.path} is not available in a sandbox`);
+    }
     const post = a.method === "POST";
     if (a.path === "/containers/create" && post) return { json: await this.create(await a.json()) };
     if (area === "containers" && act === "update" && post) return { json: this.host(await a.json(), "the update") };
@@ -203,6 +219,10 @@ export class Broker {
     for (const s of list(h.SecurityOpt, "SecurityOpt")) {
       if (!/^(no-new-privileges([:=](true|false))?|label[:=].*)$/.test(String(s))) no(`the security option "${String(s).slice(0, 80)}" is not permitted`);
     }
+    const log = fold(h.LogConfig, ["Type"], "LogConfig").Type;
+    if (!unset(log) && !LOGS.has(String(log))) no(`the log driver "${String(log)}" is not permitted`);
+    // For an update, a value that is not positive takes the limit away.
+    if ((h.PidsLimit ?? null) !== null && !(Number(h.PidsLimit) > 0)) h.PidsLimit = PIDS;
     if (!unset(h.Runtime) && h.Runtime !== "runc") no("another runtime is not permitted");
     this.volume(h.VolumeDriver, null);
     if ("Memory" in h && !unset(h.Memory)) h.Memory = Math.min(Number(h.Memory), this.memory);
@@ -236,7 +256,7 @@ export class Broker {
     const b = fold(from, ["HostConfig", "NetworkingConfig"], "the container");
     const h = this.host(b.HostConfig, "HostConfig");
     if (unset(h.Memory)) h.Memory = this.memory;
-    if (!(Number(h.PidsLimit) > 0)) h.PidsLimit = 8192;
+    h.PidsLimit ??= PIDS;
     const mode = unset(h.NetworkMode) ? "" : String(h.NetworkMode);
     await this.notHost(mode);
     const net = fold(b.NetworkingConfig, ["EndpointsConfig"], "NetworkingConfig");
@@ -263,7 +283,10 @@ export class Broker {
     if (SOCKETS.has(path)) return this.o.scoped;
     const [id, ...rest] = path.startsWith("/ether/mounts/") ? path.slice(14).split("/") : [];
     if (!id || !ID.test(id) || rest.length !== 1 || rest[0] !== "f") no(`a mount of the path "${path}" is not permitted here`);
-    if (!existsSync(join(this.o.mounts, id!, "f"))) throw new Refusal(404, "the files of this mount are not there");
+    const is = lstatSync(join(this.o.mounts, id!, "f"), { throwIfNoEntry: false });
+    if (!is) throw new Refusal(404, "the files of this mount are not there");
+    // The engine would follow a link to a path of the VM.
+    if (!is.isFile() && !is.isDirectory()) no("a mount is a file or a folder");
     return posix.join(this.o.mounts, id!, "f");
   }
 
@@ -368,7 +391,8 @@ export interface Upload {
  * Writes the files over the ones that are there: a mount of one file is
  * that file, so a new one in its place would not show in the container. A
  * container can write there too, and must not lead this program out of the
- * folder by a link: each step is from an open folder and follows no link.
+ * folder by a link, or to a device by a node that it made: each step is from
+ * an open folder and follows no link, and only a file gets content.
  */
 export function store(dir: string, up: Upload): void {
   const mark = `${dir}/hash`;
@@ -379,6 +403,7 @@ export function store(dir: string, up: Upload): void {
   for (const e of up.entries) {
     const parts = e.path === "" ? [] : String(e.path).split("/");
     if (parts.some((p) => p === "" || p === "." || p === ".." || p.includes("\0"))) throw new Refusal(400, "a path is not valid");
+    if (e.link !== undefined && parts.length === 0) throw new Refusal(400, "a mount is a file or a folder");
     const steps = ["f", ...parts];
     const last = steps.pop()!;
     let fd = openSync(dir, flags);
@@ -390,7 +415,7 @@ export function store(dir: string, up: Upload): void {
       }
       const at = `/proc/self/fd/${fd}/${last}`;
       const was = lstatSync(at, { throwIfNoEntry: false });
-      if (was && (was.isSymbolicLink() || was.isDirectory() !== Boolean(e.dir))) {
+      if (was && (e.dir ? !was.isDirectory() : !was.isFile() || e.link !== undefined)) {
         if (was.isDirectory()) throw new Refusal(409, `"${e.path}" was a folder and is a file now: create the container again`);
         unlinkSync(at);
       }
@@ -399,8 +424,11 @@ export function store(dir: string, up: Upload): void {
         continue;
       }
       if (e.dir && !was?.isDirectory()) mkdirSync(at);
-      const f = openSync(at, e.dir ? flags : constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const f = openSync(at, e.dir ? flags : constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
+        // Looked at again: a container can change it after the look above.
+        if (!e.dir && !fstatSync(f).isFile()) throw new Refusal(409, `"${e.path}" is not a file`);
+        if (!e.dir) ftruncateSync(f);
         if (!e.dir) writeFileSync(f, Buffer.from(e.data ?? "", "base64"));
         fchmodSync(f, e.mode & 0o777);
       } finally {

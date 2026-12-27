@@ -50,6 +50,11 @@ pub struct FakeGroup {
     state: Mutex<FakeState>,
     /// The idle suspend, as on ACA. None: no sandbox suspends by itself.
     idle: Option<Duration>,
+    /// A test that holds this for writing makes the download of the services
+    /// image slow.
+    pub images: tokio::sync::RwLock<()>,
+    /// How often a start asked for that image.
+    pub image_asks: std::sync::atomic::AtomicU32,
 }
 
 impl FakeGroup {
@@ -80,6 +85,8 @@ impl FakeGroup {
             proxy: EgressProxy::new(),
             state: Mutex::new(FakeState::default()),
             idle: None,
+            images: Default::default(),
+            image_asks: Default::default(),
         }
     }
 
@@ -286,6 +293,13 @@ impl SandboxGroup for FakeGroup {
 
     fn has_services(&self, _kind: SandboxKind) -> bool {
         true
+    }
+
+    async fn services_image(&self, _: SandboxKind, _: &std::path::Path) -> Result<(), GroupError> {
+        self.image_asks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _there = self.images.read().await;
+        Ok(())
     }
 
     async fn inspect(&self, sb: &SandboxRef) -> Result<Option<SandboxInfo>, GroupError> {
