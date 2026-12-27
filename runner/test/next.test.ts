@@ -18,6 +18,9 @@ import { INSTALL_HINT } from "../src/tools.ts";
 import type { Peer } from "./gateway.ts";
 import { LIMITS, Store } from "./step-store.ts";
 
+// The tests also run in a sandbox of Ether, which has its own setting.
+delete process.env.ETHER_EGRESS_GITHUB;
+
 const stage = (work: string, session: string | null, instructions = ""): Stage => ({
   type: "stage",
   work,
