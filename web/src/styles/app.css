@@ -565,7 +565,12 @@ body {
 .o .f-composer .bar .send {
   flex: none;
 }
-.o .f-composer .bar .send {
+/* The microphone and the send button stay together when the row wraps. */
+.o .f-composer .bar-end {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
   margin-left: auto;
 }
 /* The select has no ring of its own in a pill: the pill shows it. */
@@ -4103,6 +4108,10 @@ body.resizing * {
 }
 .o .tb textarea {
   align-self: center;
+}
+/* A tall box keeps its text at the top. */
+.o .f-composer .tb {
+  align-content: start;
 }
 .o .mic {
   width: 30px;

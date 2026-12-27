@@ -1208,23 +1208,34 @@ function ThreadComposer({ v }: { v: ThreadView }) {
       <div style={{ width: '100%', maxWidth: 720 }}>
         <ErrorLine error={tell.error} />
         <div className="f-composer">
-          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} queues={!local} focusOn={COMPOSE_EVENT} />
-          <div className="bar th-bar">
-            {run && (
-              <span className="mod" title="The model of this run">
-                {run.model}
-              </span>
+          <TextBox
+            value={text}
+            onChange={setText}
+            onSend={go}
+            placeholder={ph}
+            queues={!local}
+            focusOn={COMPOSE_EVENT}
+            bar={(mic) => (
+              <div className="bar th-bar">
+                {run && (
+                  <span className="mod" title="The model of this run">
+                    {run.model}
+                  </span>
+                )}
+                <span className="bar-end">
+                  {run?.state === 'running' && (
+                    <span className="hint">
+                      <span className="f-kbd">Enter</span> steers now
+                    </span>
+                  )}
+                  {mic}
+                  <button className="send" disabled={!text.trim() || (!!local && tell.blocked)} onClick={go} aria-label="Send">
+                    <ArrowUp />
+                  </button>
+                </span>
+              </div>
             )}
-            <span className="grow" />
-            {run?.state === 'running' && (
-              <span className="hint">
-                <span className="f-kbd">Enter</span> steers now
-              </span>
-            )}
-            <button className="send" disabled={!text.trim() || (!!local && tell.blocked)} onClick={go} aria-label="Send">
-              <ArrowUp />
-            </button>
-          </div>
+          />
         </div>
       </div>
     </div>
