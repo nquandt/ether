@@ -1154,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "ether-speech"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "ether-os",
  "ether-speech",
