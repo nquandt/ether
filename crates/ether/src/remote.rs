@@ -650,7 +650,9 @@ impl Remote {
                 acks: spec.acks,
                 ckpt: None,
                 queue: VecDeque::new(),
-                down_since: None,
+                // The runner has no connection to this node yet: the grace
+                // starts now.
+                down_since: Some(tokio::time::Instant::now()),
                 next_look: None,
                 error: None,
                 gave_up: false,
@@ -1507,6 +1509,27 @@ mod tests {
         pass(Duration::from_secs(300)).await;
         assert_eq!(g.keepalives(), 9);
         assert_eq!(state(&g, &name).await, Some(SandboxState::Stopped));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_adopted_runner_that_does_not_come_back_ends_the_wait() {
+        let g = Arc::new(FakeGroup::new(SandboxKind::Microsandbox, 4));
+        let first = Remote::start(spec(g.clone(), "run_back")).await.unwrap();
+        let mut again = spec(g.clone(), "run_back");
+        again.adopt = Some(Adopt {
+            sandbox: first.sandbox().to_string(),
+            since: again.epoch,
+            origin: None,
+        });
+        let mut r = Remote::start(again).await.unwrap();
+        let t = tokio::time::Instant::now();
+        assert!(r.next().await.is_none());
+        assert_eq!(
+            r.exit_reason(),
+            "the runner stopped: the runner did not reconnect within 90 s"
+        );
+        assert!(t.elapsed() < RECONNECT_GRACE + LOOK_EVERY * 2);
+        r.stop().await;
     }
 
     #[tokio::test(start_paused = true)]
