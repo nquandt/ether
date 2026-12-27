@@ -22,6 +22,7 @@ Run the ones for what you changed. CI runs the same ones, on Linux.
 
 - One test: `cargo test --locked -p ether --test it runner::<name>`. All integration tests of the node are one program, `it`.
 - The tests that start the real runner or the real Pi are off by default. `ETHER_TEST_RUNNER=1` and `ETHER_TEST_PI=1` turn them on; `.github/workflows/ci.yml` (job `end-to-end`) has the exact commands.
+- In a sandbox of Ether, use `cargo test` to run the tests, not the test program itself: Cargo starts it through `scripts/clean-env.sh`, which removes the proxy and the CA of the sandbox.
 - With little memory, use `CARGO_BUILD_JOBS=4`.
 - A sandbox with 4 CPUs, 8 GB of memory and 10 GB of disk is enough for all of it. There, Clippy takes about 3 minutes the first time, and `cargo test --locked` about 13. So run the tests of your part first, and all of them once at the end.
 
