@@ -4,15 +4,20 @@ name: server image
 # binary and the web app, running one node in container mode. Never built
 # by a cloud build task. See docs/deploy-azure.md.
 #
-# - A tag `v<version>` pushes ghcr.io/<owner>/ether-server:<version>.
+# - A release (release.yml calls this) pushes
+#   ghcr.io/<owner>/ether-server:<version>.
 # - A manual run (Actions, "server image", Run workflow) pushes
 #   ghcr.io/<owner>/ether-server:test-<short sha> of the ref it runs on, for
 #   a test deployment before the merge.
 # - A pull request that changes the image's own files only builds it. Other
 #   pull requests do not: ci.yml compiles and tests the code.
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
+    inputs:
+      version:
+        description: The version of the release
+        type: string
+        required: true
   pull_request:
     paths:
       - "deploy/server/**"
@@ -32,17 +37,16 @@ jobs:
         id: v
         env:
           EVENT: ${{ github.event_name }}
+          RELEASE: ${{ inputs.version }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
           push=false
+          # In a release, the event is the one of release.yml.
+          if [ -n "$RELEASE" ]; then EVENT=release; fi
           case "$EVENT" in
-            push)
-              if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
-                echo "::error::tag ${GITHUB_REF_NAME} does not match the workspace version $version (Cargo.toml)"
-                exit 1
-              fi
-              tag="$version"
+            release)
+              tag="$RELEASE"
               push=true
               ;;
             pull_request)
