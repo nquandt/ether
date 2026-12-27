@@ -48,7 +48,7 @@ pub fn replace_private(path: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 /// The real path of a folder, without links, as a person writes it: Windows
-/// gives it with `\\\\?\\` before it, which many programs do not take.
+/// gives it with `\\?\` before it, which many programs do not take.
 pub fn real_dir(path: &Path) -> io::Result<PathBuf> {
     let real = fs::canonicalize(path)?;
     if !real.is_dir() {

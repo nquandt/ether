@@ -278,7 +278,7 @@ sequenceDiagram
   W->>L: Start, with an ID that the web app made
   L-->>S: The ID
   S->>L: I take it
-  L-->>S: Folder, model, message (once)
+  L-->>S: Folder, model, message
   S->>S: Is the folder in my own list?
   S->>H: Start
   H->>L: The first message makes the thread
@@ -288,7 +288,7 @@ sequenceDiagram
 
 - **The computers** are in the memory of the leader. The open request is the heartbeat. A computer that is silent for 15 seconds shows as "not connected", and no session can start there. `off` takes it out of the list at once.
 - **A start** has the computer, a folder, a model and the first message. One that the computer does not take in 60 seconds is void.
-- **One start is one session.** The ID of the start is the ID of the Pi session, and so of the thread. The leader gives the content once. The computer starts nothing for an ID that has a record or a lock file already.
+- **One start is one session.** The ID of the start is the ID of the Pi session, and so of the thread. When an answer is lost, the computer asks for the content again, for up to 60 seconds. It starts nothing for an ID that has a record or a lock file already.
 - **The folder** must be in the list as it is; a folder below it is not permitted. The starter compares the full path, and looks again where the path goes now, so a link that changed later is refused.
 - **After that it is an ordinary session** with no window: the same questions, `list`, `attach`, `kill`, sleep and return. It is never in auto mode, and web control is on.
 - **The first message** goes to Pi through the extension, not on the command line.

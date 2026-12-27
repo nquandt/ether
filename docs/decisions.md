@@ -798,7 +798,7 @@ Issue #264. Design: [design/local-sessions.md](design/local-sessions.md#a-start-
 - **Only the person sees their computers.** The deployment owner has no exception, as with the sessions.
 - **Never auto mode.** The agent asks as in a terminal, and the person answers in the web app.
 - **A start has 60 seconds to be taken.** Then it is void, so nothing starts on a computer at a much later time.
-- **The ID of the start is the ID of the session.** The web app makes it. The leader gives a start to the computer once, and the computer never uses an ID a second time. So a lost answer, a second request and a new leader cannot make two sessions.
+- **The ID of the start is the ID of the session.** The web app makes it. The computer can ask for the same start again when an answer is lost, but it never uses an ID a second time. So a lost answer, a second request and a new leader cannot make two sessions.
 - **A crash after the computer took a start** starts nothing. The person sees that it did not start, and sends it again. A second session would be worse than none.
 - **The first message is not an argument of the program.** It goes to Pi through the extension, so no text from the web is read as an option.
 
