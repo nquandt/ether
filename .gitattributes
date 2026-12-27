@@ -1,3 +1,4 @@
 sandbox/** text eol=lf
+services/** text eol=lf
 crates/ether/src/pi_models.json text eol=lf
 *.sh text eol=lf

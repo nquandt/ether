@@ -1,0 +1,8 @@
+# BuildKit reads this file before the root .dockerignore, which is the
+# sandbox image's. The context is the repository root.
+*
+!services/runc
+!services/package.json
+!services/src
+!runner/package.json
+!runner/src/stream.ts
