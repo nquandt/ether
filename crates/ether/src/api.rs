@@ -4852,10 +4852,18 @@ async fn post_message(
         t.send(crate::local_session::Order::Say { text: text.into() });
         return Ok(Json(thread_view(&app, &p, &space, &id).await?));
     }
-    let active = view.run.as_ref().is_some_and(|r| r.state.active());
-    if !active {
+    // Read again: the run can have ended since then, and it did not read this
+    // message.
+    let run = match &view.run {
+        Some(r) => app.spaces.get::<Run>(&space, &r.id).await?,
+        None => None,
+    };
+    let was_active = view.run.as_ref().is_some_and(|r| r.state.active());
+    if let Some(r) = run.as_ref().filter(|r| was_active && !r.state.active()) {
+        crate::runner::start_next(&app, &p, r).await?;
+    } else if !was_active {
         crate::runner::start_run(&app, &p, &space, &id, None, None).await?;
-    } else if let Some(r) = &view.run
+    } else if let Some(r) = &run
         && r.state == RunState::NeedsInput
     {
         match r.waits_on {

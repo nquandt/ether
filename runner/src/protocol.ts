@@ -74,7 +74,8 @@ export interface SetupEv {
   detail: string | null;
   what?: SetupWhat;
 }
-export interface SettledEv { type: "settled"; seq: number; aborted: boolean }
+/** `steers`: how many messages the agent read after the prompt of the turn. */
+export interface SettledEv { type: "settled"; seq: number; aborted: boolean; steers?: number }
 export interface ErrorEv { type: "error"; seq: number; reason: string }
 export interface ParkedEv { type: "parked"; seq: number; ckpt: number | null }
 /** How the ship of one repository ended. */

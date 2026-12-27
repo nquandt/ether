@@ -1208,7 +1208,9 @@ impl Remote {
                 ..
             } => json!({"type": "runner_setup", "state": state, "title": title, "detail": detail,
                 "what": what}),
-            Up::Settled { aborted, .. } => json!({"type": "agent_settled", "aborted": aborted}),
+            Up::Settled {
+                aborted, steers, ..
+            } => json!({"type": "agent_settled", "aborted": aborted, "steers": steers}),
             Up::Error { reason, .. } => {
                 self.error = Some(reason);
                 return None;

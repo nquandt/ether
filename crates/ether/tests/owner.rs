@@ -605,6 +605,19 @@ async fn post_run(a: &Node, id: &str) -> Posted {
     }
 }
 
+/// Makes the test's space the person's own one: only they start runs there.
+async fn own_space(node: &Node, p: &Posted) {
+    let s = &node.app().spaces;
+    let id = thread_of(node, &p.thread).await.created_by;
+    let mut person: Person = s.get(DEPLOYMENT, &id).await.unwrap().unwrap();
+    person.space = SPACE.into();
+    s.put(DEPLOYMENT, &person).await.unwrap();
+    // The space is one of the node's own, so the node keeps it, also when the
+    // person opted in only the node before this one.
+    node.sync_people().await.unwrap();
+    assert!(s.leads(SPACE), "the node left a space of its config");
+}
+
 /// Node A has taken the run and created its sandbox; the test, as the
 /// runner there, connects and plays the first half of the turn: a model
 /// message and a file write, each after its checkpoint (frames 1 to 5). It
@@ -667,6 +680,7 @@ async fn second_half_reattached(ws: &mut Ws, run: &str) -> Vec<Value> {
         &Up::Settled {
             seq: 8,
             aborted: false,
+            steers: None,
         },
     )
     .await;
@@ -826,6 +840,7 @@ async fn a_failed_model_call_stays_failed_on_the_next_gateway() {
         &Up::Settled {
             seq: 7,
             aborted: false,
+            steers: None,
         },
     )
     .await;
@@ -1021,6 +1036,110 @@ async fn a_control_only_node_steers_and_stops_through_the_store_and_tokens_are_c
     a.stop().await;
 }
 
+async fn thread_of(node: &Node, id: &str) -> Thread {
+    let spaces = &node.app().spaces;
+    spaces.get::<Thread>(SPACE, id).await.unwrap().unwrap()
+}
+
+/// Issue #303: Pi keeps a steer that comes after its last answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_the_agent_did_not_read_starts_the_next_run() {
+    let (w, mut creates) = World::new(shared_group(SandboxKind::Host));
+    let a = w.start("node-a", Roles::BOTH).await;
+    let mut ended = Vec::new();
+    for (run, steers) in [("run-read", 1), ("run-late", 0)] {
+        let p = post_run(&a, run).await;
+        own_space(&a, &p).await;
+        let (_, mut ws, mut log) = first_half(&a, &mut creates, &p.run).await;
+        let to = format!("/api/v1/s/{SPACE}/threads/{}/messages", p.thread);
+        let resp = reqwest::Client::new()
+            .post(format!("http://{}{to}", a.http()))
+            .header("cookie", &p.cookie)
+            .json(&json!({"text": "Add a title too"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        until_frame(&mut ws, "steer", &mut log).await;
+        send(&mut ws, &ckpt(6, S3, CkptReason::Message)).await;
+        send(&mut ws, &message(7, DONE, "stop")).await;
+        let end = Up::Settled {
+            seq: 8,
+            aborted: false,
+            steers: Some(steers),
+        };
+        send(&mut ws, &end).await;
+        let (na, rid) = (&a, p.run.as_str());
+        until("the end of the run", move || async move {
+            get_run(na, rid)
+                .await
+                .is_some_and(|r| r.state == RunState::Done)
+        })
+        .await;
+        ended.push(p);
+    }
+    let (read, late) = (&ended[0], &ended[1]);
+    let na = &a;
+    until("the next run", move || async move {
+        thread_of(na, &late.thread).await.run.as_deref() != Some(late.run.as_str())
+    })
+    .await;
+    let t = thread_of(&a, &late.thread).await;
+    let next = get_run(&a, t.run.as_ref().unwrap()).await.unwrap();
+    assert_eq!(next.starter.as_ref(), Some(&t.created_by));
+    assert_eq!(t.state, ThreadState::Running);
+    // The agent read the message of the other thread: nothing follows.
+    let again = ether::runner::read_late(a.app(), SPACE, &read.run).await;
+    assert!(again.unwrap().is_none());
+    let t = thread_of(&a, &read.thread).await;
+    assert_eq!(t.run.as_ref(), Some(&read.run));
+    a.stop().await;
+}
+
+/// The node of the run stopped after the end of the run and before it looked
+/// for a late message.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tick_finds_a_late_message_and_starts_one_run() {
+    let (w, _creates) = World::new(shared_group(SandboxKind::Host));
+    // It takes no runs, so nothing else moves.
+    let c = w.start("node-c", Roles::CONTROL).await;
+    let p = post_run(&c, "run-tick").await;
+    own_space(&c, &p).await;
+    let spaces = &c.app().spaces;
+    let t = thread_of(&c, &p.thread).await;
+    let seen = ether::app::now_ms();
+    let end = json!({"state": RunState::Done, "seen_message": seen, "updated": seen});
+    spaces.patch::<Run>(SPACE, &p.run, end).await.unwrap();
+    let all = [SPACE.to_string()];
+    ether::runner::late_tick(c.app(), &all).await.unwrap();
+    assert_eq!(thread_of(&c, &p.thread).await.run, t.run);
+
+    let mut m = ether::types::Message {
+        id: "msg-late".into(),
+        thread: t.id.clone(),
+        author: AuthorKind::Person,
+        author_id: t.created_by.clone(),
+        author_name: "Sam".into(),
+        body: "Add a title too".into(),
+        from: None,
+        client_id: None,
+        created: seen + 1,
+        tools: Vec::new(),
+    };
+    c.app().put_message(SPACE, &m).await.unwrap();
+    ether::runner::late_tick(c.app(), &all).await.unwrap();
+    let next = thread_of(&c, &p.thread).await.run.unwrap();
+    assert_ne!(next, p.run);
+    // The next run reads the thread when it starts.
+    (m.id, m.created) = ("msg-late-2".into(), seen + 2);
+    c.app().put_message(SPACE, &m).await.unwrap();
+    ether::runner::late_tick(c.app(), &all).await.unwrap();
+    assert_eq!(thread_of(&c, &p.thread).await.run, Some(next));
+    let runs = spaces.list::<Run>(SPACE, None).await.unwrap();
+    assert_eq!(runs.iter().filter(|r| r.thread == p.thread).count(), 2);
+    c.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_gateway_that_dies_with_its_sandbox_restages_from_the_checkpoint() {
     let (w, mut creates) = World::new(shared_group(SandboxKind::Host));
@@ -1076,6 +1195,7 @@ async fn a_gateway_that_dies_with_its_sandbox_restages_from_the_checkpoint() {
         &Up::Settled {
             seq: 3,
             aborted: false,
+            steers: None,
         },
     )
     .await;
@@ -1278,6 +1398,7 @@ async fn the_files_of_a_step_come_to_the_next_node_with_its_session() {
         &Up::Settled {
             seq: 3,
             aborted: false,
+            steers: None,
         },
     )
     .await;

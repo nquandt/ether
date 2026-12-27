@@ -206,6 +206,9 @@ if (readFileSync(sessionFile, "utf8").includes("then tool ")) {
   }
 }
 
+/** The steers that the agent did not read yet. */
+const steers: string[] = [];
+
 async function turn(id: string, text: string): Promise<void> {
   if (resumed) each(() => foundState(text));
   // For the test of a lost runner: the runner (this process's parent) dies.
@@ -219,7 +222,13 @@ async function turn(id: string, text: string): Promise<void> {
   aborted = false;
   messages.push({ role: "user", content: text });
   record({ role: "user", content: [{ type: "text", text }] });
+  out({ type: "message_end", message: { role: "user", content: text } });
   for (let round = 0; round < 12 && !aborted; round++) {
+    // As Pi: a steer comes in before the next model call.
+    for (const content of steers.splice(0)) {
+      messages.push({ role: "user", content });
+      out({ type: "message_end", message: { role: "user", content } });
+    }
     const m = await call();
     const content: unknown[] = [];
     if (m.text) content.push({ type: "text", text: m.text });
@@ -240,7 +249,7 @@ async function turn(id: string, text: string): Promise<void> {
         ? m.calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args } }))
         : undefined,
     });
-    if (!m.calls.length) break;
+    if (!m.calls.length && !steers.length) break;
     for (const c of m.calls) {
       const a = JSON.parse(c.args) as Record<string, unknown>;
       out({ type: "tool_execution_start", toolCallId: c.id, toolName: c.name, args: a });
@@ -275,7 +284,7 @@ rl.on("line", (line) => {
       out({ id: cmd.id, type: "response", command: "abort", success: true });
       return;
     case "steer":
-      messages.push({ role: "user", content: cmd.message ?? "" });
+      steers.push(cmd.message ?? "");
       out({ id: cmd.id, type: "response", command: "steer", success: true });
       return;
     default:
