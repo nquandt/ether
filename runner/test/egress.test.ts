@@ -41,7 +41,7 @@ test("the CA goes into a bundle with the system roots, and the tools use the pro
   assert.equal(readFileSync(env.NODE_EXTRA_CA_CERTS, "utf8"), PEM);
   assert.equal(env.NODE_USE_SYSTEM_CA, "1");
   assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:9");
-  assert.equal(env.NO_PROXY, "127.0.0.1,localhost,::1");
+  assert.equal(env.NO_PROXY, "127.0.0.1,localhost,.localhost,.ether.test,::1");
   // No credential of any kind.
   assert.ok(!Object.keys(env).some((k) => /TOKEN|PASSWORD|SECRET/.test(k)));
 });

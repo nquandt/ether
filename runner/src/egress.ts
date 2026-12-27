@@ -21,7 +21,7 @@
 // through undecrypted.
 
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** The system root bundles, in the order the runner looks for one. */
@@ -42,7 +42,7 @@ export const BUNDLE_VARS = [
   "CARGO_HTTP_CAINFO",
 ];
 
-const LOOPBACK = "127.0.0.1,localhost,::1";
+const LOOPBACK = "127.0.0.1,localhost,.localhost,.ether.test,::1";
 
 /**
  * The environment for the sandbox's tools, from the runner's own: the
@@ -53,6 +53,8 @@ export function egressEnv(
   env: NodeJS.ProcessEnv,
   state: string,
   systemBundles: string[] = SYSTEM_BUNDLES,
+  /** One more CA: the one of the containers' names (router.ts). */
+  names: string | null = null,
 ): Record<string, string> {
   const out: Record<string, string> = {};
   const proxy = env.ETHER_EGRESS_PROXY;
@@ -64,6 +66,7 @@ export function egressEnv(
   }
   if (ca === null) return out;
   if (!ca.includes("-----BEGIN CERTIFICATE-----")) throw new Error("ETHER_EGRESS_CA is not a PEM certificate");
+  if (names) ca = `${ca.trimEnd()}\n${names}`;
   if (proxy) {
     for (const k of ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"]) out[k] = proxy;
     out.NO_PROXY = out.no_proxy = LOOPBACK;
@@ -107,14 +110,18 @@ export function githubNote(env: NodeJS.ProcessEnv): string | null {
   return `GitHub from this sandbox: you may read ${which} (${how}). ${write}`;
 }
 
-/** Adds the CA to the system store where the runner may (root in an image); false where it may not. */
+/**
+ * Adds the CAs to the system store where the runner may (root in an image);
+ * false where it may not. The store takes one certificate per file.
+ */
 export function installSystemCa(caFile: string): boolean {
   const dir = "/usr/local/share/ca-certificates";
   const tool = ["/usr/sbin/update-ca-certificates", "/usr/bin/update-ca-certificates"].find((p) => existsSync(p));
   if (!tool || !existsSync(dir)) return false;
   try {
     accessSync(dir, constants.W_OK);
-    copyFileSync(caFile, join(dir, "ether-egress-ca.crt"));
+    const all = readFileSync(caFile, "utf8").match(/-----BEGIN CERTIFICATE-----[^]*?-----END CERTIFICATE-----/g) ?? [];
+    for (const [i, c] of all.entries()) writeFileSync(join(dir, `ether-egress-ca${i ? `-${i}` : ""}.crt`), `${c}\n`);
   } catch {
     return false;
   }

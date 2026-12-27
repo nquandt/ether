@@ -591,13 +591,18 @@ impl NodeEgress {
                 "the sandbox has no egress key".into(),
             );
         };
-        let Some((token, sandbox)) = crate::gateway::token_of_egress(&key) else {
+        let Some(crate::gateway::EgressCaller {
+            token,
+            sandbox,
+            services,
+        }) = crate::gateway::token_of_egress(&key)
+        else {
             return refuse(
                 StatusCode::FORBIDDEN,
                 "no live run has this sandbox's egress key".into(),
             );
         };
-        if !call.sandbox.is_empty() && call.sandbox != sandbox {
+        if !call.sandbox.is_empty() && call.sandbox != *services.as_ref().unwrap_or(&sandbox) {
             return refuse(
                 StatusCode::FORBIDDEN,
                 "the egress key is not this sandbox's".into(),
@@ -617,6 +622,14 @@ impl NodeEgress {
                 return crate::ado_feeds::refuse(&call.host, StatusCode::SERVICE_UNAVAILABLE, &why);
             }
         };
+        let package = matches!(&private, Found::Feed(_))
+            || matches!(&kind, Some(RuledKind::Feed(_) | RuledKind::AdoFeed));
+        if services.is_some() && !package {
+            return refuse(
+                StatusCode::FORBIDDEN,
+                "the Docker engine of a sandbox reaches only registries and package hosts".into(),
+            );
+        }
         // One route for each repository of the run.
         let git =
             crate::gateway::git_states(&token, crate::gateway::Caller::Egress).unwrap_or_default();

@@ -1,5 +1,5 @@
 //! What a project sets for its sandboxes: a setup command after the install
-//! of the tools, and CPU, memory and disk. The deployment has the limits:
+//! of the tools, CPU, memory and disk, and Docker for the agent. The deployment has the limits:
 //! they count when a person saves the project, and again when a run starts.
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,16 @@ pub struct ProjectSandbox {
     /// 20 GB with none.
     #[serde(default)]
     pub disk_gb: Option<u32>,
+    /// Whether the agent can use Docker; with none, it can. The engine has a
+    /// VM of its own, which starts at the first use ([`crate::services`]).
+    #[serde(default)]
+    pub docker: Option<bool>,
+    /// The CPUs of that VM; 2 with none.
+    #[serde(default)]
+    pub docker_cpus: Option<u32>,
+    /// The memory of that VM, for all containers together; 4 GB with none.
+    #[serde(default)]
+    pub docker_memory_gb: Option<u32>,
 }
 
 /// The most that a project may set. Of the deployment.
@@ -102,6 +112,12 @@ impl ProjectSandbox {
             ("CPUs", self.cpus, limits.cpus),
             ("GB of memory", self.memory_gb, limits.memory_gb),
             ("GB of disk", self.disk_gb, limits.disk_gb),
+            ("CPUs for Docker", self.docker_cpus, limits.cpus),
+            (
+                "GB of memory for Docker",
+                self.docker_memory_gb,
+                limits.memory_gb,
+            ),
             (
                 "minutes for the setup command",
                 self.setup_minutes,
@@ -121,6 +137,21 @@ impl ProjectSandbox {
     pub fn setup_limit_ms(&self, limits: &SandboxLimits) -> u64 {
         let min = self.setup_minutes.unwrap_or(SETUP_MINUTES);
         u64::from(min.clamp(1, limits.setup_minutes.max(1))) * 60_000
+    }
+
+    /// The size of the VM of the Docker engine; none: no Docker. The limits
+    /// count for it as for a sandbox.
+    pub fn docker_size(&self, limits: &SandboxLimits) -> Option<Size> {
+        let own = ProjectSandbox {
+            cpus: self.docker_cpus,
+            memory_gb: self.docker_memory_gb,
+            ..Default::default()
+        };
+        self.docker.unwrap_or(true).then(|| Size {
+            disk_mib: None,
+            pids: None,
+            ..own.size(None, limits)
+        })
     }
 
     /// The size of a sandbox: what the project sets, or more of it for a
@@ -177,6 +208,22 @@ mod tests {
         assert!(set(|p| p.cpus = Some(0)).is_err());
         assert!(set(|p| p.disk_gb = Some(51)).is_err());
         assert!(set(|p| p.setup_minutes = Some(31)).is_err());
+        let e = set(|p| p.docker_memory_gb = Some(9)).unwrap_err();
+        assert!(e.contains("from 1 to 8 GB of memory for Docker"), "{e}");
+    }
+
+    #[test]
+    fn docker_is_there_if_the_project_does_not_turn_it_off() {
+        let mut l = SandboxLimits::default();
+        let mut p = ProjectSandbox::default();
+        let s = p.docker_size(&l).unwrap();
+        assert_eq!((s.cpu_milli, s.memory_mib), (2000, 4096));
+        p.docker_memory_gb = Some(6);
+        assert_eq!(p.docker_size(&l).unwrap().memory_mib, 6144);
+        l.memory_gb = 3;
+        assert_eq!(p.docker_size(&l).unwrap().memory_mib, 3072, "the limit");
+        p.docker = Some(false);
+        assert_eq!(p.docker_size(&l), None);
     }
 
     #[test]

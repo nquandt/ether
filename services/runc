@@ -1,0 +1,27 @@
+#!/bin/sh
+# The engine calls this in place of runc. A step of an image build (`run`)
+# and a container (`create`) get the egress CA on /dev, which is not a part
+# of an image, so a built image has no trace of it. Only a build step gets
+# the proxy: it downloads packages. A service has no way out.
+b= cmd= p=
+for a in "$@"; do
+  case "$a" in
+    run | create) [ -n "$cmd" ] || cmd=$a ;;
+    --bundle=*) b=${a#--bundle=} ;;
+  esac
+  case "$p" in --bundle | -b) b=$a ;; esac
+  p=$a
+done
+if [ -n "$cmd" ] && [ -f "$b/config.json" ] && [ -f /run/ether-ca.pem ]; then
+  px=
+  [ "$cmd" = run ] && px=$ETHER_BUILD_PROXY
+  jq --arg px "$px" '
+    .mounts += [{destination: "/dev/ether-ca.pem", type: "bind", source: "/run/ether-ca.pem", options: ["bind", "ro"]}]
+    | .process.env = ((["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE", "PIP_CERT", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO"] | map(. + "=/dev/ether-ca.pem"))
+      + (if $px == "" then [] else (["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] | map(. + "=" + $px)) end)
+      + (.process.env // []))' \
+    "$b/config.json" > "$b/config.ether" || exit 1
+  cat "$b/config.ether" > "$b/config.json"
+  rm -f "$b/config.ether"
+fi
+exec /usr/local/bin/runc.real "$@"

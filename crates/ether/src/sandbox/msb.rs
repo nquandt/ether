@@ -21,7 +21,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,6 +83,12 @@ fn run_args(spec: &SandboxSpec, port: u16) -> Vec<String> {
     ]);
     if let Some(r) = &spec.reference {
         a.extend(["-v".into(), format!("{}:{REFERENCE_MOUNT}:ro", r.display())]);
+    }
+    if let Some(d) = &spec.data_disk {
+        a.extend([
+            "--mount-owned".into(),
+            format!("{}:kind=disk,size={}G", d.path, d.gib),
+        ]);
     }
     a.push(spec.image.clone());
     if !spec.command.is_empty() {
@@ -288,6 +294,16 @@ impl SandboxGroup for MsbGroup {
         Ok(sb)
     }
 
+    fn has_services(&self, _kind: SandboxKind) -> bool {
+        true
+    }
+
+    async fn services_image(&self, _kind: SandboxKind, tmp: &Path) -> Result<(), GroupError> {
+        crate::services::get_image(tmp, self.home.as_deref())
+            .await
+            .map_err(GroupError::Other)
+    }
+
     async fn destroy(&self, sb: &SandboxRef) -> Result<(), GroupError> {
         self.proxy.close(&sb.name);
         // `rm` of a missing sandbox exits 1 with no message: tell by inspect.
@@ -385,6 +401,7 @@ mod tests {
             env: BTreeMap::new(),
             command: vec!["sleep".into(), "9".into()],
             reference: None,
+            data_disk: None,
         };
         let s = run_args(&spec, 47001).join(" ");
         assert!(

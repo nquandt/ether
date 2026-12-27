@@ -79,6 +79,17 @@ When a step fails, the line says so in red and the output is in the step. The ag
 
 An owner, or the person who made the project, sets the setup command and the size of the sandbox in the project: **Settings**, **Sandbox**. The setup command is for what each run needs, such as `npm ci`. Everyone in the project can read it, so do not put a secret in it. An owner sets the limits for all projects in **Settings**, **Sandboxes**.
 
+## Docker in a thread
+
+The agent can use Docker: start a database, build an image, or start the services of a Compose file. You do nothing for it. The containers run in a second small computer next to the sandbox, which starts when the agent uses Docker for the first time. It stops and goes with the sandbox.
+
+- **Ports and names.** The agent reaches a container at `localhost:<port>`, and a web service also at `https://<service>.<project>.ether.test`. These addresses work only in the sandbox, not in your browser.
+- **Files.** The folder of the project cannot be a mount (`volumes: .:/app`). The agent builds an image with the code, or runs your program in the sandbox and only its services in containers. A small configuration file works: the container gets a copy. An empty data folder becomes a volume.
+- **Limits.** Containers have no special rights, no devices and no network of the host. They download from the same package hosts as the sandbox.
+- **Size.** 2 CPUs and 4 GB of memory for all containers. An owner, or the person who made the project, changes this or turns Docker off in the project: **Settings**, **Sandbox**, **Docker**.
+
+Docker is not available in sandboxes on Azure yet.
+
 ## When a run fails
 
 A red box at the end of the thread says what happened, what is saved, and what is on GitHub or Azure DevOps. Ether tries one more time by itself before it shows the box.

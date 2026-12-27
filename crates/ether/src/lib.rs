@@ -82,6 +82,7 @@ pub mod sandbox_image;
 pub mod sandbox_settings;
 pub mod seed;
 pub mod service;
+pub mod services;
 pub mod spaces;
 pub mod speech;
 pub mod start_steps;

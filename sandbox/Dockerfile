@@ -41,6 +41,11 @@ ENV MISE_DATA_DIR=/opt/mise \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     PATH=/opt/mise/shims:/root/.cargo/bin:/root/go/bin:/root/.dotnet/tools:/root/.local/bin:$PATH
+# The Docker client, Compose and buildx, static programs of the version of the
+# engine in the services VM (services/Dockerfile). The runner makes the socket
+# (runner/src/docker.ts); there is no engine here.
+COPY --from=docker:28.5.2-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker:28.5.2-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
 # The build context is the repository root (the runner lives in runner/).
 COPY sandbox/ask.ts /ether/ask.ts
 # ether-runner: the in-sandbox runner (runner/). Node runs its TypeScript

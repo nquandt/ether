@@ -1,0 +1,8 @@
+{
+  "name": "ether-services",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The program in the services VM of a sandbox: starts the Docker engine and connects it to the node.",
+  "license": "SEE LICENSE IN ../LICENSE.md",
+  "type": "module"
+}

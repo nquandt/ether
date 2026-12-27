@@ -50,6 +50,11 @@ pub struct FakeGroup {
     state: Mutex<FakeState>,
     /// The idle suspend, as on ACA. None: no sandbox suspends by itself.
     idle: Option<Duration>,
+    /// A test that holds this for writing makes the download of the services
+    /// image slow.
+    pub images: tokio::sync::RwLock<()>,
+    /// How often a start asked for that image.
+    pub image_asks: std::sync::atomic::AtomicU32,
 }
 
 impl FakeGroup {
@@ -80,6 +85,8 @@ impl FakeGroup {
             proxy: EgressProxy::new(),
             state: Mutex::new(FakeState::default()),
             idle: None,
+            images: Default::default(),
+            image_asks: Default::default(),
         }
     }
 
@@ -131,6 +138,12 @@ impl FakeGroup {
             .keys()
             .cloned()
             .collect()
+    }
+
+    /// The environment of a sandbox, with its egress proxy.
+    pub fn env(&self, name: &str) -> Option<BTreeMap<String, String>> {
+        let st = self.state.lock().expect("lock");
+        st.boxes.get(name).map(|b| b.env.clone())
     }
 
     /// Puts a file into the sandbox, as a program in it does.
@@ -276,6 +289,17 @@ impl SandboxGroup for FakeGroup {
             .filter(|(_, b)| has_labels(&b.labels, labels))
             .map(|(n, b)| self.info(n, b))
             .collect())
+    }
+
+    fn has_services(&self, _kind: SandboxKind) -> bool {
+        true
+    }
+
+    async fn services_image(&self, _: SandboxKind, _: &std::path::Path) -> Result<(), GroupError> {
+        self.image_asks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _there = self.images.read().await;
+        Ok(())
     }
 
     async fn inspect(&self, sb: &SandboxRef) -> Result<Option<SandboxInfo>, GroupError> {
@@ -506,6 +530,7 @@ mod tests {
             env: BTreeMap::new(),
             command: Vec::new(),
             reference: None,
+            data_disk: None,
         };
         g.create(&mk("r1")).await.expect("first");
         assert!(matches!(

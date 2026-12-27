@@ -404,6 +404,9 @@ enum NodeCmd {
         /// Only print the name of the image that this version uses.
         #[arg(long)]
         name: bool,
+        /// The image of the Docker engine for the agents, in place of the sandbox image.
+        #[arg(long)]
+        services: bool,
     },
 }
 
@@ -1032,11 +1035,30 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             };
             up(&data, o).await
         }
-        NodeCmd::SandboxImage { name: true } => {
-            println!("{}", ether::sandbox_image::reference());
+        NodeCmd::SandboxImage {
+            name: true,
+            services,
+        } => {
+            let name = match services {
+                true => ether::services::image().to_string(),
+                false => ether::sandbox_image::reference().to_string(),
+            };
+            println!("{name}");
             Ok(())
         }
-        NodeCmd::SandboxImage { name: false } => {
+        NodeCmd::SandboxImage {
+            name: false,
+            services: true,
+        } => {
+            let msb_home = NodeConfig::load(&data).ok().and_then(|c| c.msb_home);
+            ether::services::get_image(&data.join("services-build"), msb_home.as_deref()).await?;
+            println!("microsandbox has {}", ether::services::image());
+            Ok(())
+        }
+        NodeCmd::SandboxImage {
+            name: false,
+            services: false,
+        } => {
             let msb_home = NodeConfig::load(&data).ok().and_then(|c| c.msb_home);
             let msb_home = msb_home.as_deref();
             ether::harness::build_image(&data.join("sandbox-build")).await?;
@@ -2444,7 +2466,10 @@ mod tests {
         ));
         assert!(matches!(
             node(&["ether", "sandbox-image"]),
-            NodeCmd::SandboxImage { name: false }
+            NodeCmd::SandboxImage {
+                name: false,
+                services: false
+            }
         ));
         assert!(matches!(
             node(&["ether", "service", "install"]),

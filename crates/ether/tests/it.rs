@@ -57,6 +57,7 @@ mod runner;
 mod runpath;
 mod sandbox_group;
 mod sealed_store;
+mod services;
 mod settings;
 mod slow_open;
 mod speech;

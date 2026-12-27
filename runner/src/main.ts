@@ -26,6 +26,8 @@
 //   ETHER_EGRESS_CA, ETHER_EGRESS_CA_FILE   the egress layer's CA: the tools
 //                        the runner starts trust it and use the proxy (see
 //                        egress.ts)
+//   ETHER_DOCKER         the path of the Docker socket that the runner makes
+//                        (see docker.ts); not set: no Docker in the sandbox
 //
 // Exit codes: 0 stopped by the node, 1 a failure, 2 refused, 3 superseded,
 // 4 no connection to the node for too long (only with ETHER_RUNNER_BREAK_MS;
@@ -55,6 +57,8 @@ import { oomKills, stopReason } from "./oom.ts";
 import { DEFAULT_SETUP_MS, Setup, took } from "./setup.ts";
 import { IMAGE_MISE, INSTALL_HINT, installAll, miseEnv } from "./tools.ts";
 import { take } from "./take.ts";
+import { DOCKER_ENV, DOCKER_NOTE, DockerDoor } from "./docker.ts";
+import { authority, Router } from "./router.ts";
 import { change, checkpoint, head, pool, prepare, ship, withSession } from "./workspace.ts";
 import type { Step } from "./setup.ts";
 import type { Change, Points } from "./workspace.ts";
@@ -83,6 +87,8 @@ export interface Settings {
   pingMs: number;
   /** The egress proxy, if the sandbox has one. */
   egress: string | null;
+  /** Where the Docker socket goes; null: no Docker. */
+  docker: string | null;
 }
 
 /** The start settings from the environment. The token leaves the environment, so no child inherits it. */
@@ -111,6 +117,7 @@ export function settingsFromEnv(env: NodeJS.ProcessEnv = process.env): Settings 
     breakMs: num("ETHER_RUNNER_BREAK_MS", 0),
     pingMs: num("ETHER_RUNNER_PING_MS", 15000),
     egress: env.ETHER_EGRESS_PROXY || null,
+    docker: env.ETHER_DOCKER || null,
   };
 }
 
@@ -198,8 +205,19 @@ export async function run(s: Settings): Promise<number> {
   log(`version ${RUNNER_VERSION} started`);
   // The egress layer: git, Pi and the agent's tools use the proxy and trust
   // its CA. No credential: the node adds it outside the sandbox.
-  const egress = egressEnv(process.env, s.state);
-  Object.assign(process.env, egress);
+  const names = join(s.state, "names");
+  let router: Router | undefined;
+  let namesCa: string | null = null;
+  if (s.docker) {
+    try {
+      namesCa = authority(names);
+      router = new Router({ dir: names });
+    } catch (e) {
+      log(`no HTTPS names for containers: ${(e as Error).message}`);
+    }
+  }
+  const egress = egressEnv(process.env, s.state, undefined, namesCa);
+  Object.assign(process.env, egress, s.docker ? DOCKER_ENV : {});
   if (egress.NODE_EXTRA_CA_CERTS && !installSystemCa(egress.NODE_EXTRA_CA_CERTS)) {
     log("the egress CA is not in the system store (not root): the tools take it from the environment");
   }
@@ -249,6 +267,7 @@ export async function run(s: Settings): Promise<number> {
     conn.close();
     forward.close();
     relay?.close();
+    door?.close();
     await pi?.stop();
     finish(code);
   };
@@ -316,7 +335,7 @@ export async function run(s: Settings): Promise<number> {
    */
   const setUp = async (work: string, command: Stage["setup"]): Promise<{ always: string; now: string | null }> => {
     const hints = (...l: (string | null)[]): string => l.filter(Boolean).map((n) => `\n\n${n}`).join("");
-    const github = githubNote(process.env);
+    const github = hints(githubNote(process.env), door ? DOCKER_NOTE : null).trim() || null;
     const env = { work, env: process.env, signal: stopSetup.signal };
     const after = async (tools: string | null): Promise<string | null> => {
       // Once in a sandbox: a kept one has what the command made.
@@ -577,6 +596,7 @@ export async function run(s: Settings): Promise<number> {
   // Through the egress proxy where the sandbox has one: the relay sets the
   // Host line that Node's WebSocket cannot.
   let relay: Relay | null = null;
+  let door: DockerDoor | null = null;
   let url = s.url;
   if (s.egress && url.startsWith("ws://")) {
     const u = new URL(url);
@@ -621,6 +641,19 @@ export async function run(s: Settings): Promise<number> {
   // An Ether tool call goes up after the harness's events before it.
   const forward = new Forward(conn, (f) => serial(() => void conn.sendDurable(f)));
   await forward.listen();
+  if (s.docker) {
+    const u = new URL(s.url);
+    const d = new DockerDoor(
+      { url: `${u.protocol}//${u.host}`, proxy: s.egress, token: s.token },
+      { project: () => (stage ? [stage.work, ...repos.map((r) => r.dir)] : []), router, state: join(s.state, "docker-ports.json"), log },
+    );
+    try {
+      await d.listen(s.docker);
+      door = d;
+    } catch (e) {
+      log(`no Docker: ${(e as Error).message}`);
+    }
+  }
   conn.start();
   return finished;
 }

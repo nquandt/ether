@@ -117,6 +117,8 @@ pub struct RemoteSpec {
     pub files: Option<crate::step_files::Scope>,
     pub stage: Stage,
     pub size: Size,
+    /// The size of the VM of the agent's Docker engine; none: no Docker.
+    pub docker: Option<Size>,
     /// The repositories whose saved change is finished work: key and folder.
     pub finished: Vec<(String, String)>,
     /// The egress layer of the sandbox, if its calls to ruled hosts go
@@ -176,7 +178,7 @@ pub struct Layer {
 }
 
 impl Layer {
-    fn of(spec: &RemoteSpec) -> Layer {
+    pub fn of(spec: &RemoteSpec) -> Layer {
         Layer {
             listener: spec.listener.clone(),
             token_in_env: spec.token_in_env,
@@ -208,6 +210,19 @@ impl Layer {
             p.ruled_to = e.rewrite_to.clone();
         }
         p
+    }
+}
+
+impl Layer {
+    /// The policy of the sandbox's services VM: the same hosts, with its own
+    /// token and its own key, which opens only the package hosts.
+    pub fn for_services(&self, token: String, key: &Secret) -> EgressPolicy {
+        Layer {
+            runner_token: token,
+            token_in_env: false,
+            ..self.clone()
+        }
+        .policy(Some(key))
     }
 }
 
@@ -274,6 +289,17 @@ impl Listener {
 
     fn tls(&self) -> bool {
         matches!(self, Listener::At { tls: true, .. })
+    }
+
+    /// Its address for a WebSocket, with no path.
+    pub fn url(&self) -> String {
+        let (host, port) = self.host_port();
+        let authority = match (host.contains(':'), self.tls() && port == 443) {
+            (_, true) => host,
+            (true, false) => format!("[{host}]:{port}"),
+            (false, false) => format!("{host}:{port}"),
+        };
+        format!("{}://{authority}", if self.tls() { "wss" } else { "ws" })
     }
 }
 
@@ -508,18 +534,10 @@ impl Drop for Keepalive {
 /// The sandbox that `spec` asks the group for.
 fn sandbox_spec(spec: &RemoteSpec, layer: &Layer, name: String) -> SandboxSpec {
     let (_, state) = folders(spec.kind);
-    let (host, port) = spec.listener.host_port();
-    let tls = spec.listener.tls();
-    let authority = match (host.contains(':'), tls && port == 443) {
-        (_, true) => host.clone(),
-        (true, false) => format!("[{host}]:{port}"),
-        (false, false) => format!("{host}:{port}"),
-    };
-    let scheme = if tls { "wss" } else { "ws" };
     let mut env = BTreeMap::from([
         (
             "ETHER_RUNNER_URL".to_string(),
-            format!("{scheme}://{authority}/runner"),
+            format!("{}/runner", spec.listener.url()),
         ),
         ("ETHER_RUNNER_RUN".to_string(), spec.run.clone()),
         ("ETHER_RUNNER_EPOCH".to_string(), spec.epoch.to_string()),
@@ -539,6 +557,9 @@ fn sandbox_spec(spec: &RemoteSpec, layer: &Layer, name: String) -> SandboxSpec {
             }
         }
     }
+    if crate::services::has(spec) {
+        env.insert("ETHER_DOCKER".to_string(), "/var/run/docker.sock".into());
+    }
     let mut labels = sandbox::labels(
         &spec.deployment,
         &spec.space,
@@ -557,6 +578,7 @@ fn sandbox_spec(spec: &RemoteSpec, layer: &Layer, name: String) -> SandboxSpec {
         env,
         command: spec.command.clone(),
         reference: None,
+        data_disk: None,
     }
 }
 
@@ -591,6 +613,8 @@ pub struct Remote {
     /// The repositories whose saved change is finished work, by key and
     /// folder (see [`crate::step_files::carried`]).
     finished: Vec<(String, String)>,
+    /// The sandbox may use Docker while this run is live.
+    docker: Option<crate::services::Open>,
 }
 
 impl Remote {
@@ -641,6 +665,7 @@ impl Remote {
                     eprintln!("[{}] the new egress key was not set: {e}", sb.name);
                 }
             }
+            let docker = crate::services::open(&spec, &layer, &sb);
             return Ok(Remote {
                 conn,
                 group: spec.group,
@@ -661,6 +686,7 @@ impl Remote {
                 list,
                 setup,
                 finished: spec.finished,
+                docker,
             });
         }
         if let Some(e) = &spec.egress
@@ -699,6 +725,7 @@ impl Remote {
             start.elapsed().as_millis()
         ));
         let keepalive = Keepalive::start(spec.group.clone(), sb.clone());
+        let docker = crate::services::open(&spec, &layer, &sb);
         Ok(Remote {
             conn,
             group: spec.group,
@@ -719,6 +746,7 @@ impl Remote {
             list,
             setup,
             finished: spec.finished,
+            docker,
         })
     }
 
@@ -814,6 +842,7 @@ impl Remote {
             list: spec.stage.repos.is_some(),
             setup: fresh && spec.stage.setup.is_some() && !spec.stage.ship_only,
             finished: spec.finished.clone(),
+            docker: None,
         };
         tokio::time::timeout_at(start + REUSE_CONNECT, async {
             while !matches!(r.conn.next().await, Some(Incoming::Connected(_)) | None) {}
@@ -855,6 +884,8 @@ impl Remote {
             if !crate::gateway::bind_egress(&spec.gateway_token, key.expose(), &r.sb.name) {
                 return Err("the run token is not live".into());
             }
+            // After the bind: its key hangs on the one of the sandbox.
+            r.docker = crate::services::open(&spec, &r.layer, &r.sb);
             // A new sandbox had this key from its create on.
             if !fresh {
                 tokio::time::sleep_until(set + r.group.egress_settle(r.sb.kind)).await;
@@ -1359,6 +1390,8 @@ impl Remote {
     /// Stops the runner and destroys its sandbox.
     pub async fn stop(mut self) {
         self.keepalive.stop();
+        // Before the destroy: no services VM starts after it.
+        self.docker = None;
         self.conn.send(&Down::Stop);
         if let Err(e) = self.group.destroy(&self.sb).await {
             eprintln!("[{}] the sandbox was not removed: {e}", self.sb.name);
@@ -1400,6 +1433,7 @@ mod tests {
             files: None,
             stage: Stage::default(),
             size: Size::default(),
+            docker: Some(Size::default()),
             egress: None,
             finished: Vec::new(),
         }

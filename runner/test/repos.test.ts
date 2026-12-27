@@ -61,7 +61,7 @@ class Sandbox {
     const s: Settings = {
       url: `ws://127.0.0.1:${this.g.port}/runner`, token: null, run: "run-1", epoch: 1, state: temp("state-"),
       pi: ["node", fileURLToPath(new URL("./fake-pi.ts", import.meta.url))], mise: [], setupMs: 600_000, image: null,
-      spoolMax: 1 << 20, backoffMs: 1, breakMs: 0, pingMs: 3_600_000, egress: null,
+      spoolMax: 1 << 20, backoffMs: 1, breakMs: 0, pingMs: 3_600_000, egress: null, docker: null,
     };
     this.code = run(s);
     this.peer = await this.g.peers.next();

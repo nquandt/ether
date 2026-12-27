@@ -130,7 +130,7 @@ See [v1-build-spec.md](v1-build-spec.md).
 
 ### No Docker sandbox kind, and Docker for the work of an agent (owner, 2026-12-26)
 
-The Docker sandbox kind is gone ([#269](https://github.com/nquandt/ether/issues/269)). The services VM is not built yet ([#270](https://github.com/nquandt/ether/issues/270)). This replaces "V1 fallback" and "Runs that need Docker" above.
+The Docker sandbox kind is gone ([#269](https://github.com/nquandt/ether/issues/269)). The services VM ([#270](https://github.com/nquandt/ether/issues/270)) works on microsandbox, not yet on Azure ([architecture.md](architecture.md#3c-docker-for-an-agent)). This replaces "V1 fallback" and "Runs that need Docker" above.
 
 - **Two sandbox kinds:** microsandbox on a computer, Azure Container Apps in the cloud. Virtualization is a basic requirement of a computer that runs agents. A computer without it still serves and leads, with 0 slots.
 - **What went with the Docker kind:** its forwarder container and networks, the gateway on the Docker bridge, and the run token that worked only from its container's address. A run through the runner has its token bound to the runner connection, on both kinds.
@@ -139,7 +139,9 @@ The Docker sandbox kind is gone ([#269](https://github.com/nquandt/ether/issues/
 - **Docker for an agent is a services VM.** At the first `docker` command, the thread gets a second VM with an engine, and each service is a container of its own there. The agent's sandbox has only the client. A broker checks each request, and the services do not use the CPU and memory of the agent.
 - **One design for both kinds.** Azure sandboxes accept no incoming connections, so both VMs connect out to Ether, which joins them. A proof on microsandbox comes first.
 - **Downloads in the services VM** go through the egress proxy, as in a sandbox: the presets `docker`, `ghcr`, `mcr`, `quay` and `alpine` name the public registries and mirrors. `apt` in the images of Debian and Ubuntu asks over `http://`; the node takes that for a package host only, and reads it over HTTPS.
-- **HTTPS names for the services (owner, 2026-12-27; not built yet).** In the sandbox, `https://<service>.<project>.ether.localhost` reaches a web service with no port number and a certificate that verifies. `localhost:<port>` works too, for a database for example. Each sandbox makes its own certificate authority, which can sign only these local names. Between containers it stays plain HTTP by service name. The names work only in the sandbox: a link for a person is another feature.
+- **HTTPS names for the services (owner, 2026-12-27).** In the sandbox, `https://<service>.<project>.ether.test` reaches a web service with no port number and a certificate that verifies. `localhost:<port>` works too, for a database for example. Each sandbox makes its own certificate authority, which can sign only these local names. The names are in the hosts file of the sandbox, at 127.0.0.2, so they do not take port 80 or 443 of `localhost`. They do not end in `.localhost`: curl and browsers then use 127.0.0.1 and never read the hosts file. Between containers it stays plain HTTP by service name. The names work only in the sandbox: a link for a person is another feature.
+- **No mount of the project (owner, 2026-12-27).** The code goes into an image; a container is for the services around it. Only small mounts are possible, as copies, and data folders, as volumes. A shared folder between the two VMs can come later.
+- **On by default,** with a switch and a size in the project.
 - **Not one VM for each service:** the networks, names and volumes of Compose would have to be built again. **Not the engine in the agent's VM:** the services would take its memory, and the agent would control the engine.
 
 ## Install scopes (2026-12-20)

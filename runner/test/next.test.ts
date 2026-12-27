@@ -50,6 +50,7 @@ const settings = (g: Gateway, state: string, mise: string[]): Settings => ({
   breakMs: 0,
   pingMs: 3_600_000,
   egress: null,
+  docker: null,
 });
 
 const SESSION = '{"type":"session","version":3,"id":"s","cwd":"/work"}\n';

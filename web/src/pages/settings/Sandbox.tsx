@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import type { Project } from '../../api/client';
 import { api, call } from '../../api/client';
-import { DEFAULTS, formOf, formProblem, LIMITS, limitsOf, LIMITS_MAX, NUMBERS, numberProblem, settingsOf, type Form } from '../../lib/sandbox';
+import { DEFAULTS, dockerOf, dockerProblem, formOf, formProblem, LIMITS, limitsOf, LIMITS_MAX, NUMBERS, numberProblem, settingsOf, type Form } from '../../lib/sandbox';
 import { useCtx } from '../../shell/me';
 import { Field } from '../../ui/bits';
 import { Changed, useEdit } from '../../ui/changed';
@@ -24,9 +24,10 @@ export function ProjectSandboxPage({ p, admin }: { p: Project; admin: boolean })
   const limits = me.deployment.sandbox_limits ?? LIMITS;
   const [setup, setSetup] = useState(p.sandbox?.setup ?? '');
   const [form, setForm] = useState(() => formOf(p.sandbox));
-  const [saved, setSaved] = useState(() => JSON.stringify(settingsOf(p.sandbox?.setup ?? '', formOf(p.sandbox))));
-  const body = settingsOf(setup, form);
-  const problem = formProblem(form, limits, true);
+  const [docker, setDocker] = useState(() => dockerOf(p.sandbox));
+  const [saved, setSaved] = useState(() => JSON.stringify(settingsOf(p.sandbox?.setup ?? '', formOf(p.sandbox), dockerOf(p.sandbox))));
+  const body = settingsOf(setup, form, docker);
+  const problem = formProblem(form, limits, true) ?? dockerProblem(docker, limits);
   const same = JSON.stringify(body) === saved;
   const save = useEdit(
     p.version,
@@ -38,24 +39,27 @@ export function ProjectSandboxPage({ p, admin }: { p: Project; admin: boolean })
   const load = (o: Record<string, unknown>) => {
     setSetup(setupOf(o));
     setForm(formOf(boxOf(o)));
-    setSaved(JSON.stringify(settingsOf(setupOf(o), formOf(boxOf(o)))));
+    setDocker(dockerOf(boxOf(o)));
+    setSaved(JSON.stringify(settingsOf(setupOf(o), formOf(boxOf(o)), dockerOf(boxOf(o)))));
   };
-  const number = (key: keyof Form, label: string, hint: string) => {
-    const wrong = numberProblem(form[key], limits[key], true);
+  const box = (key: keyof Form, label: string, hint: string, value: string, set: (v: string) => void) => {
+    const wrong = numberProblem(value, limits[key], true);
     return (
       <Field label={label} hint={wrong ?? hint}>
         <input
           className="inp"
           inputMode="numeric"
-          value={form[key]}
+          value={value}
           disabled={!admin}
           aria-invalid={wrong != null}
           placeholder={String(DEFAULTS[key])}
-          onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+          onChange={(e) => set(e.target.value)}
         />
       </Field>
     );
   };
+  const number = (key: keyof Form, label: string, hint: string) =>
+    box(key, label, hint, form[key], (v) => setForm({ ...form, [key]: v }));
   return (
     <form
       className="sb-form"
@@ -111,7 +115,37 @@ export function ProjectSandboxPage({ p, admin }: { p: Project; admin: boolean })
           </p>
         </div>
       </Card>
-      <Changed edit={save} fields={[{ label: 'Setup command', mine: setup, of: setupOf }, ...numberFields(form, boxOf)]} load={load} />
+      <Card title="Docker">
+        <div className="form">
+          <label className="switch">
+            <input type="checkbox" checked={docker.on} disabled={!admin} onChange={(e) => setDocker({ ...docker, on: e.target.checked })} />
+            Agents of this project may use Docker
+          </label>
+          <p className="s-note">
+            The containers of a thread run in a second virtual machine next to its sandbox. It starts at the first Docker command. A thread that
+            does not use Docker does not have it.
+          </p>
+          {docker.on && (
+            <div className="sb-nums two">
+              {box('cpus', 'CPUs for Docker', `At most ${limits.cpus}`, docker.cpus, (v) => setDocker({ ...docker, cpus: v }))}
+              {box('memory_gb', 'Memory for Docker in GB', `For all containers together. At most ${limits.memory_gb}`, docker.memory_gb, (v) =>
+                setDocker({ ...docker, memory_gb: v }),
+              )}
+            </div>
+          )}
+        </div>
+      </Card>
+      <Changed
+        edit={save}
+        fields={[
+          { label: 'Setup command', mine: setup, of: setupOf },
+          ...numberFields(form, boxOf),
+          { label: 'Docker', mine: docker.on ? 'On' : 'Off', of: (o) => (dockerOf(boxOf(o)).on ? 'On' : 'Off') },
+          { label: 'CPUs for Docker', mine: docker.cpus, of: (o) => dockerOf(boxOf(o)).cpus },
+          { label: 'Memory for Docker in GB', mine: docker.memory_gb, of: (o) => dockerOf(boxOf(o)).memory_gb },
+        ]}
+        load={load}
+      />
       {admin && !same && (
         <div className="acts">
           <button className="f-btn pri" disabled={save.blocked || problem != null}>

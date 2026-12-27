@@ -47,9 +47,29 @@ export function formProblem(f: Form, max: SandboxLimits, mayBeEmpty: boolean): s
 
 const numberOf = (t: string) => (t.trim() === '' ? null : Number(t.trim()));
 
+/** Docker for a project's agents, as the form has it: with no setting it is on. */
+export interface Docker {
+  on: boolean;
+  cpus: string;
+  memory_gb: string;
+}
+
+export function dockerOf(o: unknown): Docker {
+  const r = (o && typeof o === 'object' ? o : {}) as Record<string, unknown>;
+  return { on: r.docker !== false, cpus: textOf(r.docker_cpus), memory_gb: textOf(r.docker_memory_gb) };
+}
+
+/** The first problem of the numbers of Docker, or null. */
+export function dockerProblem(d: Docker, max: SandboxLimits): string | null {
+  return numberProblem(d.cpus, max.cpus, true) ?? numberProblem(d.memory_gb, max.memory_gb, true);
+}
+
 /** The settings that a project's form sends. */
-export function settingsOf(setup: string, f: Form): ProjectSandbox {
+export function settingsOf(setup: string, f: Form, d: Docker): ProjectSandbox {
   return {
+    docker: d.on ? null : false,
+    docker_cpus: numberOf(d.cpus),
+    docker_memory_gb: numberOf(d.memory_gb),
     setup: setup.trim() || null,
     cpus: numberOf(f.cpus),
     memory_gb: numberOf(f.memory_gb),

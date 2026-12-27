@@ -12414,6 +12414,31 @@
             "description": "20 GB with none.",
             "minimum": 0
           },
+          "docker": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the agent can use Docker; with none, it can. The engine has a\nVM of its own, which starts at the first use ([`crate::services`])."
+          },
+          "docker_cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The CPUs of that VM; 2 with none.",
+            "minimum": 0
+          },
+          "docker_memory_gb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The memory of that VM, for all containers together; 4 GB with none.",
+            "minimum": 0
+          },
           "memory_gb": {
             "type": [
               "integer",
