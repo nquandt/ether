@@ -1560,6 +1560,134 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/s/{space}/computers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The person's computers where a local session can start from the web app. */
+        get: operations["list_computers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/computers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** The person turned it off at the computer: it goes from the list. */
+        delete: operations["remove_computer"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/computers/{id}/orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keeps this computer in the list, and says which starts wait for it: a line
+         *     for each, and empty lines while there is none. It stays open.
+         */
+        post: operations["computer_orders"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/computers/{id}/starts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks a computer to start a local session. It asks before commands, as each
+         *     session with no `--auto`. Look at the start until it is started or failed.
+         */
+        post: operations["start_on_computer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/computers/{id}/starts/{start}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How far a start is. */
+        get: operations["look_at_start"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/computers/{id}/starts/{start}/failed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The computer says why a start did not work. */
+        post: operations["start_failed"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/computers/{id}/starts/{start}/take": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The computer takes a start: what it has to start. Too late, it gets a
+         *     refusal and starts nothing.
+         */
+        post: operations["take_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/s/{space}/inbox/{id}": {
         parameters: {
             query?: never;
@@ -2692,6 +2820,19 @@ export interface components {
         };
         /** @enum {string} */
         ClaimKind: "new_owner" | "owner_sign_in" | "invite";
+        /** @description A computer where the person can start a local session. */
+        Computer: {
+            /** @description It takes a start now. */
+            connected: boolean;
+            folders: string[];
+            id: string;
+            name: string;
+        };
+        /** @description What the computer says about itself. */
+        ComputerHere: {
+            folders: string[];
+            name: string;
+        };
         /** @description A device sign-in to GitHub Copilot. The device code stays on the node. */
         CopilotSignIn: {
             /** @description The person's `github_copilot` backend, once signed in. */
@@ -4050,6 +4191,13 @@ export interface components {
             on: components["schemas"]["EventKind"];
             /** @description The first message of each run's thread; the event follows it. */
             task: string;
+        };
+        NewWebStart: components["schemas"]["WebStartWhat"] & {
+            /**
+             * @description A new ID that the web app makes: small letters, digits and `-`. The
+             *     same ID again is the same start.
+             */
+            id: string;
         };
         NewWorkItem: {
             assignee?: components["schemas"]["Assignee"] | null;
@@ -5496,6 +5644,29 @@ export interface components {
             node: string;
             node_name: string;
             version: string;
+        };
+        WebStartFailed: {
+            problem: string;
+        };
+        WebStartNow: {
+            /** @description Why it did not start. */
+            problem?: string | null;
+            stage: components["schemas"]["WebStartStage"];
+            /** @description The thread of a session that started. */
+            thread?: string | null;
+        };
+        /** @enum {string} */
+        WebStartStage: "waiting" | "starting" | "started" | "failed";
+        /** @description The session that the person wants. */
+        WebStartWhat: {
+            /** @description A model backend; else the person's first one. */
+            backend?: string | null;
+            /** @description One of the folders of the computer. */
+            folder: string;
+            /** @description A model of it; else its default one. */
+            model?: string | null;
+            /** @description The first message. */
+            text: string;
         };
         /**
          * @description What Ether does with the changes at the end of a message: push the branch
@@ -8805,6 +8976,173 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_computers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Computer"][];
+                };
+            };
+        };
+    };
+    remove_computer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    computer_orders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComputerHere"];
+            };
+        };
+        responses: {
+            /** @description One JSON object in a line for each start */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    start_on_computer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewWebStart"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebStartNow"];
+                };
+            };
+        };
+    };
+    look_at_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+                start: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebStartNow"];
+                };
+            };
+        };
+    };
+    start_failed: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+                start: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebStartFailed"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    take_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+                start: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebStartWhat"];
                 };
             };
         };

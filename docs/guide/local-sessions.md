@@ -81,9 +81,32 @@ While the session runs, also without its terminal, you can use its thread in the
 
 If you turn notifications on in **Settings**, **My devices**, your phone tells you when the agent asks something that you did not answer in 10 seconds. A tap opens the thread. With **Tell me when an agent finishes**, it also tells you when the agent ends its turn. See [Notifications](inbox.md#notifications).
 
-The terminal shows what comes from the web app. A message to a session that is closed or not connected is refused, so an old message never acts on your computer later. A message to a session that sleeps wakes it up. You start a new session only in a terminal.
+The terminal shows what comes from the web app. A message to a session that is closed or not connected is refused, so an old message never acts on your computer later. A message to a session that sleeps wakes it up.
 
 `ether chat --no-web-control` makes the thread read-only in the web app. Your phone still tells you about a question, but you answer it in the terminal. Use it when somebody else can be at a browser where you are signed in.
+
+## Start one from the browser or your phone
+
+You can start a session on your computer when you are not there. This is off until you turn it on at that computer, with the folders where an agent can start:
+
+```
+ether chat web on /home/sam/shop /home/sam/notes
+```
+
+Then, in **New chat** in your own space, select **Sandbox** and choose your computer, and a folder. On a phone, select **+** first. Write what the agent must do and send it. The thread opens when the agent is there.
+
+| Command | Does |
+| --- | --- |
+| `ether chat web` | shows whether it is on, and the folders |
+| `ether chat web on <folder>` | turns it on, or adds a folder |
+| `ether chat web off` | turns it off, and forgets the folders |
+
+- Only you can do this, only on your computers, and only in these folders. Nobody can turn it on from the web.
+- The agent asks you before commands and before changes outside the folder, as always. You answer in the thread.
+- The computer must be on, and you must be signed in to it. Otherwise it shows as **not connected**.
+- If `ether chat startup` is off, it works only until the next restart of the computer.
+- After that it is a session like the others: `ether chat list` shows it, and `ether chat attach` opens it.
+- Whoever can use your Ether in a browser can start an agent in these folders. Turn it off when you do not need it.
 
 ## Its questions
 

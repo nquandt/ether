@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::install::{self, Env};
-use crate::{chat, chat_starter};
+use crate::{chat, chat_starter, chat_web};
 
 /// Tests: a folder that stands for the sign-in of the computer.
 const FAKE: &str = "ETHER_CHAT_STARTUP";
@@ -110,8 +110,18 @@ pub async fn turn(on: bool) -> Result<(), String> {
     write(&file, &State::new(on, exe()?, None))?;
     if on {
         chat_starter::ensure().await;
+    } else if chat_web::is_on() {
+        println!(
+            "Caution: after a restart of this computer you can also not start a session from the web app, until the next `ether chat`."
+        );
     }
     show()
+}
+
+/// Whether the starter comes at the next sign-in.
+pub fn is_on() -> bool {
+    let s = file().ok().and_then(|f| read(&f));
+    s.is_some_and(|s| s.on && s.problem.is_none())
 }
 
 /// `ether chat startup`.
@@ -147,6 +157,7 @@ pub fn show() -> Result<(), String> {
 /// may set it up again.
 pub async fn uninstall() {
     chat_starter::stop().await;
+    chat_web::uninstall();
     if let Some(dir) = chat::folder() {
         let _ = std::fs::remove_file(dir.join("startup.json"));
     }

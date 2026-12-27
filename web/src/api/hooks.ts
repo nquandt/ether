@@ -18,6 +18,7 @@ export const keys = {
   version: ['version'] as const,
   threads: ['threads'] as const,
   quick: ['quick'] as const,
+  computers: ['computers'] as const,
   thread: (space: string, id: string) => ['thread', space, id] as const,
   diff: (space: string, run: string) => ['diff', space, run] as const,
   files: (space: string, thread: string) => ['files', space, thread] as const,
@@ -160,6 +161,13 @@ export const useWorkSource = (project: string, enabled = true) =>
     queryFn: () => call(api.GET('/projects/{id}/work-source', { params: { path: { id: project } } })),
     enabled,
     refetchInterval: 60_000,
+  });
+/** The person's computers where a local session can start. Nothing tells the app that one comes or goes. */
+export const useComputers = (space: string) =>
+  useQuery({
+    queryKey: keys.computers,
+    queryFn: () => call(api.GET('/s/{space}/computers', { params: { path: { space } } })),
+    refetchInterval: 15_000,
   });
 export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: () => call(api.GET('/projects')) });
 /** Each project of this Ether that the person can open or ask to join. */

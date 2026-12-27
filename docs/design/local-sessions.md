@@ -1,8 +1,8 @@
 # Local sessions: an agent in a terminal, without a sandbox
 
-Status: built, but not the [start from the web](#later-a-start-from-the-web). Decision: [decisions.md, Local sessions](../decisions.md#local-sessions-owner-2026-12-25).
+Status: built. Decision: [decisions.md, Local sessions](../decisions.md#local-sessions-owner-2026-12-25).
 
-Some work needs the tools, files and sign-ins of one computer, and a sandbox does not have them. A **local session** is an agent in a terminal on that computer. It uses the person's models through Ether, and it is a thread in the person's own space from its first message.
+Some work needs the tools, files and sign-ins of one computer, and a sandbox does not have them. A **local session** is an agent in a terminal on that computer. It starts there, or [from the web app](#a-start-from-the-web-app). It uses the person's models through Ether, and it is a thread in the person's own space from its first message.
 
 **The goal is history.** Work on the person's own computer must become context for later work, as work in a sandbox does. So:
 
@@ -26,6 +26,7 @@ Some work needs the tools, files and sign-ins of one computer, and a sandbox doe
 | `ether chat attach [id]` | opens a window on one of them; with no ID, on the newest. A session that sleeps starts |
 | `ether chat kill <id>` | ends one |
 | `ether chat startup [on\|off]` | shows, or changes, whether sessions go on by themselves after a restart of the computer ([below](#after-a-crash-or-a-restart)) |
+| `ether chat web [on <folder>...\|off]` | shows, or changes, whether the person can start a session on this computer [from the web app](#a-start-from-the-web-app), and in which folders |
 
 The computer needs the `ether` CLI and a sign-in (`ether login`). It does not have to be a node. The terminal shows Pi's own TUI.
 
@@ -124,7 +125,7 @@ This is a rule of the API. A person who runs a node that serves the space can re
 
 | | Sandbox run | Local session |
 | --- | --- | --- |
-| Started by | a person, a schedule, a trigger, an agent | a person, in a terminal |
+| Started by | a person, a schedule, a trigger, an agent | a person, in a terminal or in the web app |
 | Space | own space or a project | own space only |
 | Files | a clone, saved at each step | the computer's own; never saved |
 | When the terminal closes | there is none | goes on, on the same computer |
@@ -220,7 +221,7 @@ The sandbox path does not change: Pi in RPC mode with `ether-runner`.
 
 ## Resume
 
-A session that nobody ended goes on [by itself](#after-a-crash-or-a-restart), on its own computer. All else is a resume by hand: a session that the person ended, and one on another computer. Ether never starts a new local session.
+A session that nobody ended goes on [by itself](#after-a-crash-or-a-restart), on its own computer. All else is a resume by hand: a session that the person ended, and one on another computer. Ether never starts a new local session without an order of the person.
 
 - **On the same computer** Pi continues from the file on the disk.
 - **On another computer** it continues from the saved file, in the current folder. The CLI first says that the session comes from another computer and folder, and that files and tools may be missing. The agent gets the same note, so that it looks again before it trusts a path. Ether does not block this.
@@ -259,9 +260,49 @@ The tool calls go the way of the other Ether tools, but the API answers them its
 
 Local sessions are on there too (owner, 2026-12-25). There is no sandbox, no egress rule and no agent identity: the agent works as the person, on the person's computer. **The people who run the servers can read a session**, and so the text of each file that the agent read. The user guide says so, and `ether chat` says it in one line when it starts.
 
-## Later: a start from the web
+## A start from the web app
 
-A person can turn on, at the computer itself, that they may start local sessions there from the web. It is off by default, for that one person only, and it lists the permitted folders. It needs a process that stays on, as that person: the [starter](#after-a-crash-or-a-restart). It is not part of the first build.
+Built on 2026-12-26 (issue #264). In New chat, a person can choose one of their computers in place of a sandbox, and then a folder.
+
+**Turned on at the computer only.** `ether chat web on <folder>...` adds folders to a list, and `ether chat web off` turns it off. It is off by default, and for this one person. No route of the API can turn it on or change the list. The list is a private file, `chat/web.json`, in Ether's folder. It belongs to one sign-in: after a sign-in as somebody else, or to another Ether, it does nothing until the person turns it off and on again.
+
+**The starter does it.** It must run, so it must start at the sign-in; `ether chat web` says so when [`ether chat startup`](#after-a-crash-or-a-restart) is off.
+
+```mermaid
+sequenceDiagram
+  participant W as Web app
+  participant L as Leader of the own space
+  participant S as Starter
+  participant H as Background process
+  S->>L: This computer, these folders (stays open)
+  W->>L: Start, with an ID that the web app made
+  L-->>S: The ID
+  S->>L: I take it
+  L-->>S: Folder, model, message
+  S->>S: Is the folder in my own list?
+  S->>H: Start
+  H->>L: The first message makes the thread
+  W->>L: What is with my start?
+  L-->>W: Started, with the thread
+```
+
+- **The computers** are in the memory of the leader. The open request is the heartbeat. A computer that is silent for 15 seconds shows as "not connected", and no session can start there. `off` takes it out of the list at once.
+- **A start** has the computer, a folder, a model and the first message. One that the computer does not take in 60 seconds is void.
+- **One start is one session.** The ID of the start is the ID of the Pi session, and so of the thread. When an answer is lost, the computer asks for the content again, for up to 60 seconds. It starts nothing for an ID that has a record or a lock file already.
+- **The folder** must be in the list as it is; a folder below it is not permitted. The starter compares the full path, and looks again where the path goes now, so a link that changed later is refused.
+- **After that it is an ordinary session** with no window: the same questions, `list`, `attach`, `kill`, sleep and return. It is never in auto mode, and web control is on.
+- **The first message** goes to Pi through the extension, not on the command line.
+- **When it does not start**, the web app shows the reason: not taken, folder not in the list, no Node.js, not signed in. If the computer says nothing after it took the start, the web app says so after 5 minutes.
+- **Versions.** With an older server the starter looks again once a minute and says nothing. An older `ether` on the computer does not show up, so the web app looks as before.
+
+The code: [computers.rs](../../crates/ether/src/computers.rs) on the server, [chat_web.rs](../../crates/ether/src/chat_web.rs) on the computer, [computers.ts](../../web/src/lib/computers.ts) in the web app.
+
+Limits:
+
+- The session has the PATH of the terminal in which the person used `web on`, and no other variable of it.
+- A new leader does not know the starts of the old one. A start that waited is then gone, and the person sends it again.
+- At most 50 folders for a computer, and 20 computers for a person.
+- Whoever has the person's web session can start an agent in the folders of the list, and can answer its questions.
 
 ## What was tested
 
@@ -298,6 +339,18 @@ Not tested: macOS and Linux, a real model, a long session, Pi's `/new` and `/for
 
 Not tested: a real sign-out or restart of a computer, and the real registration at the sign-in, on any system.
 
+2026-12-26, the start from the web app ([tests/local_web.rs](../../crates/ether/tests/local_web.rs)), on Windows:
+
+| Check | Result |
+| --- | --- |
+| Another person and the deployment owner are refused on each route | works |
+| A folder that is not in the list, a computer that is not connected, off | nothing starts |
+| A server that asks for a folder that is not in the list of the computer | the computer refuses |
+| The same start two times | one session |
+| With the real Pi: a start, a question that the web answers, then `attach` in a terminal | works |
+
+Not tested: macOS and Linux, a real model, and a real phone.
+
 ## Build order
 
 1. **The connection and the thread** (built): `ether chat`, the pinned Pi, the extension, the questions in the terminal, model calls and Ether tools through the API, the thread with its tool lines, resume on the same computer. [tests/local_session.rs](../../crates/ether/tests/local_session.rs) tests it, also with the real Pi in a terminal.
@@ -305,3 +358,4 @@ Not tested: a real sign-out or restart of a computer, and the real registration 
 3. **Resume** (built): the saved session file, another computer, the takeover, two different files.
 4. **The background process** (built): `/detach`, `list`, `attach`, `kill`.
 5. **The return after a crash or a restart** (built): the starter, sessions that sleep, `ether chat startup`.
+6. **The start from the web app** (built): `ether chat web`, the computers of a person, the choice in New chat.

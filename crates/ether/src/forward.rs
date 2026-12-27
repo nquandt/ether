@@ -128,6 +128,7 @@ fn needs(path: &str) -> Option<&'static str> {
     match seg.as_slice() {
         ["s", _, "threads", _, "files", ..] => Some(crate::files::CAP_FILES),
         ["s", _, "local", ..] => Some(crate::local_session::CAP_LOCAL),
+        ["s", _, "computers", ..] => Some(crate::computers::CAP_COMPUTERS),
         ["projects", _, "import", ..] => Some(crate::import::server::CAP_IMPORT),
         ["private-feeds", ..] => Some(crate::private_feeds::CAP_PRIVATE_FEEDS),
         ["projects", _, "join"] => Some(crate::directory::CAP_DIRECTORY),
@@ -648,10 +649,13 @@ mod tests {
     }
 
     #[test]
-    fn a_leader_without_the_files_of_a_thread_does_not_get_them() {
+    fn a_leader_without_a_part_of_the_api_does_not_get_it() {
         let files = Some(crate::files::CAP_FILES);
         assert_eq!(needs("/s/sam/threads/th_1/files"), files);
         assert_eq!(needs("/s/sam/threads/th_1/files/sf_1/content"), files);
+        let computers = Some(crate::computers::CAP_COMPUTERS);
+        assert_eq!(needs("/s/sam/computers"), computers);
+        assert_eq!(needs("/s/sam/computers/c1/starts/s1/take"), computers);
         assert_eq!(needs("/s/sam/threads/th_1"), None);
         assert_eq!(needs("/threads"), None);
     }

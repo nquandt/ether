@@ -31,6 +31,9 @@ export type Message = S['Message'];
 export type Run = S['Run'];
 export type Step = S['Step'];
 export type Start = S['Start'];
+/** A computer of the person where a local session can start. */
+export type Computer = S['Computer'];
+export type StartNow = S['WebStartNow'];
 export type ProjectSandbox = S['ProjectSandbox'];
 export type SandboxLimits = S['SandboxLimits'];
 export type StartStep = S['StartStep'];

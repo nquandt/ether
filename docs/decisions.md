@@ -755,7 +755,7 @@ All steps are in: the terminal and its thread, the web app, and a resume on anot
 - **Always a thread in the own space.** The session uses the person's models through Ether, and the web app shows it from its first moment. It is never in a project.
 - **The same session as in a sandbox, on another computer and folder.** The two share what they can. Each Ether tool of the Assistant is there in both, with the same rules.
 - **Pi with its own TUI,** the same version as in the sandboxes. The sandbox path (Pi in RPC mode) stays as it is.
-- **Started by hand, in a terminal.** No node takes it over. The web app controls it only while the session runs or sleeps ([changed on 2026-12-26](#a-session-comes-back-after-a-restart-owner-2026-12-26): before, only a person resumed it). What a person writes there acts at once or is refused, never later. A start from the web can come later, for a computer whose person turned it on there.
+- **Started by hand, in a terminal.** No node takes it over. The web app controls it only while the session runs or sleeps ([changed on 2026-12-26](#a-session-comes-back-after-a-restart-owner-2026-12-26): before, only a person resumed it). What a person writes there acts at once or is refused, never later. A person can also start one [from the web app](#a-start-from-the-web-app-owner-2026-12-26), on a computer where they turned that on.
 - **Another computer may resume it,** with a clear warning that files and tools may be missing. Ether does not block it.
 - **No files are saved.** The start folder can be anything, with or without Git. Ether keeps the conversation, not the tree: no step files, no diff, no restore, no "Open PR".
 - **It asks before commands and before changes outside the start folder;** `--auto` or `/auto` in the terminal turns that off.
@@ -774,20 +774,33 @@ Issue #265. A session goes on when its terminal closes. Design: [design/local-se
 - **Only this user can open the socket.** Who opens it types into an agent that acts as the person.
 - **It ends by itself after 24 hours** with no window, no work and no open question. A question can wait over a weekend; a session that nobody uses does not stay in memory for ever. It then sleeps.
 - **`portable-pty` is a dependency of the program now** (MIT). It was there for the tests, and it covers ConPTY and Unix.
-- Not in this step: a start from the web.
 
 ### A session comes back after a restart (owner, 2026-12-26)
 
 Issue #265. This changes the rule "only a person resumes a local session". Design: [design/local-sessions.md](design/local-sessions.md#after-a-crash-or-a-restart).
 
 - **A session that nobody ended goes on by itself, on the same computer.** At work: at once. Idle: with the next message, so that a restart does not start ten agents. A session on another computer stays a manual resume.
-- **A small process of the person does it, not the node.** The node can be another account, and it must get no right to act as a person. The process starts at the person's sign-in, with no admin rights. The start from the web will use the same one.
+- **A small process of the person does it, not the node.** The node can be another account, and it must get no right to act as a person. The process starts at the person's sign-in, with no admin rights. The [start from the web app](#a-start-from-the-web-app-owner-2026-12-26) uses the same one.
 - **On by default, and it says so** with the command that turns it off.
 - **A restart is never a "yes".** An open question is asked again. A session in auto mode asks once more, and only the person's answer brings auto mode back.
 - **The agent hears of the restart** before it goes on, because a command can be half done.
 - **Three failed starts, then a person looks.** The notice is a question in the thread, so it uses the notices that are there. Not signed in, or Ether away, does not count.
 - **No sign-in in the record** of the session. So variables of the terminal do not come back, except PATH.
 - **The lock is a lock of the operating system on a file.** It ends with its process, so no crash leaves an old one.
+
+### A start from the web app (owner, 2026-12-26)
+
+Issue #264. Design: [design/local-sessions.md](design/local-sessions.md#a-start-from-the-web-app).
+
+- **The starter does it, not the node.** The issue said "a computer that runs a node". The node can be another account, and it must get no right to act as a person. So the computer needs only a sign-in of the CLI, and does not have to be a node.
+- **Off by default, and turned on only at the computer**, for that person only, with a list of folders. No route of the API turns it on or changes the list. So a stolen web session cannot open a computer that is closed.
+- **The file on the computer decides.** The starter checks each start against its own list and does not trust the server. Only a folder of the list itself is permitted, not one below it: that is easy to check and to see.
+- **Only the person sees their computers.** The deployment owner has no exception, as with the sessions.
+- **Never auto mode.** The agent asks as in a terminal, and the person answers in the web app.
+- **A start has 60 seconds to be taken.** Then it is void, so nothing starts on a computer at a much later time.
+- **The ID of the start is the ID of the session.** The web app makes it. The computer can ask for the same start again when an answer is lost, but it never uses an ID a second time. So a lost answer, a second request and a new leader cannot make two sessions.
+- **A crash after the computer took a start** starts nothing. The person sees that it did not start, and sends it again. A second session would be worse than none.
+- **The first message is not an argument of the program.** It goes to Pi through the extension, so no text from the web is read as an option.
 
 ### A file next to the conversation, and the design canvas (owner, 2026-12-25)
 

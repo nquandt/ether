@@ -142,3 +142,34 @@ test("in a background process it stops and starts Pi's screen for each window", 
     globalThis.fetch = real;
   }
 });
+
+test("the first message of a start from the web app is news, a later message from there is not", async () => {
+  const real = globalThis.fetch;
+  const orders = [{ type: "begin", text: "@a.txt --auto" }, { type: "say", text: "Go on" }];
+  const told: { type: string; text?: string }[] = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/orders")) return orders.length ? new Response(JSON.stringify(orders.splice(0))) : new Promise(() => {});
+    told.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ status: "" }));
+  };
+  try {
+    const on = new Map<string, (e: unknown, c: unknown) => unknown>();
+    const said: string[] = [];
+    let both = () => {};
+    const done = new Promise<void>((r) => (both = r));
+    extension({
+      registerProvider() {},
+      registerCommand() {},
+      sendUserMessage: (t: string) => said.push(t) === 2 && both(),
+      on: (n: string, f: (e: unknown, c: unknown) => unknown) => void on.set(n, f),
+    });
+    const sessionManager = { getSessionId: () => "s", getSessionFile: () => "f" };
+    await on.get("session_start")!({ reason: "startup" }, { cwd: work, ui: { setStatus() {}, notify() {} }, sessionManager });
+    await done;
+    assert.deepEqual(said, ["@a.txt --auto", "Go on"]);
+    for (const text of said) await on.get("message_end")!({ message: { role: "user", content: text } }, {});
+    assert.deepEqual(told.filter((t) => t.type === "message").map((t) => t.text), ["@a.txt --auto"]);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
