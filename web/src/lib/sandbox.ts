@@ -2,7 +2,7 @@
 import type { ProjectSandbox, SandboxLimits } from '../api/client';
 
 /** The values of a sandbox with no settings (Size::default and SETUP_MINUTES in the server). */
-export const DEFAULTS = { cpus: 2, memory_gb: 4, setup_minutes: 10 } as const;
+export const DEFAULTS = { cpus: 2, memory_gb: 4, disk_gb: 20, setup_minutes: 10 } as const;
 
 /** The limits of a deployment that an older version saved (SandboxLimits::default in the server). */
 export const LIMITS: SandboxLimits = { cpus: 4, memory_gb: 8, disk_gb: 50, setup_minutes: 30 };

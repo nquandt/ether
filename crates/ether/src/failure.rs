@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::harness::SandboxKind;
+use crate::sandbox::DISK_GB;
 use crate::sandbox::Size;
-use crate::sandbox_settings::{MoreRoom, SandboxLimits, limits_disk, limits_memory};
+use crate::sandbox_settings::{MoreRoom, SandboxLimits, has_size};
 
 /// What the runner says of a repository with no commit.
 const EMPTY_AT_RUNNER: &str = "the repository is empty";
@@ -101,13 +102,12 @@ impl Failure {
         let what = kind_of(error);
         let gb = |mib: u64| u32::try_from(mib / 1024).unwrap_or(u32::MAX);
         let (had_gb, more_gb) = match what {
-            FailureKind::Memory if limits_memory(kind) => {
+            FailureKind::Memory if has_size(kind) => {
                 let had = gb(size.memory_mib);
                 (Some(had), more(had, limits.memory_gb))
             }
-            FailureKind::Disk if limits_disk(kind) => {
-                // The service's own size, if nobody set one.
-                let had = size.disk_mib.map_or(20, gb);
+            FailureKind::Disk if has_size(kind) => {
+                let had = size.disk_mib.map_or(DISK_GB, gb);
                 (Some(had), more(had, limits.disk_gb))
             }
             _ => (None, None),
@@ -178,10 +178,12 @@ mod tests {
         assert_eq!(of(oom, SandboxKind::Host, &l).more_gb, None);
 
         let full = "ENOSPC: no space left on device";
-        assert_eq!(of(full, SandboxKind::Microsandbox, &l).more_gb, None);
-        let f = of(full, SandboxKind::Aca, &l);
-        assert_eq!((f.had_gb, f.more_gb), (Some(20), Some(40)));
-        assert_eq!(f.room(&l).unwrap().disk_gb, Some(40));
+        assert_eq!(of(full, SandboxKind::Host, &l).more_gb, None);
+        for kind in [SandboxKind::Microsandbox, SandboxKind::Aca] {
+            let f = of(full, kind, &l);
+            assert_eq!((f.had_gb, f.more_gb), (Some(20), Some(40)));
+            assert_eq!(f.room(&l).unwrap().disk_gb, Some(40));
+        }
         assert_eq!(
             of("the model said no", SandboxKind::Aca, &l).options(),
             ["Retry"]

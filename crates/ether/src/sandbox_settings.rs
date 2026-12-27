@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::harness::SandboxKind;
-use crate::sandbox::Size;
+use crate::sandbox::{DISK_GB, Size};
 
 /// The longest setup command.
 pub const MAX_COMMAND: usize = 4000;
@@ -29,7 +29,7 @@ pub struct ProjectSandbox {
     pub cpus: Option<u32>,
     #[serde(default)]
     pub memory_gb: Option<u32>,
-    /// Only an Azure sandbox group has a disk limit.
+    /// 20 GB with none.
     #[serde(default)]
     pub disk_gb: Option<u32>,
 }
@@ -135,6 +135,7 @@ impl ProjectSandbox {
             .unwrap_or(own_gb)
             .max(more.and_then(|m| m.memory_gb).unwrap_or(0));
         let disk = self.disk_gb.max(more.and_then(|m| m.disk_gb));
+        let disk = disk.or((limits.disk_gb < DISK_GB).then_some(limits.disk_gb));
         Size {
             cpu_milli: cpus.clamp(1, limits.cpus.max(1)) * 1000,
             memory_mib: u64::from(memory.clamp(1, limits.memory_gb.max(1))) * 1024,
@@ -144,14 +145,9 @@ impl ProjectSandbox {
     }
 }
 
-/// Whether a sandbox of `kind` keeps to a memory limit.
-pub fn limits_memory(kind: SandboxKind) -> bool {
+/// Whether a sandbox of `kind` has a memory and a disk of its own.
+pub fn has_size(kind: SandboxKind) -> bool {
     kind != SandboxKind::Host
-}
-
-/// Whether a sandbox of `kind` has a disk size.
-pub fn limits_disk(kind: SandboxKind) -> bool {
-    kind == SandboxKind::Aca
 }
 
 #[cfg(test)]
@@ -203,8 +199,12 @@ mod tests {
         assert_eq!(p.size(Some(&more), &l).memory_mib, 8192, "the limit");
         l.memory_gb = 2;
         l.cpus = 1;
+        l.disk_gb = 10;
         let s = p.size(Some(&more), &l);
         assert_eq!((s.cpu_milli, s.memory_mib), (1000, 2048));
+        assert_eq!(s.disk_mib, Some(10240));
+        let none = ProjectSandbox::default().size(None, &l);
+        assert_eq!(none.disk_mib, Some(10240), "below the usual size");
         assert_eq!(p.setup_limit_ms(&l), 600_000);
         p.setup_minutes = Some(20);
         l.setup_minutes = 5;

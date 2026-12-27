@@ -9,9 +9,12 @@
 //! Checked by hand with msb 0.8.7 on Windows: labels on `run` and
 //! `ls --label`, `inspect --format json` (labels, cpus, memory, status), and
 //! the egress rule (the allowed host port answered; another host port and a
-//! public address did not). Not checked: `pause` and `resume`, the process
-//! cap (`--rlimit nproc`, which root in the VM may pass), and a disk cap
-//! (not applied).
+//! public address did not). Not checked: `pause` and `resume`, and the
+//! process cap (`--rlimit nproc`, which root in the VM may pass).
+//!
+//! **Disk:** `msb` gives 4 GB if nobody asks, too little for a build. The
+//! file of a larger disk takes only the room that the sandbox used, until the
+//! sandbox goes (checked on Windows).
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -50,6 +53,11 @@ fn run_args(spec: &SandboxSpec, port: u16) -> Vec<String> {
         spec.size.cpu_milli.div_ceil(1000).max(1).to_string(),
         "--memory".into(),
         format!("{}M", spec.size.memory_mib),
+        "--root-disk".into(),
+        format!(
+            "{}M",
+            spec.size.disk_mib.unwrap_or(u64::from(DISK_GB) * 1024)
+        ),
     ];
     if let Some(p) = spec.size.pids {
         a.extend(["--rlimit".into(), format!("nproc={p}")]);
@@ -349,7 +357,9 @@ mod tests {
         };
         let s = run_args(&spec, 47001).join(" ");
         assert!(
-            s.starts_with("run -d -q --name ether-d-r-e1 --cpus 2 --memory 512M"),
+            s.starts_with(
+                "run -d -q --name ether-d-r-e1 --cpus 2 --memory 512M --root-disk 20480M"
+            ),
             "{s}"
         );
         assert!(s.contains("--rlimit nproc=64"));
