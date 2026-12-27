@@ -333,6 +333,7 @@ async fn send(
         sandbox: sandbox.into(),
         key: Some(Secret::new(key.to_string())),
         host: host.into(),
+        plain: false,
     };
     let (head, body) = egress.serve_ruled(call, req).await.into_parts();
     let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();

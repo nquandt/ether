@@ -49,7 +49,7 @@ param sandboxSlots = 4
 // install a toolchain and packages. Every preset is here: remove what your
 // projects do not need, add your own host names, or '' for none. A read can
 // carry data out in its URL (docs/deploy-azure.md, "Package feeds").
-param egressFeeds = 'npm,nuget,crates,rust,go,dotnet,pypi,node,apt'
+param egressFeeds = 'npm,nuget,crates,rust,go,dotnet,pypi,node,apt,alpine,docker,ghcr,mcr,quay'
 // The public GitHub repositories that a run may read, besides its own: 'on'
 // (every public one), 'off', or a list such as 'rust-lang,acme/app'. A run
 // writes only to its own repository (docs/deploy-azure.md, "Public GitHub").

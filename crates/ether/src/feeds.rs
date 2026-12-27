@@ -88,10 +88,53 @@ pub const PRESETS: &[Preset] = &[
         hosts: &[("nodejs.org", None), MISE_VERSIONS],
     },
     // Debian's mirror, for `apt-get install` in the sandbox image (the main
-    // archive and the security updates).
+    // archive and the security updates), and Ubuntu's, for image builds.
     Preset {
         name: "apt",
-        hosts: &[("deb.debian.org", None)],
+        hosts: &[
+            ("deb.debian.org", None),
+            ("archive.ubuntu.com", None),
+            ("security.ubuntu.com", None),
+            ("ports.ubuntu.com", None),
+        ],
+    },
+    // Alpine's mirror, for `apk add` in image builds.
+    Preset {
+        name: "alpine",
+        hosts: &[("dl-cdn.alpinelinux.org", None)],
+    },
+    // Container registries, each with the hosts that have its layers. Docker
+    // Hub has its tokens on a host of their own.
+    Preset {
+        name: "docker",
+        hosts: &[
+            ("registry-1.docker.io", None),
+            ("auth.docker.io", None),
+            ("production.cloudfront.docker.com", None),
+            ("production.cloudflare.docker.com", None),
+            (
+                "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com",
+                None,
+            ),
+        ],
+    },
+    Preset {
+        name: "ghcr",
+        hosts: &[
+            ("ghcr.io", None),
+            ("pkg-containers.githubusercontent.com", None),
+        ],
+    },
+    Preset {
+        name: "mcr",
+        hosts: &[
+            ("mcr.microsoft.com", None),
+            ("*.data.mcr.microsoft.com", None),
+        ],
+    },
+    Preset {
+        name: "quay",
+        hosts: &[("quay.io", None), ("*.quay.io", None)],
     },
 ];
 

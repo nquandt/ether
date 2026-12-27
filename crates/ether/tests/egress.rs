@@ -721,17 +721,23 @@ async fn a_feed_is_read_only_and_its_redirects_go_back_to_the_sandbox() {
             ..Default::default()
         },
     );
+    let plain = std::cell::Cell::new(false);
     let send = async |method: &str, host: &str, path: &str| {
+        let auth = match path {
+            "/v2/basic" => "Basic from-the-sandbox",
+            _ => "Bearer from-the-sandbox",
+        };
         let req = Request::builder()
             .method(method)
             .uri(path)
-            .header("authorization", "Bearer from-the-sandbox")
+            .header("authorization", auth)
             .body(axum::body::Body::from("up"))
             .unwrap();
         let call = RuledCall {
             sandbox: sandbox.into(),
             key: Some(Secret::new(key.clone())),
             host: host.into(),
+            plain: plain.get(),
         };
         let r = egress.serve_ruled(call, req).await;
         let (head, body) = r.into_parts();
@@ -742,8 +748,9 @@ async fn a_feed_is_read_only_and_its_redirects_go_back_to_the_sandbox() {
     // Reads pass, without the credential that the sandbox sent.
     let (h, body) = send("GET", "packages.example.test", "/a").await;
     assert_eq!((h.status.as_u16(), body.as_str()), (200, "a package"));
-    let (h, _) = send("HEAD", "packages.example.test", "/a").await;
-    assert_eq!(h.status, 200);
+    let (h, body) = send("HEAD", "packages.example.test", "/a").await;
+    assert_eq!((h.status.as_u16(), body.as_str()), (200, ""));
+    assert_eq!(h.headers["content-length"], "9");
     // Anything else is refused, and nothing goes out.
     for m in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
         let (h, body) = send(m, "packages.example.test", "/a").await;
@@ -764,11 +771,72 @@ async fn a_feed_is_read_only_and_its_redirects_go_back_to_the_sandbox() {
     // A host that no setting names.
     let (h, _) = send("GET", "other.example.test", "/a").await;
     assert_eq!(h.status, 403);
+    // Over `http://`: a package host only, by the same rules.
+    plain.set(true);
+    let (h, _) = send("GET", "packages.example.test", "/plain").await;
+    assert_eq!(h.status, 200);
+    let (h, _) = send("PUT", "packages.example.test", "/plain").await;
+    assert_eq!(h.status, 405);
+    let (h, body) = send("GET", "github.com", "/acme/app.git/info/refs").await;
+    assert_eq!(h.status, 403);
+    assert!(body.contains("https://"), "{body}");
+    plain.set(false);
 
-    let seen = calls.lock().unwrap().clone();
+    let seen = std::mem::take(&mut *calls.lock().unwrap());
     let what: Vec<&str> = seen.iter().map(|(w, _)| w.as_str()).collect();
-    assert_eq!(what, ["GET /a", "HEAD /a", "GET /moved", "GET /bucket/a"]);
+    assert_eq!(
+        what,
+        [
+            "GET /a",
+            "HEAD /a",
+            "GET /moved",
+            "GET /bucket/a",
+            "GET /plain"
+        ]
+    );
     assert!(seen.iter().all(|(_, a)| a.is_empty()), "{seen:?}");
+
+    // A registry gets back the token that it gave a reader, and no other
+    // credential. An image is never written.
+    for path in ["/v2/acme/app/manifests/1", "/v2/basic", "/token"] {
+        send("GET", "packages.example.test", path).await;
+    }
+    let (h, _) = send("PUT", "packages.example.test", "/v2/acme/app/manifests/1").await;
+    assert_eq!(h.status, 405);
+    let auth: Vec<String> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, a)| a.clone())
+        .collect();
+    assert_eq!(auth, ["Bearer from-the-sandbox", "", ""]);
+
+    // The same through the proxy, as `apt` sends it: two reads on one client,
+    // then a host with no `http://`, and one that no setting names.
+    calls.lock().unwrap().clear();
+    let proxy = EgressProxy::new();
+    assert!(proxy.set_hooks(egress.clone()));
+    let ruled = vec!["packages.example.test".into(), "github.com".into()];
+    let policy = EgressPolicy::deny_all().with_ruled(ruled, vec![], Secret::new(key.clone()));
+    let addr = proxy
+        .open(sandbox, policy, [127, 0, 0, 1].into())
+        .await
+        .unwrap();
+    let http = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(format!("http://{addr}")).unwrap())
+        .build()
+        .unwrap();
+    let get = async |url: &str| {
+        let r = http.get(url).send().await.unwrap();
+        (r.status().as_u16(), r.text().await.unwrap())
+    };
+    for path in ["one", "two"] {
+        let r = get(&format!("http://packages.example.test/{path}")).await;
+        assert_eq!(r, (200, "a package".into()));
+    }
+    assert_eq!(get("http://github.com/acme/app").await.0, 403);
+    assert_eq!(get("http://other.example.test/a").await.0, 403);
+    assert_eq!(calls.lock().unwrap().len(), 2);
 }
 
 // ---- Public GitHub ----
@@ -974,6 +1042,7 @@ async fn a_sandbox_reads_public_github_and_nothing_private() {
             sandbox: sandbox.into(),
             key: Some(Secret::new(key.clone())),
             host: host.into(),
+            plain: false,
         };
         let (head, body) = egress.serve_ruled(call, req).await.into_parts();
         let body = axum::body::to_bytes(body, 1 << 16).await.unwrap();

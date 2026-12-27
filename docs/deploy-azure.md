@@ -558,7 +558,16 @@ A run can build a project only if its sandbox can read the toolchain and the pac
 | `dotnet` | the .NET SDK (add `nuget` for packages) | `dot.net`, `builds.dotnet.microsoft.com`, `mise-versions.jdx.dev` |
 | `pypi` | pip packages (Python is in the image) | `pypi.org`, `files.pythonhosted.org` |
 | `node` | another Node version (add `npm` for packages) | `nodejs.org`, `mise-versions.jdx.dev` |
-| `apt` | system packages with `apt-get install` (Debian, over HTTPS) | `deb.debian.org` |
+| `apt` | system packages with `apt-get install` (Debian and Ubuntu) | `deb.debian.org`, `archive.ubuntu.com`, `security.ubuntu.com`, `ports.ubuntu.com` |
+| `alpine` | Alpine packages with `apk add` | `dl-cdn.alpinelinux.org` |
+| `docker` | images from Docker Hub | `registry-1.docker.io`, `auth.docker.io`, `production.cloudfront.docker.com`, `production.cloudflare.docker.com`, `docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com` |
+| `ghcr` | images from GitHub Container Registry | `ghcr.io`, `pkg-containers.githubusercontent.com` |
+| `mcr` | images from Microsoft | `mcr.microsoft.com`, `*.data.mcr.microsoft.com` |
+| `quay` | images from Quay | `quay.io`, `*.quay.io` |
+
+**Images.** A registry gives each reader a short token and wants it back. The gateway lets that token through for a read under `/v2/`, and only there. The call that gets the token goes out with no credential, so only public images can be read. No image can be pushed.
+
+**`http://`.** The images of Debian and Ubuntu read their packages over `http://`. A local node takes such a read of a package host and gets it over HTTPS. On Azure, `http://` is not checked yet.
 
 An entry with a dot is a host name: `npm,rust,crates,packages.example.com`.
 

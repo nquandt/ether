@@ -625,8 +625,22 @@ impl NodeEgress {
             run: git.first().and_then(|s| s.run()),
             host: call.host.clone(),
         };
+        if call.plain && !matches!((&private, &kind), (Found::None, Some(RuledKind::Feed(_)))) {
+            return refuse(
+                StatusCode::FORBIDDEN,
+                "only https:// is allowed for this host".into(),
+            );
+        }
         let mut req = req;
+        let reader = match (&private, &kind) {
+            (Found::None, Some(RuledKind::Feed(_))) => reader_token(&req),
+            _ => None,
+        };
         strip_credentials(req.headers_mut());
+        if let Some(t) = reader {
+            req.headers_mut()
+                .insert(axum::http::header::AUTHORIZATION, t);
+        }
         let req = match self.filters.request(&ctx, req) {
             Ok(r) => r,
             Err(e) => return refuse(StatusCode::FORBIDDEN, format!("a filter: {e}")),
@@ -946,11 +960,17 @@ impl NodeEgress {
         match out.send().await {
             Ok(r) => {
                 let status = r.status();
+                // The answer to a HEAD has no body to count: its length is the
+                // one that the host gives (`docker pull` needs it).
+                let no_body = head.method == Method::HEAD;
                 let mut h = HeaderMap::new();
                 for (k, v) in r.headers() {
-                    if !hop_by_hop(k) {
+                    if !hop_by_hop(k) || (no_body && k == axum::http::header::CONTENT_LENGTH) {
                         h.append(k.clone(), v.clone());
                     }
+                }
+                if no_body {
+                    return (status, h, Body::empty()).into_response();
                 }
                 (status, h, Body::from_stream(r.bytes_stream())).into_response()
             }
@@ -994,6 +1014,21 @@ pub(crate) fn hop_by_hop(k: &HeaderName) -> bool {
             | "upgrade"
             | "content-length"
     )
+}
+
+/// The token of a read from a container registry (`/v2/…`). A registry gives
+/// each reader a short token, also one with no account, and wants it back.
+/// The call that gets the token goes out with no credential, so it is a token
+/// for public images.
+fn reader_token(req: &Request) -> Option<axum::http::HeaderValue> {
+    if req.method() != Method::GET && req.method() != Method::HEAD
+        || !req.uri().path().starts_with("/v2/")
+    {
+        return None;
+    }
+    let v = req.headers().get(axum::http::header::AUTHORIZATION)?;
+    let bearer = v.as_bytes().get(..7)?.eq_ignore_ascii_case(b"bearer ");
+    bearer.then(|| v.clone())
 }
 
 /// Drops what a sandbox sent as a credential: `Authorization` (a
@@ -1076,6 +1111,7 @@ pub fn rewritten(req: &Request) -> Option<RuledCall> {
         sandbox: String::new(),
         key: Some(crate::sandbox::Secret::new(key)),
         host,
+        plain: false,
     })
 }
 
