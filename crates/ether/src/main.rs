@@ -160,6 +160,10 @@ enum Cmd {
     /// The background process of a session, which `ether chat` starts.
     #[command(hide = true)]
     ChatHolder,
+    /// The small process that brings back the sessions of `ether chat`. The
+    /// sign-in to the computer and `ether chat` start it.
+    #[command(hide = true)]
+    ChatStarter,
     /// Where the data lives: show it, test a cloud location, move the store
     /// there (owner only). The credential comes from the environment, never
     /// from the arguments: `ETHER_AZURE_SAS` or `ETHER_AZURE_ACCOUNT_KEY` for
@@ -614,20 +618,28 @@ enum OwnerCmd {
 
 #[derive(Subcommand)]
 enum ChatCmd {
-    /// The sessions that run on this computer, also without a window.
+    /// The sessions that are open on this computer, also without a window.
     List,
-    /// Open a window on a session that runs. One that is open elsewhere
-    /// closes.
+    /// Open a window on an open session. One that is open elsewhere closes.
     Attach {
         /// The ID from `ether chat list`, or the thread. Default: the newest
         /// session.
         id: Option<String>,
     },
-    /// End a session that runs. Its last messages go to its thread first.
+    /// End an open session. Its last messages go to its thread first.
     Kill {
         /// The ID from `ether chat list`, or the thread.
         id: String,
     },
+    /// Whether your sessions go on by themselves after a restart of this
+    /// computer: show it, or turn it on or off.
+    Startup { set: Option<OnOff> },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -735,8 +747,13 @@ async fn run_cli(cli: Cli) -> Res {
             ChatCmd::List => ether::chat_window::list().await,
             ChatCmd::Attach { id } => ether::chat_window::attach_to(id.as_deref()).await,
             ChatCmd::Kill { id } => ether::chat_window::kill(&id).await,
+            ChatCmd::Startup { set: None } => ether::chat_startup::show(),
+            ChatCmd::Startup { set: Some(set) } => {
+                ether::chat_startup::turn(matches!(set, OnOff::On)).await
+            }
         }?),
         Cmd::ChatHolder => Ok(ether::chat_holder::run().await?),
+        Cmd::ChatStarter => Ok(ether::chat_starter::run().await?),
         Cmd::Chat {
             cmd: None,
             message,
@@ -917,6 +934,7 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
                 print!("{plan}");
                 return Ok(());
             }
+            ether::chat_startup::uninstall().await;
             inst::apply::apply(&plan).await?;
             println!("the node no longer starts in the {} scope", o.scope);
             Ok(())
@@ -949,6 +967,7 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
                         print!("{plan}");
                         return Ok(());
                     }
+                    ether::chat_startup::uninstall().await;
                     inst::apply::apply(&plan).await?;
                     Ok(())
                 }
@@ -2270,6 +2289,12 @@ mod tests {
             Some(ChatCmd::Attach { id: None })
         ));
         assert!(matches!(chat(&["kill", "ab12"]).0, Some(ChatCmd::Kill { id }) if id == "ab12"));
+        assert!(matches!(
+            chat(&["startup", "off"]).0,
+            Some(ChatCmd::Startup {
+                set: Some(OnOff::Off)
+            })
+        ));
         assert_eq!(message(&[]), None);
         for m in ["list the files", "lst", "help", "Kill it"] {
             assert_eq!(message(&[m]).as_deref(), Some(m));

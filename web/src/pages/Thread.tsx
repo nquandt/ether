@@ -558,7 +558,7 @@ function StateDot({ v }: { v: ThreadView }) {
   if (v.thread.local) {
     const now = localState(v.thread.local);
     if (now === 'lost' || now === 'asks') return <Dot tone="warn" />;
-    return now === 'closed' ? null : <Dot tone={now === 'working' ? 'info' : 'ok'} />;
+    return now === 'closed' || now === 'sleeping' ? null : <Dot tone={now === 'working' ? 'info' : 'ok'} />;
   }
   const s = v.run?.state;
   if (s === 'running' || s === 'queued' || waitsText(v.run)) return <Dot tone="info" />;
@@ -597,15 +597,22 @@ function ImportedFoot({ v }: { v: ThreadView }) {
 function LocalFoot({ v }: { v: ThreadView }) {
   const l = v.thread.local;
   if (!l) return null;
-  const here = !['lost', 'closed'].includes(localState(l));
+  const now = localState(l);
+  const here = !['lost', 'closed'].includes(now);
   return (
     <div className="th-old">
       <span>
-        {here ? 'Open in a terminal' : 'Worked in a terminal'} on {l.computer || 'a computer'}, in{' '}
+        {here && now !== 'sleeping' ? 'Open in a terminal' : 'Worked in a terminal'} on {l.computer || 'a computer'}, in{' '}
         <code>{l.folder}</code>
         {l.branch ? ` (${l.branch})` : ''}.{' '}
         {here ? (
-          'It takes messages only there.'
+          now === 'sleeping' ? (
+            <>
+              To go on, run <code>ether chat attach</code> there.
+            </>
+          ) : (
+            'It takes messages only there.'
+          )
         ) : (
           <>
             To go on, run <code>ether chat --resume {v.thread.id}</code> there.
@@ -1159,7 +1166,9 @@ function ThreadComposer({ v }: { v: ThreadView }) {
   const ph = local
     ? local.working
       ? `Steer the agent on ${local.computer}`
-      : `Write to the agent on ${local.computer}`
+      : local.asleep
+        ? `Write a message to start the agent on ${local.computer}`
+        : `Write to the agent on ${local.computer}`
     : run?.state === 'needs_input' && !waitsText(run)
       ? 'Reply'
       : run && isLive(run)

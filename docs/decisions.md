@@ -755,7 +755,7 @@ All steps are in: the terminal and its thread, the web app, and a resume on anot
 - **Always a thread in the own space.** The session uses the person's models through Ether, and the web app shows it from its first moment. It is never in a project.
 - **The same session as in a sandbox, on another computer and folder.** The two share what they can. Each Ether tool of the Assistant is there in both, with the same rules.
 - **Pi with its own TUI,** the same version as in the sandboxes. The sandbox path (Pi in RPC mode) stays as it is.
-- **Started and resumed by hand, in a terminal.** No node takes it over, and nothing starts it again. The web app controls it only while the session runs. What a person writes there acts at once or is refused, never later. A start from the web can come later, for a computer whose person turned it on there.
+- **Started by hand, in a terminal.** No node takes it over. The web app controls it only while the session runs or sleeps ([changed on 2026-12-26](#a-session-comes-back-after-a-restart-owner-2026-12-26): before, only a person resumed it). What a person writes there acts at once or is refused, never later. A start from the web can come later, for a computer whose person turned it on there.
 - **Another computer may resume it,** with a clear warning that files and tools may be missing. Ether does not block it.
 - **No files are saved.** The start folder can be anything, with or without Git. Ether keeps the conversation, not the tree: no step files, no diff, no restore, no "Open PR".
 - **It asks before commands and before changes outside the start folder;** `--auto` or `/auto` in the terminal turns that off.
@@ -772,9 +772,22 @@ Issue #265. A session goes on when its terminal closes. Design: [design/local-se
 - **Pi's own screen, not a copy of it.** The extension stops and starts Pi's screen for each window. A terminal emulator in the process, as tmux has it, would be a second place that must understand each new mode of Pi.
 - **One window at a time, and the new one wins.** Two sizes of one screen do not fit, and the person is where the new window is.
 - **Only this user can open the socket.** Who opens it types into an agent that acts as the person.
-- **It ends by itself after 24 hours** with no window, no work and no open question. A question can wait over a weekend; a session that nobody uses does not stay for ever.
+- **It ends by itself after 24 hours** with no window, no work and no open question. A question can wait over a weekend; a session that nobody uses does not stay in memory for ever. It then sleeps.
 - **`portable-pty` is a dependency of the program now** (MIT). It was there for the tests, and it covers ConPTY and Unix.
-- Not in this step: a session that comes back by itself after a restart, and a start from the web.
+- Not in this step: a start from the web.
+
+### A session comes back after a restart (owner, 2026-12-26)
+
+Issue #265. This changes the rule "only a person resumes a local session". Design: [design/local-sessions.md](design/local-sessions.md#after-a-crash-or-a-restart).
+
+- **A session that nobody ended goes on by itself, on the same computer.** At work: at once. Idle: with the next message, so that a restart does not start ten agents. A session on another computer stays a manual resume.
+- **A small process of the person does it, not the node.** The node can be another account, and it must get no right to act as a person. The process starts at the person's sign-in, with no admin rights. The start from the web will use the same one.
+- **On by default, and it says so** with the command that turns it off.
+- **A restart is never a "yes".** An open question is asked again. A session in auto mode asks once more, and only the person's answer brings auto mode back.
+- **The agent hears of the restart** before it goes on, because a command can be half done.
+- **Three failed starts, then a person looks.** The notice is a question in the thread, so it uses the notices that are there. Not signed in, or Ether away, does not count.
+- **No sign-in in the record** of the session. So variables of the terminal do not come back, except PATH.
+- **The lock is a lock of the operating system on a file.** It ends with its process, so no crash leaves an old one.
 
 ### A file next to the conversation, and the design canvas (owner, 2026-12-25)
 

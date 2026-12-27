@@ -18,4 +18,15 @@ describe('a local session', () => {
     expect(localControl(l({ control: false }), 1_000_000)).toBe(false);
     expect(localText(l({ working: true }), 1_000_000)).toBe('Working · terminal on STUDIO');
   });
+
+  it('sleeps after a restart, and a message can start it', () => {
+    const now = 1_000_000;
+    expect(localState(l({ asleep: true }), now)).toBe('sleeping');
+    expect(localControl(l({ asleep: true }), now)).toBe(true);
+    // The computer went away too.
+    expect(localControl(l({ asleep: true }), 1_200_000)).toBe(false);
+    // It could not start: a person has to look.
+    const question = { id: 'start-1', text: 'It could not start', options: ['Try again'] };
+    expect(localState(l({ asleep: true, question }), now)).toBe('asks');
+  });
 });

@@ -3570,6 +3570,11 @@ export interface components {
             question: string;
         };
         LocalEvents: {
+            /**
+             * @description The agent does not run now. The computer starts it when the person
+             *     writes.
+             */
+            asleep?: boolean;
             /** @description The terminal ends the session. */
             closed?: boolean;
             /** Format: int64 */
@@ -3623,6 +3628,11 @@ export interface components {
         };
         /** @description Where the agent of a local session works. */
         LocalSession: {
+            /**
+             * @description The agent does not run now, but its computer starts it with the next
+             *     message.
+             */
+            asleep?: boolean;
             branch?: string | null;
             commit?: string | null;
             /** @description The name of the computer. */

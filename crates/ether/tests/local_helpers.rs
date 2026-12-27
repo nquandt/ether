@@ -417,7 +417,7 @@ fn answer<F: Future<Output = ()> + Send + 'static>(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_outlives_its_connection_but_not_a_stop() {
     let mut w = world().await;
-    session(&mut w).await.chat.close().await;
+    session(&mut w).await.chat.close(false).await;
     let (base, mut told) = between(
         &w.ben.base,
         vec![Line::Cut, Line::Ok, Line::Cut, Line::Ok, Line::Ok, Line::Ok],
@@ -486,7 +486,7 @@ async fn only_the_end_of_the_session_stops_its_helpers() {
     // Its report is there for the next wait.
     w.finish(&one, "It is green.").await;
 
-    t.chat.close().await;
+    t.chat.close(false).await;
     assert_eq!(w.state(&one).await, RunState::Done);
     assert_eq!(w.state(&two).await, RunState::Stopped);
 

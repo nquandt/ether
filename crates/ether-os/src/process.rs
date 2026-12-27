@@ -65,7 +65,13 @@ pub fn no_window(cmd: &mut Command) {
 pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
     #[cfg(windows)]
     {
+        use std::os::windows::io::AsHandle;
         use std::os::windows::process::CommandExt;
+        // It would get these too, whatever `cmd` says. A program that reads
+        // the output of this one would then wait for the end of both.
+        crate::sys::windows::keep(io::stdin().as_handle());
+        crate::sys::windows::keep(io::stdout().as_handle());
+        crate::sys::windows::keep(io::stderr().as_handle());
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;

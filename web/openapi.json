@@ -9241,6 +9241,10 @@
           "conn"
         ],
         "properties": {
+          "asleep": {
+            "type": "boolean",
+            "description": "The agent does not run now. The computer starts it when the person\nwrites."
+          },
           "closed": {
             "type": "boolean",
             "description": "The terminal ends the session."
@@ -9399,6 +9403,10 @@
           "open"
         ],
         "properties": {
+          "asleep": {
+            "type": "boolean",
+            "description": "The agent does not run now, but its computer starts it with the next\nmessage."
+          },
           "branch": {
             "type": [
               "string",

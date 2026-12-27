@@ -21,14 +21,47 @@ pub async fn apply(plan: &Plan) -> Result<(), Error> {
         if !matches!(step, Step::Note(_)) {
             println!("{:>2}. {head}", i + 1);
         }
-        apply_step(step)
+        apply_step(step, false)
             .await
             .map_err(|e| format!("step {} ({head}) failed: {e}", i + 1))?;
     }
     Ok(())
 }
 
-async fn apply_step(step: &Step) -> Result<(), Error> {
+/// The same with no word to the terminal: for a small plan that the person
+/// did not ask for in so many words.
+pub async fn apply_quietly(plan: &Plan) -> Result<(), Error> {
+    for step in &plan.steps {
+        apply_step(step, true).await?;
+    }
+    Ok(())
+}
+
+/// Runs a command. The error is what it said, when nobody saw that.
+fn run(cmd: &mut Command, quiet: bool) -> Result<(), String> {
+    if !quiet {
+        return match cmd.status() {
+            Ok(s) if s.success() => Ok(()),
+            Ok(s) => Err(format!("exit {s}")),
+            Err(e) => Err(e.to_string()),
+        };
+    }
+    let out = cmd.stdin(Stdio::null()).output();
+    let out = out.map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
+    let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    match out.status.success() {
+        true => Ok(()),
+        false if said.is_empty() => Err(format!("{:?}: {}", cmd.get_program(), out.status)),
+        false => Err(said),
+    }
+}
+
+async fn apply_step(step: &Step, quiet: bool) -> Result<(), Error> {
+    let say = |line: String| {
+        if !quiet {
+            println!("{line}");
+        }
+    };
     match step {
         Step::RefuseIfRunning(dir) => {
             if let Some(why) = crate::local::node_running(dir).await? {
@@ -88,13 +121,13 @@ async fn apply_step(step: &Step) -> Result<(), Error> {
             if let Some(check) = &c.only_if
                 && !succeeds(check)
             {
-                println!("    skipped");
+                say("    skipped".into());
                 return Ok(());
             }
             if let Some(check) = &c.unless
                 && succeeds(check)
             {
-                println!("    skipped");
+                say("    skipped".into());
                 return Ok(());
             }
             let mut cmd = Command::new(&c.argv[0]);
@@ -102,15 +135,9 @@ async fn apply_step(step: &Step) -> Result<(), Error> {
             for (k, v) in &c.env {
                 cmd.env(k, v);
             }
-            let res = cmd.status();
-            let err = match res {
-                Ok(s) if s.success() => None,
-                Ok(s) => Some(format!("exit {s}")),
-                Err(e) => Some(e.to_string()),
-            };
-            if let Some(e) = err {
+            if let Err(e) = run(&mut cmd, quiet) {
                 if c.may_fail {
-                    println!("    warning: {e}; going on");
+                    say(format!("    warning: {e}; going on"));
                 } else {
                     return Err(e.into());
                 }

@@ -1093,6 +1093,10 @@ pub struct LocalSession {
     /// The terminal did not end the session. With an old `seen`, it stopped
     /// without a word.
     pub open: bool,
+    /// The agent does not run now, but its computer starts it with the next
+    /// message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asleep: bool,
     /// The agent works now.
     #[serde(default)]
     pub working: bool,

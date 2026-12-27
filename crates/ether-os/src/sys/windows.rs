@@ -5,7 +5,9 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
@@ -44,6 +46,15 @@ unsafe fn sid_text(sid: PSID) -> io::Result<String> {
         let _free = Local(s.cast());
         let len = (0..).take_while(|i| *s.add(*i) != 0).count();
         Ok(String::from_utf16_lossy(std::slice::from_raw_parts(s, len)))
+    }
+}
+
+/// A process that this one starts does not get `h` by itself any more.
+pub fn keep(h: BorrowedHandle) {
+    // SAFETY: the handle is open while it is borrowed, and only a flag of it
+    // changes. An error leaves it as it was.
+    unsafe {
+        SetHandleInformation(h.as_raw_handle() as _, HANDLE_FLAG_INHERIT, 0);
     }
 }
 

@@ -8,17 +8,25 @@
 //! be gone without a word.
 
 use std::io::{Read, Write};
+use std::path::Path;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::chat::Options;
+use crate::chat::{NoStart, Options};
+use crate::chat_holder::{self, ToHold, Wake};
+use crate::chat_kept::{self as kept, Kept};
 use crate::chat_session::{ago, thread_id};
+use crate::chat_starter;
 use crate::chat_wire::{self as wire, End, Frame, Record, Status, What, Why};
 
 /// How long the end of a session may take: longer than all that the
 /// background process waits for.
 const KILL: Duration = Duration::from_secs(90);
+/// How long another process may take to start a session, and how often this
+/// one looks.
+const START: Duration = Duration::from_secs(90);
+const LOOK: Duration = Duration::from_millis(100);
 /// The first words of a session in the list, in characters.
 const TITLE: usize = 50;
 
@@ -206,21 +214,63 @@ async fn show(r: &Record, size: (u16, u16)) -> Result<End, String> {
     }))
 }
 
-/// The session that runs here and that `o` asks for with `--resume <thread>`
-/// or `--continue`: then `ether chat` is a window onto it, because two Pi's
-/// must not write one session file.
-pub async fn running(o: &Options) -> Result<Option<Record>, String> {
-    let wanted = o.resume.as_ref().and_then(|t| t.as_deref());
-    if wanted.is_none() && !o.go_on {
-        return Ok(None);
+/// A session of this computer.
+#[derive(Clone, Debug)]
+enum Here {
+    /// None: its background process does not answer.
+    Runs(Record, Option<Status>),
+    /// It is open and has no process now. `bool`: one starts just now.
+    Kept(Box<Kept>, bool),
+}
+
+impl Here {
+    fn id(&self) -> &str {
+        match self {
+            Here::Runs(r, _) => &r.id,
+            Here::Kept(k, _) => &k.id,
+        }
     }
+
+    fn thread(&self) -> Option<&str> {
+        match self {
+            Here::Runs(_, s) => s.as_ref()?.thread.as_deref(),
+            Here::Kept(k, _) => Some(&k.started.as_ref()?.thread),
+        }
+    }
+}
+
+/// The sessions of this computer: first the ones that run.
+async fn here() -> Result<Vec<Here>, String> {
+    let kept_dir = kept::folder()?;
+    let running = wire::running(&wire::folder()?).await;
+    let mut all: Vec<Here> = running.into_iter().map(|(r, s)| Here::Runs(r, s)).collect();
+    for k in kept::all(&kept_dir) {
+        if all.iter().all(|h| h.id() != k.id) {
+            let starts = kept::runs(&kept_dir, &k.key);
+            all.push(Here::Kept(Box::new(k), starts));
+        }
+    }
+    Ok(all)
+}
+
+/// The session that `o` asks for with `--resume <thread>` or `--continue`:
+/// whether one of this thread and this folder is it.
+fn wanted(o: &Options, here: &Path, thread: Option<&str>, folder: &str) -> bool {
+    match o.resume.as_ref() {
+        Some(Some(t)) => thread.is_some() && thread == thread_id(t),
+        Some(None) => false,
+        None => o.go_on && Path::new(folder) == here,
+    }
+}
+
+/// The session that runs here and that `o` asks for: then `ether chat` is a
+/// window onto it, because two Pi's must not write one session file.
+pub async fn running(o: &Options) -> Result<Option<Record>, String> {
     let here = std::env::current_dir().map_err(|e| e.to_string())?;
     let all = wire::running(&wire::folder()?).await;
     let found = all.into_iter().find(|(_, s)| {
-        s.as_ref().is_some_and(|s| match wanted {
-            Some(t) => s.thread.is_some() && s.thread.as_deref() == thread_id(t),
-            None => std::path::Path::new(&s.folder) == here,
-        })
+        s.as_ref()
+            .is_some_and(|s| wanted(o, &here, s.thread.as_deref(), &s.folder))
     });
     let Some((r, _)) = found else {
         return Ok(None);
@@ -238,56 +288,94 @@ pub async fn running(o: &Options) -> Result<Option<Record>, String> {
     Ok(Some(r))
 }
 
+/// The session that `o` asks for and that is open here with no process.
+pub fn sleeping(dir: &Path, o: &Options, here: &Path) -> Option<Kept> {
+    kept::all(dir).into_iter().find(|k| {
+        let thread = k.started.as_ref().map(|t| t.thread.as_str());
+        wanted(o, here, thread, &k.place.folder)
+    })
+}
+
+/// The window onto the session that `o` asks for and that starts just now.
+pub async fn attach_soon(o: &Options) -> Result<(), String> {
+    let until = tokio::time::Instant::now() + START;
+    while tokio::time::Instant::now() < until {
+        if let Some(r) = running(o).await? {
+            return attach(&r).await;
+        }
+        tokio::time::sleep(LOOK).await;
+    }
+    Err("this session starts in another process, and that takes too long: try again".into())
+}
+
 /// `ether chat list`.
 pub async fn list() -> Result<(), String> {
-    let all = wire::running(&wire::folder()?).await;
-    print!("{}", table(&all));
+    print!("{}", table(&here().await?));
     Ok(())
 }
 
-fn table(all: &[(Record, Option<Status>)]) -> String {
+/// One line, with nothing that the terminal could take as a command.
+fn one_line(s: &str) -> String {
+    let words: Vec<_> = s.split_whitespace().collect();
+    words
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
+fn table(all: &[Here]) -> String {
     if all.is_empty() {
         return "No session of `ether chat` runs on this computer.\n".into();
     }
     let mut rows = vec![["ID", "STATE", "WINDOW", "STARTED", "FOLDER", "TITLE"].map(String::from)];
-    for (r, s) in all {
-        let Some(s) = s else {
-            let state = format!("does not answer (process {})", r.pid);
-            rows.push([
-                r.id.clone(),
-                state,
-                "?".into(),
-                "?".into(),
-                "?".into(),
-                "".into(),
-            ]);
-            continue;
+    let mut problems = String::new();
+    for h in all {
+        let (state, window, since, folder, title) = match h {
+            Here::Runs(r, None) => {
+                let state = format!("does not answer (process {})", r.pid);
+                let no = || "?".to_string();
+                rows.push([r.id.clone(), state, no(), no(), no(), "".into()]);
+                continue;
+            }
+            Here::Runs(_, Some(s)) => {
+                let state = match (s.asks, s.working) {
+                    (true, _) => "asks you",
+                    (false, true) => "working",
+                    (false, false) => "idle",
+                };
+                let window = if s.window { "open" } else { "none" };
+                (state, window, s.since, &s.folder, &s.title)
+            }
+            Here::Kept(k, starts) => {
+                let state = match (starts, k.stuck(), k.working || k.asks) {
+                    (true, ..) => "starts",
+                    (_, true, _) => "could not start",
+                    (_, _, true) => "starts again",
+                    _ => "sleeping",
+                };
+                if let Some(p) = k.problem.as_ref().filter(|_| state == "could not start") {
+                    problems += &format!(
+                        "Session {} could not start: {}\nTry again: ether chat attach {}\n",
+                        k.id,
+                        one_line(p),
+                        k.id
+                    );
+                }
+                (state, "none", k.since, &k.place.folder, &k.title)
+            }
         };
-        let state = match (s.asks, s.working) {
-            (true, _) => "asks you",
-            (false, true) => "working",
-            (false, false) => "idle",
-        };
-        let title = s.title.as_deref().unwrap_or("(no message yet)");
-        // One line, and nothing that the terminal could take as a command.
-        let title: String = title
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect();
+        let title = one_line(title.as_deref().unwrap_or("(no message yet)"));
         let short = match title.chars().count() > TITLE {
             true => title.chars().take(TITLE - 1).chain(['…']).collect(),
             false => title,
         };
-        let window = if s.window { "open" } else { "none" };
         rows.push([
-            s.id.clone(),
+            h.id().into(),
             state.into(),
             window.into(),
-            ago(s.since),
-            s.folder.clone(),
+            ago(since),
+            folder.clone(),
             short,
         ]);
     }
@@ -306,22 +394,17 @@ fn table(all: &[(Record, Option<Status>)]) -> String {
         out += line.trim_end();
         out.push('\n');
     }
-    out
+    out + &problems
 }
 
-/// The session with this ID or this thread. None given: the newest.
-fn pick(
-    all: Vec<(Record, Option<Status>)>,
-    id: Option<&str>,
-) -> Result<(Record, Option<Status>), String> {
+/// The session with this ID or this thread. None given: the first one, which
+/// is the newest that runs.
+fn pick(all: Vec<Here>, id: Option<&str>) -> Result<Here, String> {
     let list = table(&all);
     let Some(id) = id else {
         return all.into_iter().next().ok_or(list.trim_end().into());
     };
-    let is = |(r, s): &(Record, Option<Status>)| {
-        let thread = s.as_ref().and_then(|s| s.thread.as_deref());
-        r.id == id || thread.is_some() && thread == thread_id(id)
-    };
+    let is = |h: &Here| h.id() == id || h.thread().is_some() && h.thread() == thread_id(id);
     all.into_iter().find(is).ok_or_else(|| {
         format!(
             "no session {id} runs on this computer.\n{}",
@@ -330,19 +413,43 @@ fn pick(
     })
 }
 
-/// `ether chat attach [id]`.
+/// `ether chat attach [id]`. A session that sleeps starts.
 pub async fn attach_to(id: Option<&str>) -> Result<(), String> {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
         return Err("a window needs a terminal: standard input is not one".into());
     }
-    let (r, _) = pick(wire::running(&wire::folder()?).await, id)?;
-    attach(&r).await
+    chat_starter::ensure().await;
+    let mut h = pick(here().await?, id)?;
+    let until = tokio::time::Instant::now() + START;
+    loop {
+        let k = match h {
+            Here::Runs(r, _) => return attach(&r).await,
+            Here::Kept(k, _) => k,
+        };
+        let wake = ToHold::Wake(Wake {
+            key: k.key,
+            size: ether_os::console::size().unwrap_or((80, 24)),
+            person: true,
+        });
+        match chat_holder::spawn(wake).await {
+            Ok(r) => return attach(&r).await,
+            // The same start, from the web app or at the sign-in.
+            Err(NoStart::Runs) if tokio::time::Instant::now() < until => {
+                tokio::time::sleep(LOOK).await;
+                h = pick(here().await?, Some(&k.id))?;
+            }
+            Err(e) => return Err(format!("session {} did not start: {e}", k.id)),
+        }
+    }
 }
 
 /// `ether chat kill <id>`.
 pub async fn kill(id: &str) -> Result<(), String> {
-    let (r, _) = pick(wire::running(&wire::folder()?).await, Some(id))?;
+    let r = match pick(here().await?, Some(id))? {
+        Here::Runs(r, _) => r,
+        Here::Kept(k, _) => return end_kept(&k).await,
+    };
     let end = async {
         let mut c = wire::ask(&r, What::Kill, (0, 0)).await?;
         loop {
@@ -369,6 +476,23 @@ pub async fn kill(id: &str) -> Result<(), String> {
             r.id, r.pid
         )),
     }
+}
+
+/// Ends a session that has no process.
+async fn end_kept(k: &Kept) -> Result<(), String> {
+    let dir = kept::folder()?;
+    let lock = kept::lock(&dir, &k.key).await.map_err(|e| e.to_string())?;
+    let lock =
+        lock.ok_or_else(|| format!("session {} starts just now: try again in a moment", k.id))?;
+    lock.forget(k.file.as_deref());
+    println!("Session {} ended.", k.id);
+    if let Some(t) = &k.started {
+        if let Err(e) = chat_starter::tell(k, None, true).await {
+            println!("Ether does not know it yet, and shows it as not connected: {e}");
+        }
+        println!("Go on with it: ether chat --resume {}", t.thread);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -415,15 +539,35 @@ mod tests {
             thread: Some("th_1".into()),
             ..Status::default()
         };
-        let all = vec![(r("ab12cd34"), Some(s)), (r("ee55ff66"), None)];
+        let k = Kept {
+            id: "cc33".into(),
+            title: Some("Sleep".into()),
+            ..Kept::default()
+        };
+        let stuck = Kept {
+            id: "dd44".into(),
+            working: true,
+            tries: kept::TRIES,
+            problem: Some("no\n node".into()),
+            ..k.clone()
+        };
+        let all = vec![
+            Here::Runs(r("ab12cd34"), Some(s)),
+            Here::Runs(r("ee55ff66"), None),
+            Here::Kept(Box::new(k), false),
+            Here::Kept(Box::new(stuck), false),
+        ];
         let t = table(&all);
         let lines: Vec<_> = t.lines().collect();
-        assert_eq!(lines.len(), 3, "{t}");
+        assert_eq!(lines.len(), 7, "{t}");
+        assert!(lines[3].starts_with("cc33      sleeping"), "{t}");
+        assert!(lines[4].contains("could not start"), "{t}");
+        assert_eq!(lines[5], "Session dd44 could not start: no node");
         assert!(lines[1].contains("asks you"), "{t}");
         assert!(lines[1].contains("12 minutes ago  /home/ben/app  Fix the [31mlogin"));
         assert!(lines[2].contains("does not answer (process 7)"));
 
-        let id = |id| pick(all.clone(), id).map(|(r, _)| r.id);
+        let id = |id| pick(all.clone(), id).map(|h| h.id().to_string());
         assert_eq!(id(None).unwrap(), "ab12cd34");
         assert_eq!(id(Some("ee55ff66")).unwrap(), "ee55ff66");
         assert_eq!(id(Some("https://e/threads/s/th_1")).unwrap(), "ab12cd34");

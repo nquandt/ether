@@ -22,15 +22,17 @@ Some work needs the tools, files and sign-ins of one computer, and a sandbox doe
 | `ether chat --auto` | does not ask before commands and changes |
 | `ether chat --no-web-control` | makes the thread read-only in the web app |
 | `/detach` in the session | closes the window; the session goes on ([below](#the-session-goes-on-without-its-terminal)) |
-| `ether chat list` | shows the sessions that run on this computer |
-| `ether chat attach [id]` | opens a window on one of them; with no ID, on the newest |
+| `ether chat list` | shows the open sessions of this computer, also those that sleep |
+| `ether chat attach [id]` | opens a window on one of them; with no ID, on the newest. A session that sleeps starts |
 | `ether chat kill <id>` | ends one |
+| `ether chat startup [on\|off]` | shows, or changes, whether sessions go on by themselves after a restart of the computer ([below](#after-a-crash-or-a-restart)) |
 
 The computer needs the `ether` CLI and a sign-in (`ether login`). It does not have to be a node. The terminal shows Pi's own TUI.
 
 In the web app the thread has the mark "Local", with the name of the computer and the folder:
 
 - **Open, Working, Asks you:** the person reads along, sends messages, answers questions and stops the agent.
+- **Sleeping:** nothing runs on the computer, but it is there. A message starts the agent.
 - **Not connected:** the terminal lost its connection (sleep, network). The thread goes on when it connects again.
 - **Closed:** the thread can be read, renamed and archived. There is no message box; the page shows the resume command.
 
@@ -52,7 +54,7 @@ flowchart LR
 - **A new window** gets the whole screen. A new terminal knows nothing of Pi's modes (mouse, keys, paste), so the extension stops Pi's screen when a window goes and starts it for the next one. It first writes a mark, and the holder drops the output before it. What the person typed and did not send is still there.
 - **One window at a time.** A new window takes over, and the old one ends and says so. A window that is gone without a word counts as detached.
 - **`ether chat --resume <thread>` and `--continue`** open a window when that session runs here already. Two copies of Pi must not write one session file.
-- **The end.** Ctrl+D and Pi's own quit end the session, as before, and the window shows how to go on with it. `ether chat kill` and a shutdown of the computer that asks first stop the turn, wait until the last messages are in the thread, and end Pi hard after 10 seconds. With no window, no work and no open question for 24 hours, the session ends by itself.
+- **The end.** Ctrl+D and Pi's own quit end the session, as before, and the window shows how to go on with it. `ether chat kill` and a shutdown of the computer that asks first stop the turn, wait until the last messages are in the thread, and end Pi hard after 10 seconds. With no window, no work and no open question for 24 hours, the process ends by itself and the session sleeps.
 - **With no terminal** at the input or the output, `ether chat` runs in one process, as before.
 
 **Who can open a window.** Whoever opens it types into an agent that acts as the person. The socket is a Unix socket with mode 0600 in a folder with mode 0700, or a named pipe on Windows that only this user can open. The window also checks that the pipe belongs to this user. An administrator of the computer can still do all that the person can do.
@@ -65,9 +67,52 @@ The code: [chat_holder.rs](../../crates/ether/src/chat_holder.rs), [chat_window.
 
 Limits:
 
-- A restart of the computer ends the session; a person resumes it by hand. On Linux, a system with `KillUserProcesses=yes` also ends it when the person signs out. On Windows, a sign-out ends it.
+- A restart of the computer ends the process, and so does a sign-out on Windows, and on Linux with `KillUserProcesses=yes`. The session [goes on later](#after-a-crash-or-a-restart).
 - Pi keeps the colors and features of the terminal in which the session started.
 - Pi's own list (`ether chat --resume` with no thread) does not know which sessions run. A choice there of one that runs is as with two terminals: `ether chat` asks before it takes it over.
+
+## After a crash or a restart
+
+Built on 2026-12-26 (issue #265). A session that lost its process comes back on the same computer.
+
+**The starter** (`ether chat-starter`) is one small process for each person, as that person. It starts at the person's sign-in to the computer, and `ether chat` starts it when it is not there. A lock makes sure that there is one. It is not the node: that can be a limited account, and it gets no new right. An end of the starter ends no session. Once a second it looks for a session with a record and no process:
+
+| The session was | What happens |
+| --- | --- |
+| at work | it starts, with no window. The agent first gets a note: the computer or the program restarted, look at what is done before you repeat a command. |
+| waiting for an answer | the same. The agent asks for the step again, so the question comes again. A restart is never a "yes". |
+| idle, also after the 24 hours | it **sleeps**. The starter tells Ether so, once a minute, and listens for messages. A message, `ether chat attach` or `--resume` starts it. |
+| in auto mode | it goes on, but asks before its first command or change. A "Yes" to that question turns auto mode on again; the question says so. Only a person can answer. |
+| continued on another computer | nothing. The number of its connection is old, and the record goes away. |
+
+**A failed start** is one where Pi did not come up, or where Pi ended again before the agent finished a turn. So work that ends Pi each time does not start again for ever. After three of them in a row the starter stops. The session stays in `ether chat list` as "could not start", and the thread gets a question with the reason and the answer "Try again", so the phone gets the usual notice. Not signed in, or no answer from Ether, is not a failed start: the starter waits and tries again, each 30 seconds at most.
+
+**The record** is a private file in `chat/kept` in Ether's folder: folder, thread, connection number, Pi's session file, model, web control, auto mode, at work or not, open question or not, failed starts, the PATH. It has no sign-in, no token and no other variable. The sign-in comes from the CLI's own file at each start. The record goes away when the person ends the session: Pi's quit, Ctrl+D or `ether chat kill`. It stays after a crash, a signal of the computer, and the 24 hours.
+
+**One Pi for one session file.** The holder has a lock on a file next to the record while it runs. It ends with that process, also after a crash. The starter, a message from the web and `--resume` can come at the same moment: one gets the lock, and the others open its window or do nothing. Pi can live a moment longer than its holder. It has a socket of its own for as long as it lives, and a new holder waits for its end. Pi ends itself when its holder is gone.
+
+**At the sign-in.** The first `ether chat` in a terminal registers the starter and says so in one line, with the command that turns it off. No admin rights are needed:
+
+| System | Registered as |
+| --- | --- |
+| Windows | a scheduled task of the person, `\Ether\chat-<user>`, with no window |
+| macOS | a LaunchAgent, `ether.chat` |
+| Linux | a systemd user unit, `ether-chat.service` |
+
+`ether chat startup off` removes it. Then the sessions wait for the next `ether chat`. `ether uninstall` removes it too, and stops the starter. After an update of `ether`, the starter starts itself again as the new version.
+
+The code: [chat_starter.rs](../../crates/ether/src/chat_starter.rs), [chat_kept.rs](../../crates/ether/src/chat_kept.rs), [chat_startup.rs](../../crates/ether/src/chat_startup.rs), [install/startup.rs](../../crates/ether/src/install/startup.rs).
+
+Limits:
+
+- Of the variables of the terminal, only PATH comes back. A command that needs another one can fail after a restart. The same is true for a sign-in to Ether, or a proxy token, that is only in a variable: then the session waits.
+- What was not at Ether yet when the process died is in Pi's session file, not in the thread.
+- "Do not ask again in this session" does not survive a restart.
+- With `--no-web-control` a session that sleeps starts only at the computer.
+- `ether chat --resume` of a session that was at work gives the person the prompt and no note. `attach` and the starter let the agent go on.
+- Without a terminal, `ether chat` keeps no record.
+- On Linux without systemd nothing is registered, and `ether chat` says so.
+- An uninstall for all users removes the registration of each person. Their own note that it is on stays, so after a new install of the same version they use `ether chat startup on` once.
 
 ## Who
 
@@ -83,7 +128,7 @@ This is a rule of the API. A person who runs a node that serves the space can re
 | Space | own space or a project | own space only |
 | Files | a clone, saved at each step | the computer's own; never saved |
 | When the terminal closes | there is none | goes on, on the same computer |
-| After a crash or a restart | another node goes on with it | stays closed until a person resumes it |
+| After a crash or a restart | another node goes on with it | goes on by itself, on the same computer only |
 | Pull request | Ether pushes and opens it | the agent uses the `git` and the sign-ins of the computer |
 | Isolation | the sandbox | none: the questions below, and the person |
 
@@ -155,7 +200,7 @@ flowchart LR
 - **The model** can change in the session. The setup gives the terminal each model that the person can use, and Pi gets one provider for each connection. A call names its connection and model; when they are not those of the run, the API checks them again, books the calls until then, and gives the run a new route.
 - **Model calls** go to the API too, not to the gateway's listener. That listener stays private ([decisions.md, Gateway limits](../decisions.md#gateway-limits-2026-12-20)), and a computer that is not a node cannot reach it. The API gives the calls to the gateway code as a run of this person: the same route, limits, count and audit. No model credential goes to the computer. The answer starts at once with empty lines, because a node waits only some seconds for the start of a forwarded answer and a model can take minutes.
 
-- **Orders from the web** (a message, an answer, a stop) wait in the memory of the leader of the space, not in the store, and only while the terminal listens. The terminal says which one it has when it connects again. An order that it does not take in 60 seconds is void, and with no terminal the web app gets a refusal. So nothing that a person wrote acts on the computer at a later time. The web app does not queue such a message in the browser, for the same reason.
+- **Orders from the web** (a message, an answer, a stop) wait in the memory of the leader of the space, not in the store, and only while the terminal listens. The terminal says which one it has when it connects again. An order that it does not take in 60 seconds is void, and with no terminal the web app gets a refusal. For a session that sleeps the time is 15 minutes, because the message has to start it first. So nothing that a person wrote acts on the computer at a much later time. The web app does not queue such a message in the browser, for the same reason.
 
 The sandbox path does not change: Pi in RPC mode with `ether-runner`.
 
@@ -175,7 +220,7 @@ The sandbox path does not change: Pi in RPC mode with `ether-runner`.
 
 ## Resume
 
-Only a person resumes, by hand. Ether never starts a local session.
+A session that nobody ended goes on [by itself](#after-a-crash-or-a-restart), on its own computer. All else is a resume by hand: a session that the person ended, and one on another computer. Ether never starts a new local session.
 
 - **On the same computer** Pi continues from the file on the disk.
 - **On another computer** it continues from the saved file, in the current folder. The CLI first says that the session comes from another computer and folder, and that files and tools may be missing. The agent gets the same note, so that it looks again before it trusts a path. Ether does not block this.
@@ -201,6 +246,7 @@ The questions are not a wall. A permitted command can do what the person can do.
 - One run holds the model calls, their count and the Ether tools. Its state is always `done`, so **no node takes it**, whatever its version. The tool calls are lines of the messages, as in an imported thread.
 - Only the leader of the space needs the new routes (`local/1`).
 - A new question, and the end of a turn that the person did not stop, make a notice for the phone ([decisions.md](../decisions.md#notifications-when-an-agent-finishes-and-from-ether-chat-owner-2026-12-26)). The `local` record keeps the last question and the last end that had one, so a terminal that connects again sends nothing twice.
+- `asleep` in the record says that nothing runs and that a message starts the session. An older web app shows such a session as "Open", and it can write there.
 - A computer that is silent makes the state "Not connected", not a failed run.
 
 ## Helpers
@@ -215,7 +261,7 @@ Local sessions are on there too (owner, 2026-12-25). There is no sandbox, no egr
 
 ## Later: a start from the web
 
-A person can turn on, at the computer itself, that they may start local sessions there from the web. It is off by default, for that one person only, and it lists the permitted folders. It needs a process that stays on, so the computer must be a node. It is not part of the first build.
+A person can turn on, at the computer itself, that they may start local sessions there from the web. It is off by default, for that one person only, and it lists the permitted folders. It needs a process that stays on, as that person: the [starter](#after-a-crash-or-a-restart). It is not part of the first build.
 
 ## What was tested
 
@@ -237,9 +283,25 @@ Not tested: macOS and Linux, a real model, a long session, Pi's `/new` and `/for
 
 2026-12-26, the window that comes and goes, with the real Pi and a fake model in a pseudo-terminal (`a_session_goes_on_without_its_terminal`), on Windows and Linux: a terminal that closes in the middle of a turn, a question that waits for the next window, a draft that is still there, each key once, another size, the takeover, the list and the end. Not tested: macOS, and by hand in a real terminal program.
 
+2026-12-26, the return after a crash ([tests/local_restart.rs](../../crates/ether/tests/local_restart.rs)), with the real starter and holder and, for the first four, the real Pi, on Windows. The test ends the processes hard:
+
+| Check | Result |
+| --- | --- |
+| A session at work goes on by itself, and the agent gets the note first | works |
+| An open question is asked again; the command runs once, after the answer | works |
+| Auto mode asks once, and a "Yes" turns it on again | works |
+| The starter, a message, `--resume` and `attach` at the same moment | one Pi, and the message comes once |
+| A session that sleeps starts with a message; after three failed starts the thread asks the person | works |
+| A session that went on somewhere else stays there | works |
+| Not signed in, or Ether does not answer | no start counts, and it goes on later |
+| One starter only; an update; on, off | works, with a stand-in for the registration |
+
+Not tested: a real sign-out or restart of a computer, and the real registration at the sign-in, on any system.
+
 ## Build order
 
 1. **The connection and the thread** (built): `ether chat`, the pinned Pi, the extension, the questions in the terminal, model calls and Ether tools through the API, the thread with its tool lines, resume on the same computer. [tests/local_session.rs](../../crates/ether/tests/local_session.rs) tests it, also with the real Pi in a terminal.
 2. **Control from the web** (built): messages, questions, stop, and the states of the terminal.
 3. **Resume** (built): the saved session file, another computer, the takeover, two different files.
 4. **The background process** (built): `/detach`, `list`, `attach`, `kill`.
+5. **The return after a crash or a restart** (built): the starter, sessions that sleep, `ether chat startup`.
