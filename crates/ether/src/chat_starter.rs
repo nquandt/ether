@@ -200,7 +200,7 @@ pub async fn run() -> Result<(), String> {
     if let Some(old) = record(&dir) {
         old.remove(&dir);
     }
-    let record = Record::new(&dir, NAME.into());
+    let record = Record::new(&dir, NAME.into()).map_err(text)?;
     let mut listener = ether_os::socket::Listener::bind_private(&record.address).map_err(text)?;
     record.write(&dir).map_err(text)?;
 

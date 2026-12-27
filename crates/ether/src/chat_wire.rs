@@ -234,20 +234,20 @@ pub fn folder() -> Result<PathBuf, String> {
 }
 
 /// A new address for a local socket in `dir`.
-pub fn new_address(dir: &Path) -> String {
+pub fn new_address(dir: &Path) -> io::Result<String> {
     let file = format!("{}.sock", crate::app::random_hex(4));
     let pipe = format!("ether-chat-{}", crate::app::random_hex(16));
-    ether_os::socket::address(dir, &file, &pipe)
+    ether_os::socket::new_address(dir, &file, &pipe)
 }
 
 impl Record {
     /// The process of the session `id` in `dir`.
-    pub fn new(dir: &Path, id: String) -> Record {
-        Record {
-            address: new_address(dir),
+    pub fn new(dir: &Path, id: String) -> io::Result<Record> {
+        Ok(Record {
+            address: new_address(dir)?,
             pid: std::process::id(),
             id,
-        }
+        })
     }
 
     fn file(&self, dir: &Path) -> PathBuf {
@@ -412,7 +412,7 @@ mod tests {
     async fn a_record_goes_when_its_process_is_gone() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        let (live, dead) = (Record::new(dir, "aa".into()), Record::new(dir, "bb".into()));
+        let [live, dead] = ["aa", "bb"].map(|id| Record::new(dir, id.into()).unwrap());
         live.write(dir).unwrap();
         dead.write(dir).unwrap();
         // No record: nobody could read it.
