@@ -5,14 +5,15 @@
 #
 # Prints `rust=true|false`, `web=true|false`, `os=[...]`, the runners of the
 # Rust job, and `os_crates=true|false`: the job `os` is needed. With no base (a
-# release or a run by hand) the Rust job runs everything on every OS, so the
+# merge to main, a release or a run by hand) the Rust job runs everything on every OS, so the
 # job `os` is not needed.
 #
 # - The Rust jobs are not needed when the change has only the web app, docs,
 #   deploy files, scripts that no crate reads, or new version numbers in
 #   Cargo.toml and Cargo.lock (a release).
 # - A pull request runs on Linux only. Windows and macOS take more than twice as
-#   long, so they run for a release tag and by hand (`gh workflow run ci.yml`).
+#   long, so they run after the merge to main, for a release and by hand
+#   (`gh workflow run ci.yml`).
 # - The code for one OS is in the crates ether-os, ether-supervisor and
 #   ether-release only (os-boundary.sh). A pull request that changes one of them
 #   also tests these crates on Windows and macOS (job `os`).

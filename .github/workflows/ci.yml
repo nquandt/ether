@@ -1,19 +1,24 @@
 name: ci
 
-# On a pull request: the jobs that the change needs. For a release tag
+# On a pull request: the jobs that the change needs, most of them on Linux
+# only. After each merge to main that changes more than docs, for a release
 # (release.yml calls this workflow) and for a run by hand: every job, on every
-# OS. A merge to main starts nothing here.
+# OS. So a failure on one OS shows on the day of its merge.
 on:
   pull_request:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md"]
   workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A new push to a pull request stops the run of the old one.
+# A new push to a pull request stops the run of the old one. The name of the
+# workflow is `release` in a release: it does not wait for the run of main.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -45,6 +50,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     strategy:
+      # One failure does not hide the result of another OS.
+      fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.changes.outputs.os) }}
     runs-on: ${{ matrix.os }}

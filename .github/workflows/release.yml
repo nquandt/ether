@@ -1,18 +1,25 @@
 name: release
 
-# A tag `v<version>` builds the release: the `ether` binary for each target
-# with the web app, one archive per target, and the signed manifest
-# `ether-release.json` (+ `.sig`). All are assets of the GitHub release of
-# the tag. Every test runs first, on every OS (ci.yml): if one fails, there
-# is no release. A tag with a pre-release part (v0.2.0-rc.1) is a preview release
-# and is marked as a pre-release. See docs/updates.md.
+# Run by hand on main (`gh workflow run release.yml`): releases the version in
+# Cargo.toml. It builds the `ether` binary for each target with the web app,
+# one archive per target, and the signed manifest `ether-release.json`
+# (+ `.sig`). All are assets of the GitHub release. Every test runs first, on
+# every OS (ci.yml), then the images go out. The last step makes the tag
+# `v<version>` and the release. So a failure uses up no version: fix it and run
+# this again. A version with a pre-release part (0.2.0-rc.1) is a preview
+# release and is marked as a pre-release. See docs/updates.md.
+#
+# On another branch it is a trial: it tests and builds, and publishes nothing.
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# Two releases at the same time would push the same images.
+concurrency:
+  group: release-${{ github.ref }}
 
 jobs:
   version:
@@ -23,13 +30,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - id: v
-        name: The tag matches the workspace version
+        name: The version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(cargo metadata --no-deps --format-version 1 --locked \
             | jq -r '.packages[] | select(.name == "ether") | .version')
-          tag="${GITHUB_REF_NAME}"
-          if [ "v$version" != "$tag" ]; then
-            echo "::error::tag $tag does not match the workspace version $version (Cargo.toml)"
+          tags=$(git ls-remote --tags origin "refs/tags/v$version")
+          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$tags" ]; then
+            echo "::error::the tag v$version exists already: set a new version in Cargo.toml"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -120,8 +129,30 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  publish:
+  # Before the release: a node that updates pulls the sandbox image at once.
+  server-image:
     needs: [version, build, test]
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/server-image.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  sandbox-image:
+    needs: [version, build, test]
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/sandbox-image.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  publish:
+    needs: [version, build, test, server-image, sandbox-image]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -142,7 +173,7 @@ jobs:
           test "$("$ether" --version)" = "ether $VERSION"
           test "$("tool/$root/ether-supervisor" --version)" = "ether-supervisor $VERSION"
           "$ether" release manifest --dir dist --version "$VERSION" \
-            --notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
+            --notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${VERSION}"
           echo "ETHER=$ether" >> "$GITHUB_ENV"
       - name: Sign the manifest
         env:
@@ -155,13 +186,13 @@ jobs:
           "$ETHER" release sign --manifest dist/ether-release.json --key-env ETHER_RELEASE_SIGNING_KEY
           # The key pinned in this build must accept it, or nodes would not.
           "$ETHER" release verify --manifest dist/ether-release.json
-      - name: Publish the GitHub release
+      - name: Make the tag and publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           flags=""
           if [ "$PRERELEASE" = "true" ]; then flags="--prerelease"; fi
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            -R "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" \
+          gh release create "v$VERSION" dist/* \
+            -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" \
             --generate-notes $flags

@@ -6,7 +6,7 @@ name: sandbox image
 # pinned by digest): the job summary gives the digest. Never built by a
 # cloud build task.
 #
-# A release tag builds and pushes it. For a test deployment before a release,
+# A release (release.yml calls this) builds and pushes it. For a test deployment before a release,
 # run it by hand (Actions, "sandbox image", Run workflow). A pull request only
 # proves the image. A merge to main starts nothing.
 #
@@ -14,11 +14,15 @@ name: sandbox image
 # - pi-<version>-<commit sha>: this commit's image (does not move).
 # - pi-<version>-r<12 digits>: this content of the image (does not move). A
 #   node pulls this one: it calculates the tag from the files in its program.
-# - <version>: the image of the Ether release tag v<version>, built from
-#   the tag (with that release's ether-runner), next to the two above.
+# - <version>: the image of the Ether release v<version>, built from its
+#   commit (with that release's ether-runner), next to the ones above.
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
+    inputs:
+      version:
+        description: The version of the release
+        type: string
+        required: true
   pull_request:
     paths:
       - "sandbox/**"
@@ -153,17 +157,11 @@ jobs:
         id: tags
         env:
           PI: ${{ steps.pi.outputs.version }}
+          RELEASE: ${{ inputs.version }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ether-sandbox"
           tags="$image:pi-$PI,$image:pi-$PI-${GITHUB_SHA},$image:$(node sandbox/image-tag.mjs)"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
-            if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
-              echo "::error::tag ${GITHUB_REF_NAME} does not match the workspace version $version (Cargo.toml)"
-              exit 1
-            fi
-            tags="$tags,$image:$version"
-          fi
+          if [ -n "$RELEASE" ]; then tags="$tags,$image:$RELEASE"; fi
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3

@@ -2,9 +2,9 @@
 
 ## Releases
 
-A tag `v<version>` (for example `v0.2.0`) runs `.github/workflows/release.yml` on GitHub-hosted runners:
+A release is a run by hand of `.github/workflows/release.yml` on `main`, on GitHub-hosted runners: merge the new version (`[workspace.package] version` in `Cargo.toml`), then `gh workflow run release.yml -R nquandt/ether`. A failure in a step uses up no version: fix it and run it again. On another branch the run is a trial that publishes nothing.
 
-1. The tag must match the workspace version in `Cargo.toml` (`[workspace.package] version`), or the release stops.
+1. The tag `v<version>` must not exist, or the release stops. Every test runs on Linux, Windows and macOS (`ci.yml`); if one fails, there is no release.
 2. The web app is built once (`web/dist`).
 3. `ether` is built in release mode for each target, and packed with the web app:
 
@@ -17,8 +17,9 @@ A tag `v<version>` (for example `v0.2.0`) runs `.github/workflows/release.yml` o
 
    Each archive holds one folder, `ether-<version>-<target>/`, with `ether` (or `ether.exe`) and `web/dist`.
 
-4. The Linux x86_64 binary of the release writes the manifest and signs it (`ether release manifest`, `ether release sign`), then checks the signature with the key pinned in that same binary (`ether release verify`). A release whose key the binary does not pin stops here.
-5. The archives, `ether-release.json` and `ether-release.json.sig` become assets of the GitHub release of the tag. A version with a pre-release part (`v0.2.0-rc.1`) is a preview release and is marked as a pre-release on GitHub.
+4. When all tests and builds passed, the server image and the sandbox image go to GitHub Container Registry. They come before the release, because a node that updates pulls the sandbox image at once.
+5. The Linux x86_64 binary of the release writes the manifest and signs it (`ether release manifest`, `ether release sign`), then checks the signature with the key pinned in that same binary (`ether release verify`). A release whose key the binary does not pin stops here.
+6. The last step makes the tag `v<version>` and the GitHub release. The archives, `ether-release.json` and `ether-release.json.sig` are its assets. A version with a pre-release part (`v0.2.0-rc.1`) is a preview release and is marked as a pre-release on GitHub.
 
 ### The manifest
 
