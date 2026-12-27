@@ -26,6 +26,7 @@ import { COMPOSE_EVENT } from '../shell/commands';
 import { OwnLine, ToolCardBox } from '../ui/ToolCards';
 import { Delta, Dot, ErrorLine, PlanList, QueryState, Seg, Ticks, useEscape } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
+import { finishFirst } from '../ui/dictate';
 import { Markdown } from '../ui/Markdown';
 import { StepGroup } from '../ui/steps';
 import { FileCard, OpensFiles, type Opens } from '../ui/files';
@@ -976,16 +977,17 @@ function QueuedMessage({ q }: { q: QueuedView }) {
       outbox.release(q.cid);
       setDraft(null);
     };
+    const save = finishFirst(() => done(true));
     return (
       <div className="queued" style={{ alignSelf: 'flex-end', width: '100%', maxWidth: 520, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
         <div className="f-composer" style={{ width: '100%' }}>
-          <TextBox value={draft} onChange={setDraft} onSend={() => done(true)} placeholder="Write a message" queues autoFocus />
+          <TextBox value={draft} onChange={setDraft} onSend={save} placeholder="Write a message" queues autoFocus />
         </div>
         <span style={meta}>
           <button style={link} onClick={() => done(false)}>
             Cancel
           </button>
-          <button className="f-btn pri" disabled={!draft.trim()} onClick={() => done(true)}>
+          <button className="f-btn pri" disabled={!draft.trim()} onClick={save}>
             Save
           </button>
         </span>
@@ -1169,7 +1171,7 @@ function ThreadComposer({ v }: { v: ThreadView }) {
           : 'Write a message';
   // Every message goes through the outbox: it sends at once when a node
   // answers, and waits in the browser when none does, in order.
-  const go = () => {
+  const go = finishFirst(() => {
     const t = text.trim();
     if (!t) return;
     if (local) {
@@ -1178,7 +1180,7 @@ function ThreadComposer({ v }: { v: ThreadView }) {
     }
     outbox.add(v.thread.space, v.thread.id, t);
     setText('');
-  };
+  });
   if (phone) {
     return (
       <div className="c-comp" style={{ paddingBottom: 12 }}>

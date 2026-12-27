@@ -170,7 +170,7 @@ Runs use Pi (`@earendil-works/pi-coding-agent` 1.5.2) in RPC mode. Pi calls mode
 
 ## Not in V1 yet
 
-From the locked boards, the web client does not have these yet: the Terminal and Preview tabs, comments on a line, the bench score, node standby and node events, QR pairing of a node (`ether pair`; the QR sign-in of a new device is done), and voice input. Of the agent tools ([decisions.md](decisions.md#as-built-2026-12-23)): `ether_output`, notes and decisions, the MCP endpoint for other harnesses, and Undo of a small write. The board audit ([board-audit.md](board-audit.md)) lists every board element that differs.
+From the locked boards, the web client does not have these yet: the Terminal and Preview tabs, comments on a line, the bench score, node standby and node events, and QR pairing of a node (`ether pair`; the QR sign-in of a new device is done). Of the agent tools ([decisions.md](decisions.md#as-built-2026-12-23)): `ether_output`, notes and decisions, the MCP endpoint for other harnesses, and Undo of a small write. The board audit ([board-audit.md](board-audit.md)) lists every board element that differs.
 
 ## The web client with no node on
 

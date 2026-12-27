@@ -6,3 +6,10 @@ Two years after each version is released, that version is also available under t
 Versions released before 2026-12-21 stay under the PolyForm Noncommercial License 1.0.0.
 
 The name "Ether" and the Ether logo are not licensed for use by forks or competing products.
+
+Voice to text downloads these files from their projects when an owner turns it on. They are not part of Ether:
+
+- sherpa-onnx, by the k2-fsa project, Apache License 2.0, https://github.com/k2-fsa/sherpa-onnx
+- ONNX Runtime, by Microsoft, MIT License, https://github.com/microsoft/onnxruntime
+- Silero VAD, by the Silero Team, MIT License, https://github.com/snakers4/silero-vad
+- Parakeet TDT 0.6B v2, by NVIDIA, CC BY 4.0, https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2 (changed by the sherpa-onnx project: converted to ONNX and quantized to int8)

@@ -59,6 +59,7 @@ mod sandbox_group;
 mod sealed_store;
 mod settings;
 mod slow_open;
+mod speech;
 mod stop;
 mod storage;
 mod system;

@@ -341,6 +341,10 @@ pub struct Deployment {
     /// 0: no agent starts one.
     #[serde(default = "crate::helpers::most")]
     pub helpers_max: u32,
+    /// The node that runs the speech engine (see [`crate::speech`]). None:
+    /// voice to text is off.
+    #[serde(default)]
+    pub speech_node: Option<String>,
     /// Goes up by one with each save from an edit form. Send it back as
     /// `version` in the PATCH: if the object changed since, the answer is
     /// 409 `changed` with the current object.

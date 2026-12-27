@@ -210,7 +210,11 @@ impl Node {
         if let Some(hook) = hook {
             spaces.on_open(hook);
         }
-        mesh.set_caps(vec![
+        let speech = Arc::new(crate::speech::Speech::new(
+            dir.to_path_buf(),
+            crate::container::enabled(false, &crate::container::process_env),
+        ));
+        let mut caps = vec![
             CAP_REQ.to_string(),
             crate::forward::CAP_PROOF.to_string(),
             crate::store_key::CAP_SEAL.to_string(),
@@ -221,7 +225,11 @@ impl Node {
             crate::private_feeds::CAP_PRIVATE_FEEDS.to_string(),
             crate::directory::CAP_DIRECTORY.to_string(),
             crate::work_source::CAP_WORK_SOURCE.to_string(),
-        ]);
+        ];
+        if speech.supported() {
+            caps.push(crate::speech::CAP_SPEECH.to_string());
+        }
+        mesh.set_caps(caps);
         let web_dir = cfg
             .web
             .clone()
@@ -286,6 +294,7 @@ impl Node {
             problems: Default::default(),
             private_feeds: Default::default(),
             push: Default::default(),
+            speech,
             wake_prs: Default::default(),
             authors: Default::default(),
             board: Default::default(),

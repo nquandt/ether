@@ -685,6 +685,7 @@ async fn new_person(
             logo: None,
             sandbox_limits: Default::default(),
             helpers_max: crate::helpers::MOST,
+            speech_node: None,
         };
         app.spaces.put(DEPLOYMENT, &d).await?;
     }
@@ -6173,6 +6174,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .merge(crate::work_source::routes())
         .merge(crate::local_session::routes())
         .merge(crate::push::routes())
+        .merge(crate::speech::routes())
         .routes(routes!(projects, add_project))
         .routes(routes!(patch_project))
         .routes(routes!(archive_project))
