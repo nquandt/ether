@@ -1,0 +1,7 @@
+# The Rust version of this repository: for CI, for a computer (rustup reads
+# this file) and for a sandbox of Ether (the runner installs it).
+# The server image has its own pin (deploy/server/Dockerfile).
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

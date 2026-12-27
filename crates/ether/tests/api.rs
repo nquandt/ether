@@ -334,6 +334,18 @@ async fn claim_then_set_up_then_start_a_thread() {
     node.stop().await;
 }
 
+/// The web app builds its types from this file.
+#[test]
+fn the_api_file_of_the_web_app_is_current() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/openapi.json");
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let code: Value = serde_json::from_str(&ether::api::openapi_json()).unwrap();
+    assert!(
+        file == code,
+        "write it again: cargo run -q -p ether -- openapi > web/openapi.json, then npm run gen in web/"
+    );
+}
+
 /// Behind HTTPS (a tunnel, a proxy), the session cookie is sent over HTTPS
 /// only; on a plain `http://` address it is not marked, or the browser would
 /// drop it.
