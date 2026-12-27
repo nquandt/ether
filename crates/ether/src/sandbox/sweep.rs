@@ -78,7 +78,7 @@ pub fn verdict(info: &SandboxInfo, run: &RunView) -> Verdict {
         } => {
             if !matches!(state, RunState::Running | RunState::NeedsInput) {
                 Verdict::Destroy("its run is not running")
-            } else if *sandbox == info.sb.name {
+            } else if *sandbox == info.owner() {
                 // The run's current sandbox, adopted at a newer epoch than
                 // the one that made it.
                 Verdict::Keep
@@ -121,7 +121,7 @@ where
     for info in group.list(&want).await? {
         let run = match (info.label(LABEL_SPACE), info.label(LABEL_RUN)) {
             (Some(space), Some(run)) => {
-                lookup(space.to_string(), run.to_string(), info.sb.name.clone()).await
+                lookup(space.to_string(), run.to_string(), info.owner().into()).await
             }
             _ => RunView::Missing,
         };
@@ -167,12 +167,12 @@ where
     let mut gone = Vec::new();
     for info in group.list(&want).await? {
         if let (Some(space), Some(run)) = (info.label(LABEL_SPACE), info.label(LABEL_RUN)) {
-            match lookup(space.to_string(), run.to_string(), info.sb.name.clone()).await {
+            match lookup(space.to_string(), run.to_string(), info.owner().into()).await {
                 RunView::Found {
                     state: RunState::Running | RunState::NeedsInput,
                     sandbox,
                     ..
-                } if sandbox == info.sb.name && info.state == SandboxState::Running => continue,
+                } if sandbox == info.owner() && info.state == SandboxState::Running => continue,
                 // Not known yet (the store may not answer this early): the
                 // periodic sweep decides later.
                 RunView::Unreadable | RunView::Kept => continue,
@@ -292,6 +292,38 @@ mod tests {
             verdict(&info(SandboxState::Stopped, Some(1)), &RunView::Unreadable),
             Verdict::Leave(_)
         ));
+    }
+
+    /// A services VM has the verdict of its sandbox, also when a later epoch
+    /// of the run took the sandbox over.
+    #[tokio::test]
+    async fn a_services_vm_has_the_verdict_of_its_sandbox() {
+        let mut svc = info(SandboxState::Running, Some(1));
+        svc.sb.name = "x-svc".into();
+        svc.labels.insert(LABEL_SERVES.into(), "x".into());
+        let uses = |sandbox: &str| RunView::Found {
+            state: RunState::Running,
+            epoch: 3,
+            sandbox: sandbox.into(),
+        };
+        assert_eq!(verdict(&svc, &uses("x")), Verdict::Keep);
+        assert!(matches!(verdict(&svc, &uses("y")), Verdict::Destroy(_)));
+
+        let g = FakeGroup::new(SandboxKind::Host, 8);
+        g.insert("x-svc", svc.labels.clone(), SandboxState::Running);
+        let asked = |_: String, _: String, sandbox: String| async move {
+            assert_eq!(sandbox, "x");
+            RunView::Found {
+                state: RunState::Running,
+                epoch: 3,
+                sandbox,
+            }
+        };
+        assert_eq!(sweep(&g, "d", asked, || true).await.unwrap().kept, 1);
+        assert!(sweep_own(&g, "d", "n", asked).await.unwrap().is_empty());
+        let gone = |_: String, _: String, _: String| async { RunView::Missing };
+        let r = sweep(&g, "d", gone, || true).await.unwrap();
+        assert_eq!(r.destroyed, ["x-svc"]);
     }
 
     fn put(g: &FakeGroup, dep: &str, run: &str, epoch: u64, node: &str, state: SandboxState) {

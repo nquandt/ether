@@ -20,6 +20,9 @@
 //!   suite ([`conformance`]).
 //! - **A fake group** ([`fake`]) for the conformance suite in CI and for the
 //!   node's own tests.
+//! - **The services VM** of a sandbox ([`services_of`]) has the Docker engine
+//!   for its agent. [`LocalGroup`] stops, resumes and destroys it together
+//!   with its sandbox, so its life is in one place.
 //! - **The orphan sweep** ([`sweep`]) deletes sandboxes whose run is gone,
 //!   no longer running, or at an older epoch.
 //!
@@ -62,6 +65,33 @@ pub const LABEL_KIND: &str = "ether.kind";
 /// [`crate::identity`]). The deployment's record of the binding is the
 /// source of truth; the label shows it on the sandbox itself.
 pub const LABEL_IDENTITY: &str = "ether.identity";
+
+/// On a services VM: the name of the sandbox that it serves.
+pub const LABEL_SERVES: &str = "ether.serves";
+
+/// The end of a services VM's name.
+const SERVICES_SUFFIX: &str = "-svc";
+
+/// The services VM of a sandbox: one at most, with a name that is made of
+/// the sandbox's. None for a services VM itself.
+pub fn services_of(sb: &SandboxRef) -> Option<SandboxRef> {
+    if sb.name.ends_with(SERVICES_SUFFIX) {
+        return None;
+    }
+    let keep = NAME_MAX - SERVICES_SUFFIX.len();
+    let base = match sb.name.len() <= keep {
+        true => sb.name.clone(),
+        false => {
+            let hash = &crate::app::sha256_hex(&sb.name)[..10];
+            let cut = sb.name[..keep - hash.len() - 1].trim_end_matches('-');
+            format!("{cut}-{hash}")
+        }
+    };
+    Some(SandboxRef {
+        name: format!("{base}{SERVICES_SUFFIX}"),
+        kind: sb.kind,
+    })
+}
 
 /// The longest sandbox name, on every group: a DNS label (63 bytes), which
 /// fits microsandbox (128) and the cloud platforms.
@@ -236,6 +266,11 @@ impl SandboxInfo {
     pub fn epoch(&self) -> Option<u64> {
         self.label(LABEL_EPOCH)?.parse().ok()
     }
+    /// The sandbox whose life this one has: itself, or for a services VM the
+    /// sandbox that it serves.
+    pub fn owner(&self) -> &str {
+        self.label(LABEL_SERVES).unwrap_or(&self.sb.name)
+    }
 }
 
 /// What a group can do, from `probe`.
@@ -378,6 +413,25 @@ impl LocalGroup {
             .map(|(_, g)| g)
             .ok_or(GroupError::Unsupported("this kind on this machine"))
     }
+
+    /// The services VM of `sb`, if it has one in the state `is`. One that
+    /// cannot be read now is left as it is: the sweep ends it with its
+    /// sandbox.
+    async fn services_in(
+        &self,
+        g: &Arc<dyn SandboxGroup>,
+        sb: &SandboxRef,
+        is: SandboxState,
+    ) -> Option<SandboxRef> {
+        let svc = services_of(sb)?;
+        let info = g.inspect(&svc).await.ok()??;
+        (info.state == is).then_some(svc)
+    }
+}
+
+/// A services VM that did not follow its sandbox. The sandbox goes on.
+fn services_failed(svc: &SandboxRef, what: &str, e: &GroupError) {
+    eprintln!("[{}] the services VM was not {what}: {e}", svc.name);
 }
 
 #[async_trait::async_trait]
@@ -433,7 +487,15 @@ impl SandboxGroup for LocalGroup {
     }
 
     async fn destroy(&self, sb: &SandboxRef) -> Result<(), GroupError> {
-        self.backend(sb.kind)?.destroy(sb).await
+        let g = self.backend(sb.kind)?;
+        let services = async {
+            if let Some(svc) = services_of(sb)
+                && let Err(e) = g.destroy(&svc).await
+            {
+                services_failed(&svc, "removed", &e);
+            }
+        };
+        tokio::join!(g.destroy(sb), services).0
     }
 
     async fn list(
@@ -459,11 +521,27 @@ impl SandboxGroup for LocalGroup {
     }
 
     async fn stop(&self, sb: &SandboxRef) -> Result<(), GroupError> {
-        self.backend(sb.kind)?.stop(sb).await
+        let g = self.backend(sb.kind)?;
+        let services = async {
+            if let Some(svc) = self.services_in(g, sb, SandboxState::Running).await
+                && let Err(e) = g.stop(&svc).await
+            {
+                services_failed(&svc, "suspended", &e);
+            }
+        };
+        tokio::join!(g.stop(sb), services).0
     }
 
     async fn resume(&self, sb: &SandboxRef) -> Result<(), GroupError> {
-        self.backend(sb.kind)?.resume(sb).await
+        let g = self.backend(sb.kind)?;
+        let services = async {
+            if let Some(svc) = self.services_in(g, sb, SandboxState::Suspended).await
+                && let Err(e) = g.resume(&svc).await
+            {
+                services_failed(&svc, "resumed", &e);
+            }
+        };
+        tokio::join!(g.resume(sb), services).0
     }
 
     async fn exec(&self, sb: &SandboxRef, argv: &[&str]) -> Result<ExecOutput, GroupError> {
@@ -634,6 +712,65 @@ mod tests {
             a.chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         );
+    }
+
+    #[test]
+    fn a_services_vm_has_a_name_of_its_own_for_each_sandbox() {
+        let of = |name: &str| {
+            services_of(&SandboxRef {
+                name: name.into(),
+                kind: SandboxKind::Host,
+            })
+            .map(|s| s.name)
+        };
+        assert_eq!(of("ether-d-r-e1").as_deref(), Some("ether-d-r-e1-svc"));
+        assert_eq!(of("ether-d-r-e1-svc"), None);
+        let (a, b) = (
+            "a".repeat(NAME_MAX - 1) + "1",
+            "a".repeat(NAME_MAX - 1) + "2",
+        );
+        let (a, b) = (of(&a).unwrap(), of(&b).unwrap());
+        assert!(a.len() <= NAME_MAX && a.ends_with("-svc"), "{a}");
+        assert_ne!(a, b);
+    }
+
+    /// The services VM sleeps, wakes and goes away with its sandbox, and a
+    /// sandbox with none does the same alone.
+    #[tokio::test]
+    async fn a_services_vm_follows_its_sandbox() {
+        let fake = Arc::new(fake::FakeGroup::new(SandboxKind::Host, 8));
+        let g = LocalGroup::new(vec![(SandboxKind::Host, fake.clone())], 8);
+        let put = |name: &str, serves: Option<&str>| {
+            let mut l = labels("d", "s", "r", 1, "n", SandboxKind::Host);
+            l.extend(serves.map(|s| (LABEL_SERVES.to_string(), s.to_string())));
+            fake.insert(name, l, SandboxState::Running);
+            SandboxRef {
+                name: name.into(),
+                kind: SandboxKind::Host,
+            }
+        };
+        let (a, alone) = (put("a", None), put("b", None));
+        let svc = put("a-svc", Some("a"));
+        let states = async || {
+            let mut all = Vec::new();
+            for sb in [&a, &svc, &alone] {
+                all.push(g.inspect(sb).await.unwrap().map(|i| i.state));
+            }
+            all
+        };
+        let (run, sleep) = (Some(SandboxState::Running), Some(SandboxState::Suspended));
+        g.stop(&a).await.unwrap();
+        assert_eq!(states().await, [sleep, sleep, run]);
+        g.stop(&alone).await.unwrap();
+        g.resume(&a).await.unwrap();
+        assert_eq!(states().await, [run, run, sleep]);
+        g.resume(&alone).await.unwrap();
+        // The end of the services VM alone does not touch its sandbox.
+        g.destroy(&svc).await.unwrap();
+        assert_eq!(states().await, [run, None, run]);
+        put("a-svc", Some("a"));
+        g.destroy(&a).await.unwrap();
+        assert_eq!(states().await, [None, None, run]);
     }
 
     #[test]
