@@ -21,6 +21,10 @@ Some work needs the tools, files and sign-ins of one computer, and a sandbox doe
 | `ether chat --resume <thread>` | continues that one, also from another computer |
 | `ether chat --auto` | does not ask before commands and changes |
 | `ether chat --no-web-control` | makes the thread read-only in the web app |
+| `/detach` in the session | closes the window; the session goes on ([below](#the-session-goes-on-without-its-terminal)) |
+| `ether chat list` | shows the sessions that run on this computer |
+| `ether chat attach [id]` | opens a window on one of them; with no ID, on the newest |
+| `ether chat kill <id>` | ends one |
 
 The computer needs the `ether` CLI and a sign-in (`ether login`). It does not have to be a node. The terminal shows Pi's own TUI.
 
@@ -29,6 +33,41 @@ In the web app the thread has the mark "Local", with the name of the computer an
 - **Open, Working, Asks you:** the person reads along, sends messages, answers questions and stops the agent.
 - **Not connected:** the terminal lost its connection (sleep, network). The thread goes on when it connects again.
 - **Closed:** the thread can be read, renamed and archived. There is no message box; the page shows the resume command.
+
+## The session goes on without its terminal
+
+Built on 2026-12-26 (issue #265). Before, a closed terminal ended the session.
+
+Each session has one background process, the **holder**. It has Pi, the terminal that Pi draws on, and the connection to Ether. What the person sees is a **window** onto it. So the session goes on when the person writes `/detach` or closes the terminal, also in the middle of a turn. The thread stays "Open" in the web app, and a question still goes to the web app and the phone.
+
+```mermaid
+flowchart LR
+  W["Window<br/>ether chat"] -- "local socket, only for this user" --> H["Holder<br/>one for each session"]
+  H -- "pseudo-terminal" --> P["Pi + extension"]
+  P -- "loopback, one-time token" --> H
+  H -- "HTTPS, the person's sign-in" --> E["Ether API"]
+```
+
+- **The start.** `ether chat` asks all its questions and installs Pi in the person's terminal, as before. Then it starts the holder: the same program, detached from the terminal. The holder gets the sign-in and the settings on its standard input, never on the command line. The first window has no path of its own; it attaches as each later one.
+- **A new window** gets the whole screen. A new terminal knows nothing of Pi's modes (mouse, keys, paste), so the extension stops Pi's screen when a window goes and starts it for the next one. It first writes a mark, and the holder drops the output before it. What the person typed and did not send is still there.
+- **One window at a time.** A new window takes over, and the old one ends and says so. A window that is gone without a word counts as detached.
+- **`ether chat --resume <thread>` and `--continue`** open a window when that session runs here already. Two copies of Pi must not write one session file.
+- **The end.** Ctrl+D and Pi's own quit end the session, as before, and the window shows how to go on with it. `ether chat kill` and a shutdown of the computer that asks first stop the turn, wait until the last messages are in the thread, and end Pi hard after 10 seconds. With no window, no work and no open question for 24 hours, the session ends by itself.
+- **With no terminal** at the input or the output, `ether chat` runs in one process, as before.
+
+**Who can open a window.** Whoever opens it types into an agent that acts as the person. The socket is a Unix socket with mode 0600 in a folder with mode 0700, or a named pipe on Windows that only this user can open. The window also checks that the pipe belongs to this user. An administrator of the computer can still do all that the person can do.
+
+**The records.** Each session has a small file in `chat/running` in Ether's folder: ID, address of the socket, process number. The socket decides whether the session runs. A file whose socket is gone is removed when somebody looks.
+
+**Versions.** An update of `ether` does not end a session. The window says the version of its protocol, and a holder with another one refuses it and says how to end the session and go on. `list` and `kill` work between all versions.
+
+The code: [chat_holder.rs](../../crates/ether/src/chat_holder.rs), [chat_window.rs](../../crates/ether/src/chat_window.rs), [chat_wire.rs](../../crates/ether/src/chat_wire.rs).
+
+Limits:
+
+- A restart of the computer ends the session; a person resumes it by hand. On Linux, a system with `KillUserProcesses=yes` also ends it when the person signs out. On Windows, a sign-out ends it.
+- Pi keeps the colors and features of the terminal in which the session started.
+- Pi's own list (`ether chat --resume` with no thread) does not know which sessions run. A choice there of one that runs is as with two terminals: `ether chat` asks before it takes it over.
 
 ## Who
 
@@ -43,6 +82,7 @@ This is a rule of the API. A person who runs a node that serves the space can re
 | Started by | a person, a schedule, a trigger, an agent | a person, in a terminal |
 | Space | own space or a project | own space only |
 | Files | a clone, saved at each step | the computer's own; never saved |
+| When the terminal closes | there is none | goes on, on the same computer |
 | After a crash or a restart | another node goes on with it | stays closed until a person resumes it |
 | Pull request | Ether pushes and opens it | the agent uses the `git` and the sign-ins of the computer |
 | Isolation | the sandbox | none: the questions below, and the person |
@@ -96,7 +136,7 @@ A new tool of the Assistant must work in both. A test compares the two lists. Th
 ```mermaid
 flowchart LR
   subgraph PC["The person's computer"]
-    CLI["ether chat"]
+    CLI["ether chat, background process"]
     PI["Pi, own TUI"]
     X["Ether extension"]
     CLI -- starts --> PI
@@ -108,7 +148,7 @@ flowchart LR
   API --> GW["Model gateway code"]
 ```
 
-- **`ether chat`** starts the pinned Pi in the same terminal, with an agent folder of its own, so the person's own Pi settings stay apart. It listens on loopback, with a random token for this start. It cleans what it sends to the thread, and it keeps the contact with Ether.
+- **`ether chat`** starts the pinned Pi in a terminal of its [background process](#the-session-goes-on-without-its-terminal), with an agent folder of its own, so the person's own Pi settings stay apart. It listens on loopback, with a random token for this start. It cleans what it sends to the thread, and it keeps the contact with Ether.
 - **Pi** is the same version as in the sandbox image. The CLI puts it in the user's folder at the first use. It needs Node 22.19 or later; the CLI says so when it is missing.
 - **The extension** reports messages and tool calls, takes messages and a stop from the web, and asks the questions. The Ether tools come from the extension that sandboxes use too ([ether-tools.ts](../../runner/assets/ether-tools.ts)).
 - **The connection** is ordinary requests to the API with the CLI's sign-in: events go up, a request that stays open brings messages, answers and stops down, and answers of the model stream. So the forward to the leader of the space, and a proxy in front of Ether, work as for the web app.
@@ -195,8 +235,11 @@ A person can turn on, at the computer itself, that they may start local sessions
 
 Not tested: macOS and Linux, a real model, a long session, Pi's `/new` and `/fork`, and a lost connection.
 
+2026-12-26, the window that comes and goes, with the real Pi and a fake model in a pseudo-terminal (`a_session_goes_on_without_its_terminal`), on Windows and Linux: a terminal that closes in the middle of a turn, a question that waits for the next window, a draft that is still there, each key once, another size, the takeover, the list and the end. Not tested: macOS, and by hand in a real terminal program.
+
 ## Build order
 
 1. **The connection and the thread** (built): `ether chat`, the pinned Pi, the extension, the questions in the terminal, model calls and Ether tools through the API, the thread with its tool lines, resume on the same computer. [tests/local_session.rs](../../crates/ether/tests/local_session.rs) tests it, also with the real Pi in a terminal.
 2. **Control from the web** (built): messages, questions, stop, and the states of the terminal.
 3. **Resume** (built): the saved session file, another computer, the takeover, two different files.
+4. **The background process** (built): `/detach`, `list`, `attach`, `kill`.
