@@ -49,7 +49,9 @@ COPY sandbox/ask.ts /ether/ask.ts
 COPY runner/package.json /opt/ether-runner/package.json
 COPY runner/src /opt/ether-runner/src
 COPY runner/assets /opt/ether-runner/assets
-RUN printf '#!/bin/sh\nexec /usr/local/bin/node /opt/ether-runner/src/main.ts "$@"\n' > /usr/local/bin/ether-runner \
+# The limit of 1024 open files (microsandbox) is too low for databases, watchers
+# and large test suites. All that the runner starts gets this one.
+RUN printf '#!/bin/sh\nulimit -n 65536 2>/dev/null || true\nexec /usr/local/bin/node /opt/ether-runner/src/main.ts "$@"\n' > /usr/local/bin/ether-runner \
     && chmod 755 /usr/local/bin/ether-runner
 RUN git config --system user.name "Ether sandbox" && git config --system user.email "sandbox@ether.invalid" \
     && git config --system --add safe.directory '*'
