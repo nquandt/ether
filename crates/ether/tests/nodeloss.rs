@@ -263,6 +263,7 @@ async fn second_half(ws: &mut Ws) {
         &Up::Settled {
             seq: 3,
             aborted: false,
+            steers: None,
         },
     )
     .await;

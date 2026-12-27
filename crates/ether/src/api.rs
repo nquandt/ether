@@ -4852,17 +4852,24 @@ async fn post_message(
         t.send(crate::local_session::Order::Say { text: text.into() });
         return Ok(Json(thread_view(&app, &p, &space, &id).await?));
     }
-    let active = view.run.as_ref().is_some_and(|r| r.state.active());
-    if !active {
-        crate::runner::start_run(&app, &p, &space, &id, None, None).await?;
-    } else if let Some(r) = &view.run
-        && r.state == RunState::NeedsInput
-    {
-        match r.waits_on {
+    // Read again: the run can have ended since then, and it did not read this
+    // message. The next run has the ID that the tick for late messages gives
+    // it, so the two never start two runs for one message.
+    let run = match &view.run {
+        Some(r) => app.spaces.get::<Run>(&space, &r.id).await?,
+        None => None,
+    };
+    match &run {
+        None => drop(crate::runner::start_run(&app, &p, &space, &id, None, None).await?),
+        Some(r) if !r.state.active() => {
+            crate::runner::start_next(&app, &p, r).await?;
+        }
+        Some(r) if r.state == RunState::NeedsInput => match r.waits_on {
             // The message ends the wait: the run finds it in the thread.
             Some(_) => app.wake_runs.notify_one(),
             None => crate::runner::answer(&app, &space, &r.id, text).await?,
-        }
+        },
+        Some(_) => {}
     }
     Ok(Json(thread_view(&app, &p, &space, &id).await?))
 }

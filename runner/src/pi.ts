@@ -92,6 +92,8 @@ export class Pi {
   private args = new Map<string, Json>();
   /** The tool calls whose end Pi has told. */
   readonly ended = new Set<string>();
+  /** The messages that the agent read in this turn, with the prompt. */
+  private heard = 0;
   private readonly o: PiOptions;
 
   constructor(o: PiOptions) {
@@ -166,6 +168,7 @@ export class Pi {
   }
 
   prompt(id: string, text: string): void {
+    this.heard = 0;
     this.send({ id, type: "prompt", message: text });
   }
 
@@ -240,6 +243,7 @@ export class Pi {
           stopReason?: string;
           errorMessage?: string;
         };
+        if (m?.role === "user") this.heard++;
         if (m?.role !== "assistant") return;
         emit(
           {
@@ -281,7 +285,8 @@ export class Pi {
         }
         return;
       case "agent_settled":
-        emit({ type: "settled", aborted: v.aborted === true });
+        // Pi keeps a steer that comes after its last answer, and no turn reads it.
+        emit({ type: "settled", aborted: v.aborted === true, steers: Math.max(0, this.heard - 1) });
         return;
       default:
         return;

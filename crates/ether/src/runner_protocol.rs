@@ -65,6 +65,10 @@ pub enum Up {
     Settled {
         seq: u64,
         aborted: bool,
+        /// How many messages the agent read after the prompt of the turn.
+        /// None from a runner before 0.1.35.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steers: Option<u64>,
     },
     Error {
         seq: u64,
@@ -802,6 +806,7 @@ mod tests {
             Up::Settled {
                 seq: 5,
                 aborted: false,
+                steers: None,
             },
             Up::Error {
                 seq: 6,

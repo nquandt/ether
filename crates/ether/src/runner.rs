@@ -257,6 +257,83 @@ pub async fn start_run_once(
     start_run_as(app, starter, space, thread_id, None, None, Some(key), why).await
 }
 
+/// Starts the run after `run`, which ended, for a message that it did not
+/// read. Everyone who finds such a message gets the same run. None: the
+/// thread has a later run already, which looks for itself.
+pub async fn start_next(app: &App, person: &Person, run: &Run) -> Res<Option<Run>> {
+    let thread = app.spaces.get::<Thread>(&run.space, &run.thread).await?;
+    if thread.is_none_or(|t| t.run.as_ref() != Some(&run.id)) {
+        return Ok(None);
+    }
+    let key = key_id("run", &[&run.id, "next"]);
+    let (space, id, why) = (&run.space, &run.thread, Why::Late);
+    let once = Some(key.clone());
+    match start_run_as(app, Some(person), space, id, None, None, once, why).await {
+        Ok(r) => Ok(Some(r)),
+        // Another caller saved it at the same moment.
+        Err(e) => match app.spaces.get::<Run>(space, &key).await? {
+            Some(r) => Ok(Some(r)),
+            None => Err(e),
+        },
+    }
+}
+
+/// A message can come after the last look of a run at its thread and before
+/// its end is in the store. No run would read it: the next one starts here.
+/// It reads only the store, so it can run at any time and again.
+pub async fn read_late(app: &App, space: &str, run: &str) -> Res<Option<Run>> {
+    let Some(run) = app.spaces.get::<Run>(space, run).await? else {
+        return Ok(None);
+    };
+    if run.state != RunState::Done || run.helper.is_some() {
+        return Ok(None);
+    }
+    let q = Query::List {
+        kind: <Message as crate::model::Obj>::KIND.into(),
+        parent: Some(run.thread.clone()),
+        after: Some(run.seen_message as i64),
+        limit: Some(50),
+        desc: false,
+    };
+    let said = app.spaces.list_q::<Message>(space, q).await?;
+    let Some(m) = said.iter().find(|m| m.author == AuthorKind::Person) else {
+        return Ok(None);
+    };
+    match app.spaces.get::<Person>(DEPLOYMENT, &m.author_id).await? {
+        Some(p) => start_next(app, &p, &run).await,
+        None => Ok(None),
+    }
+}
+
+/// How long after its end [`late_tick`] looks at a run.
+const LATE: u64 = 60 * 60 * 1000;
+
+/// [`read_late`] for the runs that ended in the last hour, in the spaces that
+/// this node leads: the node of a run can stop just after the run's end.
+pub async fn late_tick(app: &App, spaces: &[String]) -> Res<()> {
+    let since = now_ms().saturating_sub(LATE);
+    for space in spaces.iter().filter(|s| app.spaces.leads(s)) {
+        let q = Query::List {
+            kind: <Run as crate::model::Obj>::KIND.into(),
+            parent: None,
+            after: None,
+            limit: Some(200),
+            desc: true,
+        };
+        for r in app.spaces.list_q::<Run>(space, q).await? {
+            if r.state != RunState::Done || r.updated < since {
+                continue;
+            }
+            match read_late(app, space, &r.id).await {
+                // The person may not start a run there any more.
+                Ok(_) | Err(SpaceError::Refused(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Opens the PR (or updates the open one) with the changes that the thread
 /// keeps: a run that takes the thread's sandbox, or a new one from the
 /// checkpoint, and ships with no turn of the model.
@@ -310,6 +387,8 @@ pub(crate) async fn may_start(app: &App, person: &Person, thread: &Thread) -> Re
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Why {
     Message,
+    /// A message that the last run did not read (see [`start_next`]).
+    Late,
     /// A fix that the PR loop asks for: it goes to the PR, whatever the
     /// project's default is.
     FixPr,
@@ -395,7 +474,7 @@ async fn start_run_as(
         prefer_node: crate::kept::holder(app, space, &thread.id, &thread.created_by)
             .await
             .or_else(|| project.as_ref().and_then(|p| p.prefer_node.clone())),
-        end_choice: (why != Why::Message).then_some(EndChoice {
+        end_choice: matches!(why, Why::FixPr | Why::OpenPr).then_some(EndChoice {
             what: WhenDone::OpenPr,
             reason: None,
         }),
@@ -404,7 +483,7 @@ async fn start_run_as(
         more_room: prev.as_ref().and_then(|p| p.more_room),
         // A run with a key is one that Ether starts.
         starter: starter
-            .filter(|_| why == Why::Message && key.is_none())
+            .filter(|_| why == Why::Late || why == Why::Message && key.is_none())
             .map(|p| p.id.clone()),
         ..Run::queued(
             id,
@@ -1077,6 +1156,11 @@ impl Runner {
                     {
                         eprintln!("helpers: {e}");
                     }
+                    if let Err(e) = self.read_late_messages().await
+                        && !matches!(e, SpaceError::Unavailable(_))
+                    {
+                        eprintln!("late messages: {e}");
+                    }
                     // Quick chats close 24 h after their last message, on the
                     // leader of each personal space.
                     if let Err(e) = crate::quick::sweep(&self.app, self.app.now()).await
@@ -1091,6 +1175,11 @@ impl Runner {
 
     async fn spaces(&self) -> Res<Vec<String>> {
         spaces_of(&self.app).await
+    }
+
+    /// See [`late_tick`]. The loop does it each 30 seconds.
+    pub async fn read_late_messages(&self) -> Res<()> {
+        late_tick(&self.app, &self.spaces().await?).await
     }
 
     /// See [`crate::helpers::tick`]. The loop does it each 30 seconds.
@@ -1915,6 +2004,8 @@ struct Job {
     stop: tokio::sync::watch::Receiver<bool>,
     /// A message for Pi when the run resumes.
     note: Option<String>,
+    /// For each steer of the turn: what the run had read before it.
+    steers: Vec<u64>,
     /// Since when the run waits on a question with its sandbox up.
     idle_since: Option<tokio::time::Instant>,
     /// The run's sandbox is there: reattach to it, no new sandbox.
@@ -1992,6 +2083,7 @@ impl Job {
             agent: None,
             stop,
             note: None,
+            steers: Vec::new(),
             idle_since: None,
             adopt: None,
             acks: None,
@@ -3483,10 +3575,8 @@ impl Job {
         };
         // Before the write: the next run of the thread may come at once.
         let place = app.keeper.reserve(&rec);
-        match self
-            .commit_and(None, done, None, Vec::new(), self.at_the_end(vec![cmd]))
-            .await
-        {
+        let more = self.at_the_end(vec![cmd]).await;
+        match self.commit_and(None, done, None, Vec::new(), more).await {
             Ok(out) => {
                 if self.kept.take().is_some()
                     && let Some(r) = out.first().and_then(crate::kept::edited)
@@ -3824,6 +3914,14 @@ impl Job {
                             if let Some(e) = self.run.model_error.clone().filter(|_| ev["aborted"] != true) {
                                 return Err(e);
                             }
+                            // The agent ended before it read them: the next
+                            // run does (see `read_late`).
+                            if let Some(n) = ev["steers"].as_u64()
+                                && let Some(seen) = self.steers.get(n as usize).copied()
+                            {
+                                self.run.seen_message = seen;
+                                self.commit(None, json!({"seen_message": seen}), None).await?;
+                            }
                             return Ok(if ev["aborted"] == true { End::Stopped } else { End::Done });
                         }
                         _ => {}
@@ -3966,10 +4064,12 @@ impl Job {
                 .iter()
                 .filter(|m| m.author == AuthorKind::Person)
                 .collect();
+            let before = self.run.seen_message;
             if let Some(last) = msgs.last() {
                 self.run.seen_message = last.created;
             }
             if !new.is_empty() {
+                self.steers.push(before);
                 let text = new
                     .iter()
                     .map(|m| m.body.clone())
@@ -4039,7 +4139,6 @@ impl Job {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            self.run.seen_message = now_ms();
         }
         if cents > 0 {
             self.spend(cents).await?;
@@ -4872,12 +4971,14 @@ impl Job {
                     None => false,
                 };
                 if !kept {
-                    let more = self.at_the_end(Vec::new());
+                    let more = self.at_the_end(Vec::new()).await;
                     let _ = self.commit_and(None, done, None, Vec::new(), more).await;
                 }
-                self.thread_patch(json!({"state": ThreadState::Done, "updated": now_ms()}))
-                    .await;
                 self.stop_helpers().await;
+                // The tick does it if this fails.
+                if let Err(e) = read_late(&app, &self.space, &self.run.id).await {
+                    eprintln!("run {}: a late message: {e}", self.run.id);
+                }
             }
             Ok(End::Stopped) => {
                 let mut patch = self.end_start(StartState::Stopped);
@@ -4999,9 +5100,18 @@ const ONE_WAIT: &str = "one question or wait at a time: this message has another
 
 /// The start of the run's sandbox, and why the run failed.
 impl Job {
-    /// The commands of the write that ends the run well: `cmds`, and then the
-    /// notice for the person who started it.
-    fn at_the_end(&self, mut cmds: Vec<Cmd>) -> Vec<Cmd> {
+    /// The commands of the write that ends the run well: `cmds`, the state of
+    /// the thread, and then the notice for the person who started it. The next
+    /// run can come right after this write, so nothing of the thread follows.
+    async fn at_the_end(&self, mut cmds: Vec<Cmd>) -> Vec<Cmd> {
+        let id = &self.run.thread;
+        let thread = self.app().spaces.get::<Thread>(&self.space, id).await;
+        if let Ok(Some(t)) = thread
+            && t.run.as_ref() == Some(&self.run.id)
+        {
+            let done = json!({"state": ThreadState::Done, "updated": now_ms()});
+            cmds.push(crate::model::patch_cmd::<Thread>(id, done));
+        }
         let n = crate::notice::Notice::of_run(&self.run, now_ms());
         cmds.extend(n.as_ref().map(crate::model::put_cmd));
         cmds

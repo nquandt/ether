@@ -54,6 +54,7 @@ async fn play(ws: &mut Ws, seq: u64, session: &str) {
     let end = Up::Settled {
         seq: seq + 2,
         aborted: false,
+        steers: None,
     };
     send(ws, &end).await;
 }
@@ -120,16 +121,7 @@ async fn thread(node: &Node, id: &str) -> Thread {
 
 /// The next message of the thread, over the API: its run.
 async fn follow_up(node: &Node, p: &Posted, text: &str) -> Posted {
-    // The test's space is the person's own one: only they start runs there.
-    let s = &node.app().spaces;
-    let id = thread(node, &p.thread).await.created_by;
-    let mut person: Person = s.get(DEPLOYMENT, &id).await.unwrap().unwrap();
-    person.space = SPACE.into();
-    s.put(DEPLOYMENT, &person).await.unwrap();
-    // The space is one of the node's own, so the node keeps it, also when the
-    // person opted in only the node before this one.
-    node.sync_people().await.unwrap();
-    assert!(s.leads(SPACE), "the node left a space of its config");
+    own_space(node, p).await;
     let url = format!(
         "http://{}/api/v1/s/{SPACE}/threads/{}/messages",
         node.http(),
@@ -454,6 +446,7 @@ async fn play_files(ws: &mut Ws, seq: u64, session: &str, manifest: &str) {
     let end = Up::Settled {
         seq: seq + 2,
         aborted: false,
+        steers: None,
     };
     send(ws, &end).await;
 }
