@@ -71,8 +71,10 @@ pub fn read(from: &mut impl Read) -> io::Result<Option<Frame>> {
 
 pub fn samples(audio: &[u8]) -> Vec<i16> {
     audio
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .as_chunks()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
         .collect()
 }
 
