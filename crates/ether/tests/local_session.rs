@@ -10,7 +10,7 @@
 //! - a session goes on on another computer, with its history.
 //!
 //! The first tests talk to `ether chat` as its Pi extension does, so they
-//! need no Node. The last two run the real program with the real Pi in a
+//! need no Node. The last three run the real program with the real Pi in a
 //! terminal, only with `ETHER_TEST_PI=1` (and with `ETHER_CHAT_MODULES`, a
 //! `node_modules` folder with Pi). The model is a fake in this process.
 //!
@@ -1087,17 +1087,22 @@ impl Tui {
 
     /// `ether chat` ends by itself after it wrote `what`, and leaves the
     /// terminal as it was.
-    async fn ends(mut self, what: &str) {
+    async fn ends(self, what: &str) {
+        assert!(self.end(what).await, "no error");
+    }
+
+    /// The same. True: it ended with no error.
+    async fn end(mut self, what: &str) -> bool {
         self.see(what).await;
         let mut child = self.child;
         let status = tokio::task::spawn_blocking(move || child.wait().unwrap())
             .await
             .unwrap();
-        assert!(status.success());
         let s = self.screen.lock().unwrap();
         let s = s.screen();
         assert!(!s.alternate_screen() && !s.hide_cursor() && !s.bracketed_paste());
         assert_eq!(s.mouse_protocol_mode(), vt100::MouseProtocolMode::None);
+        status.success()
     }
 
     fn press(&mut self, keys: &str) {
@@ -1467,4 +1472,39 @@ async fn a_session_goes_on_without_its_terminal() {
         name.to_string_lossy().starts_with("start-")
     });
     assert_eq!(starts.count(), 0, "the files of the start are gone");
+}
+
+/// Without its background process a window ends, says so, and gives the
+/// terminal back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_ends_with_its_background_process() {
+    if !with_pi() {
+        return;
+    }
+    let w = world().await;
+    let m = Machine::new(&w.ben, "one", &w.tmp.path().join("one"));
+    let mut tui = m.chat(&[]);
+    tui.see("the thread starts with your first message").await;
+    let running = m.chat_folder().join("running");
+    let record = std::fs::read_dir(running)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "json"))
+        .unwrap();
+    let record: Value = serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+    let pid = record["pid"].to_string();
+    let mut kill = match std::env::consts::OS {
+        "windows" => std::process::Command::new("taskkill"),
+        _ => std::process::Command::new("kill"),
+    };
+    kill.args(match std::env::consts::OS {
+        "windows" => ["/F", "/PID", &pid],
+        _ => ["-s", "KILL", &pid],
+    });
+    assert!(kill.output().unwrap().status.success());
+    let what = "the background process of this session is gone";
+    assert!(!tui.end(what).await, "it is an error");
+    let list = tokio::task::block_in_place(|| m.run(&["list"]));
+    assert!(list.starts_with("No session"), "{list}");
+    assert_eq!(m.records(), 0);
 }

@@ -477,6 +477,8 @@ impl Holder {
         let _ = tokio::time::timeout(REST, rest).await;
         drop(self.pi.out);
         let text = chat::last_words(self.open.chat.close().await);
+        // Who hears of the end finds none of the files of this session.
+        drop(self.open);
         for p in window.map(|w| w.peer).into_iter().chain(self.enders) {
             p.end(Why::Ended, text.clone(), error.clone());
         }
