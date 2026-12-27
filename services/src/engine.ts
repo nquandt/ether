@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { lookup } from "node:dns/promises";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 
 export const ENGINE_SOCKET = "/var/run/docker.sock";
@@ -38,6 +38,54 @@ export async function engineEnv(env: NodeJS.ProcessEnv): Promise<Record<string, 
   return out;
 }
 
+/**
+ * After a sleep of this VM each container runs again that ran before it, as
+ * the thread left it: an agent does not know that its database slept. The
+ * engine itself starts only the ones with a restart policy.
+ */
+export async function keepRunning(file: string, log: (s: string) => void): Promise<{ end: () => void }> {
+  const call = (method: string, path: string): Promise<string> =>
+    new Promise((ok, fail) => {
+      const r = request({ socketPath: ENGINE_SOCKET, method, path }, (res) => {
+        let t = "";
+        res.setEncoding("utf8");
+        res.on("data", (s: string) => (t += s));
+        res.on("end", () => ((res.statusCode ?? 0) < 400 ? ok(t) : fail(new Error(t))));
+      });
+      r.on("error", fail);
+      r.end();
+    });
+  const was = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as string[]) : [];
+  const gone = (await Promise.allSettled(was.map((id) => call("POST", `/containers/${id}/start`)))).filter((r) => r.status === "rejected");
+  for (const g of gone) log(`a container did not start again: ${(g.reason as Error).message.trim()}`);
+
+  let ended = false;
+  let busy: Promise<void> = Promise.resolve();
+  const save = (): void => {
+    busy = busy.then(async () => {
+      const all = JSON.parse(await call("GET", "/containers/json")) as { Id: string }[];
+      // The end of this VM stops them all: that is not what the agent did.
+      if (ended) return;
+      writeFileSync(`${file}.new`, JSON.stringify(all.map((c) => c.Id)));
+      renameSync(`${file}.new`, file);
+    }).catch((e: Error) => log(e.message));
+  };
+  const filters = encodeURIComponent(JSON.stringify({ type: ["container"], event: ["start", "die", "destroy"] }));
+  const events = request({ socketPath: ENGINE_SOCKET, path: `/events?filters=${filters}` }, (res) => {
+    save();
+    res.on("data", save);
+    res.on("error", () => {});
+  });
+  events.on("error", () => {});
+  events.end();
+  return {
+    end: () => {
+      ended = true;
+      events.destroy();
+    },
+  };
+}
+
 function ping(): Promise<boolean> {
   return new Promise((ok) => {
     const r = request({ socketPath: ENGINE_SOCKET, path: "/_ping", timeout: 2000 }, (res) => {
@@ -52,6 +100,12 @@ function ping(): Promise<boolean> {
 
 /** Starts the engine, and comes back when it answers. */
 export async function startEngine(env: NodeJS.ProcessEnv): Promise<ChildProcess> {
+  // A build step asks for these by itself (`RUN --network=host`), past the broker.
+  mkdirSync("/etc/docker", { recursive: true });
+  writeFileSync("/etc/docker/daemon.json", JSON.stringify({ builder: { entitlements: { "network-host": false, "security-insecure": false } } }));
+  // A port that the engine picks is open in the sandbox too, under the same
+  // number: not one that the sandbox gives to its own connections.
+  writeFileSync("/proc/sys/net/ipv4/ip_local_port_range", "24000 31999");
   const p = spawn("dockerd", ["--host", `unix://${ENGINE_SOCKET}`, "--log-level", "warn"], {
     env: await engineEnv(env),
     stdio: ["ignore", "inherit", "inherit"],

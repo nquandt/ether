@@ -246,7 +246,7 @@ sequenceDiagram
 
 **Known gap:** the gateway route `/gw/{token}/...` is on the same HTTP listener as the API and the web app ([api.rs](../crates/ether/src/api.rs) `service`). Anyone who reaches the node's address and holds a live run token can call it. A fix moves `/gw` to a sandbox-only listener (designed in PR #59, open).
 
-**Planned:** an MCP endpoint per run token for other harnesses; a services VM for runs that need Docker ([decisions.md](decisions.md#no-docker-sandbox-kind-and-docker-for-the-work-of-an-agent-owner-2026-12-26)).
+**Planned:** an MCP endpoint per run token for other harnesses; Docker for an agent on Azure ([3c](#3c-docker-for-an-agent)).
 
 ### 3a. Sandbox groups
 
@@ -350,6 +350,39 @@ The owner's decision of 2026-12-21: credentials never enter a sandbox, and the s
 - **Tests.** [tests/egress.rs](../crates/ether/tests/egress.rs): the real `git` with only the proxy and the CA clones `https://github.com/acme/app.git` from a fake host that takes only the node's credential, pushes the run branch, is refused a protected branch before the host, and leaves no token in the sandbox's files; another repository is 403 when public GitHub is off, a Host that is not the SNI 421, an SNI that is not the CONNECT host gets no handshake; an allowed host passes byte for byte, a denied host is refused; the audit records; the CA made once and kept, one leaf per host. Public GitHub, with a fake GitHub: the real `git` clones another public repository and cannot push to it; files, REST and redirects; no credential goes out that opens a private repository; a private and a missing repository get the same answer; a list and `off`. A rewritten ACA call with the key gets the credential at the node; a forged key is refused. Unit tests: host rules, Git path mapping, REST rules, credential stripping, the no-op and streaming filters, the leaf chain, the Rewrite body ([sandbox/aca.rs](../crates/ether/src/sandbox/aca.rs)).
 
 **Planned (V2 and V3):** filters on the egress gateway's streams ([egress_gw.rs](../crates/ether/src/egress_gw.rs) `EgressFilter`: request and response heads and chunks, a no-op today): secret redaction, HMAC tokenization of values that must not leave, and filters a team adds ([v1-progress.md](v1-progress.md)). Credentials for feeds (ADO Artifacts, GHCR, ACR) through the same `CredentialSource`. Writes over REST (a PR comment from the sandbox) under rules per route. The `egresscall` records in the run's audit view.
+
+### 3c. Docker for an agent
+
+An agent can use `docker`, `docker compose` and `docker build`. The engine is not in its sandbox: it is in a second microVM, the services VM of the thread ([services.rs](../crates/ether/src/services.rs), [services/](../services/Dockerfile)). Why: [decisions.md](decisions.md#no-docker-sandbox-kind-and-docker-for-the-work-of-an-agent-owner-2026-12-26).
+
+```mermaid
+flowchart LR
+  subgraph SB["Sandbox of the agent"]
+    C["docker, compose, tests"] --> G["Runner: Docker socket<br/>mounts, ports, names"]
+    L["localhost:port<br/>https://web.shop.ether.test"] --> G
+  end
+  subgraph N["Node"]
+    J["/docker and /services<br/>joins two WebSockets"]
+    P["Egress proxy<br/>package hosts only"]
+  end
+  subgraph VM["Services VM: no credential"]
+    B["Broker<br/>checks each request"] --> E["Docker engine"]
+    E --> S1["container"] & S2["container"]
+  end
+  G -- dials --> J
+  VM -- dials --> J
+  E -- images, builds --> P
+```
+
+- **Life.** The name of the services VM is the name of the sandbox plus `-svc`, with the label `ether.serves`. The first Docker connection makes it, so a run without Docker costs nothing. It stops, starts and goes with its sandbox; after a stop the containers that ran start again. If its engine ended or it takes no new egress rules, the node makes it again. A project sets its size, or turns Docker off (**Settings**, **Sandbox**; 2 CPUs and 4 GB by default, inside the limits of the deployment).
+- **Connection.** Nothing connects into a sandbox. The services VM dials `GET /services` and keeps that line. The runner dials `GET /docker` for each Docker connection; the node writes an ID on the line, the VM dials `/services/stream/<id>`, and the node joins the two. Only the services VM of that sandbox can take the ID, once.
+- **What the VM has.** The package rules of the thread at its own port of the egress proxy. No token, no Git and no model: its proxy adds the token to the calls to the node. Builds get the proxy and its CA from the engine and do not keep them in the image.
+- **The broker** ([broker.ts](../services/src/broker.ts)) stands between the runner and the engine. It permits a list of container options and refuses all others: privileged containers, added capabilities, devices, the namespaces and the paths of the host. A container that mounts the Docker socket gets the broker, not the engine. Each container has a memory limit and a process limit.
+- **Mounts** ([docker.ts](../runner/src/docker.ts)). The files are on the other machine. An empty or new folder becomes a volume. A mount of at most 10 MB and 1000 files is a copy, made again at each start of the container. The folder of the project is refused with a text that says what to do.
+- **Ports and names.** A published TCP port opens at `localhost:<port>` in the sandbox before the client gets its answer. A web port also gets `https://<container>.ether.test`, and with Compose `https://<service>.<project>.ether.test`, at 127.0.0.2 ([router.ts](../runner/src/router.ts)). The certificates come from an authority of this sandbox, which can sign only names in `ether.test`.
+- **The image** has a tag of its content, as the sandbox image has. Each program of Ether names the one it needs, and microsandbox gets it at the first use.
+- **Not possible yet:** Docker on the ACA group; a container that connects to a program of the sandbox; a UDP port in the sandbox.
+- **Proof.** [engine.sh](../services/proof/engine.sh) runs in a real sandbox in the workflow [sandbox-image.yml](../.github/workflows/sandbox-image.yml).
 
 ## 4. The Assistant and a project agent
 

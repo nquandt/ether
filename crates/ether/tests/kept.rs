@@ -889,6 +889,19 @@ async fn each_run_has_its_own_egress_key_and_an_idle_sandbox_none_that_works() {
     same.key = spec.egress.key.clone();
     assert_eq!(same, spec.egress);
 
+    // And there is no Docker.
+    let docker = || async {
+        let mut req = format!("ws://{}/docker", a.gateway())
+            .into_client_request()
+            .unwrap();
+        let bearer = format!("Bearer {}", runner_token_of(&spec));
+        req.headers_mut()
+            .insert("authorization", bearer.parse().unwrap());
+        tokio_tungstenite::connect_async(req).await.map(drop)
+    };
+    let e = docker().await.expect_err("no run is live").to_string();
+    assert!(e.contains("409"), "{e}");
+
     // The next run gets the second key; the first stays dead.
     let p2 = follow_up(&a, &p, "Go on").await;
     let (mut ws2, _) = takes_next(&a, &spec, &p.run, &p2.run).await;
@@ -898,5 +911,14 @@ async fn each_run_has_its_own_egress_key_and_an_idle_sandbox_none_that_works() {
     assert!(t.contains("no Git route"), "{t}");
     let t = egress_call(&a, &first).await;
     assert!(t.contains(DEAD), "{t}");
+
+    // Docker works for the next run too: its first use makes the services
+    // VM, next to the kept sandbox.
+    tokio::select! {
+        r = docker() => panic!("nobody plays the services VM: {r:?}"),
+        vm = next_create(&mut creates) => {
+            assert_eq!(vm.name, format!("{}-svc", spec.name));
+        }
+    }
     a.stop().await;
 }

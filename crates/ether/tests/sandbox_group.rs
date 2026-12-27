@@ -201,6 +201,7 @@ async fn aca_checks(g: &AcaGroup, e: &Env<'_>) -> Result<(), String> {
         env: BTreeMap::from([("ETHER_TEST".to_string(), "1".to_string())]),
         command: Vec::new(),
         reference: None,
+        data_disk: None,
     };
 
     // Two creates of one name at the same time.
@@ -328,6 +329,7 @@ async fn the_runner_in_an_aca_sandbox_reaches_the_node() {
         env: BTreeMap::from([("ETHER_TEST".to_string(), "1".to_string())]),
         command: Vec::new(),
         reference: None,
+        data_disk: None,
     };
     let result = runner_checks(&g, &spec, &runs.runner_url()).await;
     let mine = BTreeMap::from([(LABEL_DEPLOYMENT.to_string(), deployment)]);

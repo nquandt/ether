@@ -776,7 +776,9 @@ async fn handle(
         }
         Err(e) => rec.result = format!("cut: {e}"),
     }
-    Some(rec)
+    // A call of the Docker client goes to the sandbox's own services VM, not
+    // out. A tool makes hundreds of them.
+    (set.is_empty() || !crate::services::is_own(&path)).then_some(rec)
 }
 
 /// Counts the bytes read from and written to a stream.
@@ -1035,6 +1037,66 @@ mod tests {
         assert_eq!(next.addr_of("s"), Some(at));
         assert_eq!(next.set_policy("s", deny()), Ok(true));
         assert!(TcpStream::connect(at).await.is_ok());
+    }
+
+    struct Tap(tokio::sync::mpsc::UnboundedSender<EgressRecord>);
+
+    #[async_trait::async_trait]
+    impl EgressHooks for Tap {
+        async fn tls_for(&self, _: &str) -> Result<Arc<rustls::ServerConfig>, String> {
+            Err("not used".into())
+        }
+        async fn serve(&self, _: RuledCall, _: axum::extract::Request) -> axum::response::Response {
+            unreachable!("no host is ruled")
+        }
+        fn audit(&self, rec: EgressRecord) {
+            let _ = self.0.send(rec);
+        }
+    }
+
+    /// One Docker command can make hundreds of connections, and the end of
+    /// the run waits until its audit is saved.
+    #[tokio::test]
+    async fn a_connection_to_the_own_services_vm_makes_no_record() {
+        let server = async || {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((mut c, _)) = l.accept().await {
+                    let _ = read_until(&mut c, &mut Vec::new(), b"\r\n\r\n", 4096).await;
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+                }
+            });
+            port
+        };
+        let (node, other) = (server().await, server().await);
+        let mut policy = EgressPolicy::only(Route::http("127.0.0.1", other));
+        let route = Route::http("127.0.0.1", node);
+        policy.allow.push(route.clone());
+        let policy = policy.with_header(route, "authorization", Secret::new("Bearer t"));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let proxy = EgressProxy::new();
+        assert!(proxy.set_hooks(Arc::new(Tap(tx))));
+        let local = IpAddr::from([127, 0, 0, 1]);
+        let at = proxy.open("s", policy, local).await.unwrap();
+        // Only the node has these paths: another host is in the audit.
+        for (port, path) in [
+            (node, "/docker"),
+            (node, "/services/stream/1"),
+            (node, "/files"),
+            (other, "/docker"),
+        ] {
+            let mut c = TcpStream::connect(at).await.unwrap();
+            let ask = format!("GET http://127.0.0.1:{port}{path} HTTP/1.1\r\n\r\n");
+            c.write_all(ask.as_bytes()).await.unwrap();
+            c.shutdown().await.unwrap();
+            let mut answer = String::new();
+            c.read_to_string(&mut answer).await.unwrap();
+            assert!(answer.contains(" 200 "), "{path}: {answer}");
+        }
+        assert_eq!(rx.recv().await.unwrap().port, node);
+        assert_eq!(rx.recv().await.unwrap().port, other);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

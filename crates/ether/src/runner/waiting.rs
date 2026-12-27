@@ -101,6 +101,7 @@ impl Runner {
             files: None,
             stage: Default::default(),
             size: job.size,
+            docker: job.docker,
             finished: Vec::new(),
             egress,
         };

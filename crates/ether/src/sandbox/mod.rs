@@ -31,7 +31,7 @@
 //! here. See `docs/design/remote-runner.md`, section 5.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -75,7 +75,7 @@ const SERVICES_SUFFIX: &str = "-svc";
 /// The services VM of a sandbox: one at most, with a name that is made of
 /// the sandbox's. None for a services VM itself.
 pub fn services_of(sb: &SandboxRef) -> Option<SandboxRef> {
-    if sb.name.ends_with(SERVICES_SUFFIX) {
+    if is_services(&sb.name) {
         return None;
     }
     let keep = NAME_MAX - SERVICES_SUFFIX.len();
@@ -91,6 +91,11 @@ pub fn services_of(sb: &SandboxRef) -> Option<SandboxRef> {
         name: format!("{base}{SERVICES_SUFFIX}"),
         kind: sb.kind,
     })
+}
+
+/// Whether `name` is the name of a services VM.
+pub fn is_services(name: &str) -> bool {
+    name.ends_with(SERVICES_SUFFIX)
 }
 
 /// The longest sandbox name, on every group: a DNS label (63 bytes), which
@@ -220,6 +225,15 @@ pub struct SandboxSpec {
     /// Local group only: a folder to give the sandbox read-only at
     /// [`REFERENCE_MOUNT`] (the Git mirror).
     pub reference: Option<PathBuf>,
+    /// A disk of its own at a folder, for the backends that have one.
+    pub data_disk: Option<DataDisk>,
+}
+
+/// An empty disk that goes with its sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DataDisk {
+    pub path: &'static str,
+    pub gib: u32,
 }
 
 /// Where a sandbox sees [`SandboxSpec::reference`].
@@ -335,6 +349,16 @@ pub trait SandboxGroup: Send + Sync {
     /// Idempotent per name (run and epoch): a second call returns the same
     /// sandbox. Returns when the sandbox is running.
     async fn create(&self, spec: &SandboxSpec) -> Result<SandboxRef, GroupError>;
+    /// Whether a sandbox of `kind` can have a services VM (a Docker engine
+    /// for its agent, see [`crate::services`]).
+    fn has_services(&self, _kind: SandboxKind) -> bool {
+        false
+    }
+    /// Gets the image of a services VM of `kind`, if it is not there. `tmp`
+    /// is a folder for a build.
+    async fn services_image(&self, _kind: SandboxKind, _tmp: &Path) -> Result<(), GroupError> {
+        Ok(())
+    }
     /// No error if the sandbox is gone.
     async fn destroy(&self, sb: &SandboxRef) -> Result<(), GroupError>;
     /// Sandboxes with all of these labels. A state the group cannot read is
@@ -484,6 +508,14 @@ impl SandboxGroup for LocalGroup {
                 .ok_or(GroupError::Unsupported("no backend"))?,
         };
         self.backend(kind)?.create(spec).await
+    }
+
+    fn has_services(&self, kind: SandboxKind) -> bool {
+        self.backend(kind).is_ok_and(|g| g.has_services(kind))
+    }
+
+    async fn services_image(&self, kind: SandboxKind, tmp: &Path) -> Result<(), GroupError> {
+        self.backend(kind)?.services_image(kind, tmp).await
     }
 
     async fn destroy(&self, sb: &SandboxRef) -> Result<(), GroupError> {

@@ -42,13 +42,15 @@ use tokio::task::JoinHandle;
 use crate::app::App;
 pub use crate::config::GatewayLimits;
 use crate::git_route::{GitRoute, GitState};
+use crate::model::{self, Cmd};
 use crate::throttle::{self, Limited, Refusal, Why};
 use crate::types::{ActsAs, AzureMode, Backend, BackendKind, EgressCall, GatewayCall, GitCall};
 use crate::usage::Meter;
 
 /// The service of the gateway listener (the sandbox listener):
-/// `/gw/<run token>/...`, `/git/<run token>/...` and the runner's WebSocket
-/// `/runner`, nothing else (no web app, no API).
+/// `/gw/<run token>/...`, `/git/<run token>/...`, the runner's WebSocket
+/// `/runner` and the connections of Docker ([`crate::services`]), nothing
+/// else (no web app, no API).
 /// `egress` takes the calls that the ACA egress proxy rewrote from a ruled
 /// host (see [`crate::egress_gw::middleware`]).
 ///
@@ -62,6 +64,12 @@ pub fn service(app: Arc<App>, egress: Option<Arc<crate::egress_gw::NodeEgress>>)
     axum::Router::new()
         .route("/gw/{token}/{*rest}", axum::routing::post(handle))
         .route("/runner", axum::routing::get(crate::runner_conn::upgrade))
+        .route("/docker", axum::routing::get(crate::services::docker))
+        .route("/services", axum::routing::get(crate::services::services))
+        .route(
+            "/services/stream/{id}",
+            axum::routing::get(crate::services::stream),
+        )
         .route(
             "/git/{token}/{*rest}",
             axum::routing::get(crate::git_route::handle).post(crate::git_route::handle),
@@ -179,6 +187,8 @@ struct Entry {
     /// The sandbox's egress key and the sandbox, if its calls to ruled hosts
     /// come through the egress layer ([`crate::egress_gw`]).
     egress: Option<(String, String)>,
+    /// The egress key and the name of the sandbox's services VM.
+    services: Option<(String, String)>,
     /// The egress connections of the run so far.
     egress_seq: u64,
     /// The thinking blocks that the model's service refused ([`old_thinking`]).
@@ -283,15 +293,23 @@ pub fn open_run(token: &str, route: Route, limits: GatewayLimits, audit: RunAudi
         calls,
     } = audit;
     let run_space = space.clone();
+    let run_of_writer = run.clone();
     let writer = tokio::spawn(async move {
-        while let Some(rec) = rx.recv().await {
-            let (id, res) = match &rec {
-                Record::Gw(c) => (&c.id, app.spaces.put(&space, c).await),
-                Record::Git(c) => (&c.id, app.spaces.put(&space, c).await),
-                Record::Egress(c) => (&c.id, app.spaces.put(&space, c).await),
-            };
-            if let Err(e) = res {
-                eprintln!("gateway: the audit record {id} was not saved: {e}");
+        // One write for all that wait: the end of the run waits for the last.
+        let mut recs = Vec::new();
+        while rx.recv_many(&mut recs, 200).await > 0 {
+            let n = recs.len();
+            let cmds = recs
+                .drain(..)
+                .map(|r| match r {
+                    Record::Gw(c) => model::put_cmd(&c),
+                    Record::Git(c) => model::put_cmd(&c),
+                    Record::Egress(c) => model::put_cmd(&c),
+                })
+                .collect();
+            let effects = Vec::new();
+            if let Err(e) = app.spaces.write(&space, Cmd::Batch { cmds, effects }).await {
+                eprintln!("gateway: {n} audit records of {run_of_writer} were not saved: {e}");
             }
         }
     });
@@ -326,6 +344,7 @@ fn insert(
             git: Vec::new(),
             public_git: None,
             egress: None,
+            services: None,
             egress_seq: 0,
             refused: Default::default(),
             wait: Default::default(),
@@ -358,19 +377,52 @@ pub fn bind_egress(token: &str, key: &str, sandbox: &str) -> bool {
     }
 }
 
+/// Binds a live run token to the egress key of the services VM `vm` of
+/// `sandbox`: it opens the package hosts of the run and nothing else. False:
+/// the token is not live, or its own egress key is not bound yet.
+pub fn bind_services(token: &str, key: &str, vm: &str, sandbox: &str) -> bool {
+    if let Some(e) = ROUTES.lock().expect("lock").get_mut(token)
+        && e.egress.as_ref().is_some_and(|(_, s)| s == sandbox)
+    {
+        e.services = Some((key.to_string(), vm.to_string()));
+        return true;
+    }
+    false
+}
+
+/// Whose egress key a call has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EgressCaller {
+    /// The run token.
+    pub token: String,
+    /// The run's sandbox, whose identity a private feed is read with.
+    pub sandbox: String,
+    /// The services VM, if the call is its own: only package hosts.
+    pub services: Option<String>,
+}
+
 /// The run token of a sandbox's egress key (compared in constant time).
-pub(crate) fn token_of_egress(key: &str) -> Option<(String, String)> {
+pub(crate) fn token_of_egress(key: &str) -> Option<EgressCaller> {
     let routes = ROUTES.lock().expect("lock");
     let mut found = None;
     for (token, e) in routes.iter() {
-        if let Some((k, sandbox)) = &e.egress
-            && k.len() == key.len()
-            && k.bytes()
-                .zip(key.bytes())
-                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-                == 0
-        {
-            found = Some((token.clone(), sandbox.clone()));
+        let same = |k: &str| {
+            k.len() == key.len()
+                && k.bytes()
+                    .zip(key.bytes())
+                    .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                    == 0
+        };
+        let Some((k, sandbox)) = &e.egress else {
+            continue;
+        };
+        let services = e.services.as_ref().filter(|(k, _)| same(k));
+        if same(k) || services.is_some() {
+            found = Some(EgressCaller {
+                token: token.clone(),
+                sandbox: sandbox.clone(),
+                services: services.map(|(_, vm)| vm.clone()),
+            });
         }
     }
     found
@@ -387,10 +439,12 @@ pub(crate) fn run_of(token: &str) -> Option<(String, String)> {
 /// run that its live run token belongs to. False if no live token has it.
 pub(crate) fn audit_egress(sandbox: &str, rec: crate::sandbox::egress::EgressRecord) -> bool {
     let mut routes = ROUTES.lock().expect("lock");
-    let Some(e) = routes
-        .values_mut()
-        .find(|e| e.egress.as_ref().is_some_and(|(_, s)| s == sandbox))
-    else {
+    let Some(e) = routes.values_mut().find(|e| {
+        [&e.egress, &e.services]
+            .into_iter()
+            .flatten()
+            .any(|(_, s)| s == sandbox)
+    }) else {
         return false;
     };
     let (Some(tx), Some(run)) = (e.audit.clone(), e.run.clone()) else {

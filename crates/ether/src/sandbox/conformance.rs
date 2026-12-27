@@ -352,6 +352,7 @@ fn spec(env: &Env<'_>, run: &str, epoch: u64, egress: EgressPolicy) -> SandboxSp
         env: BTreeMap::from([("ETHER_TEST".to_string(), "1".to_string())]),
         command: env.command.clone(),
         reference: None,
+        data_disk: None,
     }
 }
 

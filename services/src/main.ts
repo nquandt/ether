@@ -10,21 +10,28 @@
 //
 // The VM is of no use without its engine: when that ends, this ends.
 
+import { mkdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import type { Socket } from "node:net";
+import { dirname } from "node:path";
 
-import { ENGINE_SOCKET, startEngine } from "./engine.ts";
+import { Broker } from "./broker.ts";
+import { ENGINE_SOCKET, keepRunning, startEngine } from "./engine.ts";
 import { Link } from "./link.ts";
-import type { Open } from "./link.ts";
 
 const url = process.env.ETHER_SERVICES_URL;
 if (!url) throw new Error("ETHER_SERVICES_URL is not set");
 const token = process.env.ETHER_SERVICES_TOKEN ?? null;
 delete process.env.ETHER_SERVICES_TOKEN;
 
-function to(_o: Open): Promise<Socket> {
+/** The broker's socket. The engine's own is for the broker only. */
+const BROKER_SOCKET = "/run/ether/docker.sock";
+/** On the engine's disk: a container that starts again finds its files. */
+const DATA = "/var/lib/docker/ether";
+
+function to(): Promise<Socket> {
   return new Promise((ok, fail) => {
-    const s = connect({ path: ENGINE_SOCKET, allowHalfOpen: true }, () => {
+    const s = connect({ path: BROKER_SOCKET, allowHalfOpen: true }, () => {
       s.off("error", fail);
       ok(s);
     });
@@ -33,6 +40,13 @@ function to(_o: Open): Promise<Socket> {
 }
 
 const engine = await startEngine(process.env);
+mkdirSync(DATA, { recursive: true });
+mkdirSync(dirname(BROKER_SOCKET), { recursive: true });
+rmSync(BROKER_SOCKET, { force: true });
+const broker = new Broker({ engine: ENGINE_SOCKET, mounts: `${DATA}/mounts`, scoped: BROKER_SOCKET });
+const server = broker.server();
+await new Promise<void>((ok) => server.listen(BROKER_SOCKET, ok));
+const running = await keepRunning(`${DATA}/running.json`, (e) => process.stderr.write(`ether-services: ${e}\n`));
 const link = new Link({ url, proxy: process.env.ETHER_EGRESS_PROXY || null, token }, to);
 engine.on("exit", (code, sig) => {
   process.stderr.write(`ether-services: the Docker engine ended (${code ?? sig})\n`);
@@ -40,9 +54,11 @@ engine.on("exit", (code, sig) => {
 });
 for (const s of ["SIGTERM", "SIGINT"] as const) {
   process.on(s, () => {
+    running.end();
     link.end();
     engine.kill("SIGTERM");
   });
 }
 await link.run();
+running.end();
 engine.kill("SIGTERM");

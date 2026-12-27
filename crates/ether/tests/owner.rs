@@ -124,6 +124,9 @@ impl Spy {
 
 #[async_trait::async_trait]
 impl SandboxGroup for Spy {
+    fn has_services(&self, kind: SandboxKind) -> bool {
+        self.fake.has_services(kind)
+    }
     async fn probe(&self) -> Result<Capabilities, GroupError> {
         self.fake.probe().await
     }

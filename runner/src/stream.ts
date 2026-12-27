@@ -5,9 +5,10 @@
 // Node's own WebSocket cannot make the other side wait, so a large copy
 // would fill the memory. This one is a Duplex on the socket of the upgrade:
 // a slow reader stops the socket, and a full socket stops the writer. The
-// bytes are binary messages; text and extensions are not used. The end of a
-// stream is a close frame, so each side can end its half first (as
-// `docker exec -i` does).
+// bytes are binary messages. A side that ends its half (as `docker exec -i`
+// does) says so with a text message, and still reads: after a close frame a
+// WebSocket carries nothing more. A connection that closes before that text
+// was cut.
 
 import { createHash, randomBytes } from "node:crypto";
 import { request } from "node:http";
@@ -20,10 +21,13 @@ const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const PART = 64 * 1024;
 /** The largest frame taken. */
 const FRAME_MAX = 16 * 1024 * 1024;
+const TEXT = 1;
 const BINARY = 2;
 const CLOSE = 8;
 const PING = 9;
 const PONG = 10;
+/** What a side sends at the end of its half. */
+const END = "end";
 
 /** One frame; `mask` is for the side that dialed. */
 export function frame(op: number, body: Buffer, mask: boolean): Buffer {
@@ -103,7 +107,8 @@ export class WsStream extends Duplex {
       const body = b.subarray(end - n, end);
       if (masked) xor(body, Buffer.from(b.subarray(at, at + 4)));
       this.buf = b.subarray(end);
-      if (op === CLOSE) {
+      if (op === CLOSE) return this.fail("the connection was cut");
+      if (op === TEXT) {
         this.over = true;
         this.push(null);
         this.sock.resume();
@@ -119,7 +124,7 @@ export class WsStream extends Duplex {
 
   /** After the socket closed: what came before goes to the reader first. */
   private settle(): void {
-    if (!this.closed_ || this.full) return;
+    if (!this.closed_ || this.full || this.readableLength) return;
     if (!this.over) this.destroy(new Error("the connection was cut"));
     else if (!this.writableEnded) this.destroy();
   }
@@ -127,6 +132,13 @@ export class WsStream extends Duplex {
   private fail(why: string): boolean {
     this.destroy(new Error(why));
     return true;
+  }
+
+  /** A `destroy` drops what the reader has not taken: it waits for the last of it. */
+  override read(n?: number): unknown {
+    const b = super.read(n) as unknown;
+    if (this.closed_ && !this.destroyed) queueMicrotask(() => this.settle());
+    return b;
   }
 
   override _read(): void {
@@ -149,13 +161,13 @@ export class WsStream extends Duplex {
   }
 
   override _final(done: (e?: Error | null) => void): void {
-    this.sock.write(frame(CLOSE, Buffer.from([0x03, 0xe8]), this.mask), () => done());
+    this.sock.write(frame(TEXT, Buffer.from(END), this.mask), () => done());
   }
 
   override _destroy(e: Error | null, done: (e?: Error | null) => void): void {
     // After a good end on both sides the last bytes still go out.
     if (e || !this.writableFinished) this.sock.destroy();
-    else this.sock.end();
+    else this.sock.end(frame(CLOSE, Buffer.from([0x03, 0xe8]), this.mask));
     done(e);
   }
 }
@@ -163,6 +175,16 @@ export class WsStream extends Duplex {
 /** The value of `Sec-WebSocket-Accept` for a key. */
 export function accept(key: string): string {
   return createHash("sha1").update(key + GUID).digest("base64");
+}
+
+/** Joins two streams: each end and each failure goes on to the other. */
+export function join(a: Duplex, b: Duplex): void {
+  a.on("error", () => b.destroy());
+  b.on("error", () => a.destroy());
+  a.on("close", () => b.destroyed || a.readableEnded || b.destroy());
+  b.on("close", () => a.destroyed || b.readableEnded || a.destroy());
+  a.pipe(b);
+  b.pipe(a);
 }
 
 /** How to reach the node. */

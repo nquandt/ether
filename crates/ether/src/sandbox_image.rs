@@ -47,6 +47,13 @@ fn files() -> Vec<(&'static str, &'static str)> {
 /// The tag for these files: the Pi version and 12 digits of the SHA-256 of
 /// each path and text. Line ends count as LF, as a checkout may have CRLF.
 fn tag_of(files: &[(&str, &str)]) -> String {
+    format!("pi-{PI_VERSION}-r{}", content_id(files))
+}
+
+/// 12 digits of the SHA-256 of each path and text, in the order of the paths.
+pub fn content_id(files: &[(&str, &str)]) -> String {
+    let mut files = files.to_vec();
+    files.sort_unstable();
     let mut h = Sha256::new();
     for (path, text) in files {
         h.update(path.as_bytes());
@@ -54,11 +61,10 @@ fn tag_of(files: &[(&str, &str)]) -> String {
         h.update(text.replace("\r\n", "\n").as_bytes());
         h.update([0]);
     }
-    let hex: String = h.finalize()[..6]
+    h.finalize()[..6]
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("pi-{PI_VERSION}-r{hex}")
+        .collect()
 }
 
 /// The tag of this program's image.

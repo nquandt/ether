@@ -1953,6 +1953,8 @@ struct Job {
     meter: Option<Arc<crate::usage::Meter>>,
     /// The size of the run's sandbox, and the setup command that it runs.
     size: Size,
+    /// The size of its Docker VM, if it has Docker.
+    docker: Option<Size>,
     setup: Option<StageSetup>,
     limits: SandboxLimits,
     /// The shell command that the agent runs now, for the text of a failure.
@@ -2008,6 +2010,7 @@ impl Job {
             no_retry: false,
             meter: None,
             size: Size::default(),
+            docker: None,
             setup: None,
             limits: SandboxLimits::default(),
             during: None,
@@ -2893,6 +2896,7 @@ impl Job {
                     acks: self.acks.clone().unwrap_or_default(),
                     files: Some(scope),
                     size: self.size,
+                    docker: self.docker,
                     stage: crate::runner_protocol::Stage {
                         work: work.into(),
                         instructions,
@@ -3323,6 +3327,7 @@ impl Job {
             "listener": listener,
             "egress": egress.map(print_egress),
             "size": self.size,
+            "docker": self.docker,
             "setup": self.setup,
         }))
     }
@@ -5014,6 +5019,7 @@ impl Job {
     fn sandbox_settings(&mut self, project: Option<&Project>) {
         let own = project.map(|p| p.sandbox.clone()).unwrap_or_default();
         self.size = own.size(self.run.more_room.as_ref(), &self.limits);
+        self.docker = own.docker_size(&self.limits);
         self.setup = own.setup.clone().map(|command| StageSetup {
             command,
             limit_ms: own.setup_limit_ms(&self.limits),

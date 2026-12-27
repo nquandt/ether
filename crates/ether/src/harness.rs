@@ -578,9 +578,14 @@ pub async fn load_image_into_msb(tmp: &Path, msb_home: Option<&Path>) -> Result<
     if !docker_state().await? {
         build_image(tmp).await?;
     }
+    docker_to_msb(crate::sandbox_image::reference(), tmp, msb_home).await
+}
+
+/// Copies an image from Docker into microsandbox, through a tar in `tmp`.
+pub async fn docker_to_msb(name: &str, tmp: &Path, msb_home: Option<&Path>) -> Result<(), String> {
     let tar = tmp.join("image.tar");
     let st = Command::new("docker")
-        .args(["save", crate::sandbox_image::reference(), "-o"])
+        .args(["save", name, "-o"])
         .arg(&tar)
         .status()
         .await
@@ -665,6 +670,22 @@ pub const RUNNER_FILES: &[(&str, &str)] = &[
     (
         "runner/src/stream.ts",
         include_str!("../../../runner/src/stream.ts"),
+    ),
+    (
+        "runner/src/docker.ts",
+        include_str!("../../../runner/src/docker.ts"),
+    ),
+    (
+        "runner/src/gate.ts",
+        include_str!("../../../runner/src/gate.ts"),
+    ),
+    (
+        "runner/src/names.ts",
+        include_str!("../../../runner/src/names.ts"),
+    ),
+    (
+        "runner/src/router.ts",
+        include_str!("../../../runner/src/router.ts"),
     ),
     (
         "runner/src/oom.ts",

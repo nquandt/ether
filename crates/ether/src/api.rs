@@ -6291,6 +6291,13 @@ pub fn service(app: Arc<App>) -> axum::Router {
             "/runner/{*rest}",
             axum::routing::any(crate::gateway::not_here),
         )
+        // And so are the connections of Docker.
+        .route("/docker", axum::routing::any(crate::gateway::not_here))
+        .route("/services", axum::routing::any(crate::gateway::not_here))
+        .route(
+            "/services/{*rest}",
+            axum::routing::any(crate::gateway::not_here),
+        )
         .route("/git", axum::routing::any(crate::gateway::not_here))
         .route("/git/{*rest}", axum::routing::any(crate::gateway::not_here))
         // The deployment's OpenID Connect issuer, for workload identity

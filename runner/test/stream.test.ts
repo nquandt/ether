@@ -114,7 +114,7 @@ test("a cut connection is an error, not an end", async () => {
 test("a frame in pieces and a ping between two are read", async () => {
   const [a, b] = await pair();
   const raw = (b as unknown as { sock: Socket }).sock;
-  const bytes = Buffer.concat([frame(2, Buffer.from("one"), false), frame(9, Buffer.from("p"), false), frame(2, Buffer.alloc(70_000, 65), false), frame(8, Buffer.alloc(0), false)]);
+  const bytes = Buffer.concat([frame(2, Buffer.from("one"), false), frame(9, Buffer.from("p"), false), frame(2, Buffer.alloc(70_000, 65), false), frame(1, Buffer.from("end"), false)]);
   for (const cut of [1, 4, 6, 9, 12]) raw.write(bytes.subarray(cut === 1 ? 0 : [1, 4, 6, 9][[4, 6, 9, 12].indexOf(cut)], cut));
   raw.write(bytes.subarray(12));
   let n = 0;

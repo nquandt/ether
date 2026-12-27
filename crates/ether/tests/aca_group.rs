@@ -384,6 +384,7 @@ fn spec(run: &str) -> SandboxSpec {
         env: BTreeMap::new(),
         command: Vec::new(),
         reference: None,
+        data_disk: None,
     }
 }
 

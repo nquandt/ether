@@ -6,7 +6,7 @@
 
 import type { Duplex } from "node:stream";
 
-import { dial, Refused } from "../../runner/src/stream.ts";
+import { dial, join, Refused } from "../../runner/src/stream.ts";
 import type { Way, WsStream } from "../../runner/src/stream.ts";
 
 /** The longest line from the node. */
@@ -15,28 +15,16 @@ const LINE_MAX = 64 * 1024;
 export interface Open {
   /** The stream's name on the node. */
   open: string;
-  /** A published port of a container; none: the Docker API. */
-  port?: number;
-}
-
-/** Joins two streams: each end and each failure goes on to the other. */
-export function join(a: Duplex, b: Duplex): void {
-  a.on("error", () => b.destroy());
-  b.on("error", () => a.destroy());
-  a.on("close", () => b.destroyed || a.readableEnded || b.destroy());
-  b.on("close", () => a.destroyed || b.readableEnded || a.destroy());
-  a.pipe(b);
-  b.pipe(a);
 }
 
 export class Link {
   private readonly way: Way;
-  private readonly to: (o: Open) => Promise<Duplex>;
+  private readonly to: () => Promise<Duplex>;
   private readonly log: (s: string) => void;
   private line: WsStream | null = null;
   private ended = false;
 
-  constructor(way: Way, to: (o: Open) => Promise<Duplex>, log = (s: string): void => void process.stderr.write(`ether-services: ${s}\n`)) {
+  constructor(way: Way, to: () => Promise<Duplex>, log = (s: string): void => void process.stderr.write(`ether-services: ${s}\n`)) {
     this.way = way;
     this.to = to;
     this.log = log;
@@ -93,7 +81,7 @@ export class Link {
       const o = JSON.parse(line) as Open;
       if (typeof o.open !== "string") return;
       // Dialed also when the target fails: its close tells the sandbox.
-      const [node, target] = await Promise.allSettled([dial(this.way, `/services/stream/${encodeURIComponent(o.open)}`), this.to(o)]);
+      const [node, target] = await Promise.allSettled([dial(this.way, `/services/stream/${encodeURIComponent(o.open)}`), this.to()]);
       if (node.status === "fulfilled" && target.status === "fulfilled") return join(node.value, target.value);
       if (node.status === "fulfilled") node.value.on("error", () => {}).destroy();
       if (target.status === "fulfilled") target.value.on("error", () => {}).destroy();

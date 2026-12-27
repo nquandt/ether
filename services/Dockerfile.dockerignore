@@ -6,3 +6,5 @@
 !services/src
 !runner/package.json
 !runner/src/stream.ts
+!runner/src/gate.ts
+!runner/src/names.ts

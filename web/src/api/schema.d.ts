@@ -4805,6 +4805,21 @@ export interface components {
              * @description 20 GB with none.
              */
             disk_gb?: number | null;
+            /**
+             * @description Whether the agent can use Docker; with none, it can. The engine has a
+             *     VM of its own, which starts at the first use ([`crate::services`]).
+             */
+            docker?: boolean | null;
+            /**
+             * Format: int32
+             * @description The CPUs of that VM; 2 with none.
+             */
+            docker_cpus?: number | null;
+            /**
+             * Format: int32
+             * @description The memory of that VM, for all containers together; 4 GB with none.
+             */
+            docker_memory_gb?: number | null;
             /** Format: int32 */
             memory_gb?: number | null;
             /**

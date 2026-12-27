@@ -133,6 +133,12 @@ impl FakeGroup {
             .collect()
     }
 
+    /// The environment of a sandbox, with its egress proxy.
+    pub fn env(&self, name: &str) -> Option<BTreeMap<String, String>> {
+        let st = self.state.lock().expect("lock");
+        st.boxes.get(name).map(|b| b.env.clone())
+    }
+
     /// Puts a file into the sandbox, as a program in it does.
     pub fn put_file(&self, name: &str, path: &str, data: &[u8]) {
         let mut st = self.state.lock().expect("lock");
@@ -276,6 +282,10 @@ impl SandboxGroup for FakeGroup {
             .filter(|(_, b)| has_labels(&b.labels, labels))
             .map(|(n, b)| self.info(n, b))
             .collect())
+    }
+
+    fn has_services(&self, _kind: SandboxKind) -> bool {
+        true
     }
 
     async fn inspect(&self, sb: &SandboxRef) -> Result<Option<SandboxInfo>, GroupError> {
@@ -506,6 +516,7 @@ mod tests {
             env: BTreeMap::new(),
             command: Vec::new(),
             reference: None,
+            data_disk: None,
         };
         g.create(&mk("r1")).await.expect("first");
         assert!(matches!(

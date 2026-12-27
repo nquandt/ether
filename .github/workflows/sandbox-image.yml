@@ -16,6 +16,10 @@ name: sandbox image
 #   node pulls this one: it calculates the tag from the files in its program.
 # - <version>: the image of the Ether release v<version>, built from its
 #   commit (with that release's ether-runner), next to the ones above.
+#
+# It does the same for the image of the services VM (services/Dockerfile, the
+# Docker engine for an agent): ghcr.io/nquandt/ether-services, with the tag
+# docker-<version>-r<12 digits> of its content.
 on:
   workflow_call:
     inputs:
@@ -26,11 +30,13 @@ on:
   pull_request:
     paths:
       - "sandbox/**"
+      - "services/**"
       - "!sandbox/isolation-check.sh"
       - "runner/**"
       - "!runner/test/**"
       - "crates/ether/src/sandbox/**"
       - "crates/ether/src/sandbox_image.rs"
+      - "crates/ether/src/services.rs"
       - "crates/ether/src/harness.rs"
       - "crates/ether/src/install/msb.rs"
       - "crates/ether/src/feeds.rs"
@@ -71,6 +77,10 @@ jobs:
           name=$(./target/debug/ether node sandbox-image --name)
           test "$name" = "ghcr.io/nquandt/ether-sandbox:$(node sandbox/image-tag.mjs)"
           docker tag ether-sandbox:proof "$name"
+          name=$(./target/debug/ether node sandbox-image --services --name)
+          test "$name" = "ghcr.io/nquandt/ether-services:$(node sandbox/image-tag.mjs services)"
+          docker build -t "$name" -f services/Dockerfile .
+          docker save "$name" -o "$RUNNER_TEMP/services.tar"
       # GitHub's Linux runners have /dev/kvm, open to the runner's user after
       # this rule: https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/
       - name: KVM and microsandbox, or this job fails
@@ -119,6 +129,15 @@ jobs:
           cargo test --locked -p ether --test it -- --nocapture \
             --exact sandbox_group::the_microsandbox_group_conforms 2>&1 | tee conformance.log
           grep -q "microsandbox: passed" conformance.log
+      # What an agent does with Docker, in a real sandbox: services/proof/engine.sh
+      # is its setup command. The node starts the services VM at the first
+      # connection of the Docker client. The engine gets the images from the
+      # real registries, through the egress gateway.
+      - name: Docker for an agent on microsandbox (builds, Compose, ports, names)
+        run: |
+          msb load -i "$RUNNER_TEMP/services.tar"
+          cargo test --locked -p ether --test it -- --ignored --nocapture \
+            --exact services::an_agent_uses_docker_in_a_real_sandbox
       - name: The image size, next to the published image
         run: |
           pi=$(sed -n 's/^ARG PI_VERSION=//p' sandbox/Dockerfile)
@@ -162,8 +181,11 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ether-sandbox"
           tags="$image:pi-$PI,$image:pi-$PI-${GITHUB_SHA},$image:$(node sandbox/image-tag.mjs)"
           if [ -n "$RELEASE" ]; then tags="$tags,$image:$RELEASE"; fi
-          echo "image=$image" >> "$GITHUB_OUTPUT"
-          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          {
+            echo "services=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ether-services:$(node sandbox/image-tag.mjs services)"
+            echo "image=$image"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
@@ -180,6 +202,15 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.tags.outputs.tags }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+      - name: The image of the services VM
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: services/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.services }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
       - name: The image for the ACA sandbox group
         if: github.event_name != 'pull_request'
