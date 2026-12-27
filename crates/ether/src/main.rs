@@ -113,7 +113,15 @@ enum Cmd {
     /// Work with an agent in this terminal, on this computer, with its files
     /// and tools (no sandbox). It uses your models in Ether, and saves the
     /// conversation as a thread in your own space. Needs Node 22.19 or later.
+    ///
+    /// The session goes on when the terminal closes or when you write
+    /// `/detach` in it: `ether chat list` shows it, and `ether chat attach`
+    /// opens it again. A first message that is one of these words goes after
+    /// `--`.
+    #[command(args_conflicts_with_subcommands = true, disable_help_subcommand = true)]
     Chat {
+        #[command(subcommand)]
+        cmd: Option<ChatCmd>,
         /// The first message.
         message: Option<String>,
         /// Go on with the session of this thread (its ID or its address),
@@ -139,6 +147,9 @@ enum Cmd {
         #[arg(long)]
         model: Option<String>,
     },
+    /// The background process of a session, which `ether chat` starts.
+    #[command(hide = true)]
+    ChatHolder,
     /// Where the data lives: show it, test a cloud location, move the store
     /// there (owner only). The credential comes from the environment, never
     /// from the arguments: `ETHER_AZURE_SAS` or `ETHER_AZURE_ACCOUNT_KEY` for
@@ -591,6 +602,24 @@ enum OwnerCmd {
     },
 }
 
+#[derive(Subcommand)]
+enum ChatCmd {
+    /// The sessions that run on this computer, also without a window.
+    List,
+    /// Open a window on a session that runs. One that is open elsewhere
+    /// closes.
+    Attach {
+        /// The ID from `ether chat list`, or the thread. Default: the newest
+        /// session.
+        id: Option<String>,
+    },
+    /// End a session that runs. Its last messages go to its thread first.
+    Kill {
+        /// The ID from `ether chat list`, or the thread.
+        id: String,
+    },
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum ScopeArg {
     /// For you: no admin rights; starts at your sign-in.
@@ -686,7 +715,14 @@ async fn run_cli(cli: Cli) -> Res {
         Cmd::Logout => logout(url.as_deref()).await,
         Cmd::Whoami => whoami(way(&client_file()?)).await,
         Cmd::Status => status(way(&client_file()?)?).await,
+        Cmd::Chat { cmd: Some(cmd), .. } => Ok(match cmd {
+            ChatCmd::List => ether::chat_window::list().await,
+            ChatCmd::Attach { id } => ether::chat_window::attach_to(id.as_deref()).await,
+            ChatCmd::Kill { id } => ether::chat_window::kill(&id).await,
+        }?),
+        Cmd::ChatHolder => Ok(ether::chat_holder::run().await?),
         Cmd::Chat {
+            cmd: None,
             message,
             resume,
             go_on,
@@ -705,7 +741,7 @@ async fn run_cli(cli: Cli) -> Res {
                     model,
                     message,
                 };
-                Ok(ether::chat::run(api_of(&login)?, client::host_name(), options).await?)
+                Ok(ether::chat::run(login, client::host_name(), options).await?)
             }
             Target::Local(_) => Err(
                 "a session belongs to a person: sign in with `ether login`, then try again".into(),
@@ -2211,6 +2247,43 @@ mod tests {
     fn parse(args: &[&str]) -> Cli {
         let args = args.iter().map(std::ffi::OsString::from).collect();
         Cli::try_parse_from(with_node_group(args)).expect("parses")
+    }
+
+    #[test]
+    fn a_word_of_chat_is_a_command_only_when_it_stands_alone() {
+        let chat = |args: &[&str]| match parse(&[&["ether", "chat"], args].concat()).cmd {
+            Cmd::Chat {
+                cmd,
+                message,
+                resume,
+                auto,
+                ..
+            } => (cmd, message, resume, auto),
+            _ => panic!("no chat"),
+        };
+        let message = |args: &[&str]| {
+            let (cmd, m, ..) = chat(args);
+            assert!(cmd.is_none(), "{args:?}");
+            m
+        };
+        assert!(matches!(chat(&["list"]).0, Some(ChatCmd::List)));
+        assert!(matches!(
+            chat(&["attach"]).0,
+            Some(ChatCmd::Attach { id: None })
+        ));
+        assert!(matches!(chat(&["kill", "ab12"]).0, Some(ChatCmd::Kill { id }) if id == "ab12"));
+        assert_eq!(message(&[]), None);
+        for m in ["list the files", "lst", "help", "Kill it"] {
+            assert_eq!(message(&[m]).as_deref(), Some(m));
+        }
+        assert_eq!(message(&["--", "list"]).as_deref(), Some("list"));
+        assert_eq!(message(&["--auto", "list"]).as_deref(), Some("list"));
+        // The forms from before.
+        let (_, m, resume, _) = chat(&["fix it", "--resume", "th_1"]);
+        assert_eq!(m.as_deref(), Some("fix it"));
+        assert_eq!(resume, Some(Some("th_1".into())));
+        assert_eq!(chat(&["--resume"]).2, Some(None));
+        assert!(chat(&["-c", "--auto"]).3);
     }
 
     #[test]

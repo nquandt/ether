@@ -7,12 +7,17 @@
 // - It takes what the person writes, answers or stops in the web app.
 // - It asks the person before a command, and before a change outside the
 //   start folder. ETHER_CHAT_AUTO=1 (`ether chat --auto`) or `/auto` turns that off.
+// - With ETHER_CHAT_HOLDER=1 the terminal of Pi belongs to a background
+//   process, and the person's window comes and goes. This stops Pi's screen
+//   when no window is there, and starts it again for a new one, so that the
+//   new terminal gets all modes and the whole screen.
 
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const base = process.env.ETHER_CHAT_URL ?? "";
+const held = process.env.ETHER_CHAT_HOLDER === "1";
 const startsAuto = process.env.ETHER_CHAT_AUTO === "1";
 /** The providers as a sandbox has its one in its models.json. */
 const providers = JSON.parse(process.env.ETHER_CHAT_MODELS ?? "{}");
@@ -80,8 +85,39 @@ export default function (pi) {
     }
   };
 
+  /** Pi's screen. Without `held` it stays null. */
+  let tui = null;
+  /** This stopped the screen, not Pi (for an editor in the same terminal). */
+  let off = false;
+  const takeScreen = (c) => {
+    // Pi gives its screen only to the maker of a widget.
+    c.ui.setWidget("ether-screen", (t) => ((tui = t), { render: () => [], invalidate() {} }));
+    c.ui.setWidget("ether-screen", undefined);
+  };
+  const hideScreen = () => {
+    if (tui.stopped) return;
+    // Pi stops its screen in this way to change it: it writes no transcript.
+    tui.stop({ preserveScreen: true });
+    off = true;
+  };
+  const showScreen = (mark: string) => {
+    // Two starts with no stop between them would give each key twice.
+    hideScreen();
+    tui.terminal.write(mark);
+    if (!off) return;
+    off = false;
+    tui.start();
+    tui.requestRender(true);
+  };
+
   const obey = (o) => {
-    if (o.type === "say") {
+    if (o.type === "show") showScreen(o.mark);
+    else if (o.type === "hide") hideScreen();
+    else if (o.type === "quit") {
+      open?.answer(NO);
+      ctx.abort();
+      ctx.shutdown();
+    } else if (o.type === "say") {
       ctx.ui.notify("A message from the web app", "info");
       fromWeb.push(o.text.trim());
       // While the agent works, this comes before its next step; else it starts a turn.
@@ -144,6 +180,14 @@ export default function (pi) {
     },
   });
 
+  const detach = () => send({ type: "detach" });
+  if (held) {
+    pi.registerCommand("detach", {
+      description: "Close this window; the session goes on in the background",
+      handler: async () => void detach(),
+    });
+  }
+
   pi.on("session_start", async (_e, c) => {
     ctx = c;
     always = new Set();
@@ -153,6 +197,18 @@ export default function (pi) {
     polling?.abort();
     polling = new AbortController();
     void poll(polling.signal);
+    if (!held) return;
+    takeScreen(c);
+    // Ctrl+Z means "to the background". There is no shell under this
+    // terminal that could wake Pi again. On Windows it is Pi's undo.
+    if (process.platform !== "win32") {
+      c.ui.onTerminalInput((data) => {
+        if (data !== "\x1a" && !/^\x1b\[122;5(:1)?u$/.test(data)) return;
+        void detach();
+        return { consume: true };
+      });
+    }
+    await send({ type: "screen" });
   });
   pi.on("session_shutdown", () => polling?.abort());
   pi.on("agent_start", () => send({ type: "working", on: true }));
