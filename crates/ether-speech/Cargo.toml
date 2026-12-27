@@ -1,0 +1,30 @@
+[package]
+name = "ether-speech"
+description = "Speech to text for Ether: the engine process and what it says to the node"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[features]
+# An engine with no model, for tests: it reads words that a test wrote into
+# the audio.
+fake = []
+
+[dependencies]
+ether-os = { path = "../ether-os" }
+libloading = "0.8"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+ether-speech = { path = ".", features = ["fake"] }
+
+# The workspace forbids unsafe code. The speech library has a C API; the
+# calls to it live in `src/sherpa.rs` only, which allows them, and every
+# other module keeps the rule. They run in a process of their own.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

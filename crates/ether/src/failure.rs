@@ -161,7 +161,7 @@ mod tests {
     fn more_room_only_where_it_helps_and_is_allowed() {
         let mut l = SandboxLimits::default();
         let oom = "the runner stopped: the sandbox ran out of memory";
-        let f = of(oom, SandboxKind::Docker, &l);
+        let f = of(oom, SandboxKind::Microsandbox, &l);
         assert_eq!(
             (f.kind, f.had_gb, f.more_gb),
             (FailureKind::Memory, Some(4), Some(8))
@@ -171,14 +171,14 @@ mod tests {
         // The limit went down after the failure.
         l.memory_gb = 4;
         assert_eq!(f.room(&l), None);
-        assert_eq!(of(oom, SandboxKind::Docker, &l).options(), ["Retry"]);
+        assert_eq!(of(oom, SandboxKind::Microsandbox, &l).options(), ["Retry"]);
         l.memory_gb = 6;
         assert_eq!(of(oom, SandboxKind::Aca, &l).more_gb, Some(6));
         // A host sandbox has the memory of the machine.
         assert_eq!(of(oom, SandboxKind::Host, &l).more_gb, None);
 
         let full = "ENOSPC: no space left on device";
-        assert_eq!(of(full, SandboxKind::Docker, &l).more_gb, None);
+        assert_eq!(of(full, SandboxKind::Microsandbox, &l).more_gb, None);
         let f = of(full, SandboxKind::Aca, &l);
         assert_eq!((f.had_gb, f.more_gb), (Some(20), Some(40)));
         assert_eq!(f.room(&l).unwrap().disk_gb, Some(40));
@@ -195,7 +195,7 @@ mod tests {
         let old = "could not clone o/r: the repository is empty: it has no branch yet";
         for e in [&new, old] {
             assert!(is_empty_repo(e), "{e}");
-            let f = of(e, SandboxKind::Docker, &l);
+            let f = of(e, SandboxKind::Microsandbox, &l);
             assert_eq!((f.kind, f.during), (FailureKind::EmptyRepo, None));
         }
         assert!(!is_empty_repo("the disk is empty"));

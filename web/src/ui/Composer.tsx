@@ -10,13 +10,15 @@ import { useReach } from '../lib/reach';
 import { useTyping } from '../lib/typing';
 import { spaceName, useCtx } from '../shell/me';
 import { ErrorLine } from './bits';
+import { finishFirst, MicButton, MicLine, useDictate } from './dictate';
 import { AgentIc, ArrowUp, BranchIc, Close, CubeIc, Plus } from './icons';
 import { Picker } from './Picker';
 
 /**
  * A text field that sends on Enter and grows with its text. It is off while
  * no node answers, because nothing new can be saved; with `queues`, it stays
- * on, because what it sends waits in the browser.
+ * on, because what it sends waits in the browser. With a speech engine it
+ * has a microphone (see dictate.tsx); wrap `onSend` in `finishFirst`.
  */
 export function TextBox({
   value,
@@ -37,12 +39,15 @@ export function TextBox({
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const off = useReach() !== 'live' && !queues;
+  const mic = useDictate(value, onChange, ref);
+  const { show } = mic;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
-  }, [value]);
+    show(el);
+  }, [value, show]);
   useEffect(() => {
     if (!focusOn) return;
     const f = () => ref.current?.focus();
@@ -50,23 +55,28 @@ export function TextBox({
     return () => window.removeEventListener(focusOn, f);
   }, [focusOn]);
   return (
-    <textarea
-      ref={ref}
-      rows={1}
-      value={value}
-      autoFocus={autoFocus}
-      disabled={off}
-      aria-label={placeholder}
-      placeholder={off ? 'Changes are off while Ether does not answer' : placeholder}
-      onChange={(e) => onChange(e.target.value)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-          e.preventDefault();
-          if (value.trim()) onSend();
-        }
-      }}
-      style={{ flex: 1, width: '100%' }}
-    />
+    <div className="tb">
+      <textarea
+        ref={ref}
+        rows={1}
+        value={value}
+        autoFocus={autoFocus}
+        disabled={off}
+        aria-label={placeholder}
+        placeholder={off ? 'Changes are off while Ether does not answer' : placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        onSelect={mic.touched}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            if (value.trim()) onSend();
+          }
+        }}
+        style={{ flex: 1, width: '100%' }}
+      />
+      <MicButton d={mic} disabled={off} />
+      <MicLine d={mic} />
+    </div>
   );
 }
 
@@ -146,13 +156,14 @@ export function StartComposer({
 
   // "Ask <agent>" shows whom and where, also on the phone.
   const [opts, setOpts] = useState(asked !== undefined);
-  const send = () =>
+  const send = finishFirst(() =>
     start.mutate(undefined, {
       onSuccess: (v) => {
         setText('');
         void navigate({ to: '/threads/$space/$id', params: { space: v.thread.space, id: v.thread.id } });
       },
-    });
+    }),
+  );
 
   const pills = (
     <>

@@ -6,18 +6,17 @@
 //   node scripts/mesh-live/mesh.mjs clean
 //
 // `ether` is a Linux binary (x86-64); the old one is the last release.
-// Options of `run`: `--kind docker|microsandbox` (default docker), `--seal`
-// (every node gets one ETHER_CHECKPOINT_KEY), `--stdio` (with
-// ETHER_SANDBOX_RUNNER=0), `--leader` (`lost`: the machine that stops also
+// Options of `run`: `--seal` (every node gets one ETHER_CHECKPOINT_KEY),
+// `--stdio` (with ETHER_SANDBOX_RUNNER=0), `--leader` (`lost`: the machine that stops also
 // leads the space), `--clean` (`lost`: its node stops cleanly), `--keep` (leave the
 // machines after the test).
 //
-// A machine is a privileged container with its own Docker engine and
-// microsandbox (Dockerfile), a data folder and a node key of its own. The
+// A machine is a privileged container with its own microsandbox (Dockerfile),
+// a data folder and a node key of its own. The
 // machines share one folder volume: the referee and the bucket. `docker
 // kill` of a machine is a power cut: its node and its sandboxes stop at
 // once. The model and the Git host are fake (world.mjs). Needs Docker with
-// privileged containers (and /dev/kvm in them for microsandbox), and Node 22.
+// privileged containers and /dev/kvm in them, and Node 22.
 //
 // Everything that it makes is named `ethermesh-...`; `clean` removes it.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -30,17 +29,12 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const NET = "ethermesh-net";
 const WORLD = "ethermesh-world";
 const MACHINE = "ethermesh-machine";
-/** The names of the image: of the old version (the last release), then of the new one. */
-const SANDBOX = "ether-sandbox:pi-1.5.2";
-const SANDBOX_GHCR = `ghcr.io/nquandt/${SANDBOX}`;
-const NEW = "$(/files/ether-new node sandbox-image --name)";
 /** A guard only: it turns a hang into a failure. */
 const GUARD = 240_000;
 
 const { values: opt, positionals } = parseArgs({
   allowPositionals: true,
   options: {
-    kind: { type: "string", default: "docker" },
     seal: { type: "boolean", default: false },
     leader: { type: "boolean", default: false },
     clean: { type: "boolean", default: false },
@@ -125,23 +119,15 @@ class Machine {
   sh(cmd) {
     return docker("exec", this.box, "sh", "-c", cmd);
   }
-  async boot(ether) {
-    docker("run", "-d", "--privileged", "--name", this.box, "--hostname", this.name, "--network", NET,
+  boot(ether) {
+    docker("run", "-d", "--init", "--privileged", "--name", this.box, "--hostname", this.name, "--network", NET,
       "-p", "127.0.0.1::4747", "-v", "ethermesh-store:/store", "-v", "ethermesh-files:/files:ro",
-      "-v", `ethermesh-docker-${this.name}:/var/lib/docker`, "-v", `ethermesh-msb-${this.name}:/root/.microsandbox`, MACHINE);
-    await this.engine();
+      "-v", `ethermesh-msb-${this.name}:/root/.microsandbox`, MACHINE);
     // The volumes keep the sandbox image between tests, but no sandbox.
-    this.sh("docker ps -aq | xargs -r docker rm -f; msb ls -q | xargs -r -n1 msb rm --force");
-    const load = `docker load -qi /files/image.tar; for n in ${SANDBOX} ${SANDBOX_GHCR} ${NEW}; do docker tag $(cat /files/image) $n; done`;
-    if (opt.kind === "docker") {
-      this.sh(`docker image inspect ${NEW} >/dev/null 2>&1 || { ${load}; }`);
-    } else {
-      this.sh(`case "$(msb image ls)" in *${NEW}*) ;; *) ${load}; docker save ${SANDBOX_GHCR} ${NEW} -o /tmp/i.tar; msb load -i /tmp/i.tar; rm /tmp/i.tar;; esac`);
-    }
+    this.sh("msb ls -q | xargs -r -n1 msb rm --force");
+    // Each version runs the same image, under the name it asks for.
+    this.sh(`for v in old new; do n=$(/files/ether-$v node sandbox-image --name); case "$(msb image ls)" in *$n*) ;; *) msb load -q -i /files/image.tar -t $n;; esac; done`);
     this.use(ether);
-  }
-  engine() {
-    return until(`Docker engine on ${this.name}`, () => quiet("exec", this.box, "docker", "info", "--format", "{{.ServerVersion}}"));
   }
   /** The program of the next start: `new` or `old`. */
   use(which) {
@@ -152,7 +138,7 @@ class Machine {
     this.sh(`ether --data /data node setup --referee /store --network direct --http 0.0.0.0:4747 --name ${this.name}`);
     const cfg = {
       ...JSON.parse(this.sh("cat /data/config.json")),
-      sandbox: opt.kind,
+      sandbox: "microsandbox",
       slots: 1,
       git_hosts: { github_api: `http://${WORLD}/api`, github_git: `http://${WORLD}` },
     };
@@ -178,7 +164,6 @@ class Machine {
   }
   async powerOn() {
     docker("start", this.box);
-    await this.engine();
     await this.run();
     await this.joined();
   }
@@ -188,9 +173,7 @@ class Machine {
     await until(`stop of ${this.name}`, () => quiet("exec", this.box, "sh", "-c", "pgrep -x ether || echo none") === "none");
   }
   sandboxes() {
-    const ls = opt.kind === "docker" ? ["docker", "ps", "-a", "--format", "{{.Names}}"] : ["msb", "ls", "-q"];
-    const names = quiet("exec", this.box, ...ls).split("\n");
-    return names.filter((n) => n && !n.startsWith("ether-egress-"));
+    return quiet("exec", this.box, "msb", "ls", "-q").split("\n").filter(Boolean);
   }
   logs() {
     return this.sh("cat /var/log/ether.log");
@@ -225,7 +208,7 @@ async function mesh(n, ether = "new") {
   await until("world", () => call("/gates").catch(() => null));
   if (opt.seal) key = randomBytes(32).toString("base64");
   const ms = Array.from({ length: n }, (_, i) => new Machine(`m${i + 1}`));
-  await Promise.all(ms.map((m) => m.boot(ether)));
+  for (const m of ms) m.boot(ether);
   ms[0].sh("ether owner --dir /owner init");
   for (const m of ms) m.join(ms[0]);
   for (const m of ms) await m.run();
@@ -238,7 +221,7 @@ async function mesh(n, ether = "new") {
   project = (await ms[0].ok("POST", "/projects", { name: "App", host: "github", repo: "team/app" })).id;
   for (const m of ms) await m.joined();
   await fresh(ms);
-  log(`${n} machines are up (${ether} version, ${opt.kind}${opt.stdio ? ", stdio" : ""}${key ? ", with a key" : ""})`);
+  log(`${n} machines are up (${ether} version${opt.stdio ? ", stdio" : ""}${key ? ", with a key" : ""})`);
   return ms;
 }
 

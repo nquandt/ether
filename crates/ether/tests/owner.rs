@@ -534,9 +534,18 @@ async fn an_owner(a: &Node) -> (String, Person, Value) {
     (cookie, me, be)
 }
 
+/// The connections of the runners are in one table for the process, by the
+/// name of the sandbox. So two tests must not have a run of the same name.
+fn only_here(run: &str) {
+    static USED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    let new = USED.lock().unwrap().insert(run.into());
+    assert!(new, "another test has a run with the name {run} too");
+}
+
 /// The owner claims node `a` and adds a model; a thread in the team space
 /// with one message, and its queued run.
 async fn post_run(a: &Node, id: &str) -> Posted {
+    only_here(id);
     let (cookie, me, be) = an_owner(a).await;
     let now = ether::app::now_ms();
     let thread = Thread {

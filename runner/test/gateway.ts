@@ -31,8 +31,11 @@ export class Peer {
   readonly frames = new Queue<Up>();
   private buf = Buffer.alloc(0);
   readonly sock: Socket;
-  constructor(sock: Socket) {
+  private first: ((p: Peer) => void) | null;
+  /** `first` gets this peer with its first frame. */
+  constructor(sock: Socket, first: (p: Peer) => void) {
     this.sock = sock;
+    this.first = first;
     sock.on("data", (b: Buffer) => this.read(b));
     sock.on("error", () => {});
   }
@@ -66,7 +69,11 @@ export class Peer {
       const data = Buffer.from(this.buf.subarray(at + 4, at + 4 + len));
       for (let i = 0; i < data.length; i++) data[i] ^= mask[i % 4];
       this.buf = this.buf.subarray(at + 4 + len);
-      if (op === 1) this.frames.push(JSON.parse(data.toString("utf8")) as Up);
+      if (op === 1) {
+        this.frames.push(JSON.parse(data.toString("utf8")) as Up);
+        this.first?.(this);
+        this.first = null;
+      }
       if (op === 8) this.sock.end();
     }
   }
@@ -74,6 +81,8 @@ export class Peer {
 
 /** The gateway: each dial is refused (down) or accepted as a Peer. */
 export class Gateway {
+  /** The peers that said hello. When a dial is slow, the runner dials again
+   * beside it and says hello only on the one that opens first. */
   readonly peers = new Queue<Peer>();
   dials = 0;
   /** While true, a dial is cut at the upgrade, as from a gateway that is down. */
@@ -102,7 +111,7 @@ export class Gateway {
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
           `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
       );
-      this.peers.push(new Peer(sock));
+      new Peer(sock, (p) => this.peers.push(p));
     });
   }
   listen(): Promise<void> {

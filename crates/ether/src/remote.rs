@@ -370,9 +370,7 @@ pub fn folders(kind: SandboxKind) -> (&'static str, &'static str) {
     match kind {
         // A host sandbox's working folder is its own folder on the node.
         SandboxKind::Host => ("work", "state"),
-        SandboxKind::Docker | SandboxKind::Microsandbox | SandboxKind::Aca => {
-            ("/work", "/tmp/ether-runner")
-        }
+        SandboxKind::Microsandbox | SandboxKind::Aca => ("/work", "/tmp/ether-runner"),
     }
 }
 
@@ -381,9 +379,7 @@ pub fn folders(kind: SandboxKind) -> (&'static str, &'static str) {
 pub fn image_of(kind: SandboxKind) -> String {
     match kind {
         SandboxKind::Host | SandboxKind::Aca => String::new(),
-        SandboxKind::Docker | SandboxKind::Microsandbox => {
-            crate::sandbox_image::reference().to_string()
-        }
+        SandboxKind::Microsandbox => crate::sandbox_image::reference().to_string(),
     }
 }
 
@@ -1380,7 +1376,7 @@ mod tests {
         RemoteSpec {
             app: None,
             group,
-            kind: SandboxKind::Docker,
+            kind: SandboxKind::Microsandbox,
             image: "ether-sandbox:fake".into(),
             command: Vec::new(),
             deployment: "dep1".into(),
@@ -1422,14 +1418,14 @@ mod tests {
     async fn state(g: &FakeGroup, name: &str) -> Option<SandboxState> {
         let sb = SandboxRef {
             name: name.into(),
-            kind: SandboxKind::Docker,
+            kind: SandboxKind::Microsandbox,
         };
         g.inspect(&sb).await.unwrap().map(|i| i.state)
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_turn_longer_than_the_idle_window_keeps_its_sandbox() {
-        let g = Arc::new(FakeGroup::new(SandboxKind::Docker, 4).with_idle_suspend(IDLE));
+        let g = Arc::new(FakeGroup::new(SandboxKind::Microsandbox, 4).with_idle_suspend(IDLE));
         // The fake suspends a sandbox that nobody keeps alive.
         let mut idle = Remote::start(spec(g.clone(), "run_idle")).await.unwrap();
         idle.keepalive.stop();
@@ -1459,7 +1455,7 @@ mod tests {
         let busy = || GroupError::RateLimited {
             retry_after: Duration::from_secs(7),
         };
-        let g = Arc::new(FakeGroup::new(SandboxKind::Docker, 4));
+        let g = Arc::new(FakeGroup::new(SandboxKind::Microsandbox, 4));
         g.fail_next_create(busy());
         g.fail_next_create(busy());
         let t = tokio::time::Instant::now();
@@ -1476,7 +1472,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_keepalive_stops_when_it_is_stopped() {
-        let g = Arc::new(FakeGroup::new(SandboxKind::Docker, 4).with_idle_suspend(IDLE));
+        let g = Arc::new(FakeGroup::new(SandboxKind::Microsandbox, 4).with_idle_suspend(IDLE));
         let mut r = Remote::start(spec(g.clone(), "run_park")).await.unwrap();
         let name = r.sandbox().to_string();
         pass(IDLE * 2).await;
@@ -1497,7 +1493,8 @@ mod tests {
         let warm = Duration::from_secs(15 * 60 + 10);
         // As on ACA: the group suspends after 300 s.
         let g = Arc::new(
-            FakeGroup::new(SandboxKind::Docker, 4).with_idle_suspend(Duration::from_secs(300)),
+            FakeGroup::new(SandboxKind::Microsandbox, 4)
+                .with_idle_suspend(Duration::from_secs(300)),
         );
         let r = Remote::start(spec(g.clone(), "run_warm")).await.unwrap();
         let name = r.sandbox().to_string();
@@ -1514,7 +1511,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_runner_that_never_connects_is_looked_at_before_the_run_fails() {
-        let g = Arc::new(FakeGroup::new(SandboxKind::Docker, 4));
+        let g = Arc::new(FakeGroup::new(SandboxKind::Microsandbox, 4));
         let mut r = Remote::start(spec(g.clone(), "run_never")).await.unwrap();
         let t = tokio::time::Instant::now();
         // As `drive` does it: the wait is dropped at each tick.
@@ -1547,7 +1544,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_kept_sandbox_whose_runner_does_not_connect_is_of_no_use() {
-        let g = Arc::new(FakeGroup::new(SandboxKind::Docker, 4));
+        let g = Arc::new(FakeGroup::new(SandboxKind::Microsandbox, 4));
         let r = Remote::start(spec(g.clone(), "run_quiet")).await.unwrap();
         let idle = r.keep();
         let mut next = spec(g.clone(), "run_next");
@@ -1578,7 +1575,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_group_that_does_not_suspend_gets_no_keepalive() {
-        let g = Arc::new(FakeGroup::new(SandboxKind::Docker, 4));
+        let g = Arc::new(FakeGroup::new(SandboxKind::Microsandbox, 4));
         let r = Remote::start(spec(g.clone(), "run_local")).await.unwrap();
         assert!(!r.keeps_alive());
         r.stop().await;

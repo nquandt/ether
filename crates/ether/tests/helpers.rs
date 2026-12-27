@@ -564,6 +564,12 @@ async fn a_parent_takes_the_change_of_its_helper() {
     );
     assert!(v["helpers"][1]["changes"].is_null(), "{v:#}");
 
+    // Its work is a local branch too, which never goes to the Git host.
+    assert!(
+        after.contains("on a local branch, as its last commit: ether/helper-writer-"),
+        "{said}"
+    );
+
     // One PR, of the parent, with all of it.
     let pulls: Vec<Pull> = w.gh.lock().unwrap().pulls.clone();
     assert_eq!(pulls.len(), 1, "{pulls:?}");

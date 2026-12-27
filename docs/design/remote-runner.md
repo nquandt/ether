@@ -985,7 +985,7 @@ The start of a sandbox takes time: on ACA the gateway is reachable 11 to 13 s af
 
 **A suspended sandbox of a thread** is resumed in the same way. It has no token until the message comes. With no message it is suspended again after two minutes, for the rest of its window.
 
-**Limits.** At most one waits for a person on a node: another place ends the first one. It takes only a free slot, and never one of a warm sandbox. A run does not wait for it: when a run needs the slot or the group is full, the waiting ones go first. If the message needs another sandbox (another project, agent, repository, image, size or node), the waiting one is deleted and the run starts as always.
+**Limits.** At most one waits for a person on a node: another place ends the first one. It takes a free slot. With none, the warm sandbox of the same person that is idle longest is suspended for it (issue #273); never one of another person, of a thread that a project started or of a run, and never one that would be deleted because nothing is kept suspended here. A run does not wait for it: when a run needs the slot or the group is full, the waiting ones go first. If the message needs another sandbox (another project, agent, repository, image, size or node), the waiting one is deleted and the run starts as always.
 
 **Not built:** a thread with no kept sandbox gets none before the message; with several gateways, a sandbox that is resumed on one and a new one on another can wait for the same person at the same time, for two minutes at most.
 

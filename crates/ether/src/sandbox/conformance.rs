@@ -1,6 +1,6 @@
 //! The group conformance suite: one set of checks that every sandbox group
 //! passes. CI runs it against the fake group; a developer runs it against
-//! the local group on Docker, microsandbox or host processes (an env var
+//! the local group on microsandbox or host processes (an env var
 //! turns each on, see `tests/sandbox_group.rs`); the work team runs it
 //! against the ACA group.
 //!
@@ -275,8 +275,7 @@ pub struct Env<'a> {
     pub command: Vec<String>,
     pub faults: Option<&'a dyn Faults>,
     /// An isolating group: the name by which a sandbox would reach the
-    /// host (`host.docker.internal`, `host.microsandbox.internal`). The
-    /// suite then checks that a direct connection, not through the proxy,
+    /// host (`host.microsandbox.internal`). The suite then checks that a direct connection, not through the proxy,
     /// reaches neither the host nor a public address. None for the host
     /// kind (no isolation) and the fake.
     pub host_alias: Option<String>,

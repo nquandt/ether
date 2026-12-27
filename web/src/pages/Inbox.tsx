@@ -29,6 +29,7 @@ import { spaceName, useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
 import { Dot, ErrorLine, QueryState, Seg } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
+import { finishFirst } from '../ui/dictate';
 import { CardPane, CardRow } from '../ui/ToolCards';
 import { Alarm, Back, ChevRight, Close, Copy } from '../ui/icons';
 
@@ -504,7 +505,7 @@ function ItemView({ i, t, where, onDone }: { i: InboxItem; t: Thread | undefined
                   <TextBox
                     value={text}
                     onChange={setText}
-                    onSend={() => send({ answer: text.trim() })}
+                    onSend={finishFirst(() => send({ answer: text.trim() }))}
                     placeholder="Or write an answer"
                   />
                 </div>

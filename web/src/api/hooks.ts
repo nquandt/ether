@@ -12,6 +12,8 @@ import type { components } from './schema';
 
 export const keys = {
   me: ['me'] as const,
+  speech: ['speech'] as const,
+  speechNodes: ['speech-nodes'] as const,
   setup: ['setup'] as const,
   version: ['version'] as const,
   threads: ['threads'] as const,

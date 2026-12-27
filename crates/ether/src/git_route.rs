@@ -31,14 +31,13 @@
 //! node and serves fetches from it after a fetch from the host.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt};
@@ -630,11 +629,7 @@ fn also(rest: &[Arc<GitState>]) -> String {
 
 /// The handler of `/git/<run token>/...` on the gateway listener.
 pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
-    let peer: Option<IpAddr> = req
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0.ip());
-    serve_as(&app, crate::gateway::Caller::Http(peer), req).await
+    serve_as(&app, crate::gateway::Caller::Http, req).await
 }
 
 /// One Git call on the route, from `caller`: a plain `/git` call on the

@@ -13,7 +13,8 @@
 //! - **While a person types.** A new sandbox can wait for the first message
 //!   ([`Keeper::wait_for`]), and a suspended one is woken early
 //!   ([`Keeper::wake`]). Both have no rights, a person has one at most, and
-//!   any run takes their slot. [`crate::runner::waiting`] starts them.
+//!   any run takes their slot. With no free slot, the person's own idle
+//!   sandbox is suspended for it. [`crate::runner::waiting`] starts them.
 //! - **The end.** [`Keeper::tick`] ends the windows; [`Keeper::check`] gives
 //!   up what lost its thread, project or access, and takes over what a
 //!   stopped gateway left; [`Keeper::make_room`] and
@@ -205,6 +206,10 @@ struct Look {
 struct Item {
     id: String,
     space: String,
+    /// Who the kept thread belongs to; empty if its project started it.
+    person: String,
+    /// The run that left it still ends, and holds the slot of both.
+    ending: AtomicBool,
     look: Mutex<Look>,
     waits: Mutex<Option<Waits>>,
     /// None: taken by a run, or given up.
@@ -256,6 +261,9 @@ pub struct Keeper {
     typing_ms: u64,
     /// One decision at a time on the sandboxes that wait.
     deciding: Mutex<()>,
+    /// Held while the slots are counted, and while one goes from a run to
+    /// the sandbox that it leaves.
+    counting: Mutex<()>,
     /// Who starts the sandboxes that wait.
     pub runner: OnceLock<Weak<crate::runner::Runner>>,
     probed: Mutex<Option<Probed>>,
@@ -374,7 +382,24 @@ impl Keeper {
         (n(At::Warm), n(At::Suspended))
     }
 
-    fn add(&self, rec: &KeptSandbox, at: At) -> Reserved {
+    /// The slots in use: by the runs, and by the warm sandboxes.
+    fn used(&self, app: &App) -> usize {
+        let _one = self.counting.lock().expect("lock");
+        let warm = |i: &Arc<Item>| i.look().at == At::Warm && !i.ending.load(Ordering::SeqCst);
+        crate::runner::running_count(app) + self.items().iter().filter(|i| warm(i)).count()
+    }
+
+    /// The run that used `sandbox` is over: its slot is free, or it is now
+    /// the slot of the sandbox that it left.
+    pub fn run_ended(&self, app: &App, sandbox: &str) {
+        let _one = self.counting.lock().expect("lock");
+        if let Some(i) = self.item(sandbox) {
+            i.ending.store(false, Ordering::SeqCst);
+        }
+        app.running.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn add(&self, rec: &KeptSandbox, at: At, ending: bool) -> Reserved {
         let held = Arc::new(tokio::sync::Mutex::new(None));
         let guard = held.clone().try_lock_owned().expect("a new lock");
         self.items.lock().expect("lock").insert(
@@ -382,6 +407,8 @@ impl Keeper {
             Arc::new(Item {
                 id: rec.id.clone(),
                 space: rec.space.clone(),
+                person: rec.person.clone(),
+                ending: AtomicBool::new(ending),
                 look: Mutex::new(Look {
                     at,
                     idle: rec.idle,
@@ -400,7 +427,7 @@ impl Keeper {
 
     /// Before the write that makes `rec` idle.
     pub fn reserve(&self, rec: &KeptSandbox) -> Reserved {
-        self.add(rec, At::Warm)
+        self.add(rec, At::Warm, true)
     }
 
     /// The write of [`Keeper::reserve`] failed.
@@ -469,7 +496,7 @@ impl Keeper {
         let rec = change(app, rec, json!({"node": app.node_id})).await.ok()?;
         crate::log_line(&format!("[{}] this node keeps the idle sandbox", rec.id));
         let warm = app.now() < rec.warm_until;
-        let slot = self.add(&rec, if warm { At::Warm } else { At::Suspended });
+        let slot = self.add(&rec, if warm { At::Warm } else { At::Suspended }, false);
         let sb = SandboxRef {
             name: rec.id.clone(),
             kind: p.kind,
@@ -707,8 +734,15 @@ impl Keeper {
     }
 
     /// The other sandboxes that wait for `person`, no longer counted as warm,
-    /// and whether a slot is free then: only a run makes room.
-    fn others_of(&self, app: &App, person: &str, but: &str) -> (Vec<Arc<Item>>, bool) {
+    /// and whether a slot is free then. With none, the warm sandbox of the
+    /// person's own thread that is idle longest is suspended for it: never
+    /// one of somebody else or of a run, and never one that would be deleted.
+    fn others_of(
+        self: &Arc<Self>,
+        app: &Arc<App>,
+        person: &str,
+        but: &str,
+    ) -> (Vec<Arc<Item>>, bool) {
         let old: Vec<_> = self
             .items()
             .into_iter()
@@ -718,8 +752,30 @@ impl Keeper {
         for i in &old {
             i.set(At::Suspended);
         }
-        let free = crate::runner::running_count(app) + self.count().0 < app.slots;
+        let used = self.used(app);
+        if used < app.slots {
+            return (old, true);
+        }
+        // One place is enough only if no more than the slots are in use.
+        let own = self
+            .items()
+            .into_iter()
+            .filter(|i| i.look().at == At::Warm && i.waits().is_none())
+            .filter(|i| !person.is_empty() && i.person == person)
+            .min_by_key(|i| i.look().idle)
+            .filter(|_| used == app.slots && self.suspends(app));
+        let free = own.is_some();
+        if let Some(own) = own {
+            self.suspend_soon(app, own);
+        }
         (old, free)
+    }
+
+    /// Suspends an idle sandbox in the background; its slot is free at once.
+    fn suspend_soon(self: &Arc<Self>, app: &Arc<App>, item: Arc<Item>) {
+        item.set(At::Suspended);
+        let (me, app) = (self.clone(), app.clone());
+        tokio::spawn(async move { me.suspend(&app, &item).await });
     }
 
     /// Ends the waits of `old` in the background: a new sandbox goes, one
@@ -759,7 +815,7 @@ impl Keeper {
         if !free {
             return None;
         }
-        let place = self.add(rec, At::Warm);
+        let place = self.add(rec, At::Warm, false);
         // Either the stop of the node sees the place, or this sees the stop.
         if self.closing.load(Ordering::SeqCst) {
             self.forget_one(&rec.id);
@@ -860,16 +916,14 @@ impl Keeper {
     /// more than the slots, one is suspended (in the background) or given up:
     /// first one that only waits for a message, then the oldest.
     pub async fn make_room(self: &Arc<Self>, app: &Arc<App>) {
-        while crate::runner::running_count(app) + self.count().0 > app.slots {
+        while self.used(app) > app.slots {
             let Some(old) = self.longest(At::Warm) else {
                 return;
             };
             if old.waits().is_some() {
                 self.end_waits(app, vec![old], "a run needs its slot");
             } else if self.suspends(app) {
-                old.set(At::Suspended);
-                let (me, app) = (self.clone(), app.clone());
-                tokio::spawn(async move { me.suspend(&app, &old).await });
+                self.suspend_soon(app, old);
             } else if !self.give_up(app, &old, "a run needs its slot").await
                 && self.item(&old.id).is_some()
             {

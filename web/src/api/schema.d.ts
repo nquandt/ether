@@ -1995,6 +1995,119 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/speech": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Voice to text: whether it works, and where the engine is. */
+        get: operations["speech"];
+        /**
+         * Turns voice to text on for one node, or off. That node downloads the
+         *     engine and the model, about 500 MB. The same node again: it tries again
+         *     after a failure.
+         */
+        put: operations["put_speech"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/speech/dictations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts a dictation. It ends by itself two minutes after its last request. */
+        post: operations["open"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/speech/dictations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Ends a dictation at once. The text that did not come yet is lost. */
+        delete: operations["cancel"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/speech/dictations/{id}/audio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * One part of the audio: 16-bit little-endian samples, mono, 16000 per
+         *     second, at most 64000 bytes. The answer has the text that came.
+         */
+        post: operations["audio"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/speech/dictations/{id}/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Says that no more audio comes, and gives the last text. Ask again until
+         *     `ended` is true.
+         */
+        post: operations["end"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/speech/nodes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The nodes that could run the engine, for the settings page. */
+        get: operations["speech_nodes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system": {
         parameters: {
             query?: never;
@@ -2674,6 +2787,11 @@ export interface components {
             name: string;
             /** @description The most that a project may set for its sandboxes. */
             sandbox_limits?: components["schemas"]["SandboxLimits"];
+            /**
+             * @description The node that runs the speech engine (see [`crate::speech`]). None:
+             *     voice to text is off.
+             */
+            speech_node?: string | null;
             /** @description The team space where new projects go. */
             team_space: string;
             /**
@@ -2751,6 +2869,31 @@ export interface components {
             user_code: string;
             /** @description Where the person enters the code. */
             verification_uri: string;
+        };
+        /** @description The text of a dictation so far. */
+        Dictated: {
+            /** @description The dictation ended and all its audio is text. */
+            ended: boolean;
+            /** @description The engine loads the model. */
+            loading: boolean;
+            /**
+             * Format: int32
+             * @description The number of the part that comes next. If it is the number of the
+             *     part that this request had, the node did not take it: the text is too
+             *     far behind. Send it again a little later.
+             */
+            next: number;
+            /** @description The text after the last piece. It still changes. */
+            partial: string;
+            /** @description The pieces after `have`. */
+            pieces: components["schemas"]["Piece"][];
+            /**
+             * Format: int64
+             * @description The samples from the start of the dictation that are text now. The
+             *     browser keeps the audio after them, for the case that the engine
+             *     stops.
+             */
+            settled: number;
         };
         Diff: {
             /** @description One for each repository with a change. */
@@ -3737,6 +3880,9 @@ export interface components {
         NewComment: {
             body: string;
         };
+        NewDictation: {
+            id: string;
+        };
         NewGitConn: {
             /** @description For a GitHub App: the app ID (or client ID). */
             app_id?: string | null;
@@ -4207,6 +4353,15 @@ export interface components {
         PiLogin: {
             provider: string;
             ready: boolean;
+        };
+        /** @description Text that does not change any more, between two pauses. */
+        Piece: {
+            /**
+             * Format: int32
+             * @description From 1.
+             */
+            n: number;
+            text: string;
         };
         PlanItem: {
             /** @description `todo`, `doing` or `done`. */
@@ -4768,7 +4923,7 @@ export interface components {
          * @description How a run's harness runs.
          * @enum {string}
          */
-        SandboxKind: "microsandbox" | "docker" | "host" | "aca";
+        SandboxKind: "microsandbox" | "host" | "aca";
         /** @description The most that a project may set. Of the deployment. */
         SandboxLimits: {
             /** Format: int32 */
@@ -4864,6 +5019,37 @@ export interface components {
             repo: string;
             url: string;
         };
+        /** @description Voice to text in this deployment. */
+        SpeechInfo: {
+            /** Format: int64 */
+            done: number;
+            /** @description The node of the engine. */
+            node?: string | null;
+            node_name?: string | null;
+            problem?: string | null;
+            /**
+             * Format: int64
+             * @description The bytes of the download, and those that came.
+             */
+            size: number;
+            state: components["schemas"]["SpeechState"];
+        };
+        /** @description A node that could run the engine. */
+        SpeechNode: {
+            can: boolean;
+            id: string;
+            name: string;
+            this_node: boolean;
+        };
+        SpeechPlace: {
+            /**
+             * @description The node that runs the engine; null turns voice to text off and
+             *     deletes the engine.
+             */
+            node?: string | null;
+        };
+        /** @enum {string} */
+        SpeechState: "off" | "downloading" | "ready" | "failed" | "away" | "unsupported";
         /**
          * @description How a person stands to a project.
          * @enum {string}
@@ -9281,6 +9467,223 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    speech: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeechInfo"];
+                };
+            };
+        };
+    };
+    put_speech: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeechPlace"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeechInfo"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    open: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewDictation"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    audio: {
+        parameters: {
+            query: {
+                /** @description The number of this part, from 0. A part that comes twice counts once. */
+                seq: number;
+                /** @description The last piece of text that the browser has, 0 for none. */
+                have?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Dictated"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    end: {
+        parameters: {
+            query?: {
+                /** @description The last piece of text that the browser has, 0 for none. */
+                have?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Dictated"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    speech_nodes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeechNode"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };

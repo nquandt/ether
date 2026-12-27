@@ -13,11 +13,11 @@
 //!   deny, allow rules, and header transforms. The local groups apply it with
 //!   a small egress proxy in the node ([`egress::EgressProxy`]), so a token
 //!   that a transform adds never enters the sandbox.
-//! - **The local group, one per machine** ([`LocalGroup`]): Docker
-//!   ([`docker`]), microsandbox ([`msb`]) and host processes ([`host`], no
-//!   isolation, tests only), and an ACA sandbox group ([`aca`]) when the
-//!   node config names one (`aca`), all against the same trait and the same
-//!   conformance suite ([`conformance`]).
+//! - **The local group, one per machine** ([`LocalGroup`]):
+//!   microsandbox ([`msb`]) and host processes ([`host`], no isolation,
+//!   tests only), and an ACA sandbox group ([`aca`]) when the node config
+//!   names one (`aca`), all against the same trait and the same conformance
+//!   suite ([`conformance`]).
 //! - **A fake group** ([`fake`]) for the conformance suite in CI and for the
 //!   node's own tests.
 //! - **The orphan sweep** ([`sweep`]) deletes sandboxes whose run is gone,
@@ -36,7 +36,6 @@ use serde::{Deserialize, Serialize};
 
 pub mod aca;
 pub mod conformance;
-pub mod docker;
 pub mod egress;
 pub mod fake;
 pub mod host;
@@ -57,7 +56,7 @@ pub const LABEL_RUN: &str = "ether.run";
 pub const LABEL_EPOCH: &str = "ether.epoch";
 /// The node that made it.
 pub const LABEL_NODE: &str = "ether.node";
-/// The backend: `microsandbox`, `docker`, `host` or `aca`.
+/// The backend: `microsandbox`, `host` or `aca`.
 pub const LABEL_KIND: &str = "ether.kind";
 /// Who the sandbox acts as: `agent:<id>` or `person:<id>` (see
 /// [`crate::identity`]). The deployment's record of the binding is the
@@ -65,7 +64,7 @@ pub const LABEL_KIND: &str = "ether.kind";
 pub const LABEL_IDENTITY: &str = "ether.identity";
 
 /// The longest sandbox name, on every group: a DNS label (63 bytes), which
-/// fits Docker, microsandbox (128) and the cloud platforms.
+/// fits microsandbox (128) and the cloud platforms.
 pub const NAME_MAX: usize = 63;
 
 /// The name of a run attempt's sandbox: `ether-<deployment>-<run>-e<epoch>`,
@@ -128,7 +127,6 @@ pub fn labels(
 pub fn kind_name(kind: SandboxKind) -> &'static str {
     match kind {
         SandboxKind::Microsandbox => "microsandbox",
-        SandboxKind::Docker => "docker",
         SandboxKind::Host => "host",
         SandboxKind::Aca => "aca",
     }
@@ -138,7 +136,6 @@ pub fn kind_name(kind: SandboxKind) -> &'static str {
 pub fn kind_of(name: &str) -> Option<SandboxKind> {
     match name {
         "microsandbox" => Some(SandboxKind::Microsandbox),
-        "docker" => Some(SandboxKind::Docker),
         "host" => Some(SandboxKind::Host),
         "aca" => Some(SandboxKind::Aca),
         _ => None,
@@ -533,9 +530,7 @@ fn images_of(kind: SandboxKind) -> Vec<String> {
         // The ACA group's images are named per create (`public:` or
         // `disk:`); none is advertised.
         SandboxKind::Host | SandboxKind::Aca => Vec::new(),
-        SandboxKind::Docker | SandboxKind::Microsandbox => {
-            vec![crate::sandbox_image::reference().to_string()]
-        }
+        SandboxKind::Microsandbox => vec![crate::sandbox_image::reference().to_string()],
     }
 }
 
@@ -563,15 +558,13 @@ pub fn configured_capacity(cfg: &crate::NodeConfig) -> Option<Capacity> {
 pub fn local_group(
     cfg: &crate::NodeConfig,
     data_dir: &std::path::Path,
-    deployment: &str,
-    node: &str,
     proxy: Arc<egress::EgressProxy>,
 ) -> Option<Arc<LocalGroup>> {
     if cfg.slots == 0 {
         return None;
     }
     let mut backends: Vec<(SandboxKind, Arc<dyn SandboxGroup>)> = Vec::new();
-    if let Some(b) = local_backend(cfg, data_dir, deployment, node, proxy) {
+    if let Some(b) = local_backend(cfg, data_dir, proxy) {
         backends.push((cfg.sandbox, b));
     }
     if let Some(a) = &cfg.aca {
@@ -594,8 +587,6 @@ pub fn local_group(
 fn local_backend(
     cfg: &crate::NodeConfig,
     data_dir: &std::path::Path,
-    deployment: &str,
-    node: &str,
     proxy: Arc<egress::EgressProxy>,
 ) -> Option<Arc<dyn SandboxGroup>> {
     let backend: Arc<dyn SandboxGroup> = match cfg.sandbox {
@@ -604,14 +595,6 @@ fn local_backend(
             proxy,
             cfg.slots as u32,
         )),
-        SandboxKind::Docker => Arc::new(docker::DockerGroup::new(docker::DockerOpts {
-            deployment: deployment.to_string(),
-            node: node.to_string(),
-            images: images_of(SandboxKind::Docker),
-            forwarder_image: crate::sandbox_image::reference().to_string(),
-            proxy,
-            slots: cfg.slots as u32,
-        })),
         SandboxKind::Microsandbox => Arc::new(msb::MsbGroup::new(
             cfg.msb_home.clone(),
             images_of(SandboxKind::Microsandbox),
@@ -651,17 +634,17 @@ mod tests {
 
     #[test]
     fn the_labels_name_the_run_attempt() {
-        let l = labels("d", "s", "r", 4, "n", SandboxKind::Docker);
+        let l = labels("d", "s", "r", 4, "n", SandboxKind::Microsandbox);
         assert_eq!(l[LABEL_DEPLOYMENT], "d");
         assert_eq!(l[LABEL_SPACE], "s");
         assert_eq!(l[LABEL_RUN], "r");
         assert_eq!(l[LABEL_EPOCH], "4");
         assert_eq!(l[LABEL_NODE], "n");
-        assert_eq!(l[LABEL_KIND], "docker");
+        assert_eq!(l[LABEL_KIND], "microsandbox");
         for k in [
-            SandboxKind::Docker,
             SandboxKind::Microsandbox,
             SandboxKind::Host,
+            SandboxKind::Aca,
         ] {
             assert_eq!(kind_of(kind_name(k)), Some(k));
         }

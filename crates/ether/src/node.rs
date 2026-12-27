@@ -19,7 +19,6 @@ use tokio::time::Instant;
 use crate::Error;
 use crate::app::App;
 use crate::config::{NetworkKind, NodeConfig};
-use crate::harness::SandboxKind;
 use crate::local::{
     LeaseStatus, LocalInfo, LocalRequest, LocalResponse, PeerStatus, Status, serve_one, socket_name,
 };
@@ -184,29 +183,10 @@ impl Node {
         let http = listener.local_addr()?;
         // The model gateway: a listener of its own, loopback by default (see
         // `gateway_http` in the config), so a tunnel to `http` never serves
-        // it. With the Docker sandbox on Linux it also listens on the bridge
-        // gateway, where `host-gateway` points.
-        let bridge = if cfg.gateway_http.is_none()
-            && cfg.sandbox == SandboxKind::Docker
-            && ether_os::Os::current() == ether_os::Os::Linux
-        {
-            crate::harness::docker_bridge().await
-        } else {
-            None
-        };
-        let gateway_listeners = crate::gateway::bind(&cfg.gateway_addrs(bridge), bridge).await?;
+        // it.
+        let gateway_listeners = crate::gateway::bind(&cfg.gateway_addrs()).await?;
         let gateway = gateway_listeners[0].local_addr()?;
         phases.mark("store and ports");
-        // A Docker run's token is bound to its container's address only
-        // where the gateway sees that address: the node listens on the
-        // bridge itself (Docker Engine on Linux). Docker Desktop sends every
-        // container's calls from one address of its own, and rootless Docker
-        // from its network helper, so there the tokens stay unbound.
-        let bind_docker_source = bridge.is_some_and(|b| {
-            gateway_listeners
-                .iter()
-                .any(|l| l.local_addr().is_ok_and(|a| a.ip() == b))
-        });
         let base_url = match &cfg.base_url {
             Some(u) => u.clone(),
             None => local_base_url(http),
@@ -230,7 +210,11 @@ impl Node {
         if let Some(hook) = hook {
             spaces.on_open(hook);
         }
-        mesh.set_caps(vec![
+        let speech = Arc::new(crate::speech::Speech::new(
+            dir.to_path_buf(),
+            crate::container::enabled(false, &crate::container::process_env),
+        ));
+        let mut caps = vec![
             CAP_REQ.to_string(),
             crate::forward::CAP_PROOF.to_string(),
             crate::store_key::CAP_SEAL.to_string(),
@@ -241,7 +225,11 @@ impl Node {
             crate::private_feeds::CAP_PRIVATE_FEEDS.to_string(),
             crate::directory::CAP_DIRECTORY.to_string(),
             crate::work_source::CAP_WORK_SOURCE.to_string(),
-        ]);
+        ];
+        if speech.supported() {
+            caps.push(crate::speech::CAP_SPEECH.to_string());
+        }
+        mesh.set_caps(caps);
         let web_dir = cfg
             .web
             .clone()
@@ -306,6 +294,7 @@ impl Node {
             problems: Default::default(),
             private_feeds: Default::default(),
             push: Default::default(),
+            speech,
             wake_prs: Default::default(),
             authors: Default::default(),
             board: Default::default(),
@@ -389,8 +378,7 @@ impl Node {
         let gateway_tasks: Vec<JoinHandle<()>> = gateway_listeners
             .into_iter()
             .map(|listener| {
-                let router = crate::gateway::service(app.clone(), Some(egress.clone()))
-                    .into_make_service_with_connect_info::<std::net::SocketAddr>();
+                let router = crate::gateway::service(app.clone(), Some(egress.clone()));
                 let mut stopped = stopped.clone();
                 tokio::spawn(async move {
                     let res = axum::serve(listener, router)
@@ -636,14 +624,8 @@ impl Node {
                 if cfg.egress.intercept && cfg.roles.gateway {
                     egress_local = proxy.set_hooks(egress.clone());
                 }
-                crate::sandbox::local_group(
-                    cfg,
-                    dir,
-                    &mesh.cert().deployment,
-                    &mesh.id().to_string(),
-                    proxy,
-                )
-                .map(|g| g as Arc<dyn crate::sandbox::SandboxGroup>)
+                crate::sandbox::local_group(cfg, dir, proxy)
+                    .map(|g| g as Arc<dyn crate::sandbox::SandboxGroup>)
             }
         };
         if let Some(group) = local_group.clone() {
@@ -701,7 +683,6 @@ impl Node {
                 gateway_limits: cfg.gateway_limits,
                 git_limits: cfg.git_limits,
                 git_mirror: cfg.git_mirror.then(|| app.data_dir.join("git-mirror")),
-                bind_docker_source,
                 idle: Duration::from_millis(cfg.sandbox_idle_ms),
                 idle_runs: Default::default(),
                 group: local_group,
@@ -2655,10 +2636,11 @@ mod tests {
             "slots": 4, "free": 3, "kinds": ["docker"], "images": ["img"],
             "labels": ["gpu"], "repos": []
         });
+        // "docker": the record of a node with an older version.
         let back: NodeRecord = serde_json::from_value(with).expect("a new record reads");
         let c = back.capacity.expect("capacity");
         assert_eq!((c.slots, c.free), (4, 3));
-        assert_eq!(c.kinds, vec![SandboxKind::Docker]);
+        assert_eq!(c.kinds, vec![crate::harness::SandboxKind::Microsandbox]);
         assert_eq!(c.labels, vec!["gpu".to_string()]);
     }
 }

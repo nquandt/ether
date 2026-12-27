@@ -70,7 +70,7 @@ pub fn month_of(ms: u64) -> String {
     format!("{y:04}-{m:02}")
 }
 
-fn slug(text: &str) -> String {
+pub(crate) fn slug(text: &str) -> String {
     let s: String = text
         .to_lowercase()
         .chars()
@@ -787,9 +787,6 @@ pub struct Runner {
     pub git_limits: crate::git_route::GitLimits,
     /// The folder of the Git mirror cache, if it is on.
     pub git_mirror: Option<PathBuf>,
-    /// Bind a Docker run's token to its container's address (only where the
-    /// gateway listens on the Docker bridge: Docker Engine on Linux).
-    pub bind_docker_source: bool,
     /// How long a run that waits on a question keeps its sandbox
     /// (`sandbox_idle_ms`); then it parks.
     pub idle: Duration,
@@ -872,7 +869,7 @@ impl Harness {
 ///   file `host-runner.json` of the data folder, a JSON array such as
 ///   `["node", "<checkout>/runner/src/main.ts"]`; the host kind has no image
 ///   to take the runner from.
-/// - docker and microsandbox: the image's `ether-runner`.
+/// - microsandbox: the image's `ether-runner`.
 ///   `ETHER_SANDBOX_RUNNER=0` goes back to Pi over stdio, which has open
 ///   internet access and loses more after a power cut; it goes away in a
 ///   release after 0.1.22.
@@ -886,10 +883,8 @@ pub fn runner_command(kind: SandboxKind, data_dir: &Path) -> Option<Vec<String>>
             .or_else(|| std::fs::read_to_string(data_dir.join("host-runner.json")).ok())
             .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
             .filter(|c| !c.is_empty()),
-        SandboxKind::Docker | SandboxKind::Microsandbox => {
-            (std::env::var("ETHER_SANDBOX_RUNNER").as_deref() != Ok("0"))
-                .then(|| vec!["ether-runner".to_string()])
-        }
+        SandboxKind::Microsandbox => (std::env::var("ETHER_SANDBOX_RUNNER").as_deref() != Ok("0"))
+            .then(|| vec!["ether-runner".to_string()]),
         SandboxKind::Aca => Some(vec!["ether-runner".to_string()]),
     }
 }
@@ -1220,7 +1215,7 @@ impl Runner {
             job.adopt = adopt;
             let res = job.run().await;
             job.finish(res).await;
-            app.running.fetch_sub(1, Ordering::SeqCst);
+            app.keeper.run_ended(&app, &job.run.runner_sandbox);
             // A free slot, for a helper or for a parent whose wait is over.
             if job.run.helper.is_some() || job.run.waits_on.is_some() {
                 app.wake_runs.notify_one();
@@ -2937,21 +2932,6 @@ impl Job {
                         return Err(format!("the sandbox did not start: {e}"));
                     }
                 };
-                // Docker on Linux: the token works only from the container.
-                // Pi calls the model only after the prompt, which `drive`
-                // sends next.
-                if self.r.bind_docker_source
-                    && spec.kind == SandboxKind::Docker
-                    && let Some(name) = pi.container()
-                {
-                    match crate::harness::container_ip(name).await {
-                        Some(ip) => gateway::bind_source(&self.token, ip),
-                        None => eprintln!(
-                            "[{}] the container's address is not known: its run token is not bound to it",
-                            self.run.id
-                        ),
-                    }
-                }
                 Harness::Local(Box::new(pi))
             }
         };
@@ -3597,10 +3577,7 @@ impl Job {
         // Several repositories and a setup command need the runner, also
         // where nothing else does.
         let runner = self.run.repos.len() > 1 || self.setup.is_some();
-        let image = matches!(
-            self.r.sandbox,
-            SandboxKind::Docker | SandboxKind::Microsandbox
-        );
+        let image = self.r.sandbox == SandboxKind::Microsandbox;
         let command = runner_command(self.r.sandbox, &self.r.app.data_dir)
             .or_else(|| (image && runner).then(|| vec!["ether-runner".into()]))?;
         Some((group, self.r.sandbox, command))

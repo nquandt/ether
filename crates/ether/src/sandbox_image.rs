@@ -3,9 +3,9 @@
 //! The tag is made of the image's content ([`tag`]), so a new version of
 //! Ether never runs with the runner of an older one: the image of another
 //! content has another name. CI pushes the same tag
-//! (`sandbox/image-tag.mjs`), and a node pulls it into microsandbox or
-//! Docker. A node with Docker builds the image if the registry does not have
-//! it, such as for a version that is not released.
+//! (`sandbox/image-tag.mjs`), and a node pulls it into microsandbox.
+//! A computer with Docker builds the image if the registry does not have it,
+//! such as for a version that is not released.
 //!
 //! A node that lacks the image starts and serves at once, gets the image in
 //! the background, and takes no runs until it is there ([`fetch`]). That is
@@ -79,18 +79,11 @@ async fn works(cmd: &mut Command) -> Result<bool, String> {
 }
 
 /// Gets the image for `kind`: pulled from the registry, or, if that fails,
-/// built with Docker (and loaded into microsandbox).
+/// built with Docker and loaded into microsandbox.
 pub async fn get(kind: SandboxKind, tmp: &Path, msb_home: Option<&Path>) -> Result<(), String> {
     let name = reference();
     match kind {
         SandboxKind::Host | SandboxKind::Aca => Ok(()),
-        SandboxKind::Docker => {
-            if works(Command::new("docker").args(["pull", name])).await? {
-                return Ok(());
-            }
-            eprintln!("Could not pull {name}. Building the image with Docker...");
-            crate::harness::build_image(tmp).await
-        }
         SandboxKind::Microsandbox => {
             if works(crate::harness::msb_command(msb_home).args(["pull", name])).await? {
                 return Ok(());

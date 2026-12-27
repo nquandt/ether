@@ -12,6 +12,7 @@ import { PrivateFeedsPage } from './Feeds';
 import { NodesPage } from './Nodes';
 import { SandboxesPage } from './Sandbox';
 import { UpdatesPage } from './Updates';
+import { VoicePage } from './Voice';
 import { MyAccountsPage, MyDevicesPage, MyModelsPage, ProfilePage } from './You';
 
 const VIEWS: Record<SettingsPageId, () => React.ReactNode> = {
@@ -25,6 +26,7 @@ const VIEWS: Record<SettingsPageId, () => React.ReactNode> = {
   'shared-git': SharedGitPage,
   'private-packages': PrivateFeedsPage,
   sandboxes: SandboxesPage,
+  voice: VoicePage,
   nodes: NodesPage,
   system: SystemPage,
   updates: UpdatesPage,

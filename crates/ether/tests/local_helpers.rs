@@ -264,7 +264,7 @@ async fn a_wait_ends_with_a_report_a_question_or_its_time() {
 
     // The node hears of the end while the call is open, or before it.
     let wait = async {
-        let r = good(&t, WAIT, json!({})).await;
+        let r = good(&t, WAIT, json!({"helpers": [one, two]})).await;
         assert!(r.contains("Its report:\n\nIt is blue."), "{r}");
         assert!(r.contains("still works."), "{r}");
     };
