@@ -35,13 +35,13 @@ async function patch(dir: string, start: string): Promise<Buffer> {
 class Taking {
   readonly pieces = new Map<string, Buffer>();
   readonly change: TakeRepo[] = [];
-  add(folder: string, start: string, before: Buffer, after: Buffer): this {
+  add(folder: string, start: string, before: Buffer, after: Buffer, branch?: string): this {
     const ref = (b: Buffer): string[] => {
       const r = `p${this.pieces.size}`;
       this.pieces.set(r, b);
       return b.length ? [r] : [];
     };
-    this.change.push({ folder, start, before: ref(before), after: ref(after) });
+    this.change.push({ folder, start, before: ref(before), after: ref(after), branch });
     return this;
   }
   into(work: string, folders: string[]): Promise<{ text: string; is_error: boolean }> {
@@ -196,6 +196,169 @@ test("a repository that the helper cloned inside of its own does not come along"
   const got = await new Taking().add("", start, before, await patch(helper, start)).into(parent, [""]);
   assert.match(got.text, /:\n- a\.txt \+1 -0\n\n/);
   assert.ok(!existsSync(join(parent, "inner")));
+});
+
+const ON = "ether/helper-math-0a1b";
+
+test("the work of the helper is a local branch, for the Git tools of the agent", async () => {
+  const { from, parent, helper, start, before } = await pair();
+  put(helper, "lines.txt", LINES.replace("5\n", "helper\n"));
+  put(helper, "other.txt", "other\n");
+  put(parent, "lines.txt", LINES.replace("5\n", "parent\n"));
+  put(parent, ".git/info/exclude", "/.ether/\n");
+  const head = await must(parent, "rev-parse", "HEAD");
+  const t = new Taking().add("", start, before, await patch(helper, start), ON);
+  const got = await t.into(parent, [""]);
+  assert.equal(got.is_error, true);
+  assert.ok(got.text.includes(`on a local branch, as its last commit: ${ON}. It is only here`), got.text);
+  // Its last commit is what the helper did, on what it started with.
+  const tip = await must(parent, "rev-parse", ON);
+  assert.equal(await must(parent, "diff", "--name-only", `${ON}~`, ON), "lines.txt\nother.txt");
+  assert.equal(await must(parent, "show", `${ON}~:plan.txt`), "the plan");
+  assert.equal(await must(parent, "rev-parse", `${ON}~2`), start);
+  assert.equal(await must(parent, "rev-parse", "HEAD"), head);
+
+  // The agent brings it in with Git: it commits, and solves the conflict.
+  await must(parent, "add", "-A");
+  await must(parent, "commit", "-q", "-m", "The parent");
+  await assert.rejects(must(parent, "cherry-pick", ON), /cherry-pick/);
+  assert.equal(await must(parent, "diff", "--name-only", "--diff-filter=U"), "lines.txt");
+  assert.equal(read(parent, "other.txt"), "other\n");
+  put(parent, "lines.txt", LINES.replace("5\n", "both\n"));
+  await must(parent, "add", "-A");
+  await must(parent, "-c", "core.editor=true", "cherry-pick", "--continue");
+
+  // The same work is the same commit; more work of the helper moves the branch.
+  await t.into(parent, [""]);
+  assert.equal(await must(parent, "rev-parse", ON), tip);
+  put(helper, "more.txt", "more\n");
+  const again = async (): Promise<string> =>
+    (await new Taking().add("", start, before, await patch(helper, start), ON).into(parent, [""])).text;
+  await again();
+  assert.equal(await must(parent, "show", `${ON}:more.txt`), "more");
+
+  // A branch with a commit of the agent, or that is checked out, stays.
+  await must(parent, "stash", "-q", "-u");
+  await must(parent, "checkout", "-q", ON);
+  put(helper, "more.txt", "more and more\n");
+  assert.ok((await again()).includes(`${ON}-2`));
+  await must(parent, "commit", "-q", "--allow-empty", "-m", "The agent goes on here");
+  const own = await must(parent, "rev-parse", ON);
+  await must(parent, "checkout", "-q", "main");
+  await again();
+  assert.equal(await must(parent, "rev-parse", ON), own);
+  assert.equal(await must(parent, "show", `${ON}-2:more.txt`), "more and more");
+  assert.equal(await must(from, "for-each-ref", "--format=%(refname)"), "refs/heads/main");
+});
+
+test("the branch of a helper is there in the next sandbox too", async () => {
+  const { from, helper, start } = await pair();
+  const store = new Store();
+  const a = await box(store, from);
+  put(a.work, "lines.txt", LINES.replace("5\n", "parent\n"));
+  put(helper, "lines.txt", LINES.replace("5\n", "helper\n"));
+  const got = await new Taking().add("", start, Buffer.alloc(0), await patch(helper, start), ON).into(a.work, [""]);
+  assert.equal(got.is_error, true, got.text);
+  const { refs } = await a.step();
+  const b = await box(store, from, refs);
+  assert.equal(await must(b.work, "rev-parse", ON), await must(a.work, "rev-parse", ON));
+  assert.equal(await must(b.work, "show", `${ON}:lines.txt`), LINES.replace("5\n", "helper\n").trimEnd());
+  assert.equal(read(b.work, "lines.txt"), LINES.replace("5\n", "parent\n"));
+});
+
+test("a sandbox that stops during the write leaves no part of the change to the next one", async () => {
+  const from = await origin((d) => {
+    writeFileSync(join(d, "a.txt"), "a\n");
+    writeFileSync(join(d, "b.txt"), "b\n");
+  });
+  const h = await clone(from);
+  for (const f of ["a.txt", "b.txt", "new.txt"]) put(h.dir, f, "helper\n");
+  const t = new Taking().add("", h.start, Buffer.alloc(0), await patch(h.dir, h.start), ON);
+  const store = new Store();
+  const a = await box(store, from);
+  put(a.work, "mine.txt", "mine\n");
+  // The step before the call is the last one that is saved.
+  const { refs } = await a.step();
+  // Git writes a.txt, and never comes to the end of b.txt.
+  await broken(a.work, "b.txt", "touch .git/writes; while [ ! -e .git/end ]; do sleep 0.05; done; false");
+  const lost = t.into(a.work, [""]);
+  while (!existsSync(join(a.work, ".git/writes"))) await new Promise((r) => setTimeout(r, 20));
+  assert.notEqual(await must(a.work, "status", "--porcelain", "--", "a.txt"), "");
+
+  // The sandbox is gone at this point. The next one has the files from
+  // before the call, and the same call takes all of it.
+  const b = await box(store, from, refs);
+  assert.equal(await must(b.work, "status", "--porcelain"), "?? mine.txt");
+  const got = await t.into(b.work, [""]);
+  assert.equal(got.is_error, false, got.text);
+  for (const f of ["a.txt", "b.txt", "new.txt"]) assert.equal(read(b.work, f), "helper\n");
+  assert.equal(read(b.work, "mine.txt"), "mine\n");
+  writeFileSync(join(a.work, ".git/end"), "");
+  await lost;
+});
+
+/** What Git writes to `path` in `dir` goes through the command `smudge`; if it fails, Git stops there. */
+async function broken(dir: string, path: string, smudge: string): Promise<void> {
+  put(dir, ".git/info/attributes", `${path} filter=broken\n`);
+  await must(dir, "config", "filter.broken.clean", "cat");
+  await must(dir, "config", "filter.broken.smudge", smudge);
+  await must(dir, "config", "filter.broken.required", "true");
+}
+
+test("a take that stops at a file puts the files of every repository back, or says which are not", async () => {
+  const from = await origin((d) => {
+    writeFileSync(join(d, "a.txt"), "a\n");
+    writeFileSync(join(d, "lines.txt"), LINES);
+  });
+  const work = temp("parent-");
+  const t = new Taking();
+  for (const f of ["one", "two"]) {
+    await must(work, "clone", "-q", from, f);
+    const h = await clone(from);
+    put(h.dir, "a.txt", "helper\n");
+    put(h.dir, "lines.txt", LINES.replace("5\n", "helper\n"));
+    put(h.dir, "new.txt", "new\n");
+    t.add(f, h.start, Buffer.alloc(0), await patch(h.dir, h.start), ON);
+    put(join(work, f), "lines.txt", LINES.replace("1\n", "parent\n"));
+    put(join(work, f), "mine.txt", "mine\n");
+  }
+  const two = join(work, "two");
+  const was = [await must(join(work, "one"), "status", "--porcelain"), await must(two, "status", "--porcelain")];
+  const same = async (): Promise<void> => {
+    assert.deepEqual([await must(join(work, "one"), "status", "--porcelain"), await must(two, "status", "--porcelain")], was);
+    for (const f of ["one", "two"]) {
+      assert.equal(read(work, `${f}/a.txt`), "a\n");
+      assert.equal(read(work, `${f}/lines.txt`), LINES.replace("1\n", "parent\n"));
+    }
+  };
+
+  // The second repository stops at its last file: the first one has it all by then.
+  await broken(two, "new.txt", "false");
+  const got = await t.into(work, ["one", "two"]);
+  assert.equal(got.is_error, true);
+  assert.match(got.text, /could not be written: [^]*Nothing was taken, and your files are as they were\./);
+  assert.ok(got.text.includes(`${ON} in one, ${ON} in two`), got.text);
+  await same();
+
+  // It cannot write the old file either: the answer names what is not as before.
+  await broken(two, "a.txt", "false");
+  const bad = await t.into(work, ["one", "two"]);
+  assert.equal(bad.is_error, true);
+  const left = /are not as they were\.[^]*gone:\n- two\/a\.txt \(before: `git show ([0-9a-f]+:a\.txt)` in two\)\nAll other/.exec(bad.text);
+  assert.ok(left, bad.text);
+  assert.equal(await must(two, "show", left[1]), "a");
+  assert.equal(read(work, "two/lines.txt"), LINES.replace("1\n", "parent\n"));
+  assert.ok(!existsSync(join(work, "one/new.txt")));
+
+  // Nothing is in the way any more: the same call takes it all.
+  await must(two, "config", "filter.broken.smudge", "cat");
+  await must(two, "checkout", "--", "a.txt");
+  const now = await t.into(work, ["one", "two"]);
+  assert.equal(now.is_error, false, now.text);
+  for (const f of ["one", "two"]) {
+    assert.equal(read(work, `${f}/lines.txt`), LINES.replace("1\n", "parent\n").replace("5\n", "helper\n"));
+    assert.deepEqual([read(work, `${f}/a.txt`), read(work, `${f}/new.txt`), read(work, `${f}/mine.txt`)], ["helper\n", "new\n", "mine\n"]);
+  }
 });
 
 /** What the helper in `b` changed itself, after a step. */

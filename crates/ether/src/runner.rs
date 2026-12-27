@@ -70,7 +70,7 @@ pub fn month_of(ms: u64) -> String {
     format!("{y:04}-{m:02}")
 }
 
-fn slug(text: &str) -> String {
+pub(crate) fn slug(text: &str) -> String {
     let s: String = text
         .to_lowercase()
         .chars()
@@ -1215,7 +1215,7 @@ impl Runner {
             job.adopt = adopt;
             let res = job.run().await;
             job.finish(res).await;
-            app.running.fetch_sub(1, Ordering::SeqCst);
+            app.keeper.run_ended(&app, &job.run.runner_sandbox);
             // A free slot, for a helper or for a parent whose wait is over.
             if job.run.helper.is_some() || job.run.waits_on.is_some() {
                 app.wake_runs.notify_one();

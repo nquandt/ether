@@ -318,12 +318,71 @@ async fn a_run_takes_the_slot_of_a_waiting_sandbox() {
     let r = done_on(&a, &r.id, &t.id).await;
     assert_eq!((r.state, r.retries), (RunState::Done, 0));
 
-    // A warm sandbox has the slot: typing takes it from nobody.
+    // Bob's warm sandbox has the slot: Ana does not take it.
     let n = w.group.fake.creates();
     types(&a, &ana, json!({})).await;
     assert_eq!(a.app().keeper.count(), (1, 0));
     assert!(records(&a, "").await.is_empty());
     assert_eq!(w.group.fake.creates(), n);
+    a.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn typing_takes_the_slot_of_the_persons_own_idle_sandbox() {
+    let (w, mut creates) = world(4, true);
+    let a = w.start_with("node-a", Roles::BOTH, |c| c.slots = 2).await;
+    let clock = Clock::on(&a);
+    let ana = a_writer(&a).await;
+    // Two threads of Ana, both warm: no slot is free.
+    let p = sends(&a, &ana, json!({"text": "Fix the title"})).await;
+    let one = next_create(&mut creates).await;
+    let (_ws, _) = whole_turn(&a, &one, &p.run, S3).await;
+    idle(&a, &p).await;
+    clock.pass(MIN);
+    let q = sends(&a, &ana, json!({"text": "Fix the footer"})).await;
+    let two = next_create(&mut creates).await;
+    let (_ws2, _) = whole_turn(&a, &two, &q.run, S3).await;
+    idle(&a, &q).await;
+    assert_eq!(a.app().keeper.count(), (2, 0));
+
+    // A new chat: the one that is idle longest is suspended, not deleted.
+    types(&a, &ana, json!({})).await;
+    let three = next_create(&mut creates).await;
+    called(&w, format!("stop {}", one.name)).await;
+    assert_eq!(a.app().keeper.count(), (2, 1));
+    assert_eq!(waits(&a).await.id, three.name);
+
+    // Back in the first thread: the sandbox of the new chat goes, and the
+    // warm one of the second thread stays.
+    types(&a, &ana, json!({"space": SPACE, "thread": p.thread})).await;
+    called(&w, format!("resume {}", one.name)).await;
+    gone(&w, &a, &three.name, "").await;
+    assert_eq!(a.app().keeper.count(), (2, 0));
+    a.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn typing_takes_no_slot_of_a_run_or_of_what_cannot_be_suspended() {
+    let (w, mut creates) = world(4, true);
+    let a = w
+        .start_with("node-a", Roles::BOTH, |c| {
+            c.slots = 1;
+            c.sandbox_keep_ms = 0;
+        })
+        .await;
+    let ana = a_writer(&a).await;
+    let p = sends(&a, &ana, json!({"text": "Fix the title"})).await;
+    let one = next_create(&mut creates).await;
+    // Its run works.
+    types(&a, &ana, json!({})).await;
+    assert!(records(&a, "").await.is_empty());
+    let (_ws, _) = whole_turn(&a, &one, &p.run, S3).await;
+    idle(&a, &p).await;
+    // Idle, but nothing is kept suspended here: it would be deleted.
+    types(&a, &ana, json!({})).await;
+    assert!(records(&a, "").await.is_empty());
+    assert_eq!(a.app().keeper.count(), (1, 0));
+    assert_eq!(w.group.fake.creates(), 1);
     a.stop().await;
 }
 

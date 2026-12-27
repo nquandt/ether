@@ -58,7 +58,7 @@ A helper may change files when its task asks for that. Its change is everything 
 
 | | What happens |
 | --- | --- |
-| It fits | The change goes into the work folder. The index, the commits and the branches of the parent stay. The answer names the files. The commits of the helper come as content, not as commits |
+| It fits | The change goes into the work folder. The index, the commits and the branches of the parent stay. The answer names the files |
 | The same lines changed on both sides | Nothing changes in any file. The answer names the files. The whole change of the helper is a patch in `.ether/keep/`, to read |
 | A file of the parent is in the way, also one that Git ignores | The same: nothing changes, and the answer names it |
 | More than one repository | All or none. A conflict in one repository stops the take in each one |
@@ -67,6 +67,21 @@ A helper may change files when its task asks for that. Its change is everything 
 | The helper changed nothing | The answer says so |
 | The helper still works | The node refuses. The parent waits for it, or stops it, first |
 | The helper failed or was stopped | The parent can take what its last step saved |
+
+**The local branch** (issue #274). Each take also puts the work of the helper on a local branch in the clone of the parent, one for each repository that it changed: `ether/helper-<title>-<end of its ID>`. The last commit has the work of the helper; the one below it, if any, the changes that the helper started with. So after a conflict the agent has its normal Git tools: `git diff`, `git cherry-pick`, `git checkout <branch> -- <file>`. The commits that the helper made itself are not there: they come as one commit.
+
+- The branch never goes to the Git host. The runner pushes only `HEAD` to the run branch, and the Git route refuses each other ref.
+- The same work gives the same commit. More work of the helper moves the branch. A branch with a commit of the agent at its end, or one that is checked out, stays, and the next free name (`-2`) is used.
+- It is saved with the parent's other local branches, so a new sandbox has it too.
+- If the branch is not possible, the take goes on without it. An older runner makes none.
+
+**A take that stops halfway.**
+
+| What stops | What happens |
+| --- | --- |
+| The sandbox, during the write of the files | The checkpoint is from before the call. The next sandbox starts from it, with no part of the change. The call has no answer, so the agent makes it again |
+| One file cannot be written (for example a full disk), in any of the repositories | The runner puts the files of every repository back, and the answer says that nothing was taken |
+| A file cannot be put back either | The answer names it, with the command that shows how it was before. All others are back |
 
 After a take, the change is the parent's own work. The parent reads it, tests it and pushes it. The Git route refuses a push of a helper, as before.
 

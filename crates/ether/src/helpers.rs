@@ -186,7 +186,7 @@ pub fn tools() -> Vec<Tool> {
         tool(
             TAKE,
             "Take the change of a helper that finished into your own files. It is a merge: your own changes stay. \
-             If the same lines changed on both sides, nothing is taken and the answer names the files. \
+             If the same lines changed on both sides, nothing is taken and the answer names the files. The work of the helper is then on a local branch, for your Git tools. \
              The change comes as uncommitted work, in all repositories or in none. After more work of the helper, take again: only the new part comes.",
             vec![text("helper", "The ID of the helper")],
             json!(["helper"]),
@@ -1021,6 +1021,17 @@ fn no_change(t: &Thread) -> String {
     format!("The helper \"{}\" changed no file.", t.title)
 }
 
+/// The local branch for the work of the helper `t` in the clone of its
+/// parent. The end of its ID keeps two helpers with one title apart.
+fn branch_of(t: &Thread) -> String {
+    let id: String = t.id.chars().filter(char::is_ascii_alphanumeric).collect();
+    let end = &id[id.len().saturating_sub(4)..];
+    let title = crate::runner::slug(&t.title);
+    let parts = [title.as_str(), end];
+    let parts: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+    format!("ether/helper-{}", parts.join("-"))
+}
+
 async fn take_of(app: &App, deployment: &str, run: &Run, args: &Value, can: bool) -> Out<Taken> {
     if !can {
         return Err(no(
@@ -1039,7 +1050,11 @@ async fn take_of(app: &App, deployment: &str, run: &Run, args: &Value, can: bool
     let (from, to) = (scope(&t.id), scope(&run.thread));
     let change = crate::step_files::from_helper(app, &from, &to, &state, folder).await;
     Ok(match change.map_err(no)?.filter(|c| !c.is_empty()) {
-        Some(c) => Taken::Change(c),
+        Some(mut c) => {
+            let name = branch_of(&t);
+            c.iter_mut().for_each(|r| r.branch = Some(name.clone()));
+            Taken::Change(c)
+        }
         None => Taken::Nothing(no_change(&t)),
     })
 }

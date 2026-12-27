@@ -260,7 +260,7 @@ export interface Moved { type: "moved"; after_ms: number }
 export interface Ack { type: "ack"; seq: number }
 export interface ToolResult { type: "tool_result"; call: string; text: string; is_error: boolean; take?: TakeRepo[] }
 /** The change of a helper in one repository: the refs of the patch that it started with and of the one that it has now, both against `start`. */
-export interface TakeRepo { folder: string; start: string; before: string[]; after: string[] }
+export interface TakeRepo { folder: string; start: string; before: string[]; after: string[]; branch?: string }
 export interface ModelHead { type: "model_head"; call: string; status: number; content_type: string | null }
 export interface ModelBody { type: "model_body"; call: string; data: string }
 export interface ModelEnd { type: "model_end"; call: string; error: string | null }

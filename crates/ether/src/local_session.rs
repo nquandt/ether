@@ -22,6 +22,7 @@
 //!   a token that never leaves this process.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -452,7 +453,7 @@ async fn start(
         return Err(bad("a session needs a key of at most 100 characters"));
     }
     let id = key_id("th", &["local", &p.id, &b.key]);
-    let _one = ONE.lock().await;
+    let _one = one(&id).lock().await;
     let old = app.spaces.get::<Thread>(&space, &id).await?;
     let computer = label(&b.computer);
     let before = old
@@ -573,7 +574,7 @@ async fn events(
         app.spaces.put(&space, &m).await?;
     }
     // A second terminal can have started meanwhile.
-    let _one = ONE.lock().await;
+    let _one = one(&id).lock().await;
     let (_, mut local) = mine(&app, &p, &space, &id, b.conn).await?;
     local.question = b.question.filter(|_| !b.closed).map(|q| LocalQuestion {
         id: label(&q.id),
@@ -630,8 +631,16 @@ async fn events(
 
 // ---- From the web app to the terminal ----
 
-/// One change of a `local` record at a time.
-static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One change of a `local` record at a time. The sessions share a few locks,
+/// so that one with a slow save does not hold up all others.
+static ONE: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
+
+/// The lock of the session `thread`.
+fn one(thread: &str) -> &'static tokio::sync::Mutex<()> {
+    let mut h = DefaultHasher::new();
+    thread.hash(&mut h);
+    &ONE[(h.finish() % ONE.len() as u64) as usize]
+}
 
 /// What a terminal that listens did not take yet.
 struct Waiting {
@@ -932,7 +941,7 @@ async fn change_model(
     backend: String,
     model: String,
 ) -> Result<(), Fail> {
-    let _one = ONE.lock().await;
+    let _one = one(&thread.id).lock().await;
     let run = match &thread.run {
         Some(r) => app.spaces.get::<Run>(space, r).await?,
         None => None,
