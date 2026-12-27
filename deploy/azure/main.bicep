@@ -105,8 +105,8 @@ param sandboxSlots int = 4
 @description('How many days the audit records stay (model calls, Git calls and network connections of the runs). 0: they stay for ever.')
 param auditDays int = 0
 
-@description('The public package hosts that run sandboxes may read (GET and HEAD) through the egress gateway, so that runs can install toolchains and packages: presets (npm, nuget, crates, rust, go, dotnet, pypi, node, apt) and host names, comma-separated. Empty: none. A read can carry data out in its URL: remove what you do not need (docs/deploy-azure.md, "Package feeds").')
-param egressFeeds string = 'npm,nuget,crates,rust,go,dotnet,pypi,node,apt'
+@description('The public package hosts that run sandboxes may read (GET and HEAD) through the egress gateway, so that runs can install toolchains and packages: presets (npm, nuget, crates, rust, go, dotnet, pypi, node, apt, alpine, docker, ghcr, mcr, quay) and host names, comma-separated. Empty: none. A read can carry data out in its URL: remove what you do not need (docs/deploy-azure.md, "Package feeds").')
+param egressFeeds string = 'npm,nuget,crates,rust,go,dotnet,pypi,node,apt,alpine,docker,ghcr,mcr,quay'
 
 @description('The public GitHub repositories that run sandboxes may read, besides the run\'s own: on (every public one), off, or a list of owners and repositories, comma-separated (rust-lang,acme/app). Read means clone and fetch, release files, raw files, archives, and GET on api.github.com/repos. A run writes only to its own repository, and no private repository opens. A read can carry data out in its URL (docs/deploy-azure.md, "Public GitHub").')
 param egressGithub string = 'on'

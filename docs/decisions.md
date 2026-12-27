@@ -138,6 +138,8 @@ The Docker sandbox kind is gone ([#269](https://github.com/nquandt/ether/issues/
 - **Docker stays a build tool:** for the sandbox image from source, and for the images in CI.
 - **Docker for an agent is a services VM.** At the first `docker` command, the thread gets a second VM with an engine, and each service is a container of its own there. The agent's sandbox has only the client. A broker checks each request, and the services do not use the CPU and memory of the agent.
 - **One design for both kinds.** Azure sandboxes accept no incoming connections, so both VMs connect out to Ether, which joins them. A proof on microsandbox comes first.
+- **Downloads in the services VM** go through the egress proxy, as in a sandbox: the presets `docker`, `ghcr`, `mcr`, `quay` and `alpine` name the public registries and mirrors. `apt` in the images of Debian and Ubuntu asks over `http://`; the node takes that for a package host only, and reads it over HTTPS.
+- **HTTPS names for the services (owner, 2026-12-27; not built yet).** In the sandbox, `https://<service>.<project>.ether.localhost` reaches a web service with no port number and a certificate that verifies. `localhost:<port>` works too, for a database for example. Each sandbox makes its own certificate authority, which can sign only these local names. Between containers it stays plain HTTP by service name. The names work only in the sandbox: a link for a person is another feature.
 - **Not one VM for each service:** the networks, names and volumes of Compose would have to be built again. **Not the engine in the agent's VM:** the services would take its memory, and the agent would control the engine.
 
 ## Install scopes (2026-12-20)

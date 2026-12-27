@@ -298,6 +298,9 @@ pub struct RuledCall {
     pub key: Option<Secret>,
     /// The ruled host (the `CONNECT` host, the SNI and the `Host`).
     pub host: String,
+    /// The sandbox asked over `http://`, with no TLS. Only a public package
+    /// host serves such a call, and the node reads it over HTTPS.
+    pub plain: bool,
 }
 
 /// What the node gives the proxy for ruled hosts and the audit.
@@ -637,6 +640,7 @@ async fn handle(
                 sandbox: sandbox.to_string(),
                 key: policy.key.clone(),
                 host: rec.host.clone(),
+                plain: false,
             };
             let (result, up, down) = intercept(c, call, h.clone()).await;
             rec.result = result;
@@ -709,6 +713,24 @@ async fn handle(
         bytes_down: 0,
     };
     if !policy.allows(&host, port, Scheme::Http) {
+        // `apt` in the images of Debian and Ubuntu reads its packages over
+        // `http://`: the gateway decides, by the rules of the host.
+        if let Some(h) = hooks
+            && port == 80
+            && policy.is_ruled(&host, 443)
+        {
+            let call = RuledCall {
+                sandbox: sandbox.to_string(),
+                key: policy.key.clone(),
+                host: rec.host.clone(),
+                plain: true,
+            };
+            let (result, up, down) = plain(c, buf, call, h.clone()).await;
+            rec.result = result;
+            rec.bytes_up = up;
+            rec.bytes_down = down;
+            return Some(rec);
+        }
         refuse(c, 403, "this route is not allowed").await;
         rec.result = "refused: not allowed".into();
         return Some(rec);
@@ -805,6 +827,47 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Counted<S> {
     ) -> std::task::Poll<std::io::Result<()>> {
         std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
     }
+}
+
+/// One `http://` request to a ruled host, whose head is in `buf` already. A
+/// client may send the next request on the same connection to another host,
+/// so the connection ends with the answer.
+async fn plain(
+    c: TcpStream,
+    buf: Vec<u8>,
+    call: RuledCall,
+    hooks: Arc<dyn EgressHooks>,
+) -> (String, u64, u64) {
+    let already = buf.len() as u64;
+    let read = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let written = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (r, w) = tokio::io::split(Counted {
+        inner: c,
+        read: read.clone(),
+        written: written.clone(),
+    });
+    let io = tokio::io::join(std::io::Cursor::new(buf).chain(r), w);
+    let svc = hyper::service::service_fn(move |req: axum::http::Request<hyper::body::Incoming>| {
+        let (hooks, call) = (hooks.clone(), call.clone());
+        async move {
+            let req = req.map(axum::body::Body::new);
+            Ok::<_, std::convert::Infallible>(hooks.serve(call, req).await)
+        }
+    });
+    let res = hyper::server::conn::http1::Builder::new()
+        .keep_alive(false)
+        .serve_connection(hyper_util::rt::TokioIo::new(io), svc)
+        .await;
+    let result = match res {
+        Ok(()) => "ok".into(),
+        Err(e) if e.is_shutdown() => "ok".into(),
+        Err(e) => format!("cut: {e}"),
+    };
+    (
+        result,
+        already + read.load(std::sync::atomic::Ordering::Relaxed),
+        written.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 /// Whether a request's `Host` (or its absolute target) names `host` (port
