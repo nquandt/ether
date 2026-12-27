@@ -2042,13 +2042,20 @@ body {
   padding: 8px 12px 10px;
   background: var(--background);
 }
-.o.ph-app .c-comp.dock .c-field {
+/* A message box on the phone grows with its text, up to six lines. Its
+   buttons stay at the last line. */
+.o.ph-app .c-field:has(textarea) {
   height: auto;
   min-height: 46px;
   align-items: flex-end;
   padding: 4px 5px;
 }
-.o.ph-app .c-comp.dock .c-field textarea {
+.o.ph-app .c-field .send {
+  width: 36px;
+  height: 36px;
+  border-radius: 18px;
+}
+.o.ph-app .c-field textarea {
   align-self: center;
   line-height: 22px;
   max-height: 132px;
@@ -4173,13 +4180,6 @@ body.resizing * {
   width: 36px;
   height: 36px;
   border-radius: 18px;
-}
-.o.ph-app .c-field:has(.mic-line) {
-  height: auto;
-  min-height: 46px;
-  align-items: flex-end;
-  padding-top: 4px;
-  padding-bottom: 4px;
 }
 .o.ph-app .c-field .mic-line {
   padding-left: 8px;
