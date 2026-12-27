@@ -16,6 +16,32 @@ pub fn address(dir: &Path, file: &str, pipe: &str) -> String {
     }
 }
 
+/// The longest path of a Unix socket that each system takes: macOS has the
+/// lowest limit.
+#[cfg(unix)]
+const LONGEST: usize = 103;
+
+/// [`address`] for a socket that is new each time, with a random name `pipe`.
+/// If the path in `dir` is too long for a socket, it is in a new private
+/// folder in `/tmp`, which [`remove`] deletes too.
+pub fn new_address(dir: &Path, file: &str, pipe: &str) -> io::Result<String> {
+    let at = address(dir, file, pipe);
+    #[cfg(unix)]
+    if at.len() > LONGEST {
+        use std::os::unix::fs::DirBuilderExt;
+        let short = Path::new(SHORT).join(pipe);
+        // Refused if it is there: another user could have made it.
+        std::fs::DirBuilder::new().mode(0o700).create(&short)?;
+        return Ok(address(&short, file, pipe));
+    }
+    Ok(at)
+}
+
+/// Where the sockets with a too long path go. The temporary folder of a
+/// person on macOS is itself long.
+#[cfg(unix)]
+const SHORT: &str = "/tmp";
+
 /// Connects to the socket at `address`.
 pub async fn connect(
     address: &str,
@@ -70,6 +96,13 @@ pub async fn connect_private(
 pub fn remove(address: &str) {
     if !cfg!(windows) {
         let _ = std::fs::remove_file(address);
+    }
+    #[cfg(unix)]
+    if let Some(dir) = Path::new(address).parent()
+        && dir.parent() == Some(Path::new(SHORT))
+    {
+        // Only an empty folder goes.
+        let _ = std::fs::remove_dir(dir);
     }
 }
 
@@ -219,6 +252,28 @@ mod tests {
             // One entry, for this user.
             assert_eq!(access, format!("P(A;;FA;;;{me})"));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_too_long_path_gets_a_private_folder_of_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = format!("ether-test-{}-long", std::process::id());
+        let near = new_address(Path::new("/home/me"), "t.sock", &pipe).unwrap();
+        assert_eq!(near, "/home/me/t.sock");
+        let far = tmp.path().join("long".repeat(30));
+        let at = new_address(&far, "t.sock", &pipe).unwrap();
+        let dir = Path::new(&at).parent().unwrap();
+        assert_eq!(crate::files::mode(dir).unwrap(), Some(0o700));
+        // One that is there is not ours.
+        assert!(new_address(&far, "t.sock", &pipe).is_err());
+        let mut l = Listener::bind_private(&at).unwrap();
+        let (client, server) = tokio::join!(connect_private(&at), l.accept());
+        assert!(client.is_ok() && server.unwrap().is_some());
+        drop(l);
+        remove(&at);
+        assert!(!dir.exists());
+        assert!(Path::new(SHORT).exists());
     }
 
     #[tokio::test]

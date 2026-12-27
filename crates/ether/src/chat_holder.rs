@@ -495,13 +495,13 @@ impl Holder {
         let since = again.map_or_else(now_ms, |k| k.since);
         let held = Held {
             id: id.clone(),
-            pi: wire::new_address(&dir),
+            pi: wire::new_address(&dir).map_err(|e| format!("no local socket: {e}"))?,
             first,
         };
         let pi_address = held.pi.clone();
         let mut open = start.open(Some(held)).await?;
         let from_pi = open.chat.hold();
-        let record = Record::new(&dir, id);
+        let record = Record::new(&dir, id).map_err(|e| format!("no local socket: {e}"))?;
         let listener = ether_os::socket::Listener::bind_private(&record.address)
             .map_err(|e| format!("no local socket at {}: {e}", record.address))?;
         let pi = Pi::start(std::mem::take(&mut open.pi), size);

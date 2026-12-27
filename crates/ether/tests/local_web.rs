@@ -164,7 +164,9 @@ async fn only_the_person_starts_on_their_computer() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_list_on_the_computer_decides() {
     let mut w = world().await;
-    let m = Machine::new(&w.ben, "one", &w.tmp.path().join("one"));
+    // Too long for the path of a Unix socket.
+    let home = w.tmp.path().join("a long name ".repeat(6).trim());
+    let m = Machine::new(&w.ben, "one", &home);
     // With no Pi: the commands below find it and start no other one.
     let mut starter = m.starter();
     let begun = Instant::now();
