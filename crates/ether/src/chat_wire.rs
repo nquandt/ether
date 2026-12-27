@@ -233,13 +233,18 @@ pub fn folder() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// A new address for a local socket in `dir`.
+pub fn new_address(dir: &Path) -> String {
+    let file = format!("{}.sock", crate::app::random_hex(4));
+    let pipe = format!("ether-chat-{}", crate::app::random_hex(16));
+    ether_os::socket::address(dir, &file, &pipe)
+}
+
 impl Record {
-    /// A new session in `dir`.
-    pub fn new(dir: &Path) -> Record {
-        let id = crate::app::random_hex(4);
-        let pipe = format!("ether-chat-{}", crate::app::random_hex(16));
+    /// The process of the session `id` in `dir`.
+    pub fn new(dir: &Path, id: String) -> Record {
         Record {
-            address: ether_os::socket::address(dir, &format!("{id}.sock"), &pipe),
+            address: new_address(dir),
             pid: std::process::id(),
             id,
         }
@@ -254,7 +259,12 @@ impl Record {
     }
 
     pub fn remove(&self, dir: &Path) {
-        let _ = std::fs::remove_file(self.file(dir));
+        // After a restart the same session has a new process, and a new file.
+        let file = self.file(dir);
+        let now = std::fs::read(&file).ok();
+        if now.and_then(|b| serde_json::from_slice(&b).ok()).as_ref() == Some(self) {
+            let _ = std::fs::remove_file(file);
+        }
         ether_os::socket::remove(&self.address);
     }
 }
@@ -402,7 +412,7 @@ mod tests {
     async fn a_record_goes_when_its_process_is_gone() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        let (live, dead) = (Record::new(dir), Record::new(dir));
+        let (live, dead) = (Record::new(dir, "aa".into()), Record::new(dir, "bb".into()));
         live.write(dir).unwrap();
         dead.write(dir).unwrap();
         // No record: nobody could read it.

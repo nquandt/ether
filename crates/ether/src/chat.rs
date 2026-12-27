@@ -26,10 +26,13 @@
 //! A message that Ether does not take now stays here and goes again, so the
 //! person can work on while the network is away from Ether for a moment.
 //! After each turn Ether gets Pi's session file too, so that the person can
-//! go on on another computer (see [`crate::chat_session`]).
+//! go on on another computer (see [`crate::chat_session`]). This computer
+//! keeps what it needs to go on by itself after a crash or a restart (see
+//! [`crate::chat_kept`]).
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -48,9 +51,11 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::{Notify, mpsc};
 
-use crate::app::random_hex;
+use crate::app::{now_ms, random_hex};
+use crate::chat_holder::{self, ToHold};
+use crate::chat_kept::{self as kept, Kept, Lock};
 use crate::chat_session::{self, Resumed};
-use crate::client::{Api, ClientError, Login, access_from_env};
+use crate::client::{Api, ClientError, ClientFile, Login, access_from_env};
 use crate::helpers;
 use crate::import::{ToolLine, clean};
 use crate::local_session::{
@@ -58,7 +63,7 @@ use crate::local_session::{
     LocalSetup, LocalStart, LocalStarted, MODEL, Numbered, Order,
 };
 use crate::types::LocalQuestion;
-use crate::{chat_holder, chat_window};
+use crate::{chat_starter, chat_window};
 
 const EXTENSION: &str = include_str!("../../../runner/local/local-session.ts");
 const TOOLS_EXTENSION: &str = include_str!("../../../runner/assets/ether-tools.ts");
@@ -96,6 +101,9 @@ const OUTPUT: usize = 4_000;
 const ANSWER: usize = 2 * helpers::MAX_PATCH as usize;
 /// The most messages of one request.
 const BATCH: usize = 20;
+/// Why a second Pi may not go on with a session.
+const RUNS_HERE: &str = "this session runs on this computer already: see `ether chat list`, \
+     then `ether chat attach <id>`";
 /// Ether hears no more of the end of a turn that is older than this.
 const OLD: Duration = Duration::from_millis(crate::push::LATE_MS);
 
@@ -131,6 +139,17 @@ struct Session {
     saving: tokio::sync::Mutex<Saved>,
     starting: tokio::sync::Mutex<()>,
     titled: Notify,
+    /// No other process runs this session. None: nobody else can have it.
+    lock: Mutex<Option<Lock>>,
+}
+
+/// How this process leaves a session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// The person ended it.
+    Closed,
+    /// It goes on later: this computer keeps its record.
+    Asleep,
 }
 
 /// What Ether has of the session file.
@@ -159,9 +178,18 @@ struct Inner {
     ended: Option<(String, Instant)>,
     /// What the person has to know about the saved session.
     note: Option<String>,
-    /// The person left it: its last request says so, and nothing comes after.
-    left: bool,
+    /// The end: its last request says so, and nothing comes after.
+    left: Option<Left>,
     closed: bool,
+    /// Ether hears of it before the first message: it had another
+    /// connection, which is over.
+    renew: bool,
+    /// The session is in auto mode, or was before a restart.
+    auto: bool,
+    /// The record of this computer: what does not come from the other fields
+    /// is up to date in it. None: it is not kept, or does not change any more.
+    kept: Option<Kept>,
+    written: Option<Kept>,
     /// Why Ether did not take the last request.
     problem: Option<String>,
 }
@@ -177,6 +205,13 @@ impl Inner {
         }
     }
 
+    fn well(&mut self) {
+        if let Some(k) = &mut self.kept {
+            k.tries = 0;
+            k.problem = None;
+        }
+    }
+
     fn status(&self) -> String {
         match (&self.problem, &self.note, &self.started) {
             (Some(p), _, _) => format!("Ether: not saved now ({p})"),
@@ -188,7 +223,7 @@ impl Inner {
 }
 
 /// Where this process is.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
     pub computer: String,
     pub folder: String,
@@ -210,11 +245,37 @@ pub struct Chat {
     /// Ether has of it is known, and may go.
     chosen: Option<String>,
     now: Mutex<Option<Arc<Session>>>,
-    /// Orders for the extension.
-    orders: Mutex<Vec<ForPi>>,
+    /// Orders for the extension, with their numbers. One of the screen has 0.
+    orders: Mutex<Vec<(u64, ForPi)>>,
     ordered: Notify,
     /// The background process, which has the terminal of Pi.
     holder: Mutex<Option<mpsc::UnboundedSender<FromPi>>>,
+    /// The folder with the locks and the records. None: a test without them.
+    folder: Option<PathBuf>,
+    /// What each session of this process has in its record. None: only a
+    /// session with a background process has one.
+    keeps: Option<Kept>,
+    /// The session that Pi opens first, when it is known.
+    first: Mutex<Option<First>>,
+    /// Why Pi may not go on.
+    refused: Mutex<Option<String>>,
+}
+
+/// A session that is locked before Pi starts.
+pub struct First {
+    pub key: String,
+    pub lock: Lock,
+    /// It goes on after a crash or a restart, with the same connection.
+    pub again: Option<Kept>,
+}
+
+/// What the background process gives to its session.
+pub struct Held {
+    /// The ID of the session on this computer.
+    pub id: String,
+    /// The socket where Pi listens while it lives.
+    pub pi: String,
+    pub first: Option<First>,
 }
 
 /// An order for the extension.
@@ -245,6 +306,8 @@ pub enum FromPi {
     Ready,
     /// The person wants to close the window.
     Detach,
+    /// Pi ends, and no signal of the computer did that.
+    Quit,
 }
 
 /// A session at a glance.
@@ -264,10 +327,19 @@ enum Event {
         id: String,
         #[serde(default)]
         file: Option<PathBuf>,
+        /// It is in auto mode, or was before a restart.
+        #[serde(default)]
+        auto: bool,
     },
     /// Pi's screen can be shown and hidden.
     Screen,
     Detach,
+    /// Pi ends because the person wants it.
+    Quit,
+    /// The person turned the questions off or on.
+    Auto {
+        on: bool,
+    },
     /// None: the question is closed.
     Question {
         question: Option<LocalQuestion>,
@@ -348,6 +420,7 @@ impl Chat {
             place,
             !o.no_web_control,
             chosen,
+            None,
         ))
     }
 
@@ -397,7 +470,27 @@ impl Chat {
         place: Place,
         control: bool,
         chosen: Option<String>,
+        // The folder for the field of this name.
+        here: Option<(PathBuf, Option<Held>)>,
     ) -> Arc<Chat> {
+        let (folder, held) = here.map_or((None, None), |(f, h)| (Some(f), h));
+        let keeps = held.as_ref().map(|h| Kept {
+            id: h.id.clone(),
+            url: api.base.clone(),
+            space: space.clone(),
+            place: Place {
+                files: None,
+                ..place.clone()
+            },
+            host: crate::chat_kept::here(),
+            since: now_ms(),
+            control,
+            backend: setup.backend.clone(),
+            model: setup.model.clone(),
+            path: std::env::var("PATH").ok(),
+            pi: Some(h.pi.clone()),
+            ..Kept::default()
+        });
         Arc::new(Chat {
             api,
             space,
@@ -409,6 +502,10 @@ impl Chat {
             orders: Mutex::default(),
             ordered: Notify::new(),
             holder: Mutex::default(),
+            folder,
+            keeps,
+            first: Mutex::new(held.and_then(|h| h.first)),
+            refused: Mutex::default(),
         })
     }
 
@@ -421,11 +518,11 @@ impl Chat {
     }
 
     pub fn screen(&self, o: ScreenOrder) {
-        self.order(ForPi::Screen(o));
+        self.order(0, ForPi::Screen(o));
     }
 
-    fn order(&self, o: ForPi) {
-        self.orders.lock().expect("lock").push(o);
+    fn order(&self, n: u64, o: ForPi) {
+        self.orders.lock().expect("lock").push((n, o));
         self.ordered.notify_one();
     }
 
@@ -471,16 +568,65 @@ impl Chat {
         let path = format!("/s/{}/local", self.space);
         let t: LocalStarted = self.api.json(Method::POST, &path, Some(&body)).await?;
         s.inner.lock().expect("lock").started = Some(t.clone());
+        self.keep(s);
         Ok(t)
     }
 
-    /// Sends what waits, and the end of a session that the person left.
+    /// Writes the record of the session when it changed. A session that said
+    /// nothing has none.
+    fn keep(&self, s: &Session) {
+        let Some(dir) = &self.folder else { return };
+        let mut i = s.inner.lock().expect("lock");
+        let i = &mut *i;
+        let Some(k) = &mut i.kept else { return };
+        if i.title.is_none() && i.started.is_none() {
+            return;
+        }
+        k.title.clone_from(&i.title);
+        k.started.clone_from(&i.started);
+        k.auto = i.auto;
+        k.working = i.working;
+        k.asks = i.question.is_some();
+        // One that fails goes again with the next change.
+        if i.written.as_ref() != Some(k) && k.write(dir).is_ok() {
+            i.written = Some(k.clone());
+        }
+    }
+
+    /// The record stays as it is now: the session ends here, but not by the
+    /// person. `problem`: why, when that was no good end.
+    pub fn freeze(&self, problem: Option<String>) {
+        let Some(s) = self.session() else { return };
+        let mut i = s.inner.lock().expect("lock");
+        let had = i.written.is_some();
+        let k = i.kept.take();
+        if let (Some(mut k), Some(dir), Some(p), true) = (k, &self.folder, problem, had) {
+            k.problem = Some(p);
+            k.failed = now_ms();
+            let _ = k.write(dir);
+        }
+    }
+
+    /// The session works: starts that failed before do not count any more.
+    pub fn well(&self) {
+        let Some(s) = self.session() else { return };
+        s.inner.lock().expect("lock").well();
+        self.keep(&s);
+    }
+
+    /// Why Pi may not go on with its session.
+    pub fn refused(&self) -> Option<String> {
+        self.refused.lock().expect("lock").clone()
+    }
+
+    /// Sends what waits, and the end of a session.
     async fn flush(&self, s: &Session) -> Result<(), ClientError> {
         let _one = s.sending.lock().await;
         loop {
-            let (batch, more, working, question, ended, closed) = {
+            let (batch, more, working, question, ended, left) = {
                 let i = s.inner.lock().expect("lock");
-                if i.closed || i.started.is_none() && i.pending.is_empty() {
+                let new = i.started.is_none() && i.pending.is_empty() && !i.renew;
+                if i.closed || new {
                     return Ok(());
                 }
                 let batch: Vec<_> = i.pending.iter().take(BATCH).cloned().collect();
@@ -489,7 +635,14 @@ impl Chat {
                 // An old end is no news: Ether did not answer for long.
                 let ended = i.ended.clone().filter(|_| !more);
                 let ended = ended.filter(|(_, at)| at.elapsed() < OLD).map(|(id, _)| id);
-                (batch, more, i.working, question, ended, i.left && !more)
+                (
+                    batch,
+                    more,
+                    i.working,
+                    question,
+                    ended,
+                    i.left.filter(|_| !more),
+                )
             };
             let t = self.started(s).await?;
             let (numbers, messages): (Vec<u64>, Vec<_>) = batch.into_iter().unzip();
@@ -499,7 +652,8 @@ impl Chat {
                 working,
                 question,
                 ended,
-                closed,
+                closed: left == Some(Left::Closed),
+                asleep: left == Some(Left::Asleep),
             };
             let path = format!("/s/{}/local/{}/events", self.space, t.thread);
             let send = self.api.json::<Value, _>(Method::POST, &path, Some(&body));
@@ -510,7 +664,7 @@ impl Chat {
             // One that changed meanwhile goes again.
             i.pending.retain(|(n, _)| !numbers.contains(n));
             i.problem = None;
-            i.closed = closed;
+            i.closed = left.is_some();
             if !more {
                 return Ok(());
             }
@@ -540,7 +694,7 @@ impl Chat {
             }
             // It goes again with the next news if Ether does not take it now.
             let _ = self.save(&s).await;
-            if s.inner.lock().expect("lock").left {
+            if s.inner.lock().expect("lock").left.is_some() {
                 return;
             }
         }
@@ -601,41 +755,25 @@ impl Chat {
 
     /// Takes what the person does in the web app, until the session ends.
     async fn orders_of(self: Arc<Self>, s: Arc<Session>, t: LocalStarted) {
-        let mut after = 0;
+        let kept = s.inner.lock().expect("lock").kept.clone();
+        let mut after = kept.map_or(0, |k| k.after);
         loop {
-            let path = format!(
-                "/s/{}/local/{}/orders/{}?after={after}",
-                self.space, t.thread, t.conn
-            );
-            let req = self.api.request(Method::GET, &path, None);
-            match self.api.checked(req).await {
-                Ok(r) => {
-                    let kind = r.headers().get(header::CONTENT_TYPE);
-                    if kind.is_none_or(|k| !k.as_bytes().starts_with(b"text/event-stream")) {
-                        // An older version of Ether.
-                        return;
-                    }
-                    let mut stream = r.bytes_stream();
-                    let mut buf: Vec<u8> = Vec::new();
-                    while let Ok(Some(Ok(c))) = tokio::time::timeout(QUIET, stream.next()).await {
-                        buf.extend_from_slice(&c);
-                        while let Some(end) = buf.iter().position(|b| *b == b'\n') {
-                            let line: Vec<u8> = buf.drain(..=end).collect();
-                            let Ok(o) = serde_json::from_slice::<Numbered>(&line) else {
-                                continue;
-                            };
-                            let now = self.session().is_some_and(|n| Arc::ptr_eq(&n, &s));
-                            if o.n > after && now {
-                                self.order(ForPi::Web(o.order));
-                            }
-                            after = after.max(o.n);
-                        }
-                    }
+            let from = after;
+            let one = each_order(&self.api, &self.space, &t, from, |o| {
+                let now = self.session().is_some_and(|n| Arc::ptr_eq(&n, &s));
+                if o.n > after && now {
+                    self.order(o.n, ForPi::Web(o.order));
                 }
+                after = after.max(o.n);
+                ControlFlow::Continue(())
+            });
+            match one.await {
+                Ok(()) => {}
+                Err(ClientError::Other(_)) => return,
                 Err(ClientError::Api { status, .. }) if status < 500 => return,
                 Err(_) => {}
             }
-            if s.inner.lock().expect("lock").left {
+            if s.inner.lock().expect("lock").left.is_some() {
                 return;
             }
             tokio::time::sleep(AGAIN).await;
@@ -647,44 +785,36 @@ impl Chat {
         loop {
             let got = std::mem::take(&mut *self.orders.lock().expect("lock"));
             if !got.is_empty() {
-                return got;
+                // Pi has them from here on: after a restart they do not come
+                // again.
+                let last = got.iter().map(|(n, _)| *n).max().unwrap_or(0);
+                if let Some(s) = self.session().filter(|_| last > 0) {
+                    if let Some(k) = &mut s.inner.lock().expect("lock").kept {
+                        k.after = last;
+                    }
+                    self.keep(&s);
+                }
+                return got.into_iter().map(|(_, o)| o).collect();
             }
             if tokio::time::timeout(POLL, self.ordered.notified())
                 .await
                 .is_err()
             {
-                return got;
+                return Vec::new();
             }
         }
     }
 
     /// Takes in what the extension tells. Returns the status for the TUI.
     async fn event(self: &Arc<Self>, e: Event) -> String {
-        if let Event::Session { id, file } = &e {
-            if self.session().is_some_and(|s| s.key == *id) {
-                return self.status();
-            }
-            let new = Arc::new(Session {
-                key: id.clone(),
-                file: file.clone(),
-                inner: Mutex::default(),
-                news: Notify::new(),
-                sending: Default::default(),
-                saving: Default::default(),
-                starting: Default::default(),
-                titled: Notify::new(),
-            });
-            let old = self.now.lock().expect("lock").replace(new.clone());
-            tokio::spawn(self.clone().sender(new));
-            if let Some(old) = old {
-                let me = self.clone();
-                tokio::spawn(async move { me.end(&old).await });
-            }
+        if let Event::Session { id, file, auto } = e {
+            self.opened(id, file, auto).await;
             return self.status();
         }
         let told = match &e {
             Event::Screen => Some(FromPi::Ready),
             Event::Detach => Some(FromPi::Detach),
+            Event::Quit => Some(FromPi::Quit),
             _ => None,
         };
         if let Some(told) = told {
@@ -699,10 +829,12 @@ impl Chat {
         {
             let mut i = s.inner.lock().expect("lock");
             match e {
-                Event::Session { .. } | Event::Screen | Event::Detach => {}
+                Event::Session { .. } | Event::Screen | Event::Detach | Event::Quit => {}
+                Event::Auto { on } => i.auto = on,
                 Event::Working { on, stopped } => {
                     if i.working && !on && !stopped {
                         i.ended = Some((random_hex(12), Instant::now()));
+                        i.well();
                     }
                     i.working = on;
                 }
@@ -755,8 +887,90 @@ impl Chat {
                 }
             }
         }
+        self.keep(&s);
         s.news.notify_one();
         self.status()
+    }
+
+    /// Pi has the session `key` now.
+    async fn opened(self: &Arc<Self>, key: String, file: Option<PathBuf>, auto: bool) {
+        if self.session().is_some_and(|s| s.key == key) {
+            return;
+        }
+        // The person left the one before.
+        let old = self.now.lock().expect("lock").take();
+        if let Some(old) = old {
+            let me = self.clone();
+            tokio::spawn(async move { me.end(&old, Left::Closed).await });
+        }
+        let (lock, again, before) = match self.mine(&key).await {
+            Ok(mine) => mine,
+            Err(why) => {
+                *self.refused.lock().expect("lock") = Some(why);
+                return;
+            }
+        };
+        let mut inner = Inner {
+            auto,
+            kept: self.keeps.clone(),
+            renew: before.is_some(),
+            title: before.and_then(|b| b.title),
+            ..Inner::default()
+        };
+        if let Some(k) = &mut inner.kept {
+            k.key.clone_from(&key);
+            k.file.clone_from(&file);
+        }
+        if let (Some(a), Some(k)) = (again, &mut inner.kept) {
+            k.after = a.after;
+            k.since = a.since;
+            k.tries = a.tries;
+            k.problem = a.problem;
+            k.failed = a.failed;
+            inner.started = a.started;
+            inner.title = a.title;
+        }
+        let new = Arc::new(Session {
+            key,
+            file,
+            inner: Mutex::new(inner),
+            news: Notify::new(),
+            sending: Default::default(),
+            saving: Default::default(),
+            starting: Default::default(),
+            titled: Notify::new(),
+            lock: Mutex::new(lock),
+        });
+        self.keep(&new);
+        *self.now.lock().expect("lock") = Some(new.clone());
+        // Ether hears at once that a session is back.
+        new.news.notify_one();
+        tokio::spawn(self.clone().sender(new));
+    }
+
+    /// Takes the session `key` for this process: its lock, its record when it
+    /// goes on after a restart, and the record that is there when Pi opened a
+    /// session that sleeps.
+    async fn mine(&self, key: &str) -> Result<(Option<Lock>, Option<Kept>, Option<Kept>), String> {
+        let first = self.first.lock().expect("lock").take();
+        if let Some(f) = first.filter(|f| f.key == key) {
+            let old = self.folder.as_ref().and_then(|d| kept::read(d, key));
+            let old = old.filter(|_| f.again.is_none());
+            return Ok((Some(f.lock), f.again, old));
+        }
+        let Some(dir) = &self.folder else {
+            return Ok((None, None, None));
+        };
+        let lock = kept::lock(dir, key).await;
+        let lock = lock.map_err(|e| format!("this session cannot be locked: {e}"))?;
+        let Some(lock) = lock else {
+            return Err(RUNS_HERE.into());
+        };
+        let old = kept::read(dir, key);
+        if let Some(old) = &old {
+            old.last_pi_gone().await?;
+        }
+        Ok((Some(lock), None, old))
     }
 
     fn status(&self) -> String {
@@ -765,14 +979,20 @@ impl Chat {
             .unwrap_or_default()
     }
 
-    /// Ends a session: its last messages, and that it is closed. Returns how
-    /// many messages Ether did not take.
-    async fn end(&self, s: &Session) -> usize {
+    /// Ends a session: its last messages, and that it is closed or sleeps.
+    /// Returns how many messages Ether did not take.
+    async fn end(&self, s: &Session, how: Left) -> usize {
         {
             let mut i = s.inner.lock().expect("lock");
             i.working = false;
             i.question = None;
-            i.left = true;
+            i.left = Some(how);
+            i.kept = None;
+        }
+        let lock = s.lock.lock().expect("lock").take();
+        if let (Left::Closed, Some(l)) = (how, &lock) {
+            // First of all: it must not come back when this process dies now.
+            l.forget(s.file.as_deref());
         }
         s.news.notify_one();
         let done = tokio::time::timeout(LAST, self.flush(s)).await;
@@ -785,13 +1005,21 @@ impl Chat {
         }
     }
 
-    /// Ends the session of now. Returns its thread and the address of it, if
-    /// it has one, and how many messages Ether did not take.
-    pub async fn close(&self) -> (Option<(String, String)>, usize) {
+    /// Whether the session of now has a record: it can go on later.
+    pub fn is_kept(&self) -> bool {
+        let s = self.session();
+        s.is_some_and(|s| s.inner.lock().expect("lock").written.is_some())
+    }
+
+    /// Ends the session of now: the person did that, or it goes on later
+    /// (`asleep`). Returns its thread and the address of it, if it has one,
+    /// and how many messages Ether did not take.
+    pub async fn close(&self, asleep: bool) -> (Option<(String, String)>, usize) {
         let Some(s) = self.session() else {
             return (None, 0);
         };
-        let left = self.end(&s).await;
+        let how = if asleep { Left::Asleep } else { Left::Closed };
+        let left = self.end(&s, how).await;
         let i = s.inner.lock().expect("lock");
         let link = i.started.as_ref().map(|t| {
             let page = format!("{}/threads/{}/{}", self.api.base, self.space, t.thread);
@@ -820,6 +1048,10 @@ impl Chat {
             .session()
             .ok_or_else(|| ClientError::Other("the session did not start yet".into()))?;
         let t = self.started(&s).await?;
+        if let (Some(m), Some(k)) = (model, &mut s.inner.lock().expect("lock").kept) {
+            k.backend.clone_from(&m.backend);
+            k.model.clone_from(&m.model);
+        }
         let path = format!(
             "/s/{}/local/{}/call/{}/{rest}",
             self.space, t.thread, t.conn
@@ -921,6 +1153,41 @@ impl Chat {
         }
         Ok((head.status, String::from_utf8_lossy(&text).into_owned()))
     }
+}
+
+/// One request for what the person did in the web app after the order `after`,
+/// until it ends or `f` breaks it. An older version of Ether has none:
+/// [`ClientError::Other`].
+pub async fn each_order(
+    api: &Api,
+    space: &str,
+    t: &LocalStarted,
+    after: u64,
+    mut f: impl FnMut(Numbered) -> ControlFlow<()>,
+) -> Result<(), ClientError> {
+    let path = format!(
+        "/s/{space}/local/{}/orders/{}?after={after}",
+        t.thread, t.conn
+    );
+    let r = api.checked(api.request(Method::GET, &path, None)).await?;
+    let kind = r.headers().get(header::CONTENT_TYPE);
+    if kind.is_none_or(|k| !k.as_bytes().starts_with(b"text/event-stream")) {
+        return Err(ClientError::Other("an older version of Ether".into()));
+    }
+    let mut stream = r.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Ok(Some(Ok(c))) = tokio::time::timeout(QUIET, stream.next()).await {
+        buf.extend_from_slice(&c);
+        while let Some(end) = buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=end).collect();
+            if let Ok(o) = serde_json::from_slice(&line)
+                && f(o).is_break()
+            {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `f`, for at most `most` if the call can go again.
@@ -1040,7 +1307,8 @@ async fn on_tool(
 }
 
 async fn on_event(State(chat): State<Arc<Chat>>, Json(e): Json<Event>) -> Json<Value> {
-    Json(json!({ "status": chat.event(e).await }))
+    let status = chat.event(e).await;
+    Json(json!({ "status": status, "refused": chat.refused() }))
 }
 
 async fn on_orders(State(chat): State<Arc<Chat>>) -> Json<Vec<ForPi>> {
@@ -1154,7 +1422,8 @@ fn cli_of(modules: &Path) -> io::Result<PathBuf> {
 /// Pi's program file. It gets the pinned version from npm at the first use,
 /// without the install scripts of packages. `ETHER_CHAT_MODULES` (tests, a
 /// computer with no npm) is a `node_modules` folder with Pi in it.
-async fn pi(dir: &Path) -> Result<PathBuf, String> {
+/// `quiet`: there is no terminal.
+async fn pi(dir: &Path, quiet: bool) -> Result<PathBuf, String> {
     if let Some(m) = std::env::var_os("ETHER_CHAT_MODULES") {
         return cli_of(Path::new(&m)).map_err(|e| format!("ETHER_CHAT_MODULES: {e}"));
     }
@@ -1163,7 +1432,9 @@ async fn pi(dir: &Path) -> Result<PathBuf, String> {
     if let Ok(cli) = cli_of(&home.join("node_modules")) {
         return Ok(cli);
     }
-    println!("Getting Pi {version}, the agent of this terminal (once)...");
+    if !quiet {
+        println!("Getting Pi {version}, the agent of this terminal (once)...");
+    }
     let new = dir.join(format!("pi-{version}.{}", random_hex(4)));
     std::fs::create_dir_all(&new).map_err(|e| e.to_string())?;
     let mut npm = Command::from(ether_os::process::script("npm"));
@@ -1172,14 +1443,19 @@ async fn pi(dir: &Path) -> Result<PathBuf, String> {
         .arg(format!("{PACKAGE}@{version}"))
         .current_dir(&new)
         .stdin(Stdio::null());
+    if quiet {
+        npm.stdout(Stdio::null()).stderr(Stdio::null());
+    }
     let ok = npm.status().await.is_ok_and(|s| s.success());
     // A second `ether chat` can be first: then its copy stays.
     let moved = ok && std::fs::rename(&new, &home).is_ok();
     if !moved {
         let _ = std::fs::remove_dir_all(&new);
     }
-    cli_of(&home.join("node_modules"))
-        .map_err(|_| "npm could not install Pi: see the lines above".to_string())
+    cli_of(&home.join("node_modules")).map_err(|_| match quiet {
+        true => "npm could not install Pi".to_string(),
+        false => "npm could not install Pi: see the lines above".into(),
+    })
 }
 
 /// Pi's settings, with what Ether needs: the gateway holds a call for longer
@@ -1242,7 +1518,8 @@ pub struct Start {
     /// `files` is there: the folder of this start.
     pub place: Place,
     control: bool,
-    chosen: Option<String>,
+    /// Pi's ID of the session, when it is known.
+    pub chosen: Option<String>,
     auto: bool,
     /// Pi's program file.
     cli: PathBuf,
@@ -1272,15 +1549,144 @@ pub struct Open {
     _files: Gone,
 }
 
+/// A folder for the files of a new start.
+fn files_of_start() -> Result<PathBuf, String> {
+    let dir = folder().ok_or("this user has no data folder")?;
+    Ok(dir.join(format!("start-{}", random_hex(6))))
+}
+
 fn api_of(login: &Login, computer: &str) -> Result<Api, String> {
     Ok(Api::of(login, computer)
         .map_err(|e| e.to_string())?
         .with_access(access_from_env()))
 }
 
+/// Why a session does not go on now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoStart {
+    /// It runs already, or starts just now.
+    Runs,
+    /// It is over, or it went on somewhere else.
+    Gone,
+    /// It can go on later: the person is not signed in, or Ether is away.
+    NotNow(String),
+    Failed(String),
+}
+
+impl From<String> for NoStart {
+    fn from(e: String) -> NoStart {
+        NoStart::Failed(e)
+    }
+}
+
+impl From<&str> for NoStart {
+    fn from(e: &str) -> NoStart {
+        NoStart::Failed(e.into())
+    }
+}
+
+impl std::fmt::Display for NoStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            NoStart::Runs => RUNS_HERE,
+            NoStart::Gone => "this session is over, or it went on on another computer",
+            NoStart::NotNow(e) | NoStart::Failed(e) => e,
+        })
+    }
+}
+
+impl From<ClientError> for NoStart {
+    fn from(e: ClientError) -> NoStart {
+        match &e {
+            ClientError::Api { code, .. } if code == "taken_over" => NoStart::Gone,
+            ClientError::Api { code, .. } if code == "not_found" => NoStart::Gone,
+            ClientError::Api { status, .. } if *status < 500 && *status != 401 => {
+                NoStart::Failed(e.to_string())
+            }
+            _ => NoStart::NotNow(why(&e)),
+        }
+    }
+}
+
+/// The client of the sign-in for `url` in the file of the CLI.
+fn login_of(url: &str) -> Result<Login, NoStart> {
+    let file = ClientFile::default_path().and_then(|p| ClientFile::load(&p).ok());
+    let login = file.and_then(|f| f.get(Some(url)).cloned());
+    login.ok_or_else(|| NoStart::NotNow(format!("you are not signed in to {url}: ether login")))
+}
+
+/// The client for the session `k`.
+pub fn api_for(k: &Kept) -> Result<Api, NoStart> {
+    api_of(&login_of(&k.url)?, &k.place.computer).map_err(NoStart::Failed)
+}
+
 impl Start {
+    /// The start of a session that goes on after a crash or a restart. It
+    /// asks Ether; [`Start::find_pi`] does the rest.
+    pub async fn again(k: &Kept, size: (u16, u16)) -> Result<Start, NoStart> {
+        let login = login_of(&k.url)?;
+        let api = api_for(k)?;
+        if let Some(t) = &k.started {
+            let path = format!("/s/{}/local/{}", k.space, t.thread);
+            let now: LocalSaved = api.json(Method::GET, &path, None::<&()>).await?;
+            if now.local.conn != t.conn || !now.local.open {
+                return Err(NoStart::Gone);
+            }
+        }
+        let cwd = PathBuf::from(&k.place.folder);
+        let (branch, commit) = git_of(&cwd).await;
+        let place = Place {
+            branch,
+            commit,
+            files: Some(files_of_start()?),
+            ..k.place.clone()
+        };
+        let mut o = Options {
+            backend: Some(k.backend.clone()),
+            model: Some(k.model.clone()),
+            ..Options::default()
+        };
+        let (space, setup) = match Chat::ask(&api, &place, &o).await {
+            // That model is gone: the person's first one.
+            Err(ClientError::Api { status, .. }) if status < 500 && status != 401 => {
+                (o.backend, o.model) = (None, None);
+                Chat::ask(&api, &place, &o).await?
+            }
+            r => r?,
+        };
+        let file = k.file.as_ref().filter(|f| f.exists());
+        let file = file.ok_or_else(|| NoStart::Failed("its session file is gone".into()))?;
+        if !cwd.is_dir() {
+            let gone = format!("its folder is gone: {}", cwd.display());
+            return Err(NoStart::Failed(gone));
+        }
+        Ok(Start {
+            login,
+            space,
+            setup,
+            place,
+            control: k.control,
+            chosen: Some(k.key.clone()),
+            auto: k.auto,
+            cli: PathBuf::new(),
+            args: vec!["--session".into(), file.to_string_lossy().into_owned()],
+            message: None,
+            note: None,
+            size,
+        })
+    }
+
+    /// Makes Pi ready, with no word to a terminal.
+    pub async fn find_pi(&mut self) -> Result<(), String> {
+        let dir = folder().ok_or("this user has no data folder")?;
+        check_node().await?;
+        self.cli = pi(&dir, true).await?;
+        write_settings(&dir.join("agent")).map_err(|e| e.to_string())
+    }
+
     /// Asks and tells the person what there is to ask and to tell.
-    async fn prepare(login: Login, computer: String, o: &Options) -> Result<Start, String> {
+    async fn prepare(login: Login, computer: String, o: &Options) -> Result<Start, NoStart> {
         let text = |e: io::Error| e.to_string();
         let api = api_of(&login, &computer)?;
         check_node().await?;
@@ -1291,9 +1697,27 @@ impl Start {
         }
         let mut cwd = std::env::current_dir().map_err(text)?;
         let mut resumed: Option<Resumed> = None;
-        if let Some(Some(thread)) = &o.resume {
+        // One that sleeps on this computer goes on here: nobody else has it
+        // while its file can change.
+        let kept_dir = kept::folder()?;
+        let sleeps = chat_window::sleeping(&kept_dir, o, &cwd);
+        let thread = match (&o.resume, &sleeps) {
+            (Some(Some(t)), _) => Some(t.clone()),
+            (None, Some(k)) => k.started.as_ref().map(|t| t.thread.clone()),
+            _ => None,
+        };
+        let _lock = match &sleeps {
+            Some(k) => {
+                let lock = kept::lock(&kept_dir, &k.key).await.map_err(text)?;
+                Some(lock.ok_or(NoStart::Runs)?)
+            }
+            None => None,
+        };
+        if let Some(thread) = &thread {
             let ask = &chat_session::ask;
-            let r = chat_session::resume(&api, &sessions, &computer, &cwd, thread, ask).await?;
+            let here = sleeps.is_some();
+            let r = chat_session::resume(&api, &sessions, &computer, &cwd, thread, here, ask);
+            let r = r.await?;
             if r.folder != cwd {
                 println!("Folder: {}", r.folder.display());
             }
@@ -1306,12 +1730,12 @@ impl Start {
             folder: cwd.to_string_lossy().into_owned(),
             branch,
             commit,
-            files: Some(dir.join(format!("start-{}", random_hex(6)))),
+            files: Some(files_of_start()?),
         };
         let (space, setup) = Chat::ask(&api, &place, o)
             .await
-            .map_err(|e| e.to_string())?;
-        let cli = pi(&dir).await?;
+            .map_err(|e| NoStart::Failed(e.to_string()))?;
+        let cli = pi(&dir, false).await?;
         write_settings(&agent).map_err(text)?;
 
         let note = resumed.as_ref().and_then(|r| r.note.clone());
@@ -1355,13 +1779,25 @@ impl Start {
 
     /// Makes the files of this start and its loopback address. `held`: the
     /// caller has the terminal of Pi ([`Chat::hold`]).
-    pub async fn open(self, held: bool) -> Result<Open, String> {
+    pub async fn open(self, held: Option<Held>) -> Result<Open, String> {
         let text = |e: io::Error| e.to_string();
         let api = api_of(&self.login, &self.place.computer)?;
         let dir = folder().ok_or("this user has no data folder")?;
         let files = Gone(self.place.files.clone().ok_or("the start has no folder")?);
         ether_os::files::make_private_dir(&files.0).map_err(text)?;
         let folder = PathBuf::from(&self.place.folder);
+        let bit = |on: bool| OsString::from(if on { "1" } else { "0" });
+        let mut auto = bit(self.auto);
+        let mut more = vec![("ETHER_CHAT_HOLDER", bit(held.is_some()))];
+        if let Some(h) = &held {
+            more.push(("ETHER_CHAT_PI", (&h.pi).into()));
+            if let Some(k) = h.first.as_ref().and_then(|f| f.again.as_ref()) {
+                if k.auto {
+                    auto = "again".into();
+                }
+                more.push(("ETHER_CHAT_AGAIN", bit(k.working || k.asks)));
+            }
+        }
         let chat = Chat::new(
             api,
             self.space,
@@ -1369,6 +1805,7 @@ impl Start {
             self.place,
             self.control,
             self.chosen,
+            Some((kept::folder()?, held)),
         );
         let base = listen(chat.clone()).await.map_err(text)?;
         let put = |name: &str, s: &str| {
@@ -1402,18 +1839,17 @@ impl Start {
                 .chain(self.message)
                 .map(OsString::from),
         );
-        let bit = |on: bool| OsString::from(if on { "1" } else { "0" });
         let models = providers(&base, &chat.setup.models).to_string();
-        let env = vec![
+        let mut env = vec![
             ("PI_CODING_AGENT_DIR", dir.join("agent").into()),
             ("PI_SKIP_VERSION_CHECK", bit(true)),
             ("PI_TELEMETRY", bit(false)),
             ("ETHER_CHAT_URL", base.into()),
-            ("ETHER_CHAT_AUTO", bit(self.auto)),
-            ("ETHER_CHAT_HOLDER", bit(held)),
+            ("ETHER_CHAT_AUTO", auto),
             ("ETHER_CHAT_MODELS", models.into()),
             ("ETHER_TOOLS", tools.into()),
         ];
+        env.extend(more);
         Ok(Open {
             chat,
             pi: PiStart { args, env, folder },
@@ -1441,16 +1877,26 @@ pub fn last_words((link, left): (Option<(String, String)>, usize)) -> Vec<String
 /// this computer. It ends when the session ends or goes on without a window.
 pub async fn run(login: Login, computer: String, o: Options) -> Result<(), String> {
     let window = io::stdin().is_terminal() && io::stdout().is_terminal();
-    if window && let Some(runs) = chat_window::running(&o).await? {
-        return chat_window::attach(&runs).await;
+    if window {
+        chat_starter::at_first_use().await;
+        if let Some(runs) = chat_window::running(&o).await? {
+            return chat_window::attach(&runs).await;
+        }
     }
-    let mut start = Start::prepare(login, computer, &o).await?;
+    let mut start = match Start::prepare(login, computer, &o).await {
+        Ok(s) => s,
+        Err(NoStart::Runs) if window => return chat_window::attach_soon(&o).await,
+        Err(e) => return Err(e.to_string()),
+    };
     if window {
         start.size = ether_os::console::size().unwrap_or(start.size);
-        let at = chat_holder::spawn(&start).await?;
-        return chat_window::attach(&at).await;
+        return match chat_holder::spawn(ToHold::Start(Box::new(start))).await {
+            Ok(at) => chat_window::attach(&at).await,
+            Err(NoStart::Runs) => chat_window::attach_soon(&o).await,
+            Err(e) => Err(e.to_string()),
+        };
     }
-    let open = start.open(false).await?;
+    let open = start.open(None).await?;
     let mut cmd = Command::new("node");
     cmd.args(open.pi.args)
         .envs(open.pi.env)
@@ -1460,11 +1906,12 @@ pub async fn run(login: Login, computer: String, o: Options) -> Result<(), Strin
     let keys = tokio::spawn(async { while tokio::signal::ctrl_c().await.is_ok() {} });
     let end = child.wait().await.map_err(|e| e.to_string())?;
     keys.abort();
-    for line in last_words(open.chat.close().await) {
+    for line in last_words(open.chat.close(false).await) {
         println!("{line}");
     }
-    match end.success() {
-        true => Ok(()),
-        false => Err(format!("Pi ended with an error ({end})")),
+    match (open.chat.refused(), end.success()) {
+        (Some(why), _) => Err(why),
+        (None, true) => Ok(()),
+        (None, false) => Err(format!("Pi ended with an error ({end})")),
     }
 }

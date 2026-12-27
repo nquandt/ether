@@ -4,8 +4,13 @@
 //! on a local socket ([`crate::chat_wire`]).
 //!
 //! `ether chat` starts it as `ether chat-holder`, detached from the terminal,
-//! and gives it the [`Start`] on standard input. It answers with one line on
-//! standard output: its record or an error.
+//! and gives it a [`ToHold`] on standard input. It answers with one line on
+//! standard output: its record or an error. [`crate::chat_starter`] does the
+//! same for a session that goes on after a crash or a restart.
+//!
+//! It has the lock of the session ([`crate::chat_kept`]) while Pi can write
+//! the session file. Only the end by the person ends the session itself:
+//! then its record goes. After each other end this computer starts it again.
 //!
 //! A new terminal knows nothing of the modes and the screen of Pi. So Pi's
 //! screen stops when the window goes, and starts again for the next one. The
@@ -26,8 +31,10 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::app::now_ms;
-use crate::chat::{self, Chat, FromPi, PiStart, ScreenOrder, Start};
+use crate::app::{now_ms, random_hex};
+use crate::chat::{self, Chat, First, FromPi, Held, NoStart, PiStart, ScreenOrder, Start};
+use crate::chat_kept::{self as kept, Kept};
+use crate::chat_starter;
 use crate::chat_wire::{self as wire, Ask, End, Frame, Record, Status, VERSION, What, Why};
 
 /// A session with no window that does nothing and asks nothing ends after
@@ -53,37 +60,59 @@ const CURSOR: &[u8] = b"\x1b[6n";
 /// so once, so each later window hears it from here.
 const FULL_KEYS: &[u8] = b"\x1b[?9001h";
 
-/// The answer to the terminal that started this process.
+/// What this process gets to do.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Started {
-    Record(Record),
-    Error(String),
+pub enum ToHold {
+    Start(Box<Start>),
+    Wake(Wake),
 }
 
+/// Go on with a session that this computer keeps.
+#[derive(Serialize, Deserialize)]
+pub struct Wake {
+    /// Pi's ID of it.
+    pub key: String,
+    pub size: (u16, u16),
+    /// A person asks for it: then the starts that failed before do not
+    /// count.
+    pub person: bool,
+}
+
+/// The answer to the process that started this one.
+type Started = Result<Record, NoStart>;
+
 /// Starts the background process of a session. It listens when this returns.
-pub async fn spawn(start: &Start) -> Result<Record, String> {
+pub async fn spawn(what: ToHold) -> Started {
+    spawn_with(what, None).await
+}
+
+/// The same, with the person's list of folders with programs.
+pub async fn spawn_with(what: ToHold, path: Option<&str>) -> Started {
     let text = |e: io::Error| format!("the background process did not start: {e}");
     let mut cmd = std::process::Command::new(std::env::current_exe().map_err(text)?);
     cmd.arg("chat-holder")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let start = serde_json::to_vec(start).map_err(|e| e.to_string())?;
+    if let Some(p) = path {
+        cmd.env("PATH", p);
+    }
+    let start = serde_json::to_vec(&what).map_err(|e| e.to_string())?;
     let answer = tokio::task::spawn_blocking(move || {
         let mut child = ether_os::process::spawn_detached(&mut cmd)?;
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
         stdin.expect("it is a pipe").write_all(&start)?;
         let mut answer = String::new();
         io::BufReader::new(stdout.expect("it is a pipe")).read_line(&mut answer)?;
+        // The starter lives longer than its sessions: on Unix it has to take
+        // note of their end.
+        std::thread::spawn(move || child.wait());
         io::Result::Ok(answer)
     });
     let answer = answer.await.map_err(|e| e.to_string())?.map_err(text)?;
-    match serde_json::from_str(&answer) {
-        Ok(Started::Record(r)) => Ok(r),
-        Ok(Started::Error(e)) => Err(e),
-        Err(_) => Err("the background process ended at once".into()),
-    }
+    serde_json::from_str(&answer)
+        .unwrap_or_else(|_| Err("the background process ended at once".into()))
 }
 
 /// `ether chat-holder`: runs until its session ends.
@@ -94,12 +123,12 @@ pub async fn run() -> Result<(), String> {
         .read_to_end(&mut start)
         .map_err(|e| e.to_string())?;
     let begun = match serde_json::from_slice(&start) {
-        Ok(start) => Holder::begin(start).await,
-        Err(e) => Err(format!("`ether chat` starts this process itself ({e})")),
+        Ok(what) => Holder::begin(what).await,
+        Err(e) => Err(format!("`ether chat` starts this process itself ({e})").into()),
     };
-    let (answer, holder) = match begun {
-        Ok(h) => (Started::Record(h.record.clone()), Some(h)),
-        Err(e) => (Started::Error(e), None),
+    let (answer, holder): (Started, _) = match begun {
+        Ok(h) => (Ok(h.record.clone()), Some(h)),
+        Err(e) => (Err(e), None),
     };
     // Nobody reads after this line, so this process writes nothing more.
     let mut answer = serde_json::to_vec(&answer).map_err(|e| e.to_string())?;
@@ -346,16 +375,97 @@ struct Holder {
     marks: u64,
     /// The end was asked: how hard, and when the next way comes.
     ending: Option<(u8, Instant)>,
+    /// The person ends the session, not only this process.
+    over: bool,
 }
 
 impl Holder {
-    async fn begin(start: Start) -> Result<Holder, String> {
+    async fn begin(what: ToHold) -> Result<Holder, NoStart> {
+        let locks = kept::folder()?;
+        match what {
+            ToHold::Start(start) => {
+                let mut id = None;
+                let mut first = None;
+                if let Some(key) = &start.chosen {
+                    let (lock, k) = own(&locks, key).await?;
+                    if let Some(k) = k {
+                        k.last_pi_gone().await?;
+                        id = Some(k.id);
+                    }
+                    first = Some(First {
+                        key: key.clone(),
+                        lock,
+                        again: None,
+                    });
+                }
+                let id = id.unwrap_or_else(|| random_hex(4));
+                Holder::start(*start, id, first)
+                    .await
+                    .map_err(NoStart::Failed)
+            }
+            ToHold::Wake(w) => Holder::wake(&locks, w).await,
+        }
+    }
+
+    /// Goes on with a session that this computer keeps.
+    async fn wake(locks: &std::path::Path, w: Wake) -> Result<Holder, NoStart> {
+        let (lock, k) = own(locks, &w.key).await?;
+        let mut k = k.ok_or(NoStart::Gone)?;
+        // Until here a start that does not work is no failed one.
+        k.last_pi_gone().await.map_err(NoStart::NotNow)?;
+        let asked = Start::again(&k, w.size).await;
+        if asked.as_ref().err() == Some(&NoStart::Gone) {
+            lock.forget(k.file.as_deref());
+        }
+        if let Err(e @ (NoStart::Gone | NoStart::NotNow(_) | NoStart::Runs)) = asked {
+            return Err(e);
+        }
+        k.tries = if w.person { 1 } else { k.tries + 1 };
+        // Also when this process dies in the middle of the start.
+        k.problem = Some("it ended without a word".into());
+        k.failed = now_ms();
+        let write = |k: &Kept| k.write(locks).map_err(|e| e.to_string());
+        write(&k)?;
+        let started = async {
+            let mut start = asked.map_err(|e| e.to_string())?;
+            start.find_pi().await?;
+            let first = First {
+                key: w.key,
+                lock,
+                again: Some(k.clone()),
+            };
+            Holder::start(start, k.id.clone(), Some(first)).await
+        };
+        let e = match started.await {
+            Ok(h) => return Ok(h),
+            Err(e) => e,
+        };
+        // The lock went with the start. Another one can have the record now,
+        // or the person ended the session.
+        if let Ok((_lock, Some(mut now))) = own(locks, &k.key).await
+            && now == k
+        {
+            now.problem = Some(e.clone());
+            write(&now)?;
+        }
+        Err(NoStart::Failed(e))
+    }
+
+    /// Starts Pi.
+    async fn start(start: Start, id: String, first: Option<First>) -> Result<Holder, String> {
         let dir = wire::folder()?;
         let size = start.size;
         let folder = start.place.folder.clone();
-        let mut open = start.open(true).await?;
+        let again = first.as_ref().and_then(|f| f.again.as_ref());
+        let since = again.map_or_else(now_ms, |k| k.since);
+        let held = Held {
+            id: id.clone(),
+            pi: wire::new_address(&dir),
+            first,
+        };
+        let mut open = start.open(Some(held)).await?;
         let from_pi = open.chat.hold();
-        let record = Record::new(&dir);
+        let record = Record::new(&dir, id);
         let listener = ether_os::socket::Listener::bind_private(&record.address)
             .map_err(|e| format!("no local socket at {}: {e}", record.address))?;
         let pi = Pi::start(std::mem::take(&mut open.pi), size);
@@ -374,7 +484,7 @@ impl Holder {
             listener,
             open,
             folder,
-            since: now_ms(),
+            since,
             pi,
             from_pi,
             window: None,
@@ -385,6 +495,7 @@ impl Holder {
             full_keys: false,
             marks: 0,
             ending: None,
+            over: false,
         })
     }
 
@@ -420,6 +531,7 @@ impl Holder {
         };
         tokio::pin!(stop);
         let mut stopped = false;
+        let mut looked = false;
         let mut listens = true;
         let error = loop {
             let next = self.ending.map(|(_, at)| at);
@@ -443,13 +555,18 @@ impl Holder {
                     let g = self.chat().glance();
                     let busy = self.window.is_some() || g.working || g.asks;
                     if idle.over(busy, Instant::now()) {
-                        self.quit();
+                        self.leave();
                     }
+                    // It is there for a full round.
+                    if self.ready && looked {
+                        self.chat().well();
+                    }
+                    looked = self.ready;
                 }
                 // The computer goes down, or the person ends this process.
                 () = &mut stop, if !stopped => {
                     stopped = true;
-                    self.quit();
+                    self.leave();
                 }
                 () = tokio::time::sleep_until(next.unwrap_or_else(Instant::now)), if next.is_some() => {
                     if !self.harder() {
@@ -476,7 +593,24 @@ impl Holder {
         };
         let _ = tokio::time::timeout(REST, rest).await;
         drop(self.pi.out);
-        let text = chat::last_words(self.open.chat.close().await);
+        // What Pi said last can wait behind its end.
+        while let Ok(p) = self.from_pi.try_recv() {
+            self.over |= p == FromPi::Quit && self.ending.is_none();
+        }
+        let chat = &self.open.chat;
+        let goes_on = !self.over && chat.is_kept();
+        if !self.over && self.ending.is_none() {
+            let why = error.clone();
+            chat.freeze(Some(why.unwrap_or_else(|| "Pi ended by itself".into())));
+        }
+        let mut text = chat::last_words(chat.close(goes_on).await);
+        if goes_on {
+            text = vec![format!(
+                "This session is not over. Go on with it: ether chat attach {}",
+                self.record.id
+            )];
+        }
+        let error = chat.refused().or(error);
         // Who hears of the end finds none of the files of this session.
         drop(self.open);
         for p in window.map(|w| w.peer).into_iter().chain(self.enders) {
@@ -486,6 +620,9 @@ impl Holder {
         drop(said);
         let gone = async { while connections.join_next().await.is_some() {} };
         let _ = tokio::time::timeout(GREET, gone).await;
+        if goes_on && !stopped {
+            chat_starter::ensure().await;
+        }
         let _ = tokio::time::timeout(REST, closes).await;
     }
 
@@ -537,6 +674,8 @@ impl Holder {
                 }
             }
             FromPi::Detach => self.close(Why::Detached, Vec::new()),
+            // The same event comes when this process ends Pi.
+            FromPi::Quit => self.over |= self.ending.is_none(),
         }
     }
 
@@ -576,6 +715,7 @@ impl Holder {
                 What::Status => peer.send(Frame::Status(self.status())),
                 What::Kill => {
                     self.enders.push(peer);
+                    self.over = true;
                     self.quit();
                 }
                 What::Attach if ask.version == VERSION => self.attach(peer, ask.cols, ask.rows),
@@ -636,7 +776,15 @@ impl Holder {
         }
     }
 
-    /// Ends the session: Pi first gets the chance to do it.
+    /// Ends this process. The session goes on later as it is now.
+    fn leave(&mut self) {
+        if !self.over {
+            self.chat().freeze(None);
+        }
+        self.quit();
+    }
+
+    /// Ends Pi: it first gets the chance to do it.
     fn quit(&mut self) {
         if self.ending.is_some() {
             return;
@@ -667,6 +815,12 @@ impl Holder {
         }
         true
     }
+}
+
+/// Takes the session `key` for this process, with its record.
+async fn own(locks: &std::path::Path, key: &str) -> Result<(kept::Lock, Option<Kept>), NoStart> {
+    let lock = kept::lock(locks, key).await.map_err(|e| e.to_string())?;
+    Ok((lock.ok_or(NoStart::Runs)?, kept::read(locks, key)))
 }
 
 #[cfg(test)]

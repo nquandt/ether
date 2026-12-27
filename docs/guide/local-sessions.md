@@ -17,7 +17,7 @@ The agent works in the folder where you start it. The folder can be anything; it
 
 With your first message, the session becomes a thread in your own space. Each message is saved when it is complete. So a later chat, in a terminal or in the browser, can find what you did and why.
 
-The thread shows the computer, the folder, and what the terminal does: **Working**, **Asks you**, **Open**, **Not connected** or **Closed**.
+The thread shows the computer, the folder, and what the terminal does: **Working**, **Asks you**, **Open**, **Sleeping**, **Not connected** or **Closed**.
 
 - **Saved:** what you and the agent say, the tools that the agent used, and the output of its commands (the end of a long one). For a resume on another computer, Ether also keeps the full session of the agent. That has the text of the files that the agent read.
 - **Not saved:** the files of your computer. Ether cannot bring back a file that the agent changed.
@@ -32,7 +32,7 @@ The session does not need its terminal. Write `/detach`, or close the terminal: 
 
 | Command | Does |
 | --- | --- |
-| `ether chat list` | shows the sessions that run on this computer, and which one waits for you |
+| `ether chat list` | shows the open sessions of this computer, and which one waits for you |
 | `ether chat attach` | opens the newest one again. Add the ID from the list for another one. |
 | `ether chat kill <id>` | ends one. Its last messages are saved first. |
 
@@ -46,8 +46,30 @@ b2207de4  idle      open    2 hours ago     /home/sam/notes  Why is my disk full
 - What you typed and did not send is still there.
 - A session has one window. When you open it in a second terminal, the first one closes its window.
 - Ctrl+D, or `/quit`, ends the session.
-- A session with no window that does nothing for 24 hours ends by itself. A question that waits for you keeps it open.
-- When the computer sleeps, the agent stops too, and goes on after that. A restart or a sign-out ends the session. Then use `ether chat --continue`.
+- A session with no window that does nothing for 24 hours goes to sleep. A question that waits for you keeps it open.
+- When the computer sleeps, the agent stops too, and goes on after that.
+
+## After a restart of the computer
+
+Your sessions come back by themselves when you sign in to the computer again. The same is true when the program stops hard.
+
+- **The agent was at work:** it goes on, with no window. Ether tells it first to look at what is done, before it repeats a command.
+- **It asked you something:** it asks again. A restart never counts as a yes.
+- **It did nothing:** the session sleeps. Write a message in its thread, also from your phone, or use `ether chat attach`, and it wakes up.
+- **It was in auto mode:** it asks before its first command. When you say **Yes**, it is in auto mode again.
+- **It cannot start:** after three tries it stops, and you get a question in the thread with the reason. Select **Try again**, or use `ether chat attach` at the computer to see more.
+
+A session that you ended yourself stays closed. A session never moves to another computer by itself.
+
+The first `ether chat` turns this on, for you only, and says so. A small program then starts at your sign-in.
+
+| Command | Does |
+| --- | --- |
+| `ether chat startup` | shows whether it is on |
+| `ether chat startup off` | turns it off. Your sessions then wait for your next `ether chat`. |
+| `ether chat startup on` | turns it on again |
+
+After a restart the agent has the PATH of your terminal, but not its other variables. If its commands need one, end the session and use `ether chat --resume` in that terminal.
 
 ## From the browser or your phone
 
@@ -59,7 +81,7 @@ While the session runs, also without its terminal, you can use its thread in the
 
 If you turn notifications on in **Settings**, **My devices**, your phone tells you when the agent asks something that you did not answer in 10 seconds. A tap opens the thread. With **Tell me when an agent finishes**, it also tells you when the agent ends its turn. See [Notifications](inbox.md#notifications).
 
-The terminal shows what comes from the web app. A message to a session that is closed or not connected is refused, so an old message never acts on your computer later. You start and resume a session only in a terminal.
+The terminal shows what comes from the web app. A message to a session that is closed or not connected is refused, so an old message never acts on your computer later. A message to a session that sleeps wakes it up. You start a new session only in a terminal.
 
 `ether chat --no-web-control` makes the thread read-only in the web app. Your phone still tells you about a question, but you answer it in the terminal. Use it when somebody else can be at a browser where you are signed in.
 

@@ -169,14 +169,16 @@ pub fn ago(ms: u64) -> String {
     }
 }
 
-/// Finds the session of `thread` for this computer. `ask` shows a question
-/// and gives the answer of the person, or None when there is nobody to ask.
+/// Finds the session of `thread` for this computer. `sleeps_here`: this
+/// computer has it, and nothing runs it now. `ask` shows a question and gives
+/// the answer of the person, or None when there is nobody to ask.
 pub async fn resume(
     api: &Api,
     sessions: &Path,
     computer: &str,
     cwd: &Path,
     thread: &str,
+    sleeps_here: bool,
     ask: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<Resumed, String> {
     let id = thread_id(thread).ok_or_else(|| {
@@ -198,7 +200,10 @@ pub async fn resume(
         Err(e) => return Err(e.to_string()),
     };
     let l = &saved.local;
-    if l.open && now_ms().saturating_sub(l.seen) < LOST_MS {
+    if l.open
+        && !(sleeps_here && l.computer == computer)
+        && now_ms().saturating_sub(l.seen) < LOST_MS
+    {
         let q = format!(
             "This session is open in a terminal on {}. Go on with it here, and end it there? [y/N] ",
             l.computer

@@ -6,25 +6,37 @@
 // - It tells what is said and done, for the thread in Ether.
 // - It takes what the person writes, answers or stops in the web app.
 // - It asks the person before a command, and before a change outside the
-//   start folder. ETHER_CHAT_AUTO=1 (`ether chat --auto`) or `/auto` turns that off.
+//   start folder. ETHER_CHAT_AUTO=1 (`ether chat --auto`) or `/auto` turns that
+//   off. ETHER_CHAT_AUTO=again: it was off before a restart. The person says
+//   once that it is off again.
 // - With ETHER_CHAT_HOLDER=1 the terminal of Pi belongs to a background
 //   process, and the person's window comes and goes. This stops Pi's screen
 //   when no window is there, and starts it again for a new one, so that the
 //   new terminal gets all modes and the whole screen.
+// - With ETHER_CHAT_AGAIN=1 the session was at work when its process ended:
+//   the agent goes on, and first hears what happened.
+// - It listens at ETHER_CHAT_PI while Pi lives: a new Pi of the same session
+//   waits for that end.
 
 import { existsSync, realpathSync } from "node:fs";
+import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const base = process.env.ETHER_CHAT_URL ?? "";
 const held = process.env.ETHER_CHAT_HOLDER === "1";
 const startsAuto = process.env.ETHER_CHAT_AUTO === "1";
+/** Longer than the last requests of Pi and the end of its screen need. */
+const LAST_MS = 5000;
 /** The providers as a sandbox has its one in its models.json. */
 const providers = JSON.parse(process.env.ETHER_CHAT_MODELS ?? "{}");
 
 const YES = "Yes";
 const ALWAYS = "Yes, and do not ask again in this session";
 const NO = "No";
+const RESTARTED =
+  "The computer or the program of this session restarted in the middle of your work. A command that ran then was cut off, and you may not have its result. " +
+  "Look at what is done before you repeat a command. A question that was open has no answer: if you still need the step, ask for it again. Then go on with the work.";
 
 /** Tools that change nothing on this computer, and the Ether tools, which Ether checks. */
 const READS = new Set(["read", "grep", "find", "ls"]);
@@ -50,6 +62,9 @@ export function outside(cwd: string, path: string): boolean {
   return r === ".." || r.startsWith(".." + sep) || isAbsolute(r);
 }
 
+/** Nobody listens at the address of the process that started Pi. */
+const gone = (e) => e?.cause?.code === "ECONNREFUSED";
+
 export default function (pi) {
   for (const [name, provider] of Object.entries<any>(providers)) {
     pi.registerProvider(name, {
@@ -64,6 +79,14 @@ export default function (pi) {
   let always = new Set<string>();
   /** No questions at all. */
   let auto = startsAuto;
+  /** It was in auto mode before a restart: a yes of the person turns that on again. */
+  let autoAgain = process.env.ETHER_CHAT_AUTO === "again";
+  /** The agent has to hear of the restart. */
+  let again = process.env.ETHER_CHAT_AGAIN === "1";
+  /** A signal of the computer ends Pi, not the person. */
+  let signalled = false;
+  /** Pi ends: an open question gets no answer. */
+  let leaving = false;
   const showAuto = () => ctx?.ui.setStatus("ether-auto", auto ? "Auto: no questions (/auto off)" : undefined);
   /** Messages from the web app: Ether has them, so Pi's report of them is no news. */
   const fromWeb: string[] = [];
@@ -71,7 +94,18 @@ export default function (pi) {
   let open: { id: string; answer: (a: string) => void } | null = null;
   let polling: AbortController | null = null;
   let asked = 0;
+  /** The process that started Pi is gone, so nothing of the session works. A new one waits for this end. */
+  const alone = () => {
+    if (leaving || !ctx) return;
+    leaving = true;
+    open?.answer(NO);
+    ctx.abort();
+    ctx.shutdown();
+    setTimeout(() => process.exit(1), LAST_MS).unref();
+  };
   const send = async (e) => {
+    // The session goes on later as it was before the signal.
+    if (signalled) return;
     try {
       const r = await fetch(`${base}/event`, {
         method: "POST",
@@ -80,7 +114,13 @@ export default function (pi) {
       });
       const out = await r.json();
       ctx?.ui.setStatus("ether", out.status);
-    } catch {
+      if (out.refused && !leaving) {
+        leaving = true;
+        ctx.ui.notify(out.refused, "error");
+        ctx.shutdown();
+      }
+    } catch (e) {
+      if (gone(e)) return alone();
       ctx?.ui.setStatus("ether", "Ether: this session is not saved now");
     }
   };
@@ -114,6 +154,7 @@ export default function (pi) {
     if (o.type === "show") showScreen(o.mark);
     else if (o.type === "hide") hideScreen();
     else if (o.type === "quit") {
+      leaving = true;
       open?.answer(NO);
       ctx.abort();
       ctx.shutdown();
@@ -136,7 +177,8 @@ export default function (pi) {
       try {
         const r = await fetch(`${base}/orders`, { signal });
         for (const o of await r.json()) obey(o);
-      } catch {
+      } catch (e) {
+        if (!signal.aborted && gone(e)) return alone();
         if (!signal.aborted) await new Promise((r) => setTimeout(r, 1000));
       }
     }
@@ -167,6 +209,8 @@ export default function (pi) {
       const want = text.trim().toLowerCase();
       if (!["", "on", "off"].includes(want)) return c.ui.notify("Use /auto, /auto on or /auto off", "warning");
       auto = want ? want === "on" : !auto;
+      autoAgain = false;
+      void send({ type: "auto", on: auto });
       // Off means that it asks about everything again.
       if (!auto) always.clear();
       ctx = c;
@@ -179,6 +223,19 @@ export default function (pi) {
       );
     },
   });
+
+  if (process.env.ETHER_CHAT_PI) {
+    // An error is not worth the session: then a new Pi does not wait.
+    createServer().on("error", () => {}).listen(process.env.ETHER_CHAT_PI).unref();
+  }
+  // SIGHUP: Windows has it for a closed console, but there Pi does not hear it.
+  for (const s of process.platform === "win32" ? ["SIGTERM"] : ["SIGTERM", "SIGHUP"]) {
+    process.on(s, () => {
+      signalled = true;
+      leaving = true;
+      open?.answer(NO);
+    });
+  }
 
   const detach = () => send({ type: "detach" });
   if (held) {
@@ -193,10 +250,23 @@ export default function (pi) {
     always = new Set();
     auto = startsAuto;
     showAuto();
-    await send({ type: "session", id: c.sessionManager.getSessionId(), file: c.sessionManager.getSessionFile() });
+    await send({
+      type: "session",
+      id: c.sessionManager.getSessionId(),
+      file: c.sessionManager.getSessionFile(),
+      auto: auto || autoAgain,
+    });
+    if (leaving) return;
     polling?.abort();
     polling = new AbortController();
     void poll(polling.signal);
+    if (again) {
+      again = false;
+      // Not part of the start: Pi waits for this handler.
+      setTimeout(() =>
+        pi.sendMessage({ customType: "ether-restart", content: RESTARTED, display: true }, { triggerTurn: true }),
+      );
+    }
     if (!held) return;
     takeScreen(c);
     // Ctrl+Z means "to the background". There is no shell under this
@@ -210,7 +280,15 @@ export default function (pi) {
     }
     await send({ type: "screen" });
   });
-  pi.on("session_shutdown", () => polling?.abort());
+  pi.on("session_shutdown", async (e) => {
+    polling?.abort();
+    // Only the session that Pi opened first goes on after a restart.
+    autoAgain = false;
+    if (e.reason !== "quit") return;
+    // Pi's own handler of a signal can come here before the one above.
+    await new Promise((r) => setImmediate(r));
+    await send({ type: "quit" });
+  });
   pi.on("agent_start", () => send({ type: "working", on: true }));
   pi.on("agent_settled", (e) => send({ type: "working", on: false, stopped: e.aborted === true }));
   pi.on("message_end", (e) => {
@@ -243,7 +321,15 @@ export default function (pi) {
       title = `The agent wants to run a command:\n${e.input.command}`;
     }
     if (always.has(kind)) return;
-    const answer = await ask(c, title, [YES, ALWAYS, NO]);
+    if (autoAgain) title += "\n\nThe computer or the program restarted. Yes also turns auto mode on again: no more questions.";
+    const answer = await ask(c, title, autoAgain ? [YES, NO] : [YES, ALWAYS, NO]);
+    if (leaving) return { block: true, reason: "The session stopped before the person answered. Ask again." };
+    if (autoAgain && answer === YES) {
+      autoAgain = false;
+      auto = true;
+      showAuto();
+      void send({ type: "auto", on: true });
+    }
     if (answer === ALWAYS) always.add(kind);
     if (answer !== YES && answer !== ALWAYS) {
       return { block: true, reason: "The person refused this. Ask them what to do instead." };

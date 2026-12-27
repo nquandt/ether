@@ -27,6 +27,7 @@ pub mod doctor;
 pub mod linux;
 pub mod macos;
 pub mod msb;
+pub mod startup;
 pub mod windows;
 
 /// The name of the Windows service, the systemd unit (`ether.service`) and
@@ -770,11 +771,20 @@ pub fn install_plan(env: &Env, opts: &Options) -> Result<Plan, String> {
 /// `purge` is set.
 pub fn uninstall_plan(env: &Env, opts: &Options) -> Plan {
     let layout = layout(env, opts);
-    match env.os {
-        Os::Windows => windows::uninstall(env, opts, &layout),
-        Os::Macos => macos::uninstall(env, opts, &layout),
-        Os::Linux => linux::uninstall(env, opts, &layout),
-    }
+    // First: the starter of `ether chat` is a user of the program and data.
+    let mut plan = match opts.scope {
+        Scope::User => startup::unregister(env),
+        Scope::System => startup::unregister_all(env, &layout.program),
+    };
+    plan.steps.extend(
+        match env.os {
+            Os::Windows => windows::uninstall(env, opts, &layout),
+            Os::Macos => macos::uninstall(env, opts, &layout),
+            Os::Linux => linux::uninstall(env, opts, &layout),
+        }
+        .steps,
+    );
+    plan
 }
 
 #[cfg(test)]

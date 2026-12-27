@@ -14,12 +14,15 @@
 //! terminal, only with `ETHER_TEST_PI=1` (and with `ETHER_CHAT_MODULES`, a
 //! `node_modules` folder with Pi). The model is a fake in this process.
 //!
-//! Its helpers are in local_helpers.rs.
+//! Its helpers are in local_helpers.rs. What happens after a crash or a
+//! restart of the computer is in local_restart.rs.
 //!
 //! A wait looks at what the node has, with an upper bound as a guard only.
 
 #[path = "local_helpers.rs"]
 mod helpers;
+#[path = "local_restart.rs"]
+mod restart;
 
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
@@ -131,19 +134,26 @@ type Asked = Arc<Mutex<Vec<Value>>>;
 
 /// A model that speaks the OpenAI chat API. The words of the last message
 /// say what it does: `RUN <command>`, `SAVE <file>`, `CALL <tool> <input>`,
-/// `WAIT` (it answers when `gate` lets it), else it answers.
+/// `WAIT` (it answers when `gate` lets it), else it answers. After a restart
+/// it runs its last `RUN` again, if there was one.
 async fn model(gate: Arc<Semaphore>) -> (String, Asked) {
     let asked = Asked::default();
     let seen = asked.clone();
     let answer = move |axum::Json(b): axum::Json<Value>| {
         let (seen, gate) = (seen.clone(), gate.clone());
         async move {
-            let last = b["messages"].as_array().unwrap().last().unwrap().clone();
+            let all = b["messages"].as_array().unwrap().clone();
             seen.lock().unwrap().push(b);
-            let text = match &last["content"] {
+            let text_of = |m: &Value| match &m["content"] {
                 Value::String(s) => s.clone(),
                 v => v[0]["text"].as_str().unwrap_or_default().into(),
             };
+            let last = all.last().unwrap();
+            let mut text: String = text_of(last);
+            if text.starts_with(restart::NOTE) {
+                let run = all.iter().map(text_of).rfind(|t| t.starts_with("RUN "));
+                text = run.unwrap_or(text);
+            }
             let tool = |name: &str, args: Value| {
                 json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "call-1", "type": "function",
                     "function": {"name": name, "arguments": args.to_string()}}]})
@@ -372,7 +382,7 @@ async fn a_session_is_history_that_a_later_chat_finds() {
         "failed": false, "output": "STATE: STOPPED\npassword=hunter2hunter2"}),
     )
     .await;
-    let (link, left) = t.chat.close().await;
+    let (link, left) = t.chat.close(false).await;
     assert_eq!(left, 0);
 
     let v = w.ben.thread("the thread", |_| true).await;
@@ -571,7 +581,7 @@ async fn only_its_person_and_its_terminal_reach_a_session() {
     // same thread.
     let two = Terminal::open(&w.ben, "s-1").await;
     two.says("user", "And now the network").await;
-    assert_eq!(two.chat.close().await.1, 0);
+    assert_eq!(two.chat.close(false).await.1, 0);
     let (s, e) = w.ben.send("POST", &format!("{at}/{id}/events"), news).await;
     assert_eq!(s, StatusCode::CONFLICT, "{e}");
     let v = w
@@ -701,7 +711,7 @@ async fn the_web_app_writes_answers_and_stops() {
     assert_eq!(t.orders().await, json!([{"type": "stop"}]));
 
     // A closed session takes nothing, and nothing waits for it.
-    assert_eq!(t.chat.close().await.1, 0);
+    assert_eq!(t.chat.close(false).await.1, 0);
     for path in ["messages", "stop"] {
         let (s, e) = w
             .ben
@@ -782,7 +792,7 @@ impl Computer {
         let api = Api::of(&p.login(), self.name).unwrap();
         let ask = |_: &str| answer.map(String::from);
         let (dir, cwd) = (self.sessions(), self.work());
-        chat_session::resume(&api, &dir, self.name, &cwd, thread, &ask).await
+        chat_session::resume(&api, &dir, self.name, &cwd, thread, false, &ask).await
     }
 
     /// A turn in a terminal here, which adds `ids`, and its end.
@@ -793,7 +803,7 @@ impl Computer {
             .await;
         t.says("user", ids[0]).await;
         self.write(file, ids);
-        assert_eq!(t.chat.close().await.1, 0);
+        assert_eq!(t.chat.close(false).await.1, 0);
     }
 }
 
@@ -870,6 +880,8 @@ type Keys = Box<dyn Write + Send>;
 /// there, and `work` the start folder.
 struct Machine {
     name: &'static str,
+    /// The program.
+    ether: std::path::PathBuf,
     home: std::path::PathBuf,
     work: std::path::PathBuf,
 }
@@ -878,10 +890,13 @@ impl Machine {
     fn new(p: &Person, name: &'static str, dir: &std::path::Path) -> Machine {
         let m = Machine {
             name,
+            ether: env!("CARGO_BIN_EXE_ether").into(),
             home: dir.join("home"),
             work: dir.join("work folder"),
         };
-        std::fs::create_dir_all(&m.work).unwrap();
+        for d in [&m.work, &m.startup()] {
+            std::fs::create_dir_all(d).unwrap();
+        }
         std::fs::create_dir_all(m.home.join("Library/Application Support")).unwrap();
         let mut file = ClientFile::default();
         file.put(p.login());
@@ -899,6 +914,8 @@ impl Machine {
             ("XDG_CONFIG_HOME", config.into()),
             ("LOCALAPPDATA", data.clone().into()),
             ("XDG_DATA_HOME", data.into()),
+            // Never the sign-in of the computer that runs the tests.
+            ("ETHER_CHAT_STARTUP", self.startup().into()),
             ("PI_OFFLINE", "1".into()),
             ("TERM", "xterm-256color".into()),
         ]
@@ -909,7 +926,7 @@ impl Machine {
         let pty = portable_pty::native_pty_system()
             .openpty(size(COLS))
             .unwrap();
-        let mut cmd = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_ether"));
+        let mut cmd = portable_pty::CommandBuilder::new(&self.ether);
         cmd.arg("chat");
         cmd.args(args);
         cmd.cwd(&self.work);
@@ -922,17 +939,18 @@ impl Machine {
         Tui::new(child, pty.master)
     }
 
-    /// The output of `ether chat <args>` without a terminal.
-    fn run(&self, args: &[&str]) -> String {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ether"))
-            .arg("chat")
-            .args(args)
-            .current_dir(&self.work)
+    fn program(&self) -> std::process::Command {
+        let mut cmd = std::process::Command::new(&self.ether);
+        cmd.current_dir(&self.work)
             .envs(self.env())
             .env_remove("ETHER_URL")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .stdin(std::process::Stdio::null());
+        cmd
+    }
+
+    /// The output of `ether chat <args>` without a terminal.
+    fn run(&self, args: &[&str]) -> String {
+        let out = self.program().arg("chat").args(args).output().unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");
         String::from_utf8(out.stdout).unwrap()
     }
@@ -958,6 +976,11 @@ impl Machine {
             .count()
     }
 
+    /// The folder that stands for the sign-in of the computer.
+    fn startup(&self) -> std::path::PathBuf {
+        self.home.join("startup")
+    }
+
     fn chat_folder(&self) -> std::path::PathBuf {
         let data = match cfg!(target_vendor = "apple") {
             true => self.home.join("Library/Application Support"),
@@ -970,18 +993,32 @@ impl Machine {
 /// A test that fails leaves no background process behind.
 impl Drop for Machine {
     fn drop(&mut self) {
-        let files = std::fs::read_dir(self.chat_folder().join("running"));
-        for f in files.into_iter().flatten().flatten() {
-            let f = f.path();
-            if f.extension().is_some_and(|e| e == "json") {
-                let id = f.file_stem().unwrap().to_string_lossy().into_owned();
-                let _ = std::process::Command::new(env!("CARGO_BIN_EXE_ether"))
-                    .args(["chat", "kill", &id])
-                    .envs(self.env())
-                    .status();
+        // First: it would start the others again.
+        if let Some(pid) = self.pid_in("starter.json") {
+            end_hard(pid);
+        }
+        for dir in ["running", "kept"] {
+            for f in self.records_in(dir) {
+                if let Some(id) = f["id"].as_str() {
+                    let _ = self.program().args(["chat", "kill", id]).output();
+                }
             }
         }
     }
+}
+
+/// Ends a process of a test at once, as a crash does.
+fn end_hard(pid: u64) -> bool {
+    let pid = pid.to_string();
+    let mut kill = match std::env::consts::OS {
+        "windows" => std::process::Command::new("taskkill"),
+        _ => std::process::Command::new("kill"),
+    };
+    kill.args(match std::env::consts::OS {
+        "windows" => ["/F", "/PID", &pid],
+        _ => ["-s", "KILL", &pid],
+    });
+    kill.output().unwrap().status.success()
 }
 
 fn size(cols: NonZeroU16) -> portable_pty::PtySize {
@@ -1492,16 +1529,7 @@ async fn a_window_ends_with_its_background_process() {
         .find(|p| p.extension().is_some_and(|e| e == "json"))
         .unwrap();
     let record: Value = serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
-    let pid = record["pid"].to_string();
-    let mut kill = match std::env::consts::OS {
-        "windows" => std::process::Command::new("taskkill"),
-        _ => std::process::Command::new("kill"),
-    };
-    kill.args(match std::env::consts::OS {
-        "windows" => ["/F", "/PID", &pid],
-        _ => ["-s", "KILL", &pid],
-    });
-    assert!(kill.output().unwrap().status.success());
+    assert!(end_hard(record["pid"].as_u64().unwrap()));
     let what = "the background process of this session is gone";
     assert!(!tui.end(what).await, "it is an error");
     let list = tokio::task::block_in_place(|| m.run(&["list"]));

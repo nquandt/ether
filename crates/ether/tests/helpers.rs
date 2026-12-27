@@ -972,6 +972,6 @@ async fn a_local_session_takes_the_change_of_its_helper() {
     // Nothing of it is on the Git host.
     assert_eq!(w.branches(), ["main"]);
     assert!(w.gh.lock().unwrap().pulls.is_empty());
-    chat.close().await;
+    chat.close(false).await;
     w.node.stop().await;
 }

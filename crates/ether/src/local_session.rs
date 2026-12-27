@@ -85,6 +85,8 @@ const IDLE: Duration = Duration::from_secs(3600);
 const AWAY: Duration = Duration::from_secs(15);
 /// An order that the terminal did not take in this time is void.
 const VOID: Duration = Duration::from_secs(60);
+/// The same for a session that starts with the order: the start takes time.
+const VOID_ASLEEP: Duration = Duration::from_secs(15 * 60);
 
 pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
@@ -174,7 +176,7 @@ pub struct LocalStart {
     pub control: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct LocalStarted {
     pub thread: String,
     /// The number of this connection. A later start of the same session gets
@@ -252,6 +254,10 @@ pub struct LocalEvents {
     /// The terminal ends the session.
     #[serde(default)]
     pub closed: bool,
+    /// The agent does not run now. The computer starts it when the person
+    /// writes.
+    #[serde(default)]
+    pub asleep: bool,
 }
 
 /// The first line of the answer to a model call, after empty lines while the
@@ -468,6 +474,7 @@ async fn start(
         conn: 1 + before.conn,
         seen: now_ms(),
         open: true,
+        asleep: false,
         working: false,
         control: b.control,
         question: None,
@@ -583,7 +590,8 @@ async fn events(
     });
     local.seen = now_ms();
     local.open = !b.closed;
-    local.working = b.working && !b.closed;
+    local.asleep = b.asleep && !b.closed;
+    local.working = b.working && !b.closed && !b.asleep;
     let at = local.seen.max(updated);
     let mut notices = Vec::new();
     if let Some(q) = local.question.as_ref().map(|q| q.id.clone())
@@ -645,6 +653,7 @@ fn one(thread: &str) -> &'static tokio::sync::Mutex<()> {
 /// What a terminal that listens did not take yet.
 struct Waiting {
     conn: u64,
+    /// Each until the terminal names its number, or until it is void.
     orders: Vec<(Numbered, Instant)>,
     last: u64,
     /// When the terminal last took something, also an empty line.
@@ -658,6 +667,7 @@ static BOXES: LazyLock<Mutex<HashMap<String, Waiting>>> = LazyLock::new(Default:
 pub struct Terminal {
     thread: String,
     conn: u64,
+    void: Duration,
 }
 
 /// The terminal of a thread, or why it takes nothing from the web app.
@@ -674,6 +684,7 @@ pub fn terminal(thread: &str, l: &LocalSession) -> Result<Terminal, Fail> {
         Some(b) if b.conn == l.conn && b.seen.elapsed() < AWAY => Ok(Terminal {
             thread: thread.into(),
             conn: l.conn,
+            void: if l.asleep { VOID_ASLEEP } else { VOID },
         }),
         _ => no("the terminal is not connected now: try again when it is, or write there"),
     }
@@ -686,7 +697,8 @@ impl Terminal {
             // The time, so that a new leader goes on above the old numbers.
             b.last = now_ms().max(b.last + 1);
             let n = b.last;
-            b.orders.push((Numbered { n, order }, Instant::now()));
+            b.orders
+                .push((Numbered { n, order }, Instant::now() + self.void));
             b.news.notify_waiters();
         }
     }
@@ -747,9 +759,12 @@ async fn orders(
                 let Some(b) = boxes.get_mut(&id).filter(|b| b.conn == conn) else {
                     return;
                 };
+                // An order that went out can be lost on its way: it stays
+                // until a later request says that the terminal has it.
                 b.orders
-                    .retain(|(o, at)| o.n > after && at.elapsed() < VOID);
-                for (o, _) in &b.orders {
+                    .retain(|(o, until)| o.n > q.after && Instant::now() < *until);
+                let had = after;
+                for (o, _) in b.orders.iter().filter(|(o, _)| o.n > had) {
                     after = o.n;
                     out.extend(serde_json::to_vec(o).expect("an order is JSON"));
                     out.push(b'\n');
