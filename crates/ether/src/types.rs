@@ -1595,6 +1595,11 @@ pub struct Run {
     /// In `needs_input` with no question: the run waits for its helpers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_on: Option<HelperWait>,
+    /// A run of a helper that finished: the call that first told its parent.
+    /// Internal: not in the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(ignore)]
+    pub heard: Option<String>,
     /// The person whose own message started it: they can get a notification
     /// at its end (see [`crate::notice`]). None for a schedule, a trigger, a
     /// helper, and a run that Ether starts. Internal: not in the API.
@@ -1647,6 +1652,7 @@ impl Run {
             counted: Default::default(),
             tokens: 0,
             question: None,
+            heard: None,
             error: None,
             activity: None,
             started: now,

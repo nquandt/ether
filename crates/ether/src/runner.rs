@@ -2287,9 +2287,21 @@ impl Job {
             }),
         )
         .await?;
+        self.heard(&cur, wait.as_ref()).await;
         self.thread_patch(json!({"state": ThreadState::Running}))
             .await;
         Ok(None)
+    }
+
+    /// The agent has the answer of its wait. If this write fails, it hears
+    /// the same report once more.
+    async fn heard(&self, run: &Run, wait: Option<&crate::helpers::WaitEnd>) {
+        if let (Some(w), Some(call)) = (wait, &run.ui_request) {
+            let done = crate::helpers::heard(&self.r.app, &self.space, call, &w.told).await;
+            if let Err(e) = done {
+                crate::log_line(&format!("[{}] the wait has no mark: {e}", run.id));
+            }
+        }
     }
 
     /// Whether the run waits on a question or for helpers.
@@ -3904,6 +3916,7 @@ impl Job {
             self.r.idle_runs.end(&self.run.id);
             let (step, patch) = self.answered(&answer, wait.as_ref());
             self.commit(Some(step), patch, None).await?;
+            self.heard(&cur, wait.as_ref()).await;
             self.thread_patch(json!({"state": ThreadState::Running}))
                 .await;
             return Ok(None);
