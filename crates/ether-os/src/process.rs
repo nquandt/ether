@@ -45,6 +45,19 @@ pub fn replace(cmd: &mut Command) -> Option<io::Error> {
     }
 }
 
+/// Keeps Windows from opening a console window for `cmd`, a program that
+/// speaks over pipes. The node itself may have no console.
+pub fn no_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 /// Starts `cmd` so that it goes on when this process ends: on Windows with
 /// no console, in a group of its own and outside the job of a scheduled
 /// task, if that job allows it.
@@ -85,6 +98,13 @@ mod tests {
         let want = if cfg!(windows) { "cmd" } else { "az" };
         assert_eq!(c.get_program(), want);
         assert_eq!(c.get_args().count(), if cfg!(windows) { 2 } else { 0 });
+    }
+
+    #[test]
+    fn a_program_with_no_window_still_has_its_output() {
+        let mut c = script(if cfg!(windows) { "ver" } else { "uname" });
+        no_window(&mut c);
+        assert!(!c.output().unwrap().stdout.is_empty());
     }
 
     #[test]

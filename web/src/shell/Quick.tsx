@@ -28,6 +28,7 @@ import { useTyping, type Typing } from '../lib/typing';
 import { answerRun, isLive } from '../pages/Thread';
 import { ErrorLine } from '../ui/bits';
 import { NoOwnModel, TextBox } from '../ui/Composer';
+import { finishFirst } from '../ui/dictate';
 import { ArrowUp, AskIc, Check, Close, DockIc, External, FloatIc, MinIc, Plus, SelectionIc } from '../ui/icons';
 import { Markdown } from '../ui/Markdown';
 import { OwnLine, ToolCardBox } from '../ui/ToolCards';
@@ -256,12 +257,12 @@ function Field({
 }) {
   const [text, setText] = useState('');
   useTyping(text, typing);
-  const go = () => {
+  const go = finishFirst(() => {
     const t = text.trim();
     if (!t || busy) return;
     onSend(t);
     setText('');
-  };
+  });
   const addSelection = () => {
     const sel = window.getSelection()?.toString().trim();
     if (!sel) return;

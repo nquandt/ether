@@ -5236,6 +5236,294 @@
         }
       }
     },
+    "/speech": {
+      "get": {
+        "tags": [
+          "speech"
+        ],
+        "summary": "Voice to text: whether it works, and where the engine is.",
+        "operationId": "speech",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeechInfo"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "speech"
+        ],
+        "summary": "Turns voice to text on for one node, or off. That node downloads the\nengine and the model, about 500 MB. The same node again: it tries again\nafter a failure.",
+        "operationId": "put_speech",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpeechPlace"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeechInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/speech/dictations": {
+      "post": {
+        "tags": [
+          "speech"
+        ],
+        "summary": "Starts a dictation. It ends by itself two minutes after its last request.",
+        "operationId": "open",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewDictation"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/speech/dictations/{id}": {
+      "delete": {
+        "tags": [
+          "speech"
+        ],
+        "summary": "Ends a dictation at once. The text that did not come yet is lost.",
+        "operationId": "cancel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/speech/dictations/{id}/audio": {
+      "post": {
+        "tags": [
+          "speech"
+        ],
+        "summary": "One part of the audio: 16-bit little-endian samples, mono, 16000 per\nsecond, at most 64000 bytes. The answer has the text that came.",
+        "operationId": "audio",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "seq",
+            "in": "query",
+            "description": "The number of this part, from 0. A part that comes twice counts once.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "have",
+            "in": "query",
+            "description": "The last piece of text that the browser has, 0 for none.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dictated"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/speech/dictations/{id}/end": {
+      "post": {
+        "tags": [
+          "speech"
+        ],
+        "summary": "Says that no more audio comes, and gives the last text. Ask again until\n`ended` is true.",
+        "operationId": "end",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "have",
+            "in": "query",
+            "description": "The last piece of text that the browser has, 0 for none.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dictated"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/speech/nodes": {
+      "get": {
+        "tags": [
+          "speech"
+        ],
+        "summary": "The nodes that could run the engine, for the settings page.",
+        "operationId": "speech_nodes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SpeechNode"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system": {
       "get": {
         "tags": [
@@ -7078,6 +7366,13 @@
             "$ref": "#/components/schemas/SandboxLimits",
             "description": "The most that a project may set for its sandboxes."
           },
+          "speech_node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node that runs the speech engine (see [`crate::speech`]). None:\nvoice to text is off."
+          },
           "team_space": {
             "type": "string",
             "description": "The team space where new projects go."
@@ -7252,6 +7547,51 @@
           "verification_uri": {
             "type": "string",
             "description": "Where the person enters the code."
+          }
+        }
+      },
+      "Dictated": {
+        "type": "object",
+        "description": "The text of a dictation so far.",
+        "required": [
+          "next",
+          "settled",
+          "pieces",
+          "partial",
+          "loading",
+          "ended"
+        ],
+        "properties": {
+          "ended": {
+            "type": "boolean",
+            "description": "The dictation ended and all its audio is text."
+          },
+          "loading": {
+            "type": "boolean",
+            "description": "The engine loads the model."
+          },
+          "next": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The number of the part that comes next. If it is the number of the\npart that this request had, the node did not take it: the text is too\nfar behind. Send it again a little later.",
+            "minimum": 0
+          },
+          "partial": {
+            "type": "string",
+            "description": "The text after the last piece. It still changes."
+          },
+          "pieces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Piece"
+            },
+            "description": "The pieces after `have`."
+          },
+          "settled": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The samples from the start of the dictation that are text now. The\nbrowser keeps the audio after them, for the case that the engine\nstops.",
+            "minimum": 0
           }
         }
       },
@@ -9775,6 +10115,17 @@
           }
         }
       },
+      "NewDictation": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      },
       "NewGitConn": {
         "type": "object",
         "required": [
@@ -10962,6 +11313,25 @@
           },
           "ready": {
             "type": "boolean"
+          }
+        }
+      },
+      "Piece": {
+        "type": "object",
+        "description": "Text that does not change any more, between two pauses.",
+        "required": [
+          "n",
+          "text"
+        ],
+        "properties": {
+          "n": {
+            "type": "integer",
+            "format": "int32",
+            "description": "From 1.",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string"
           }
         }
       },
@@ -12591,6 +12961,97 @@
             "type": "string"
           }
         }
+      },
+      "SpeechInfo": {
+        "type": "object",
+        "description": "Voice to text in this deployment.",
+        "required": [
+          "state",
+          "size",
+          "done"
+        ],
+        "properties": {
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node of the engine."
+          },
+          "node_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The bytes of the download, and those that came.",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/SpeechState"
+          }
+        }
+      },
+      "SpeechNode": {
+        "type": "object",
+        "description": "A node that could run the engine.",
+        "required": [
+          "id",
+          "name",
+          "this_node",
+          "can"
+        ],
+        "properties": {
+          "can": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "this_node": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SpeechPlace": {
+        "type": "object",
+        "properties": {
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node that runs the engine; null turns voice to text off and\ndeletes the engine."
+          }
+        }
+      },
+      "SpeechState": {
+        "type": "string",
+        "enum": [
+          "off",
+          "downloading",
+          "ready",
+          "failed",
+          "away",
+          "unsupported"
+        ]
       },
       "Standing": {
         "type": "string",

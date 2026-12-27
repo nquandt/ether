@@ -35,6 +35,7 @@ axum = { version = "0.8", features = ["ws"] }
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 async-trait = "0.1"
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+bzip2 = "0.6"
 clap.workspace = true
 data-encoding = "2.11.1"
 ether-release = { path = "../ether-release", features = ["schema"] }
@@ -45,6 +46,7 @@ ether-bucket = { path = "../ether-bucket" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-os = { path = "../ether-os" }
+ether-speech = { path = "../ether-speech" }
 ether-store = { version = "0.1.0", path = "../ether-store" }
 ether-trust = { version = "0.1.0", path = "../ether-trust" }
 futures-util = "0.3.34"
@@ -81,6 +83,7 @@ workspace = true
 [dev-dependencies]
 aws-lc-rs = "1"
 ether-mesh = { path = "../ether-mesh" }
+ether-speech = { path = "../ether-speech", features = ["fake"] }
 ether-trust = { path = "../ether-trust" }
 portable-pty = "0.9.0"
 tempfile.workspace = true

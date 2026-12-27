@@ -449,6 +449,18 @@ sequenceDiagram
 - **Another computer:** the terminal saves Pi's session file after each turn (`POST .../session/{conn}`, in the `runstate` of the run, without secrets of known shapes). [chat_session.rs](../crates/ether/src/chat_session.rs) compares it with the file on the disk by the IDs of the entries, and puts the right one in the right folder.
 - **The run** is always `done`: it holds the model calls and their count, and no node takes it. Only the person who started the session passes the checks, in their own space.
 
+### Voice to text
+
+A person speaks into a message box, and a model on one node turns the speech (English) into text. It is off until an owner picks a node ([decisions.md](decisions.md#voice-to-text-2026-12-26)).
+
+- **The setting** is `speech_node` in the deployment. The chosen node downloads the engine and the model, each with a pinned version, size and SHA-256 ([speech/files.rs](../crates/ether/src/speech/files.rs)), into `speech` in its data folder. Off stops the engine and deletes the files.
+- **The engine is a process of its own,** `ether speech-engine`, a child of the node that talks over its pipes only ([ether-speech](../crates/ether-speech/src/lib.rs)). It starts with the first dictation and stops after 5 minutes with none. When it crashes, the node goes on.
+- **The browser** ([dictation.ts](../web/src/lib/dictation.ts), [mic.ts](../web/src/lib/mic.ts)) makes 16 kHz mono sound, and sends it in numbered parts of half a second: `POST /speech/dictations`, `.../{id}/audio?seq=&have=`, `.../{id}/end`. A part that comes twice counts once. Each answer has the new text. The browser keeps the audio that is not text yet (2 minutes at most), so a lost answer or a new start of the engine loses no word.
+- **The engine** finds the pauses with a small second model. A phrase between two pauses becomes text. A phrase of 16 seconds with no pause is cut in a gap between two words; the next reading begins a little before the cut and counts only the words after it, so no word is lost or doubled ([segment.rs](../crates/ether-speech/src/segment.rs)). While a person speaks, a guess of the open phrase goes out too.
+- **Limits:** 2 dictations at once for a person and 8 for a node, 64 KB for a part, 2 minutes of audio that is not text yet. The length of a dictation has no limit.
+- **Several nodes:** the node that takes the request passes it to `speech_node`, with the person's own credential ([forward.rs](../crates/ether/src/forward.rs) `to_node`). A node that can run the engine says `speech/1` in its capabilities; a node in a container does not. When the node does not answer, the web app shows no microphone. A company's deployment has no voice to text.
+- **Nothing is kept.** Audio and text are in the memory of the node and the engine only, not in the store, a log or the audit.
+
 ### Files that an agent shows
 
 `ether_file_save` is a tool of the registry with one difference: the runner reads the file at the path and adds its bytes and the ID of the call ([saved.ts](../runner/src/saved.ts)). The node then
@@ -728,6 +740,7 @@ sequenceDiagram
 | The directory of the projects and the requests to join (`directory/1`) | [crates/ether/src/directory.rs](../crates/ether/src/directory.rs) |
 | Work items from Azure DevOps (`work-source/1`) | [crates/ether/src/work_source.rs](../crates/ether/src/work_source.rs), [html_text.rs](../crates/ether/src/html_text.rs) (their HTML to Markdown) |
 | Notifications (Web Push) | [crates/ether/src/push.rs](../crates/ether/src/push.rs), [notice.rs](../crates/ether/src/notice.rs), [web/sw.js](../web/sw.js), [web/src/pwa/push.ts](../web/src/pwa/push.ts) |
+| Voice to text: the engine process; its files, limits and routes (`speech/1`); the microphone, the parts, the message box | [crates/ether-speech/](../crates/ether-speech/src/lib.rs); [crates/ether/src/speech/](../crates/ether/src/speech/mod.rs), tests in [tests/speech.rs](../crates/ether/tests/speech.rs); [web/src/lib/dictation.ts](../web/src/lib/dictation.ts), [web/src/lib/mic.ts](../web/src/lib/mic.ts), [web/src/ui/dictate.tsx](../web/src/ui/dictate.tsx) |
 | Import from another tool: the bundle, the cleaner, the Claude Code converter, the review, apply; the routes (`import/1`); the thread page | [crates/ether/src/import/](../crates/ether/src/import/), [web/src/lib/feed.ts](../web/src/lib/feed.ts) (`importedFeed`), [import.md](import.md) |
 | Cards in the web app | [web/src/ui/ToolCards.tsx](../web/src/ui/ToolCards.tsx), [web/src/lib/cards.ts](../web/src/lib/cards.ts) |
 | Schedules and triggers | [crates/ether/src/triggers.rs](../crates/ether/src/triggers.rs) |

@@ -4087,3 +4087,91 @@ body.resizing * {
 .dir-row > .form {
   flex-basis: 100%;
 }
+
+/* The text of a message box with its microphone, and what the dictation does. */
+.o .tb {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: 4px;
+}
+.o .tb:not(:has(.mic)) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.o .tb textarea {
+  align-self: center;
+}
+.o .mic {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 15px;
+  background: none;
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.o .mic:hover {
+  background: var(--field-hover);
+}
+.o .mic:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.o .mic.on,
+.o .mic.starting {
+  background: var(--danger);
+  color: #fff;
+}
+.o .mic .stop {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.o .mic-line {
+  grid-column: 1 / -1;
+  padding: 4px 2px 6px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+}
+.o .mic-line p {
+  margin: 0;
+}
+.o .mic-line .guess {
+  font-size: 15px;
+  line-height: 22px;
+  font-style: italic;
+}
+.o .mic-line b {
+  color: var(--foreground);
+}
+.o .mic-line.failed p {
+  color: var(--danger);
+}
+.o .mic-line .acts {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.o.ph-app .c-field .mic {
+  width: 36px;
+  height: 36px;
+  border-radius: 18px;
+}
+.o.ph-app .c-field:has(.mic-line) {
+  height: auto;
+  min-height: 46px;
+  align-items: flex-end;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.o.ph-app .c-field .mic-line {
+  padding-left: 8px;
+}
