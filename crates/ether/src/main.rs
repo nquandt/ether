@@ -634,6 +634,24 @@ enum ChatCmd {
     /// Whether your sessions go on by themselves after a restart of this
     /// computer: show it, or turn it on or off.
     Startup { set: Option<OnOff> },
+    /// Whether you can start a session on this computer from the web app:
+    /// show it, or turn it on for some folders, or off.
+    Web {
+        #[command(subcommand)]
+        cmd: Option<WebCmd>,
+    },
+}
+
+#[derive(Subcommand)]
+enum WebCmd {
+    /// Permit it in these folders, and in those from before. Only you can
+    /// start there, and the agent asks before commands.
+    On {
+        #[arg(required = true)]
+        folders: Vec<PathBuf>,
+    },
+    /// Permit it nowhere.
+    Off,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -751,6 +769,16 @@ async fn run_cli(cli: Cli) -> Res {
             ChatCmd::Startup { set: Some(set) } => {
                 ether::chat_startup::turn(matches!(set, OnOff::On)).await
             }
+            ChatCmd::Web { cmd: None } => ether::chat_web::show(),
+            ChatCmd::Web {
+                cmd: Some(WebCmd::Off),
+            } => ether::chat_web::off().await,
+            ChatCmd::Web {
+                cmd: Some(WebCmd::On { folders }),
+            } => match way(&client_file()?)? {
+                Target::Http(login) => ether::chat_web::on(&login, &folders).await,
+                Target::Local(_) => Err("sign in with `ether login` first, then try again".into()),
+            },
         }?),
         Cmd::ChatHolder => Ok(ether::chat_holder::run().await?),
         Cmd::ChatStarter => Ok(ether::chat_starter::run().await?),
@@ -2294,6 +2322,11 @@ mod tests {
             Some(ChatCmd::Startup {
                 set: Some(OnOff::Off)
             })
+        ));
+        assert!(matches!(chat(&["web"]).0, Some(ChatCmd::Web { cmd: None })));
+        assert!(matches!(
+            chat(&["web", "on", "a", "b c"]).0,
+            Some(ChatCmd::Web { cmd: Some(WebCmd::On { folders }) }) if folders.len() == 2
         ));
         assert_eq!(message(&[]), None);
         for m in ["list the files", "lst", "help", "Kill it"] {

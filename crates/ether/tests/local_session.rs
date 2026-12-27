@@ -15,7 +15,8 @@
 //! `node_modules` folder with Pi). The model is a fake in this process.
 //!
 //! Its helpers are in local_helpers.rs. What happens after a crash or a
-//! restart of the computer is in local_restart.rs.
+//! restart of the computer is in local_restart.rs. A start from the web app is
+//! in local_web.rs.
 //!
 //! A wait looks at what the node has, with an upper bound as a guard only.
 
@@ -23,6 +24,8 @@
 mod helpers;
 #[path = "local_restart.rs"]
 mod restart;
+#[path = "local_web.rs"]
+mod web;
 
 use std::io::{Read, Write};
 use std::num::NonZeroU16;

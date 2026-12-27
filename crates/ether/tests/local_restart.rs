@@ -56,7 +56,7 @@ impl Machine {
     }
 
     /// The starter, as the sign-in to the computer starts it.
-    fn starter(&self) -> std::process::Child {
+    pub fn starter(&self) -> std::process::Child {
         // No start may look for a Pi on this computer or in the network.
         let mut cmd = self.program();
         cmd.arg("chat-starter")
@@ -137,7 +137,7 @@ async fn say(p: &mut Person, thread: &str, text: &str) {
 }
 
 /// Answers the question of a session in the web app.
-async fn answers(p: &mut Person, v: &Value, answer: &str) {
+pub async fn answers(p: &mut Person, v: &Value, answer: &str) {
     let id = v["thread"]["id"].as_str().unwrap();
     let q = v["thread"]["local"]["question"]["id"].clone();
     let path = format!("/s/{}/local/{id}/answer", p.space);
@@ -145,7 +145,7 @@ async fn answers(p: &mut Person, v: &Value, answer: &str) {
     p.ok("POST", &path, body).await;
 }
 
-fn question(v: &Value) -> &str {
+pub fn question(v: &Value) -> &str {
     v["thread"]["local"]["question"]["text"]
         .as_str()
         .unwrap_or_default()

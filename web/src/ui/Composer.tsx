@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { api, call } from '../api/client';
-import { useAct, useAgents, useBackends, useGit, useProjects, useRepos } from '../api/hooks';
+import { api, call, isOffline } from '../api/client';
+import { useAct, useAgents, useBackends, useComputers, useGit, useProjects, useRepos } from '../api/hooks';
+import { folderOptions, placeOptions, placeProblem, SANDBOX, startIds, startThere } from '../lib/computers';
 import { letter } from '../lib/format';
 import { agentOptions, projectForAgent } from '../lib/agents';
 import { modelOptions, ownGit, ownModels } from '../lib/picker';
+import { newCid } from '../lib/outbox';
 import { allRepos, listProblem, ownerOf, reposText, sameRepo } from '../lib/repos';
 import { useReach } from '../lib/reach';
 import { useTyping } from '../lib/typing';
 import { spaceName, useCtx } from '../shell/me';
 import { ErrorLine } from './bits';
 import { finishFirst, MicButton, MicLine, useDictate } from './dictate';
-import { AgentIc, ArrowUp, BranchIc, Close, CubeIc, Plus } from './icons';
+import { AgentIc, ArrowUp, BranchIc, Close, CubeIc, FolderIc, NodeIc, Plus } from './icons';
 import { Picker } from './Picker';
 
 /**
@@ -84,7 +86,8 @@ export function TextBox({
 export const PERSONAL = '';
 
 /**
- * Starts a thread: where (a project or the person's space), repo, model.
+ * Starts a thread: where (a project or the person's space), repo, model. In
+ * the person's space the agent can also work on a computer of theirs.
  * `docked` is the phone's one-line field at the bottom of Threads home
  * (StartPhone board): + shows the pickers above it.
  */
@@ -135,32 +138,52 @@ export function StartComposer({
   const noModel = scope === PERSONAL && !!backends.data && mine.length === 0;
   const be = mine.find((b) => b.id === backend) ?? mine[0];
 
-  const problem = scope === PERSONAL ? listProblem(picked) : null;
+  const computers = useComputers(me.person.space).data ?? [];
+  const [computer, setComputer] = useState(SANDBOX);
+  const [folder, setFolder] = useState('');
+  const there = scope === PERSONAL ? computer : SANDBOX;
+  const machine = computers.find((c) => c.id === there);
+  const dir = machine?.folders.find((f) => f === folder) ?? machine?.folders[0] ?? '';
+  const [ids] = useState(() => startIds(newCid));
+
+  const problem = scope !== PERSONAL ? null : there ? placeProblem(computers, there) : listProblem(picked);
 
   // The text that the field started with is not typed.
   const place = { project: scope || null, agent: chosen || null, repos: scope === PERSONAL ? picked : [] };
-  useTyping(text === first ? '' : text, noModel || problem != null ? null : place);
+  // It gets a sandbox ready.
+  useTyping(text === first ? '' : text, noModel || problem != null || there ? null : place);
 
-  const start = useAct(() =>
-    call(
-      api.POST('/threads', {
-        body: {
-          text: text.trim(),
-          ...place,
-          backend: scope === PERSONAL && be ? be.id : null,
-          model: scope === PERSONAL && be ? model || be.default_model : null,
-        },
-      }),
-    ),
-  );
+  const start = useAct(async () => {
+    const what = {
+      text: text.trim(),
+      backend: scope === PERSONAL && be ? be.id : null,
+      model: scope === PERSONAL && be ? model || be.default_model : null,
+    };
+    if (!there) return (await call(api.POST('/threads', { body: { ...what, ...place } }))).thread;
+    const space = me.person.space;
+    const body = { ...what, folder: dir };
+    const id = ids.of(JSON.stringify([there, body]));
+    const path = { space, id: there };
+    try {
+      const thread = await startThere(
+        () => call(api.POST('/s/{space}/computers/{id}/starts', { params: { path }, body: { ...body, id } })),
+        () => call(api.GET('/s/{space}/computers/{id}/starts/{start}', { params: { path: { ...path, start: id } } })),
+      );
+      ids.done();
+      return { space, id: thread };
+    } catch (e) {
+      if (!isOffline(e)) ids.done();
+      throw e;
+    }
+  });
 
   // "Ask <agent>" shows whom and where, also on the phone.
   const [opts, setOpts] = useState(asked !== undefined);
   const send = finishFirst(() =>
     start.mutate(undefined, {
-      onSuccess: (v) => {
+      onSuccess: (t) => {
         setText('');
-        void navigate({ to: '/threads/$space/$id', params: { space: v.thread.space, id: v.thread.id } });
+        void navigate({ to: '/threads/$space/$id', params: { space: t.space, id: t.id } });
       },
     }),
   );
@@ -183,7 +206,21 @@ export function StartComposer({
       {crew.length > 0 && (
         <Picker variant="pill" label="Agent" icon={<AgentIc size={14} />} value={chosen} onChange={setAgent} options={crew} />
       )}
+      {scope === PERSONAL && (computers.length > 0 || there) && (
+        <Picker
+          variant="pill"
+          label="Works on"
+          icon={<NodeIc size={14} />}
+          value={there}
+          onChange={setComputer}
+          options={placeOptions(computers, there)}
+        />
+      )}
+      {machine && (
+        <Picker variant="pill" label="Folder" icon={<FolderIc size={14} />} value={dir} onChange={setFolder} options={folderOptions(machine.folders)} />
+      )}
       {scope === PERSONAL &&
+        !there &&
         picked.map((r) => (
           <span key={`${r.host}:${r.name}`} className="f-pill soft">
             <BranchIc size={14} />
@@ -195,7 +232,7 @@ export function StartComposer({
             </button>
           </span>
         ))}
-      {scope === PERSONAL && conns.length > 0 && (
+      {scope === PERSONAL && !there && conns.length > 0 && (
         <Picker
           variant="pill"
           label={picked.length === 0 ? 'Repository' : 'Add a repository'}
@@ -242,6 +279,12 @@ export function StartComposer({
     </>
   );
 
+  const starting = start.isPending && machine && (
+    <p className="s-note" role="status">
+      {machine.name} starts the agent…
+    </p>
+  );
+
   if (docked) {
     return (
       <div className="c-comp dock">
@@ -272,6 +315,7 @@ export function StartComposer({
           </button>
         </div>
         {noModel && <NoOwnModel />}
+        {starting}
         <ErrorLine error={problem ?? start.error} />
       </div>
     );
@@ -297,6 +341,7 @@ export function StartComposer({
         </div>
       </div>
       {noModel && <NoOwnModel />}
+      {starting}
       <ErrorLine error={problem ?? start.error} />
     </div>
   );

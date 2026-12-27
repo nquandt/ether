@@ -36,6 +36,7 @@ use crate::chat::{self, Chat, First, FromPi, Held, NoStart, PiStart, ScreenOrder
 use crate::chat_kept::{self as kept, Kept};
 use crate::chat_starter;
 use crate::chat_wire::{self as wire, Ask, End, Frame, Record, Status, VERSION, What, Why};
+use crate::computers::WebStartWhat;
 
 /// A session with no window that does nothing and asks nothing ends after
 /// this time.
@@ -66,6 +67,20 @@ const FULL_KEYS: &[u8] = b"\x1b[?9001h";
 pub enum ToHold {
     Start(Box<Start>),
     Wake(Wake),
+    Web(FromWeb),
+}
+
+/// Start a session that the person asked for in the web app.
+#[derive(Serialize, Deserialize)]
+pub struct FromWeb {
+    /// The ID of the start. It becomes Pi's ID of the session.
+    pub id: String,
+    /// The sign-in.
+    pub url: String,
+    pub person: String,
+    /// The name of this computer.
+    pub computer: String,
+    pub what: WebStartWhat,
 }
 
 /// Go on with a session that this computer keeps.
@@ -406,7 +421,25 @@ impl Holder {
                     .map_err(NoStart::Failed)
             }
             ToHold::Wake(w) => Holder::wake(&locks, w).await,
+            ToHold::Web(w) => Holder::web(&locks, w).await,
         }
+    }
+
+    /// Starts a session from the web app, once: the lock file of its ID
+    /// stays.
+    async fn web(locks: &std::path::Path, w: FromWeb) -> Result<Holder, NoStart> {
+        if kept::had(locks, &w.id) {
+            return Err(NoStart::Runs);
+        }
+        let (lock, _) = own(locks, &w.id).await?;
+        let mut start = Start::from_web(&w).await?;
+        start.find_pi().await?;
+        let first = First {
+            key: w.id,
+            lock,
+            again: None,
+        };
+        Ok(Holder::start(start, random_hex(4), Some(first)).await?)
     }
 
     /// Goes on with a session that this computer keeps.

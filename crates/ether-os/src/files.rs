@@ -47,6 +47,25 @@ pub fn replace_private(path: &Path, data: &[u8]) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// The real path of a folder, without links, as a person writes it: Windows
+/// gives it with `\\\\?\\` before it, which many programs do not take.
+pub fn real_dir(path: &Path) -> io::Result<PathBuf> {
+    let real = fs::canonicalize(path)?;
+    if !real.is_dir() {
+        return Err(io::Error::other("not a folder"));
+    }
+    #[cfg(windows)]
+    if let Some(s) = real.to_str() {
+        if let Some(share) = s.strip_prefix(r"\\?\UNC\") {
+            return Ok(format!(r"\\{share}").into());
+        }
+        if let Some(plain) = s.strip_prefix(r"\\?\") {
+            return Ok(plain.into());
+        }
+    }
+    Ok(real)
+}
+
 /// Writes a new file that only the current user can read, in any folder:
 /// mode 0600 on Unix; on Windows, an access list that takes nothing from the
 /// folder. SYSTEM and the administrators may stay on it: Windows puts them on

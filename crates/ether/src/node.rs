@@ -221,6 +221,7 @@ impl Node {
             crate::audit::CAP_AUDIT.to_string(),
             crate::files::CAP_FILES.to_string(),
             crate::local_session::CAP_LOCAL.to_string(),
+            crate::computers::CAP_COMPUTERS.to_string(),
             crate::import::server::CAP_IMPORT.to_string(),
             crate::private_feeds::CAP_PRIVATE_FEEDS.to_string(),
             crate::directory::CAP_DIRECTORY.to_string(),

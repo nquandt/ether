@@ -70,11 +70,11 @@ const MAX_BODY: usize = 8 << 20;
 /// The most messages of one request.
 const MAX_MESSAGES: usize = 50;
 /// The longest name of a computer, a folder or a branch.
-const MAX_LABEL: usize = 400;
+pub(crate) const MAX_LABEL: usize = 400;
 /// How often an answer that waits for the model sends something. The
 /// request can pass a node that waits [`crate::spaces::FORWARD_LIMIT`] for
 /// its start.
-const BEAT: Duration = Duration::from_secs(4);
+pub(crate) const BEAT: Duration = Duration::from_secs(4);
 /// How long a wait for helpers stays open, before the agent hears that they
 /// still work.
 const WAIT: Duration = Duration::from_secs(120);
@@ -82,9 +82,9 @@ const WAIT: Duration = Duration::from_secs(120);
 /// without a word.
 const IDLE: Duration = Duration::from_secs(3600);
 /// A terminal that took nothing for this long is not connected.
-const AWAY: Duration = Duration::from_secs(15);
+pub(crate) const AWAY: Duration = Duration::from_secs(15);
 /// An order that the terminal did not take in this time is void.
-const VOID: Duration = Duration::from_secs(60);
+pub(crate) const VOID: Duration = Duration::from_secs(60);
 /// The same for a session that starts with the order: the start takes time.
 const VOID_ASLEEP: Duration = Duration::from_secs(15 * 60);
 
@@ -279,7 +279,7 @@ impl CallHead {
 
 // ---- Who ----
 
-fn own_space(p: &Person, space: &str) -> Result<(), Fail> {
+pub(crate) fn own_space(p: &Person, space: &str) -> Result<(), Fail> {
     match p.space == space {
         true => Ok(()),
         false => Err(forbidden("a local session is in the person's own space")),
@@ -324,6 +324,11 @@ async fn session(
     Ok((thread, local))
 }
 
+/// The ID of the thread of the session `key` of the person `p`.
+pub(crate) fn thread_of(p: &str, key: &str) -> String {
+    key_id("th", &["local", p, key])
+}
+
 /// The thread of a session, before anything is saved.
 fn draft(p: &Person, id: String, title: String, local: LocalSession) -> Thread {
     let now = now_ms();
@@ -352,7 +357,7 @@ fn draft(p: &Person, id: String, title: String, local: LocalSession) -> Thread {
     }
 }
 
-fn label(s: &str) -> String {
+pub(crate) fn label(s: &str) -> String {
     s.trim().chars().take(MAX_LABEL).collect()
 }
 
@@ -458,7 +463,7 @@ async fn start(
     if b.key.is_empty() || b.key.len() > 100 {
         return Err(bad("a session needs a key of at most 100 characters"));
     }
-    let id = key_id("th", &["local", &p.id, &b.key]);
+    let id = thread_of(&p.id, &b.key);
     let _one = one(&id).lock().await;
     let old = app.spaces.get::<Thread>(&space, &id).await?;
     let computer = label(&b.computer);
@@ -884,7 +889,7 @@ async fn save(
 
 /// An answer that comes in parts. A proxy in front of Ether sends the parts
 /// of an event stream at once, and keeps those of another type back.
-fn stream(rx: mpsc::Receiver<Result<Bytes, std::io::Error>>) -> Result<Response, Fail> {
+pub(crate) fn stream(rx: mpsc::Receiver<Result<Bytes, std::io::Error>>) -> Result<Response, Fail> {
     Response::builder()
         .header(header::CONTENT_TYPE, "text/event-stream")
         .header(header::CACHE_CONTROL, "no-store")

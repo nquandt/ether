@@ -16,6 +16,9 @@
 //! - Ether does not answer, or the person is not signed in: it waits.
 //! - It went on somewhere else: its record goes.
 //!
+//! It also takes the starts from the web app, when the person permits them
+//! ([`crate::chat_web`]).
+//!
 //! The session itself runs in a background process of its own
 //! ([`crate::chat_holder`]), so an end of the starter ends no session.
 
@@ -33,11 +36,11 @@ use tokio::task::JoinSet;
 use crate::chat::{self, NoStart};
 use crate::chat_holder::{ToHold, Wake, spawn_with};
 use crate::chat_kept::{self as kept, Kept};
-use crate::chat_startup;
 use crate::chat_wire::{self as wire, End, Frame, Record, Status, What, Why};
 use crate::client::ClientError;
 use crate::local_session::{LocalEvents, Order};
 use crate::types::LocalQuestion;
+use crate::{chat_startup, chat_web};
 
 /// The name of its record, in the folder of `ether chat`.
 const NAME: &str = "starter";
@@ -205,6 +208,7 @@ pub async fn run() -> Result<(), String> {
     let mut connections = JoinSet::new();
     let mut sessions = JoinSet::new();
     let mut known: HashSet<String> = HashSet::new();
+    let web = tokio::spawn(chat_web::offer());
     let mut look = tokio::time::interval(LOOK);
     let mut updated = tokio::time::interval(UPDATED);
     let stop = ether_os::process::stop_signal();
@@ -251,6 +255,7 @@ pub async fn run() -> Result<(), String> {
             _ = &mut stop => break,
         }
     }
+    web.abort();
     record.remove(&dir);
     drop(listener);
     drop(lock);

@@ -32,7 +32,7 @@ export type Send = (q: Queued) => Promise<void>;
 
 export const MAX_CID = 64;
 
-function newCid(): string {
+export function newCid(): string {
   return typeof crypto !== 'undefined' && 'randomUUID' in crypto
     ? crypto.randomUUID()
     : `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;

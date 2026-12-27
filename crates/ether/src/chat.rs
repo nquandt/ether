@@ -52,7 +52,7 @@ use tokio::process::Command;
 use tokio::sync::{Notify, mpsc};
 
 use crate::app::{now_ms, random_hex};
-use crate::chat_holder::{self, ToHold};
+use crate::chat_holder::{self, FromWeb, ToHold};
 use crate::chat_kept::{self as kept, Kept, Lock};
 use crate::chat_session::{self, Resumed};
 use crate::client::{Api, ClientError, ClientFile, Login, access_from_env};
@@ -286,7 +286,7 @@ enum ForPi {
     Screen(ScreenOrder),
 }
 
-/// What the background process wants from Pi's screen.
+/// What this side wants from the extension. The most is for Pi's screen.
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ScreenOrder {
@@ -295,6 +295,11 @@ pub enum ScreenOrder {
         mark: String,
     },
     Hide,
+    /// The first message of a session from the web app. It is no argument of
+    /// Pi, which would read files and options in it.
+    Begin {
+        text: String,
+    },
     /// End the session, also in the middle of a turn.
     Quit,
 }
@@ -1166,13 +1171,24 @@ pub async fn each_order(
     space: &str,
     t: &LocalStarted,
     after: u64,
-    mut f: impl FnMut(Numbered) -> ControlFlow<()>,
+    f: impl FnMut(Numbered) -> ControlFlow<()>,
 ) -> Result<(), ClientError> {
     let path = format!(
         "/s/{space}/local/{}/orders/{}?after={after}",
         t.thread, t.conn
     );
-    let r = api.checked(api.request(Method::GET, &path, None)).await?;
+    each_line(api, api.request(Method::GET, &path, None), f).await
+}
+
+/// Each line of an answer that stays open, until it ends or `f` breaks it. An
+/// older version of Ether answers with something else:
+/// [`ClientError::Other`].
+pub async fn each_line<T: serde::de::DeserializeOwned>(
+    api: &Api,
+    req: reqwest::RequestBuilder,
+    mut f: impl FnMut(T) -> ControlFlow<()>,
+) -> Result<(), ClientError> {
+    let r = api.checked(req).await?;
     let kind = r.headers().get(header::CONTENT_TYPE);
     if kind.is_none_or(|k| !k.as_bytes().starts_with(b"text/event-stream")) {
         return Err(ClientError::Other("an older version of Ether".into()));
@@ -1530,6 +1546,9 @@ pub struct Start {
     args: Vec<String>,
     /// The first message.
     pub message: Option<String>,
+    /// The same, when it comes from the web app ([`ScreenOrder::Begin`]).
+    #[serde(default)]
+    begin: Option<String>,
     /// What is different from the session before.
     note: Option<String>,
     /// The columns and rows of the first window.
@@ -1619,6 +1638,18 @@ fn login_of(url: &str) -> Result<Login, NoStart> {
     login.ok_or_else(|| NoStart::NotNow(format!("you are not signed in to {url}: ether login")))
 }
 
+/// The client of the person `person` at `url`: nobody else who signed in
+/// there since.
+pub fn api_at(url: &str, person: &str, computer: &str) -> Result<Api, NoStart> {
+    let login = login_of(url)?;
+    if login.person_id != person {
+        return Err(NoStart::NotNow(format!(
+            "another person is signed in to {url}"
+        )));
+    }
+    api_of(&login, computer).map_err(NoStart::Failed)
+}
+
 /// The client for the session `k`.
 pub fn api_for(k: &Kept) -> Result<Api, NoStart> {
     api_of(&login_of(&k.url)?, &k.place.computer).map_err(NoStart::Failed)
@@ -1675,8 +1706,49 @@ impl Start {
             cli: PathBuf::new(),
             args: vec!["--session".into(), file.to_string_lossy().into_owned()],
             message: None,
+            begin: None,
             note: None,
             size,
+        })
+    }
+
+    /// The start of a new session that the person asked for in the web app: as
+    /// `ether chat` in that folder. [`Start::find_pi`] does the rest.
+    pub async fn from_web(w: &FromWeb) -> Result<Start, NoStart> {
+        let api = api_at(&w.url, &w.person, &w.computer)?;
+        let dir = folder().ok_or("this user has no data folder")?;
+        for d in ["agent", "sessions"] {
+            ether_os::files::make_private_dir(&dir.join(d)).map_err(|e| e.to_string())?;
+        }
+        let (branch, commit) = git_of(Path::new(&w.what.folder)).await;
+        let place = Place {
+            computer: w.computer.clone(),
+            folder: w.what.folder.clone(),
+            branch,
+            commit,
+            files: Some(files_of_start()?),
+        };
+        let o = Options {
+            backend: w.what.backend.clone(),
+            model: w.what.model.clone(),
+            ..Options::default()
+        };
+        let asked = Chat::ask(&api, &place, &o).await;
+        let (space, setup) = asked.map_err(|e| NoStart::Failed(why(&e)))?;
+        Ok(Start {
+            login: login_of(&w.url)?,
+            space,
+            setup,
+            place,
+            control: true,
+            chosen: Some(w.id.clone()),
+            auto: false,
+            cli: PathBuf::new(),
+            args: vec!["--session-id".into(), w.id.clone()],
+            message: None,
+            begin: Some(w.what.text.clone()),
+            note: None,
+            size: (80, 24),
         })
     }
 
@@ -1775,6 +1847,7 @@ impl Start {
             cli,
             args,
             message: o.message.clone(),
+            begin: None,
             note,
             size: (80, 24),
         })
@@ -1810,6 +1883,9 @@ impl Start {
             self.chosen,
             Some((kept::folder()?, held)),
         );
+        if let Some(text) = self.begin {
+            chat.screen(ScreenOrder::Begin { text });
+        }
         let base = listen(chat.clone()).await.map_err(text)?;
         let put = |name: &str, s: &str| {
             let p = files.0.join(name);

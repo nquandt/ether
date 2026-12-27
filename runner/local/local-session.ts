@@ -158,6 +158,9 @@ export default function (pi) {
       open?.answer(NO);
       ctx.abort();
       ctx.shutdown();
+    } else if (o.type === "begin") {
+      // The first message of a start from the web app: Ether does not have it, so Pi's report is its news.
+      pi.sendUserMessage(o.text);
     } else if (o.type === "say") {
       ctx.ui.notify("A message from the web app", "info");
       fromWeb.push(o.text.trim());

@@ -222,6 +222,11 @@ pub fn is_locked(file: &Path) -> bool {
     one_try(file).is_ok_and(|f| f.is_none())
 }
 
+/// Whether this computer had the session `key` before.
+pub fn had(dir: &Path, key: &str) -> bool {
+    dir.join(format!("{key}.lock")).exists()
+}
+
 /// Whether the session `key` runs in some process now.
 pub fn runs(dir: &Path, key: &str) -> bool {
     is_locked(&dir.join(format!("{key}.lock")))

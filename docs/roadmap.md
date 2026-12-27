@@ -51,7 +51,6 @@ We read the shapes of real agent sessions of one project in another tool, to des
 
 ## After V1
 
-- **A local session that starts from the web** (decision 2026-12-25), for a computer whose person turned it on there. `ether chat` is built ([design/local-sessions.md](design/local-sessions.md)).
 - **Event intake** for webhooks (see decisions): a Cloudflare Worker with a queue first, then an Azure Function with Service Bus. Polling slows down while the intake is healthy; catch-up stays.
 - A real OIDC provider check, and an Azure DevOps check on a real project.
 - Passkeys.

@@ -4089,6 +4089,311 @@
         }
       }
     },
+    "/s/{space}/computers": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "The person's computers where a local session can start from the web app.",
+        "operationId": "list_computers",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Computer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/s/{space}/computers/{id}": {
+      "delete": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "The person turned it off at the computer: it goes from the list.",
+        "operationId": "remove_computer",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/s/{space}/computers/{id}/orders": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Keeps this computer in the list, and says which starts wait for it: a line\nfor each, and empty lines while there is none. It stays open.",
+        "operationId": "computer_orders",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComputerHere"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One JSON object in a line for each start"
+          }
+        }
+      }
+    },
+    "/s/{space}/computers/{id}/starts": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Asks a computer to start a local session. It asks before commands, as each\nsession with no `--auto`. Look at the start until it is started or failed.",
+        "operationId": "start_on_computer",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewWebStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebStartNow"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/s/{space}/computers/{id}/starts/{start}": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "How far a start is.",
+        "operationId": "look_at_start",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "start",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebStartNow"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/s/{space}/computers/{id}/starts/{start}/failed": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "The computer says why a start did not work.",
+        "operationId": "start_failed",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "start",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebStartFailed"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/s/{space}/computers/{id}/starts/{start}/take": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "The computer takes a start: what it has to start. Too late, it gets a\nrefusal and starts nothing.",
+        "operationId": "take_start",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "start",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebStartWhat"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/s/{space}/inbox/{id}": {
       "post": {
         "tags": [
@@ -7107,6 +7412,53 @@
           "owner_sign_in",
           "invite"
         ]
+      },
+      "Computer": {
+        "type": "object",
+        "description": "A computer where the person can start a local session.",
+        "required": [
+          "id",
+          "name",
+          "folders",
+          "connected"
+        ],
+        "properties": {
+          "connected": {
+            "type": "boolean",
+            "description": "It takes a start now."
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ComputerHere": {
+        "type": "object",
+        "description": "What the computer says about itself.",
+        "required": [
+          "name",
+          "folders"
+        ],
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          }
+        }
       },
       "CopilotSignIn": {
         "type": "object",
@@ -10558,6 +10910,25 @@
             "description": "The first message of each run's thread; the event follows it."
           }
         }
+      },
+      "NewWebStart": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WebStartWhat"
+          },
+          {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "A new ID that the web app makes: small letters, digits and `-`. The\nsame ID again is the same start."
+              }
+            }
+          }
+        ]
       },
       "NewWorkItem": {
         "type": "object",
@@ -14357,6 +14728,83 @@
           },
           "version": {
             "type": "string"
+          }
+        }
+      },
+      "WebStartFailed": {
+        "type": "object",
+        "required": [
+          "problem"
+        ],
+        "properties": {
+          "problem": {
+            "type": "string"
+          }
+        }
+      },
+      "WebStartNow": {
+        "type": "object",
+        "required": [
+          "stage"
+        ],
+        "properties": {
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it did not start."
+          },
+          "stage": {
+            "$ref": "#/components/schemas/WebStartStage"
+          },
+          "thread": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The thread of a session that started."
+          }
+        }
+      },
+      "WebStartStage": {
+        "type": "string",
+        "enum": [
+          "waiting",
+          "starting",
+          "started",
+          "failed"
+        ]
+      },
+      "WebStartWhat": {
+        "type": "object",
+        "description": "The session that the person wants.",
+        "required": [
+          "folder",
+          "text"
+        ],
+        "properties": {
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A model backend; else the person's first one."
+          },
+          "folder": {
+            "type": "string",
+            "description": "One of the folders of the computer."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A model of it; else its default one."
+          },
+          "text": {
+            "type": "string",
+            "description": "The first message."
           }
         }
       },

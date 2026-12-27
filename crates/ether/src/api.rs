@@ -56,6 +56,7 @@ pub struct ChangedError {
     pub current: Value,
 }
 
+#[derive(Debug)]
 pub struct Fail(StatusCode, String, String, Option<Value>);
 
 impl Fail {
@@ -6173,6 +6174,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .merge(crate::directory::routes())
         .merge(crate::work_source::routes())
         .merge(crate::local_session::routes())
+        .merge(crate::computers::routes())
         .merge(crate::push::routes())
         .merge(crate::speech::routes())
         .routes(routes!(projects, add_project))
