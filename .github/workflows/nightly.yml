@@ -1,0 +1,38 @@
+name: nightly
+
+# Each night, the tests that depend on time run many times on every OS. A
+# failure here is a fault of Ether or of a test, also when the next round
+# passes: find the cause.
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: For how many minutes new rounds start
+        default: "60"
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      # The version is in rust-toolchain.toml.
+      - run: rustup toolchain install
+      # As in ci.yml: the tests make their temp folders on the fast disk.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - run: bash .github/scripts/repeat.sh "$MINUTES"
+        shell: bash
+        env:
+          MINUTES: ${{ inputs.minutes || '60' }}
