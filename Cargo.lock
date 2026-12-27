@@ -1117,9 +1117,11 @@ dependencies = [
 name = "ether-os"
 version = "0.1.30"
 dependencies = [
+ "rustix",
  "tempfile",
  "tokio",
  "windows-service",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

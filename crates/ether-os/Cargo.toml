@@ -9,12 +9,28 @@ version.workspace = true
 [dependencies]
 tokio = { workspace = true, features = ["fs"] }
 
+[target."cfg(unix)".dependencies]
+rustix = { version = "1.1.6", features = ["process", "termios"] }
+
 [target."cfg(windows)".dependencies]
 windows-service = "0.8.1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
-[lints]
-workspace = true
+# The workspace forbids unsafe code. A few calls have no safe wrapper (a pipe
+# for one user, the console); they live in `src/sys` only, which allows them,
+# and every other module keeps the rule.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

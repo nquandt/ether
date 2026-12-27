@@ -1,7 +1,7 @@
 //! Starting programs, and the signals that end this one.
 
 use std::io;
-use std::process::Command;
+use std::process::{Child, Command};
 
 /// A command that is a batch file on Windows (`az` is one): only `cmd` runs
 /// those.
@@ -47,8 +47,9 @@ pub fn replace(cmd: &mut Command) -> Option<io::Error> {
 
 /// Starts `cmd` so that it goes on when this process ends: on Windows with
 /// no console, in a group of its own and outside the job of a scheduled
-/// task, if that job allows it.
-pub fn spawn_detached(cmd: &mut Command) -> io::Result<()> {
+/// task, if that job allows it. On Unix the program calls [`leave_terminal`]
+/// itself.
+pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -56,16 +57,39 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<()> {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
-        if let Err(e) = cmd.spawn() {
+        cmd.spawn().or_else(|e| {
             // The job of the task may not allow a breakaway.
             cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
             cmd.spawn()
-                .map_err(|e2| io::Error::new(e2.kind(), format!("{e}; {e2}")))?;
-        }
-        Ok(())
+                .map_err(|e2| io::Error::new(e2.kind(), format!("{e}; {e2}")))
+        })
     }
     #[cfg(not(windows))]
-    cmd.spawn().map(drop)
+    cmd.spawn()
+}
+
+/// Makes this process independent of the terminal that it came from: on Unix
+/// a session of its own, so that a closed terminal sends it no SIGHUP. On
+/// Windows [`spawn_detached`] did it.
+pub fn leave_terminal() -> io::Result<()> {
+    #[cfg(unix)]
+    rustix::process::setsid()?;
+    Ok(())
+}
+
+/// Ends a child at once that does not end by itself (SIGKILL). The caller
+/// did not wait for it yet, so the ID is still its own. Windows has no softer
+/// way that a program could ignore, so there is nothing left to do there.
+pub fn kill_child(pid: u32) {
+    #[cfg(unix)]
+    if let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
 }
 
 #[cfg(test)]
@@ -91,6 +115,6 @@ mod tests {
     fn a_detached_program_starts() {
         let mut c = script(if cfg!(windows) { "ver" } else { "true" });
         c.stdout(std::process::Stdio::null());
-        spawn_detached(&mut c).unwrap();
+        assert!(spawn_detached(&mut c).unwrap().wait().unwrap().success());
     }
 }
