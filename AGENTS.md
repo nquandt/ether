@@ -18,7 +18,7 @@ Run the ones for what you changed. CI runs the same ones, on Linux.
 | Rust | `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `bash .github/scripts/os-boundary.sh`, `cargo test --locked` |
 | `web/` | in `web/`: `npm run build` and `npm test` |
 | `runner/` | in `runner/`: `npm run typecheck` and `npm test`, then the Rust tests with the runner (below) |
-| the HTTP API | `cargo test --locked -p ether openapi`, which says how to write `web/openapi.json` again, then `npm run gen` in `web/` |
+| the HTTP API | `cargo run -q -p ether -- openapi > web/openapi.json`, then `npm run gen` in `web/`. A test compares the file with the code |
 
 - One test: `cargo test --locked -p ether --test it runner::<name>`. All integration tests of the node are one program, `it`.
 - The tests that start the real runner or the real Pi are off by default. `ETHER_TEST_RUNNER=1` and `ETHER_TEST_PI=1` turn them on; `.github/workflows/ci.yml` (job `end-to-end`) has the exact commands.
