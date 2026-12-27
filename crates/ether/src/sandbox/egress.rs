@@ -393,6 +393,18 @@ impl EgressProxy {
         policy: EgressPolicy,
         bind: IpAddr,
     ) -> std::io::Result<SocketAddr> {
+        self.open_at(sandbox, policy, SocketAddr::new(bind, 0))
+            .await
+    }
+
+    /// [`Self::open`] at a port that the sandbox knows already: the node
+    /// started again, and the sandbox still runs.
+    pub async fn open_at(
+        self: &Arc<Self>,
+        sandbox: &str,
+        policy: EgressPolicy,
+        at: SocketAddr,
+    ) -> std::io::Result<SocketAddr> {
         policy
             .validate()
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
@@ -403,7 +415,7 @@ impl EgressProxy {
                 return Ok(*addr);
             }
         }
-        let listener = TcpListener::bind(SocketAddr::new(bind, 0)).await?;
+        let listener = TcpListener::bind(at).await?;
         let addr = listener.local_addr()?;
         let weak = Arc::downgrade(self);
         let name = sandbox.to_string();
@@ -941,6 +953,25 @@ mod tests {
         })
         .await;
         assert_eq!(c, 3);
+    }
+
+    #[tokio::test]
+    async fn the_next_node_listens_at_the_port_that_the_sandbox_knows() {
+        let deny = EgressPolicy::deny_all;
+        let first = EgressProxy::new();
+        let local = IpAddr::from([127, 0, 0, 1]);
+        let at = first.open("s", deny(), local).await.unwrap();
+        let next = EgressProxy::new();
+        assert_eq!(next.set_policy("s", deny()), Ok(false));
+        assert!(next.open_at("s", deny(), at).await.is_err(), "still in use");
+        first.close("s");
+        // The listener goes when its task ends.
+        while next.open_at("s", deny(), at).await.is_err() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(next.addr_of("s"), Some(at));
+        assert_eq!(next.set_policy("s", deny()), Ok(true));
+        assert!(TcpStream::connect(at).await.is_ok());
     }
 
     #[test]

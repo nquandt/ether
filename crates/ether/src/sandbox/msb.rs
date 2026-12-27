@@ -141,6 +141,19 @@ fn info_of(name: &str, v: &Value) -> SandboxInfo {
     }
 }
 
+/// The port of the proxy in a sandbox's environment, from `msb inspect`.
+fn proxy_port(v: &Value) -> Option<u16> {
+    v["config"]["env"]
+        .as_array()?
+        .iter()
+        .find(|e| e["key"] == EGRESS_ENV)?["value"]
+        .as_str()?
+        .rsplit_once(':')?
+        .1
+        .parse()
+        .ok()
+}
+
 fn is_missing(e: &GroupError) -> bool {
     matches!(e, GroupError::Other(m) if m.contains("not found"))
 }
@@ -188,16 +201,31 @@ impl MsbGroup {
         })
     }
 
-    async fn read(&self, name: &str) -> Result<Option<SandboxInfo>, GroupError> {
+    async fn read_raw(&self, name: &str) -> Result<Option<Value>, GroupError> {
         match self.msb(&["inspect", name, "--format", "json"]).await {
-            Ok(raw) => {
-                let v: Value =
-                    serde_json::from_str(&raw).map_err(|e| GroupError::Other(e.to_string()))?;
-                Ok(Some(info_of(name, &v)))
-            }
+            Ok(raw) => serde_json::from_str(&raw)
+                .map(Some)
+                .map_err(|e| GroupError::Other(e.to_string())),
             Err(e) if is_missing(&e) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    async fn read(&self, name: &str) -> Result<Option<SandboxInfo>, GroupError> {
+        Ok(self.read_raw(name).await?.map(|v| info_of(name, &v)))
+    }
+
+    /// The node started again and has no listener for a sandbox that still
+    /// runs: opens it at the only port that the sandbox can reach.
+    async fn open_again(&self, name: &str, p: &EgressPolicy) -> Result<(), GroupError> {
+        let v = self.read_raw(name).await?.ok_or(GroupError::Gone)?;
+        let port = proxy_port(&v)
+            .ok_or_else(|| GroupError::Other("the sandbox names no proxy port".into()))?;
+        self.proxy
+            .open_at(name, p.clone(), (Ipv4Addr::LOCALHOST, port).into())
+            .await
+            .map(|_| ())
+            .map_err(|e| GroupError::Other(format!("the egress proxy at port {port}: {e}")))
     }
 }
 
@@ -331,7 +359,7 @@ impl SandboxGroup for MsbGroup {
     async fn set_egress(&self, sb: &SandboxRef, p: &EgressPolicy) -> Result<(), GroupError> {
         match self.proxy.set_policy(&sb.name, p.clone()) {
             Ok(true) => Ok(()),
-            Ok(false) => Err(GroupError::Gone),
+            Ok(false) => self.open_again(&sb.name, p).await,
             Err(e) => Err(GroupError::Other(e)),
         }
     }
@@ -372,6 +400,19 @@ mod tests {
             "{EGRESS_ENV}=http://host.microsandbox.internal:47001"
         )));
         assert!(s.ends_with("ghcr.io/x/y:1 -- sleep 9"), "{s}");
+    }
+
+    #[test]
+    fn a_sandbox_tells_the_port_of_its_proxy() {
+        let of = |url: &str| {
+            proxy_port(&serde_json::json!({"config": {"env": [
+                {"key": "PATH", "value": "/bin:/usr/bin"},
+                {"key": EGRESS_ENV, "value": url},
+            ]}}))
+        };
+        assert_eq!(of("http://host.microsandbox.internal:47001"), Some(47001));
+        assert_eq!(of("http://host.microsandbox.internal"), None);
+        assert_eq!(proxy_port(&serde_json::json!({"config": {}})), None);
     }
 
     #[test]
