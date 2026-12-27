@@ -6,11 +6,13 @@
 //!
 //! This crate knows nothing of the node: it does not depend on `ether`.
 
+pub mod console;
 pub mod files;
 pub mod folders;
 pub mod process;
 pub mod service;
 pub mod socket;
+mod sys;
 
 use std::path::{Path, PathBuf};
 

@@ -93,3 +93,52 @@ test("it tells whether the person stopped the turn", async () => {
     { type: "working", on: false, stopped: true },
   ]);
 });
+
+test("in a background process it stops and starts Pi's screen for each window", async () => {
+  const real = globalThis.fetch;
+  // The orders go out one by one; then the request stays open.
+  const orders = [{ type: "hide" }, { type: "hide" }, { type: "show", mark: "<1>" }, { type: "show", mark: "<2>" }, { type: "quit" }];
+  const told: string[] = [];
+  let quit = () => {};
+  const done = new Promise<void>((r) => (quit = r));
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/orders")) {
+      const o = orders.shift();
+      return o ? new Response(JSON.stringify([o])) : new Promise(() => {});
+    }
+    told.push(JSON.parse(String(init?.body)).type);
+    return new Response(JSON.stringify({ status: "" }));
+  };
+  process.env.ETHER_CHAT_HOLDER = "1";
+  try {
+    const { default: held } = await import(`${file}?held`);
+    const on = new Map<string, (e: unknown, c: unknown) => unknown>();
+    const commands = new Map<string, () => unknown>();
+    held({
+      registerProvider() {},
+      registerCommand: (n: string, o: { handler: () => unknown }) => void commands.set(n, o.handler),
+      getSessionName() {},
+      on: (n: string, f: (e: unknown, c: unknown) => unknown) => void on.set(n, f),
+    });
+    const did: string[] = [];
+    const tui = {
+      stopped: false,
+      stop: () => (did.push("stop"), (tui.stopped = true)),
+      start: () => (did.push("start"), (tui.stopped = false)),
+      requestRender: (all: boolean) => did.push(all ? "all" : "some"),
+      terminal: { write: (s: string) => did.push(s) },
+    };
+    const ui = { setStatus() {}, notify() {}, onTerminalInput() {}, setWidget: (_n: string, make?: (t: unknown) => unknown) => void make?.(tui) };
+    const sessionManager = { getSessionId: () => "s", getSessionFile: () => "f", getSessionName() {}, getEntries: () => [], getBranch: () => [] };
+    const c = { cwd: work, ui, sessionManager, abort: () => did.push("abort"), shutdown: () => (did.push("shutdown"), quit()) };
+    await on.get("session_start")!({ reason: "startup" }, c);
+    await done;
+    // Two starts with no stop between them would give each key twice.
+    assert.deepEqual(did, ["stop", "<1>", "start", "all", "stop", "<2>", "start", "all", "abort", "shutdown"]);
+    await commands.get("detach")!();
+    assert.deepEqual(told.filter((t) => t === "screen" || t === "detach"), ["screen", "detach"]);
+  } finally {
+    delete process.env.ETHER_CHAT_HOLDER;
+    globalThis.fetch = real;
+  }
+});

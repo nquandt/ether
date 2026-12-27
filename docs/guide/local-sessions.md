@@ -26,9 +26,32 @@ Ether takes out secrets of known shapes before it saves the thread. It cannot kn
 
 Only you see your sessions in Ether. In a company, the people who run the servers can read what is stored there, and `ether chat` says so when it starts.
 
+## Close the terminal, and come back
+
+The session does not need its terminal. Write `/detach`, or close the terminal: the agent works on in the background, on your computer. Its questions come to the web app and to your phone.
+
+| Command | Does |
+| --- | --- |
+| `ether chat list` | shows the sessions that run on this computer, and which one waits for you |
+| `ether chat attach` | opens the newest one again. Add the ID from the list for another one. |
+| `ether chat kill <id>` | ends one. Its last messages are saved first. |
+
+```
+$ ether chat list
+ID        STATE     WINDOW  STARTED         FOLDER           TITLE
+3f9a01c7  asks you  none    12 minutes ago  /home/sam/shop   Update the build and run all tests
+b2207de4  idle      open    2 hours ago     /home/sam/notes  Why is my disk full?
+```
+
+- What you typed and did not send is still there.
+- A session has one window. When you open it in a second terminal, the first one closes its window.
+- Ctrl+D, or `/quit`, ends the session.
+- A session with no window that does nothing for 24 hours ends by itself. A question that waits for you keeps it open.
+- When the computer sleeps, the agent stops too, and goes on after that. A restart or a sign-out ends the session. Then use `ether chat --continue`.
+
 ## From the browser or your phone
 
-While the terminal is open, you can use its thread in the web app too:
+While the session runs, also without its terminal, you can use its thread in the web app too:
 
 - **Write a message.** While the agent works, the message steers it. Else it starts the next turn.
 - **Answer a question.** The first answer counts, in the terminal or in the web app.
@@ -36,7 +59,7 @@ While the terminal is open, you can use its thread in the web app too:
 
 If you turn notifications on in **Settings**, **My devices**, your phone tells you when the agent asks something that you did not answer in 10 seconds. A tap opens the thread. With **Tell me when an agent finishes**, it also tells you when the agent ends its turn. See [Notifications](inbox.md#notifications).
 
-The terminal shows what comes from the web app. A message to a terminal that is not connected is refused, so an old message never acts on your computer later. You start and resume a session only in a terminal.
+The terminal shows what comes from the web app. A message to a session that is closed or not connected is refused, so an old message never acts on your computer later. You start and resume a session only in a terminal.
 
 `ether chat --no-web-control` makes the thread read-only in the web app. Your phone still tells you about a question, but you answer it in the terminal. Use it when somebody else can be at a browser where you are signed in.
 
@@ -56,7 +79,7 @@ The agent in your terminal can give a part of its work to a [helper](agents.md#h
 - **What the helper gets:** the task that your agent writes and, if your agent names one, a new copy of a repository that you connected in Ether. It does not see your files, your changes that you did not push, your tools or your sign-ins.
 - **What comes back:** a report. If the helper changed files, your agent gets the change as a patch file. Nothing on your computer changes until your agent applies it, and it asks you as for each other command.
 - **While your agent waits,** you can write a message or press Esc. The helper works on.
-- **When you leave `ether chat`,** the helpers of the session stop. When only the connection is away, they work on, and the report waits for your agent.
+- **When the session ends,** its helpers stop. When only the connection is away, they work on, and the report waits for your agent.
 
 The page of the thread shows each helper. Select one to read what it did, or to stop it.
 
@@ -71,7 +94,7 @@ The page of the thread shows each helper. Select one to read what it did, or to 
 | `ether chat --model <name>` | uses another model |
 | `/model` in the session | shows all your models in Ether, and changes to one of them. Do not use `/login`: it goes around Ether |
 
-The session goes on in the same thread. When you leave the terminal, it shows the command for that session.
+The session goes on in the same thread. When you end it, the terminal shows the command for that session. If the session still runs on this computer, `--continue` and `--resume <thread>` open its window.
 
 **On another computer,** the conversation comes back, but the files and the tools do not. `ether chat` tells you and the agent so. The session goes on in the current folder. If the session is still open in another terminal, `ether chat` asks before it ends it there. If the session went on in two places, you choose one of them. A session of more than 32 MB goes on only on its own computer.
 

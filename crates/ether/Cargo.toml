@@ -54,6 +54,7 @@ getrandom = "0.3"
 httpdate = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 percent-encoding = "2"
+portable-pty = "0.9.0"
 regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
 rusqlite = "0.44.0"
@@ -85,7 +86,6 @@ aws-lc-rs = "1"
 ether-mesh = { path = "../ether-mesh" }
 ether-speech = { path = "../ether-speech", features = ["fake"] }
 ether-trust = { path = "../ether-trust" }
-portable-pty = "0.9.0"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = "0.29"

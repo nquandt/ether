@@ -121,7 +121,7 @@ fn file_of(sessions: &Path, person: &str, thread: &str) -> Option<PathBuf> {
 }
 
 /// The ID of a thread, from the ID or the address of its page.
-fn thread_id(s: &str) -> Option<&str> {
+pub fn thread_id(s: &str) -> Option<&str> {
     let s = s.trim().trim_end_matches('/');
     let id = s.rsplit('/').next()?.split(['?', '#']).next()?;
     id.starts_with("th_").then_some(id)
@@ -159,7 +159,7 @@ pub struct Resumed {
     pub note: Option<String>,
 }
 
-fn ago(ms: u64) -> String {
+pub fn ago(ms: u64) -> String {
     match now_ms().saturating_sub(ms) / 60_000 {
         0 => "less than a minute ago".into(),
         1 => "1 minute ago".into(),

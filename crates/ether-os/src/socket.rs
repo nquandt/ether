@@ -30,6 +30,42 @@ pub async fn connect(
     }
 }
 
+/// Connects to the socket of a [`Listener::bind_private`]. On Windows it must
+/// belong to this user: another user could take the name of a pipe. On Unix
+/// the folder of the socket keeps others out.
+pub async fn connect_private(
+    address: &str,
+) -> io::Result<impl AsyncRead + AsyncWrite + Send + Unpin + use<>> {
+    #[cfg(unix)]
+    {
+        connect(address).await
+    }
+    #[cfg(windows)]
+    {
+        const ERROR_PIPE_BUSY: i32 = 231;
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let pipe = loop {
+            match tokio::net::windows::named_pipe::ClientOptions::new().open(address) {
+                // The listener makes the next instance now.
+                Err(e)
+                    if e.raw_os_error() == Some(ERROR_PIPE_BUSY)
+                        && tokio::time::Instant::now() < until =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                r => break r?,
+            }
+        };
+        match crate::sys::windows::is_of_user(&pipe)? {
+            true => Ok(pipe),
+            false => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the pipe belongs to another user",
+            )),
+        }
+    }
+}
+
 /// Deletes the socket file of a listener that ended. A pipe has no file.
 pub fn remove(address: &str) {
     if !cfg!(windows) {
@@ -37,13 +73,16 @@ pub fn remove(address: &str) {
     }
 }
 
-/// The server's end. Only the current user can connect on Unix (mode 0600);
-/// on Windows only programs of this computer.
+/// The server's end. Only the current user can connect on Unix (mode 0600).
+/// On Windows only programs of this computer can: of each user with
+/// [`Listener::bind`], of the current user with [`Listener::bind_private`].
 pub struct Listener {
     #[cfg(unix)]
     inner: tokio::net::UnixListener,
     #[cfg(windows)]
     name: String,
+    #[cfg(windows)]
+    private: bool,
     /// The instance that waits for the next client; `None` when no further
     /// one could be made.
     #[cfg(windows)]
@@ -60,6 +99,12 @@ impl Listener {
         Ok(Listener { inner })
     }
 
+    /// Only the current user can connect. The folder of the socket must be
+    /// private: the file gets its mode after it is there.
+    pub fn bind_private(address: &str) -> io::Result<Listener> {
+        Listener::bind(address)
+    }
+
     /// The next client; an error is about that client only. `None`: the
     /// socket takes no more. A call may be dropped before it answers.
     pub async fn accept(
@@ -72,14 +117,34 @@ impl Listener {
 #[cfg(windows)]
 impl Listener {
     pub fn bind(address: &str) -> io::Result<Listener> {
-        let next = tokio::net::windows::named_pipe::ServerOptions::new()
-            .first_pipe_instance(true)
-            .reject_remote_clients(true)
-            .create(address)?;
+        Listener::new(address, false)
+    }
+
+    /// Only the current user can connect, not even an administrator.
+    pub fn bind_private(address: &str) -> io::Result<Listener> {
+        Listener::new(address, true)
+    }
+
+    fn new(address: &str, private: bool) -> io::Result<Listener> {
         Ok(Listener {
             name: address.to_string(),
-            next: Some(next),
+            private,
+            next: Some(Listener::pipe(address, private, true)?),
         })
+    }
+
+    fn pipe(
+        address: &str,
+        private: bool,
+        first: bool,
+    ) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+        if private {
+            return crate::sys::windows::user_pipe(address, first);
+        }
+        tokio::net::windows::named_pipe::ServerOptions::new()
+            .first_pipe_instance(first)
+            .reject_remote_clients(true)
+            .create(address)
     }
 
     /// The next client; an error is about that client only. `None`: the
@@ -93,10 +158,7 @@ impl Listener {
         server.connect().await?;
         // Make the next instance before this one is served, so a client
         // that comes after this answer always finds one.
-        let next = tokio::net::windows::named_pipe::ServerOptions::new()
-            .reject_remote_clients(true)
-            .create(&self.name)
-            .ok();
+        let next = Listener::pipe(&self.name, self.private, false).ok();
         let stream = std::mem::replace(&mut self.next, next);
         // With no next instance this client is not served either.
         Ok(stream.filter(|_| self.next.is_some()))
@@ -128,6 +190,34 @@ mod tests {
             server.write_all(b"ok!").await.unwrap();
             client.read_exact(&mut got).await.unwrap();
             assert_eq!(&got, b"ok!");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_private_socket_is_for_its_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = test_address(dir.path(), "private");
+        let mut l = Listener::bind_private(&at).unwrap();
+        for _ in 0..2 {
+            let (client, server) = tokio::join!(connect_private(&at), l.accept());
+            let (mut client, mut server) = (client.unwrap(), server.unwrap().unwrap());
+            client.write_all(b"hi").await.unwrap();
+            let mut got = [0; 2];
+            server.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got, b"hi");
+        }
+        // Nobody else can take the name.
+        #[cfg(windows)]
+        {
+            assert!(Listener::bind_private(&at).is_err());
+            let pipe = tokio::net::windows::named_pipe::ClientOptions::new()
+                .open(&at)
+                .unwrap();
+            let acl = crate::sys::windows::access_of(&pipe).unwrap();
+            let (owner, access) = acl.split_once("D:").unwrap();
+            let me = owner.strip_prefix("O:").unwrap();
+            // One entry, for this user.
+            assert_eq!(access, format!("P(A;;FA;;;{me})"));
         }
     }
 

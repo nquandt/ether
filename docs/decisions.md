@@ -755,13 +755,26 @@ All steps are in: the terminal and its thread, the web app, and a resume on anot
 - **Always a thread in the own space.** The session uses the person's models through Ether, and the web app shows it from its first moment. It is never in a project.
 - **The same session as in a sandbox, on another computer and folder.** The two share what they can. Each Ether tool of the Assistant is there in both, with the same rules.
 - **Pi with its own TUI,** the same version as in the sandboxes. The sandbox path (Pi in RPC mode) stays as it is.
-- **Started and resumed by hand, in a terminal.** No node takes it over, and nothing starts it again. The web app controls it only while the terminal is open. What a person writes there acts at once or is refused, never later. A start from the web can come later, for a computer whose person turned it on there.
+- **Started and resumed by hand, in a terminal.** No node takes it over, and nothing starts it again. The web app controls it only while the session runs. What a person writes there acts at once or is refused, never later. A start from the web can come later, for a computer whose person turned it on there.
 - **Another computer may resume it,** with a clear warning that files and tools may be missing. Ether does not block it.
 - **No files are saved.** The start folder can be anything, with or without Git. Ether keeps the conversation, not the tree: no step files, no diff, no restore, no "Open PR".
 - **It asks before commands and before changes outside the start folder;** `--auto` or `/auto` in the terminal turns that off.
 - **Model calls go over the signed-in connection of the CLI.** The gateway's listener stays private.
 - **Only its author** sees, controls and resumes it; the owner of the deployment has no exception.
 - **On in a company deployment too.** Who runs the servers can read a session; the guide and the command say so.
+
+### One background process for each session (2026-12-26)
+
+Issue #265. A session goes on when its terminal closes. Design: [design/local-sessions.md](design/local-sessions.md#the-session-goes-on-without-its-terminal).
+
+- **One process for each session, not one for all.** A crash or an update touches one session only. There is no service to install, to start or to keep alive, and nothing runs when no session does.
+- **The process has the terminal of Pi and the connection to Ether.** `ether chat` is a window onto it. So there is one path for all windows, the first one too.
+- **Pi's own screen, not a copy of it.** The extension stops and starts Pi's screen for each window. A terminal emulator in the process, as tmux has it, would be a second place that must understand each new mode of Pi.
+- **One window at a time, and the new one wins.** Two sizes of one screen do not fit, and the person is where the new window is.
+- **Only this user can open the socket.** Who opens it types into an agent that acts as the person.
+- **It ends by itself after 24 hours** with no window, no work and no open question. A question can wait over a weekend; a session that nobody uses does not stay for ever.
+- **`portable-pty` is a dependency of the program now** (MIT). It was there for the tests, and it covers ConPTY and Unix.
+- Not in this step: a session that comes back by itself after a restart, and a start from the web.
 
 ### A file next to the conversation, and the design canvas (owner, 2026-12-25)
 

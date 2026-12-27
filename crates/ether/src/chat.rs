@@ -2,14 +2,20 @@
 //! sandbox. The node's side is [`crate::local_session`]. See
 //! `docs/design/local-sessions.md`.
 //!
-//! It starts Pi with its own TUI in the same terminal. Pi talks to this
-//! process on loopback, with a token in the path that is new at each start:
+//! It prepares the session in the person's terminal and gives it to a
+//! background process ([`crate::chat_holder`]), which has the terminal of Pi
+//! and this module's [`Chat`]. `ether chat` is then a window onto it
+//! ([`crate::chat_window`]). With no terminal, Pi runs in this process.
+//!
+//! Pi has its own TUI. It talks to the process that started it on loopback,
+//! with a token in the path that is new at each start:
 //!
 //! - `model/...`: a model call, which goes to Ether with the person's
 //!   sign-in. No model credential comes to this computer.
 //! - `tool/<name>`: an Ether tool.
 //! - `orders`: what the person writes, answers or stops in the web app. This
-//!   process keeps a request to Ether open for it.
+//!   process keeps a request to Ether open for it. The background process
+//!   also shows, hides and ends the screen of Pi in this way.
 //! - `event`: what is said and done (`runner/local/local-session.ts`). It becomes
 //!   the thread in the person's own space, without secrets of known shapes.
 //!
@@ -22,7 +28,8 @@
 //! After each turn Ether gets Pi's session file too, so that the person can
 //! go on on another computer (see [`crate::chat_session`]).
 
-use std::io;
+use std::ffi::OsString;
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -36,14 +43,14 @@ use axum::{Json, Router};
 use futures_util::{Stream, StreamExt};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::Method;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 
 use crate::app::random_hex;
 use crate::chat_session::{self, Resumed};
-use crate::client::{Api, ClientError};
+use crate::client::{Api, ClientError, Login, access_from_env};
 use crate::helpers;
 use crate::import::{ToolLine, clean};
 use crate::local_session::{
@@ -51,6 +58,7 @@ use crate::local_session::{
     LocalSetup, LocalStart, LocalStarted, MODEL, Numbered, Order,
 };
 use crate::types::LocalQuestion;
+use crate::{chat_holder, chat_window};
 
 const EXTENSION: &str = include_str!("../../../runner/local/local-session.ts");
 const TOOLS_EXTENSION: &str = include_str!("../../../runner/assets/ether-tools.ts");
@@ -180,7 +188,7 @@ impl Inner {
 }
 
 /// Where this process is.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Place {
     pub computer: String,
     pub folder: String,
@@ -203,8 +211,49 @@ pub struct Chat {
     chosen: Option<String>,
     now: Mutex<Option<Arc<Session>>>,
     /// Orders for the extension.
-    orders: Mutex<Vec<Order>>,
+    orders: Mutex<Vec<ForPi>>,
     ordered: Notify,
+    /// The background process, which has the terminal of Pi.
+    holder: Mutex<Option<mpsc::UnboundedSender<FromPi>>>,
+}
+
+/// An order for the extension.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum ForPi {
+    Web(Order),
+    Screen(ScreenOrder),
+}
+
+/// What the background process wants from Pi's screen.
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ScreenOrder {
+    /// Write `mark`, then all modes and the whole screen.
+    Show {
+        mark: String,
+    },
+    Hide,
+    /// End the session, also in the middle of a turn.
+    Quit,
+}
+
+/// What the extension tells the background process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FromPi {
+    /// It takes a [`ScreenOrder`]. Again after each change of the session.
+    Ready,
+    /// The person wants to close the window.
+    Detach,
+}
+
+/// A session at a glance.
+#[derive(Clone, Debug, Default)]
+pub struct Glance {
+    pub title: Option<String>,
+    pub working: bool,
+    pub asks: bool,
+    pub thread: Option<String>,
 }
 
 /// What the extension tells.
@@ -216,8 +265,13 @@ enum Event {
         #[serde(default)]
         file: Option<PathBuf>,
     },
+    /// Pi's screen can be shown and hidden.
+    Screen,
+    Detach,
     /// None: the question is closed.
-    Question { question: Option<LocalQuestion> },
+    Question {
+        question: Option<LocalQuestion>,
+    },
     Working {
         on: bool,
         /// The person stopped it.
@@ -286,6 +340,23 @@ impl Chat {
         o: &Options,
         chosen: Option<String>,
     ) -> Result<Arc<Chat>, ClientError> {
+        let (space, setup) = Chat::ask(&api, &place, o).await?;
+        Ok(Chat::new(
+            api,
+            space,
+            setup,
+            place,
+            !o.no_web_control,
+            chosen,
+        ))
+    }
+
+    /// The person's space, and what the agent needs.
+    async fn ask(
+        api: &Api,
+        place: &Place,
+        o: &Options,
+    ) -> Result<(String, LocalSetup), ClientError> {
         let me = api.me().await?;
         let space = me.person.space.clone();
         let mut path = format!("/s/{space}/local?");
@@ -316,17 +387,59 @@ impl Chat {
                 entry: setup.entry.clone(),
             });
         }
-        Ok(Arc::new(Chat {
+        Ok((space, setup))
+    }
+
+    fn new(
+        api: Api,
+        space: String,
+        setup: LocalSetup,
+        place: Place,
+        control: bool,
+        chosen: Option<String>,
+    ) -> Arc<Chat> {
+        Arc::new(Chat {
             api,
             space,
             setup,
             place,
-            control: !o.no_web_control,
+            control,
             chosen,
             now: Mutex::new(None),
             orders: Mutex::default(),
             ordered: Notify::new(),
-        }))
+            holder: Mutex::default(),
+        })
+    }
+
+    /// Pi's terminal is in the hands of the caller: what the extension tells
+    /// about its screen comes here.
+    pub fn hold(&self) -> mpsc::UnboundedReceiver<FromPi> {
+        let (to, from) = mpsc::unbounded_channel();
+        *self.holder.lock().expect("lock") = Some(to);
+        from
+    }
+
+    pub fn screen(&self, o: ScreenOrder) {
+        self.order(ForPi::Screen(o));
+    }
+
+    fn order(&self, o: ForPi) {
+        self.orders.lock().expect("lock").push(o);
+        self.ordered.notify_one();
+    }
+
+    pub fn glance(&self) -> Glance {
+        let Some(s) = self.session() else {
+            return Glance::default();
+        };
+        let i = s.inner.lock().expect("lock");
+        Glance {
+            title: i.title.clone(),
+            working: i.working,
+            asks: i.question.is_some(),
+            thread: i.started.as_ref().map(|t| t.thread.clone()),
+        }
     }
 
     fn session(&self) -> Option<Arc<Session>> {
@@ -513,8 +626,7 @@ impl Chat {
                             };
                             let now = self.session().is_some_and(|n| Arc::ptr_eq(&n, &s));
                             if o.n > after && now {
-                                self.orders.lock().expect("lock").push(o.order);
-                                self.ordered.notify_one();
+                                self.order(ForPi::Web(o.order));
                             }
                             after = after.max(o.n);
                         }
@@ -531,7 +643,7 @@ impl Chat {
     }
 
     /// The next orders for the extension; none after a time without one.
-    async fn next_orders(&self) -> Vec<Order> {
+    async fn next_orders(&self) -> Vec<ForPi> {
         loop {
             let got = std::mem::take(&mut *self.orders.lock().expect("lock"));
             if !got.is_empty() {
@@ -570,13 +682,24 @@ impl Chat {
             }
             return self.status();
         }
+        let told = match &e {
+            Event::Screen => Some(FromPi::Ready),
+            Event::Detach => Some(FromPi::Detach),
+            _ => None,
+        };
+        if let Some(told) = told {
+            if let Some(to) = &*self.holder.lock().expect("lock") {
+                let _ = to.send(told);
+            }
+            return self.status();
+        }
         let Some(s) = self.session() else {
             return String::new();
         };
         {
             let mut i = s.inner.lock().expect("lock");
             match e {
-                Event::Session { .. } => {}
+                Event::Session { .. } | Event::Screen | Event::Detach => {}
                 Event::Working { on, stopped } => {
                     if i.working && !on && !stopped {
                         i.ended = Some((random_hex(12), Instant::now()));
@@ -920,7 +1043,7 @@ async fn on_event(State(chat): State<Arc<Chat>>, Json(e): Json<Event>) -> Json<V
     Json(json!({ "status": chat.event(e).await }))
 }
 
-async fn on_orders(State(chat): State<Arc<Chat>>) -> Json<Vec<Order>> {
+async fn on_orders(State(chat): State<Arc<Chat>>) -> Json<Vec<ForPi>> {
     Json(chat.next_orders().await)
 }
 
@@ -1108,119 +1231,237 @@ impl Drop for Gone {
     }
 }
 
-/// `ether chat`: runs until the person leaves the TUI.
-pub async fn run(api: Api, computer: String, o: Options) -> Result<(), String> {
-    let text = |e: io::Error| e.to_string();
-    check_node().await?;
-    let dir = folder().ok_or("this user has no data folder")?;
-    let (agent, sessions) = (dir.join("agent"), dir.join("sessions"));
-    for d in [&dir, &agent, &sessions] {
-        ether_os::files::make_private_dir(d).map_err(text)?;
-    }
-    let mut cwd = std::env::current_dir().map_err(text)?;
-    let mut resumed: Option<Resumed> = None;
-    if let Some(Some(thread)) = &o.resume {
-        let ask = &chat_session::ask;
-        let r = chat_session::resume(&api, &sessions, &computer, &cwd, thread, ask).await?;
-        if r.folder != cwd {
-            println!("Folder: {}", r.folder.display());
+/// A session that is ready to start: all questions to the person are
+/// answered. It has the sign-in, so it goes to the background process on
+/// standard input, never on a command line or in a file.
+#[derive(Serialize, Deserialize)]
+pub struct Start {
+    login: Login,
+    space: String,
+    setup: LocalSetup,
+    /// `files` is there: the folder of this start.
+    pub place: Place,
+    control: bool,
+    chosen: Option<String>,
+    auto: bool,
+    /// Pi's program file.
+    cli: PathBuf,
+    /// Pi's arguments that say which session it opens, then the message.
+    args: Vec<String>,
+    /// The first message.
+    pub message: Option<String>,
+    /// What is different from the session before.
+    note: Option<String>,
+    /// The columns and rows of the first window.
+    pub size: (u16, u16),
+}
+
+/// How Pi starts.
+#[derive(Default)]
+pub struct PiStart {
+    pub args: Vec<OsString>,
+    pub env: Vec<(&'static str, OsString)>,
+    pub folder: PathBuf,
+}
+
+/// A session with its loopback address, for [`PiStart`].
+pub struct Open {
+    pub chat: Arc<Chat>,
+    pub pi: PiStart,
+    /// Its files go when it ends.
+    _files: Gone,
+}
+
+fn api_of(login: &Login, computer: &str) -> Result<Api, String> {
+    Ok(Api::of(login, computer)
+        .map_err(|e| e.to_string())?
+        .with_access(access_from_env()))
+}
+
+impl Start {
+    /// Asks and tells the person what there is to ask and to tell.
+    async fn prepare(login: Login, computer: String, o: &Options) -> Result<Start, String> {
+        let text = |e: io::Error| e.to_string();
+        let api = api_of(&login, &computer)?;
+        check_node().await?;
+        let dir = folder().ok_or("this user has no data folder")?;
+        let (agent, sessions) = (dir.join("agent"), dir.join("sessions"));
+        for d in [&dir, &agent, &sessions] {
+            ether_os::files::make_private_dir(d).map_err(text)?;
         }
-        cwd = r.folder.clone();
-        resumed = Some(r);
-    }
-    let files = Gone(dir.join(format!("start-{}", random_hex(6))));
-    ether_os::files::make_private_dir(&files.0).map_err(text)?;
-    let (branch, commit) = git_of(&cwd).await;
-    let place = Place {
-        computer,
-        folder: cwd.to_string_lossy().into_owned(),
-        branch,
-        commit,
-        files: Some(files.0.clone()),
-    };
-    let chosen = resumed.as_ref().map(|r| r.key.clone());
-    let chat = Chat::open(api, place, &o, chosen)
-        .await
-        .map_err(|e| e.to_string())?;
-    let cli = pi(&dir).await?;
-    write_settings(&agent).map_err(text)?;
+        let mut cwd = std::env::current_dir().map_err(text)?;
+        let mut resumed: Option<Resumed> = None;
+        if let Some(Some(thread)) = &o.resume {
+            let ask = &chat_session::ask;
+            let r = chat_session::resume(&api, &sessions, &computer, &cwd, thread, ask).await?;
+            if r.folder != cwd {
+                println!("Folder: {}", r.folder.display());
+            }
+            cwd = r.folder.clone();
+            resumed = Some(r);
+        }
+        let (branch, commit) = git_of(&cwd).await;
+        let place = Place {
+            computer,
+            folder: cwd.to_string_lossy().into_owned(),
+            branch,
+            commit,
+            files: Some(dir.join(format!("start-{}", random_hex(6)))),
+        };
+        let (space, setup) = Chat::ask(&api, &place, o)
+            .await
+            .map_err(|e| e.to_string())?;
+        let cli = pi(&dir).await?;
+        write_settings(&agent).map_err(text)?;
 
-    let base = listen(chat.clone()).await.map_err(text)?;
-    let put = |name: &str, s: &str| {
-        let p = files.0.join(name);
-        ether_os::files::write_private(&p, s.as_bytes()).map(|()| p)
-    };
-    let extension = put("local-session.ts", EXTENSION).map_err(text)?;
-    let tools_extension = put("ether-tools.ts", TOOLS_EXTENSION).map_err(text)?;
-    let mut rules = chat.setup.rules.clone();
-    if let Some(n) = resumed.as_ref().and_then(|r| r.note.as_ref()) {
-        println!("Caution: {n}");
-        rules += &format!("\n\n{n} Look before you rely on what you saw there.\n");
+        let note = resumed.as_ref().and_then(|r| r.note.clone());
+        if let Some(n) = &note {
+            println!("Caution: {n}");
+        }
+        println!(
+            "Model: {} ({}). /model shows your others. This session is a thread in your own space.",
+            setup.model, setup.backend_name
+        );
+        if setup.company {
+            println!("The people who run the servers of this Ether can read it.");
+        }
+        if o.no_web_control {
+            println!("The web app only shows this session (--no-web-control).");
+        }
+        if o.auto {
+            println!("The agent does not ask before commands and changes (--auto).");
+        }
+        let args = match &resumed {
+            Some(r) => vec!["--session".into(), r.file.to_string_lossy().into_owned()],
+            None if o.resume.is_some() => vec!["--resume".into()],
+            None if o.go_on => vec!["--continue".into()],
+            None => Vec::new(),
+        };
+        Ok(Start {
+            login,
+            space,
+            setup,
+            place,
+            control: !o.no_web_control,
+            chosen: resumed.map(|r| r.key),
+            auto: o.auto,
+            cli,
+            args,
+            message: o.message.clone(),
+            note,
+            size: (80, 24),
+        })
     }
-    let rules = put("ETHER.md", &rules).map_err(text)?;
-    for (name, text_) in SAVED {
-        put(name, text_).map_err(text)?;
-    }
-    let saved = files.0.join(SAVED[0].0);
-    let list = json!({"url": base, "saved": saved, "tools": chat.setup.tools});
-    let tools = put("ether-tools.json", &list.to_string()).map_err(text)?;
 
-    println!(
-        "Model: {} ({}). /model shows your others. This session is a thread in your own space.",
-        chat.setup.model, chat.setup.backend_name
-    );
-    if chat.setup.company {
-        println!("The people who run the servers of this Ether can read it.");
+    /// Makes the files of this start and its loopback address. `held`: the
+    /// caller has the terminal of Pi ([`Chat::hold`]).
+    pub async fn open(self, held: bool) -> Result<Open, String> {
+        let text = |e: io::Error| e.to_string();
+        let api = api_of(&self.login, &self.place.computer)?;
+        let dir = folder().ok_or("this user has no data folder")?;
+        let files = Gone(self.place.files.clone().ok_or("the start has no folder")?);
+        ether_os::files::make_private_dir(&files.0).map_err(text)?;
+        let folder = PathBuf::from(&self.place.folder);
+        let chat = Chat::new(
+            api,
+            self.space,
+            self.setup,
+            self.place,
+            self.control,
+            self.chosen,
+        );
+        let base = listen(chat.clone()).await.map_err(text)?;
+        let put = |name: &str, s: &str| {
+            let p = files.0.join(name);
+            ether_os::files::write_private(&p, s.as_bytes()).map(|()| p)
+        };
+        let extension = put("local-session.ts", EXTENSION).map_err(text)?;
+        let tools_extension = put("ether-tools.ts", TOOLS_EXTENSION).map_err(text)?;
+        let mut rules = chat.setup.rules.clone();
+        if let Some(n) = &self.note {
+            rules += &format!("\n\n{n} Look before you rely on what you saw there.\n");
+        }
+        let rules = put("ETHER.md", &rules).map_err(text)?;
+        for (name, text_) in SAVED {
+            put(name, text_).map_err(text)?;
+        }
+        let saved = files.0.join(SAVED[0].0);
+        let list = json!({"url": base, "saved": saved, "tools": chat.setup.tools});
+        let tools = put("ether-tools.json", &list.to_string()).map_err(text)?;
+
+        let mut args: Vec<OsString> = vec![self.cli.into()];
+        args.extend(["--provider", "ether", "--model"].map(OsString::from));
+        args.extend([(&chat.setup.model).into(), "-na".into()]);
+        args.extend(["-e".into(), extension.into()]);
+        args.extend(["-e".into(), tools_extension.into()]);
+        args.extend(["--append-system-prompt".into(), rules.into()]);
+        args.extend(["--session-dir".into(), dir.join("sessions").into()]);
+        args.extend(
+            self.args
+                .into_iter()
+                .chain(self.message)
+                .map(OsString::from),
+        );
+        let bit = |on: bool| OsString::from(if on { "1" } else { "0" });
+        let models = providers(&base, &chat.setup.models).to_string();
+        let env = vec![
+            ("PI_CODING_AGENT_DIR", dir.join("agent").into()),
+            ("PI_SKIP_VERSION_CHECK", bit(true)),
+            ("PI_TELEMETRY", bit(false)),
+            ("ETHER_CHAT_URL", base.into()),
+            ("ETHER_CHAT_AUTO", bit(self.auto)),
+            ("ETHER_CHAT_HOLDER", bit(held)),
+            ("ETHER_CHAT_MODELS", models.into()),
+            ("ETHER_TOOLS", tools.into()),
+        ];
+        Ok(Open {
+            chat,
+            pi: PiStart { args, env, folder },
+            _files: files,
+        })
     }
-    if o.no_web_control {
-        println!("The web app only shows this session (--no-web-control).");
+}
+
+/// What the person reads when a session ended.
+pub fn last_words((link, left): (Option<(String, String)>, usize)) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some((thread, page)) = link {
+        out.push(format!("Thread: {page}"));
+        out.push(format!("Go on with it: ether chat --resume {thread}"));
     }
-    if o.auto {
-        println!("The agent does not ask before commands and changes (--auto).");
+    if left > 0 {
+        out.push(
+            "Ether did not answer: the last messages of this session are not in the thread.".into(),
+        );
     }
+    out
+}
+
+/// `ether chat`: a window onto a session of its own, or onto one that runs on
+/// this computer. It ends when the session ends or goes on without a window.
+pub async fn run(login: Login, computer: String, o: Options) -> Result<(), String> {
+    let window = io::stdin().is_terminal() && io::stdout().is_terminal();
+    if window && let Some(runs) = chat_window::running(&o).await? {
+        return chat_window::attach(&runs).await;
+    }
+    let mut start = Start::prepare(login, computer, &o).await?;
+    if window {
+        start.size = ether_os::console::size().unwrap_or(start.size);
+        let at = chat_holder::spawn(&start).await?;
+        return chat_window::attach(&at).await;
+    }
+    let open = start.open(false).await?;
     let mut cmd = Command::new("node");
-    cmd.arg(&cli)
-        .args(["--provider", "ether", "--model", &chat.setup.model, "-na"])
-        .arg("-e")
-        .arg(&extension)
-        .arg("-e")
-        .arg(&tools_extension)
-        .arg("--append-system-prompt")
-        .arg(&rules)
-        .arg("--session-dir")
-        .arg(&sessions);
-    if let Some(r) = &resumed {
-        cmd.arg("--session").arg(&r.file);
-    } else if o.resume.is_some() {
-        cmd.arg("--resume");
-    } else if o.go_on {
-        cmd.arg("--continue");
-    }
-    if let Some(m) = &o.message {
-        cmd.arg(m);
-    }
-    cmd.current_dir(&cwd)
-        .env("PI_CODING_AGENT_DIR", &agent)
-        .env("PI_SKIP_VERSION_CHECK", "1")
-        .env("PI_TELEMETRY", "0")
-        .env("ETHER_CHAT_URL", &base)
-        .env("ETHER_CHAT_AUTO", if o.auto { "1" } else { "0" })
-        .env(
-            "ETHER_CHAT_MODELS",
-            providers(&base, &chat.setup.models).to_string(),
-        )
-        .env("ETHER_TOOLS", &tools);
+    cmd.args(open.pi.args)
+        .envs(open.pi.env)
+        .current_dir(open.pi.folder);
     let mut child = cmd.spawn().map_err(|e| format!("Pi did not start: {e}"))?;
     // Ctrl+C is for Pi: this process ends when Pi ends.
     let keys = tokio::spawn(async { while tokio::signal::ctrl_c().await.is_ok() {} });
-    let end = child.wait().await.map_err(text)?;
+    let end = child.wait().await.map_err(|e| e.to_string())?;
     keys.abort();
-    let (link, left) = chat.close().await;
-    if let Some((thread, page)) = link {
-        println!("Thread: {page}\nGo on with it: ether chat --resume {thread}");
-    }
-    if left > 0 {
-        println!("Ether did not answer: the last messages of this session are not in the thread.");
+    for line in last_words(open.chat.close().await) {
+        println!("{line}");
     }
     match end.success() {
         true => Ok(()),
