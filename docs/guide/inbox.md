@@ -48,6 +48,8 @@ Do this on each device where you want them. You get one for each new item in **N
 
 **Tell me when an agent finishes** is a switch below that, for each device. It is off until you turn it on. Then you also get a notification when an agent ends a turn that you started with your own message, in a chat or in `ether chat`. It shows the first line of the answer. You get none when you stopped the agent, when you already wrote again, or when something else tells you: a question, an approval, a failed run or a pull request to review. Schedules, triggers and helpers send none.
 
+**A command that gives no output for 10 minutes** also sends one notification. The command can be one that never ends, for example a development server. The thread shows the command and a **Stop** button. Ether does not stop it for you, because a long build can also be silent.
+
 The text is encrypted: the service of Apple, Google, Mozilla or Microsoft that brings it cannot read it. A sign-out turns the notifications off on that device.
 
 ## Banners

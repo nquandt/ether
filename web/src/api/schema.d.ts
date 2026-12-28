@@ -4864,6 +4864,16 @@ export interface components {
             options: string[];
             text: string;
         };
+        /** @description A command that gives no output for a long time. */
+        QuietCommand: {
+            /** @description The first line of the command. */
+            command: string;
+            /**
+             * Format: int64
+             * @description When its last output came, or its start.
+             */
+            since: number;
+        };
         /**
          * @description What a removal does, for the dialog before it. Only counts: the names of
          *     a person's accounts are their own.
@@ -4977,6 +4987,7 @@ export interface components {
             prefer_node?: string | null;
             project?: string | null;
             question?: components["schemas"]["Question"] | null;
+            quiet?: components["schemas"]["QuietCommand"] | null;
             /**
              * @description The repositories that the run works on: the list of its project (or
              *     of its personal thread) when it started.

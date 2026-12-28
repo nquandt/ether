@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use ether::config::Roles;
 use ether::harness::SandboxKind;
 use ether::model::{DEPLOYMENT, Query};
+use ether::notice::{About, Notice};
 use ether::runner::CONTINUE_MOVED;
 use ether::runner_protocol::{Checkpoint, CheckpointFiles, CkptReason, Up};
 use ether::runner_token::{self, Claims};
@@ -1039,6 +1040,72 @@ async fn a_control_only_node_steers_and_stops_through_the_store_and_tokens_are_c
 async fn thread_of(node: &Node, id: &str) -> Thread {
     let spaces = &node.app().spaces;
     spaces.get::<Thread>(SPACE, id).await.unwrap().unwrap()
+}
+
+/// A command that can be one that never ends: the run says so, and one notice
+/// goes to its person.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_with_no_output_shows_on_the_run_and_gives_one_notice() {
+    let (w, mut creates) = World::new(shared_group(SandboxKind::Host));
+    let a = w.start("node-a", Roles::BOTH).await;
+    let p = post_run(&a, "run-quiet").await;
+    let (_, mut ws, _) = first_half(&a, &mut creates, &p.run).await;
+    let quiet = |seq, quiet_ms| Up::ToolQuiet {
+        seq,
+        id: "c2".into(),
+        quiet_ms,
+    };
+    let (na, rid) = (&a, p.run.as_str());
+    let at = async |ack: u64| {
+        until("the commit", move || async move {
+            get_run(na, rid).await.is_some_and(|r| r.runner_ack == ack)
+        })
+        .await;
+        get_run(na, rid).await.unwrap()
+    };
+    let start = Up::ToolStart {
+        seq: 6,
+        id: "c2".into(),
+        name: "bash".into(),
+        args: json!({"command": "npm run dev\n# more"}),
+    };
+    send(&mut ws, &start).await;
+    send(&mut ws, &quiet(7, Some(600_000))).await;
+    let r = at(7).await;
+    let q = r.quiet.clone().unwrap();
+    assert_eq!((q.call.as_str(), q.command.as_str()), ("c2", "npm run dev"));
+    assert!(q.since <= r.updated - 600_000);
+    let notices = async || {
+        let sp = &na.app().spaces;
+        sp.list::<Notice>(SPACE, None).await.unwrap()
+    };
+    let got = notices().await;
+    assert_eq!(got.len(), 1);
+    let about = About::Quiet {
+        run: p.run.clone(),
+        call: "c2".into(),
+    };
+    assert_eq!(got[0].about, about);
+    assert_eq!(got[0].person, thread_of(&a, &p.thread).await.created_by);
+    // It went out. The next silence of the same command sends nothing.
+    let sp = &a.app().spaces;
+    sp.delete::<Notice>(SPACE, &got[0].id).await.unwrap();
+    send(&mut ws, &quiet(8, None)).await;
+    assert_eq!(at(8).await.quiet, None);
+    send(&mut ws, &quiet(9, Some(600_000))).await;
+    assert!(at(9).await.quiet.is_some());
+    assert_eq!(notices().await, []);
+    let end = Up::ToolEnd {
+        seq: 10,
+        id: "c2".into(),
+        name: "bash".into(),
+        args: Value::Null,
+        result: "ok".into(),
+        is_error: false,
+    };
+    send(&mut ws, &end).await;
+    assert_eq!(at(10).await.quiet, None);
+    a.stop().await;
 }
 
 /// Issue #303: Pi keeps a steer that comes after its last answer.

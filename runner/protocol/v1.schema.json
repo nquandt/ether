@@ -13,6 +13,7 @@
         { "$ref": "#/$defs/message" },
         { "$ref": "#/$defs/tool_start" },
         { "$ref": "#/$defs/tool_end" },
+        { "$ref": "#/$defs/tool_quiet" },
         { "$ref": "#/$defs/setup" },
         { "$ref": "#/$defs/settled" },
         { "$ref": "#/$defs/error" },
@@ -166,6 +167,18 @@
         "args": {},
         "result": { "type": "string" },
         "is_error": { "type": "boolean" }
+      }
+    },
+    "tool_quiet": {
+      "description": "A command gives no output for `quiet_ms`; null: it gives output again. Only to a node whose `ops` name `tool_quiet`.",
+      "type": "object",
+      "required": ["type", "seq", "id", "quiet_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "tool_quiet" },
+        "seq": { "$ref": "#/$defs/seq" },
+        "id": { "type": "string" },
+        "quiet_ms": { "type": ["integer", "null"], "minimum": 0 }
       }
     },
     "setup": {

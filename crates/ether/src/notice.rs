@@ -1,6 +1,6 @@
 //! Notifications about a thread that make no Inbox item: "the agent
-//! finished", and a question in a local session (`ether chat`). They go out
-//! through [`crate::push`].
+//! finished", a question in a local session (`ether chat`), and a command
+//! that gives no output for a long time. They go out through [`crate::push`].
 //!
 //! A [`Notice`] is a small object in the space. What ends the turn, or asks
 //! the question, writes it in the same write. The leader looks at it
@@ -44,6 +44,8 @@ pub enum About {
     },
     /// The agent of a local session asks.
     Asks { question: String },
+    /// A command of the run gives no output for a long time.
+    Quiet { run: String, call: String },
 }
 
 impl Notice {
@@ -60,6 +62,21 @@ impl Notice {
                 run: Some(run.id.clone()),
             },
         })
+    }
+
+    /// The notice for the command of the tool call `call`, which gives no
+    /// output.
+    pub fn of_quiet(run: &Run, person: String, call: &str, at: u64) -> Notice {
+        Notice {
+            id: key_id("nt", &[&run.id, "quiet", call]),
+            thread: run.thread.clone(),
+            person,
+            at,
+            about: About::Quiet {
+                run: run.id.clone(),
+                call: call.into(),
+            },
+        }
     }
 
     /// The notice for the question `question` of a local session.
@@ -123,6 +140,13 @@ pub async fn look(
     }
     let run = match &n.about {
         About::Asks { question } => return Ok(asks(&t, question, now)),
+        About::Quiet { run, call } => {
+            let r = match t.run.as_ref() == Some(run) {
+                true => app.spaces.get::<Run>(space, run).await?,
+                false => None,
+            };
+            return Ok(still_quiet(&t, r, call, now));
+        }
         About::Finished { run } => run,
     };
     let over = match (run, &t.local) {
@@ -175,6 +199,22 @@ fn asks(t: &Thread, question: &str, now: u64) -> Fate {
     Fate::Send {
         title: format!("Asks you · {}", t.title),
         body: q.text.clone(),
+    }
+}
+
+/// The command goes out while it still runs with no output.
+fn still_quiet(t: &Thread, run: Option<Run>, call: &str, now: u64) -> Fate {
+    let run = run.filter(|r| r.state == RunState::Running && !r.stop_requested);
+    let Some(q) = run.and_then(|r| r.quiet).filter(|q| q.call == call) else {
+        return Fate::Drop;
+    };
+    Fate::Send {
+        title: format!("Still runs · {}", t.title),
+        body: format!(
+            "No output for {} minutes: {}",
+            now.saturating_sub(q.since) / 60_000,
+            q.command
+        ),
     }
 }
 

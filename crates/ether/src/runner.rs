@@ -2050,6 +2050,8 @@ struct Job {
     limits: SandboxLimits,
     /// The shell command that the agent runs now, for the text of a failure.
     during: Option<String>,
+    /// The commands whose silence the person knows of: one notification each.
+    told_quiet: std::collections::HashSet<String>,
 }
 
 enum End {
@@ -2106,6 +2108,7 @@ impl Job {
             setup: None,
             limits: SandboxLimits::default(),
             during: None,
+            told_quiet: Default::default(),
         }
     }
 
@@ -2671,6 +2674,10 @@ impl Job {
             })).collect::<Vec<_>>()}),
         };
         let mut setup = json!({"repos": repos, "activity": "Starting the sandbox"});
+        if adopt.is_none() {
+            // The command of the sandbox before it is gone.
+            setup["quiet"] = Value::Null;
+        }
         if remote.is_some() {
             // The run's current sandbox, and the acks from the store: a
             // fresh sandbox starts at 0, a reattach where the store is.
@@ -3904,7 +3911,14 @@ impl Job {
                                     ev["args"] = a;
                                 }
                             self.during = None;
+                            self.on_quiet(&ev["toolCallId"], None, None).await?;
                             self.on_tool(&ev, pi, ws).await?;
+                        }
+                        "tool_quiet" => {
+                            let id = &ev["toolCallId"];
+                            let args = tool_args.get(id.as_str().unwrap_or_default());
+                            let command = args.and_then(|a| a["command"].as_str());
+                            self.on_quiet(id, ev["quiet_ms"].as_u64(), command).await?;
                         }
                         "extension_ui_request" => {
                             self.on_ui(&ev, pi).await?;
@@ -3929,6 +3943,59 @@ impl Job {
                 }
             }
         }
+    }
+
+    /// The command of the tool call `id` gives no output for `ms`. None: it
+    /// gives output again, or it ended.
+    async fn on_quiet(
+        &mut self,
+        id: &Value,
+        ms: Option<u64>,
+        command: Option<&str>,
+    ) -> Result<(), String> {
+        let id = id.as_str().unwrap_or_default();
+        let Some(ms) = ms else {
+            if self.run.quiet.as_ref().is_some_and(|q| q.call == id) {
+                self.commit(None, json!({"quiet": null}), None).await?;
+            }
+            return Ok(());
+        };
+        // A node that took the run over did not see the start of the command:
+        // its text has it.
+        let activity = self.run.activity.as_deref().unwrap_or_default();
+        let command = match command {
+            Some(c) => short_command(c),
+            None => activity.split('`').nth(1).unwrap_or("a command").into(),
+        };
+        let now = now_ms();
+        let quiet = QuietCommand {
+            call: id.into(),
+            command,
+            since: now.saturating_sub(ms),
+        };
+        let mut more = Vec::new();
+        if !self.told_quiet.contains(id)
+            && let Some(person) = self.who_waits().await?
+        {
+            let n = crate::notice::Notice::of_quiet(&self.run, person, id, now);
+            more.push(crate::model::put_cmd(&n));
+        }
+        self.commit_and(None, json!({"quiet": quiet}), None, Vec::new(), more)
+            .await?;
+        self.told_quiet.insert(id.into());
+        Ok(())
+    }
+
+    /// The person who waits for the run: the one whose message started it,
+    /// else the one of the thread. For a helper, the one of the thread that
+    /// it works for. None when the project itself started it.
+    async fn who_waits(&self) -> Result<Option<String>, String> {
+        if let Some(p) = &self.run.starter {
+            return Ok(Some(p.clone()));
+        }
+        let id = self.run.helper.as_ref().unwrap_or(&self.run.thread);
+        let t = self.app().spaces.get::<Thread>(&self.space, id).await;
+        Ok(t.map_err(|e| e.to_string())?.and_then(|t| t.person()))
     }
 
     /// A step of the runner's own setup (the project's tools): what it does

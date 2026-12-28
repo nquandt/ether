@@ -44,6 +44,7 @@ const settings = (g: Gateway, state: string, mise: string[]): Settings => ({
   pi: ["node", fileURLToPath(new URL("./fake-pi.ts", import.meta.url))],
   mise,
   setupMs: 600_000,
+  quietMs: 600_000,
   image: null,
   spoolMax: 1 << 20,
   backoffMs: 1,

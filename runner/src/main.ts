@@ -42,7 +42,7 @@ import { pathToFileURL } from "node:url";
 import { Conn } from "./conn.ts";
 import { Forward } from "./forward.ts";
 import { Relay } from "./relay.ts";
-import { HARNESS, newestJsonl, Pi } from "./pi.ts";
+import { HARNESS, newestJsonl, Pi, QUIET_MS } from "./pi.ts";
 import type { PiEvent } from "./pi.ts";
 import { ABILITIES, isDownType, NODE_START, UP_TYPES } from "./protocol.ts";
 import type { Checkpoint, Down, GitBlock, SetupWhat, ShippedRepo, Stage } from "./protocol.ts";
@@ -80,6 +80,8 @@ export interface Settings {
   /** The mise command; empty: no install of the project's tools. */
   mise: string[];
   setupMs: number;
+  /** After how long with no output a command is quiet. */
+  quietMs: number;
   image: string | null;
   spoolMax: number;
   backoffMs: number;
@@ -111,6 +113,7 @@ export function settingsFromEnv(env: NodeJS.ProcessEnv = process.env): Settings 
     pi: env.ETHER_RUNNER_PI ? (JSON.parse(env.ETHER_RUNNER_PI) as string[]) : ["pi"],
     mise: env.ETHER_RUNNER_MISE ? (JSON.parse(env.ETHER_RUNNER_MISE) as string[]) : existsSync(IMAGE_MISE) ? [IMAGE_MISE] : [],
     setupMs: num("ETHER_RUNNER_SETUP_MS", DEFAULT_SETUP_MS),
+    quietMs: num("ETHER_RUNNER_QUIET_MS", QUIET_MS),
     image: env.ETHER_IMAGE_DIGEST ?? null,
     spoolMax: num("ETHER_RUNNER_SPOOL_MAX", DEFAULT_CAP),
     backoffMs: num("ETHER_RUNNER_BACKOFF_MS", 1000),
@@ -366,6 +369,7 @@ export async function run(s: Settings): Promise<number> {
       // An event of a harness that `next` replaced.
       if (from !== pi) return;
       if (e.ckpt) await sendCkpt(e.ckpt);
+      if (e.frame.type === "tool_quiet" && !conn.can("tool_quiet")) return;
       conn.sendDurable(e.frame);
       if (e.frame.type === "settled") turn = null;
       // A full spool holds the harness back until acks free room.
@@ -452,6 +456,7 @@ export async function run(s: Settings): Promise<number> {
       agentDir,
       stage: st,
       forward: forward.url,
+      quietMs: s.quietMs,
       onEvent: (e) => onPi(p, e),
       onExit: (reason, expected) => {
         if (expected || ended) return;

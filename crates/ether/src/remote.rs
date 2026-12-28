@@ -1200,6 +1200,8 @@ impl Remote {
             } => json!({"type": "tool_execution_end", "toolCallId": id, "toolName": name,
                 "args": if args.is_null() { Value::Null } else { args },
                 "result": {"content": [{"type": "text", "text": result}]}, "isError": is_error}),
+            Up::ToolQuiet { id, quiet_ms, .. } => json!({"type": "tool_quiet", "toolCallId": id,
+                "quiet_ms": quiet_ms}),
             Up::Setup {
                 state,
                 title,

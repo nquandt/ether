@@ -6,7 +6,7 @@ import { isActive, useAct, useArchive, useCompany, useDiff, useInbox, useThread,
 import { follows } from '../lib/follow';
 import { stepsOf, useHasSplit } from '../lib/pane';
 import { anchorAt, goToAnchor, places, type Anchor, type Place } from '../lib/place';
-import { liveText } from '../lib/runline';
+import { liveText, quietOf } from '../lib/runline';
 import { waitsText } from '../lib/helpers';
 import { keptText } from '../lib/kept';
 import { clock, longDay, plural, since, useIsPhone } from '../lib/format';
@@ -684,6 +684,25 @@ function StopButton({ v, phone = false }: { v: ThreadView; phone?: boolean }) {
   );
 }
 
+/** A command that gives no output for a long time: the person decides whether it goes on. */
+function QuietBox({ v, run }: { v: ThreadView; run: Run }) {
+  const q = quietOf(run);
+  if (!q) return null;
+  return (
+    <div className="box warn">
+      <div className="bt">
+        <Dot tone="warn" />
+        No output since {clock(q.since)}
+      </div>
+      <pre className="bb mono local-q">{q.command}</pre>
+      <span className="bs">The agent waits for this command. If the command does not end by itself, stop the run, then tell the agent how to go on.</span>
+      <div className="acts">
+        <StopButton v={v} />
+      </div>
+    </div>
+  );
+}
+
 /** The open inbox item of a run, of a kind: answering it answers the run. */
 function useRunItem(run: Run | undefined, kind: InboxItem['kind']): InboxItem | undefined {
   const inbox = useInbox();
@@ -763,6 +782,7 @@ function Conversation({
             ) : (
               <FailedBox v={v} run={run} showDetails={() => setLevel('detailed')} />
             ))}
+          <QuietBox v={v} run={run} />
           {run.state === 'stopped' && <p className="sys-msg">{v.parent ? 'Stopped.' : 'Stopped. The work so far is saved on the branch.'}</p>}
           {/* While the sandbox starts, its block says what the run does. */}
           {(run.state === 'running' || run.state === 'queued' || waitsText(run)) && !(run.start && isStarting(run.start)) && (

@@ -23,8 +23,8 @@ use ether::push::{DELAY_MS, LATE_MS, tick};
 use ether::runner::start_run_once;
 use ether::tools::types::{CardState, ToolCard};
 use ether::types::{
-    ActsAs, AuthorKind, InboxItem, InboxKind, Message, Person, Run, RunState, Session, Thread,
-    ThreadState,
+    ActsAs, AuthorKind, InboxItem, InboxKind, Message, Person, QuietCommand, Run, RunState,
+    Session, Thread, ThreadState,
 };
 use ether::{NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
@@ -850,6 +850,47 @@ async fn an_end_with_another_notification_is_not_told_twice() {
     assert_eq!(w.got("ana").len(), 7);
     assert_eq!(w.got("ana")[6], "pr");
     assert_eq!(w.waiting(&team).await, []);
+    w.node.stop().await;
+}
+
+/// A command with no output, also for a device that does not want the end of
+/// a turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_with_no_output_goes_out_while_it_still_runs() {
+    let mut w = World::new().await;
+    w.on().await;
+    for (id, news) in [("a", true), ("ended", false), ("stopped", false)] {
+        let mut t = w.turn(id);
+        t.run.state = RunState::Running;
+        t.run.quiet = Some(QuietCommand {
+            call: "c1".into(),
+            command: "npm run dev".into(),
+            since: w.now - 600_000,
+        });
+        w.put(&Notice::of_quiet(&t.run, w.ana_id.clone(), "c1", w.now))
+            .await;
+        match id {
+            "ended" => t.run.quiet = None,
+            "stopped" => t.run.stop_requested = true,
+            _ => {}
+        }
+        w.put(&t.thread).await;
+        w.put(&t.run).await;
+        w.tick(DELAY_MS).await;
+        assert_eq!(w.got("ana").len(), usize::from(news), "{id}");
+        assert_eq!(w.waiting(&w.team).await, []);
+        w.phones
+            .lock()
+            .unwrap()
+            .get_mut("ana")
+            .unwrap()
+            .got
+            .retain(|n| {
+                assert_eq!(n["title"], "Still runs · Work a");
+                assert_eq!(n["body"], "No output for 10 minutes: npm run dev");
+                false
+            });
+    }
     w.node.stop().await;
 }
 
