@@ -51,6 +51,13 @@ pub enum Up {
         result: String,
         is_error: bool,
     },
+    /// A command of the agent gives no output for `quiet_ms`. None: it gives
+    /// output again. A runner before 0.1.35 does not say it.
+    ToolQuiet {
+        seq: u64,
+        id: String,
+        quiet_ms: Option<u64>,
+    },
     /// A step of the runner's own setup (the project's tools).
     Setup {
         seq: u64,
@@ -168,6 +175,7 @@ impl Up {
             | Up::Message { seq, .. }
             | Up::ToolStart { seq, .. }
             | Up::ToolEnd { seq, .. }
+            | Up::ToolQuiet { seq, .. }
             | Up::Setup { seq, .. }
             | Up::Settled { seq, .. }
             | Up::Error { seq, .. }
@@ -470,6 +478,8 @@ pub const SETUP_COMMAND: &str = "setup_command";
 /// The ability of a node, in the `ops` of its `welcome`, to take `setup`
 /// frames for the clone and for the end of the start.
 pub const START: &str = "start";
+/// The same: it takes `tool_quiet` frames.
+pub const TOOL_QUIET: &str = "tool_quiet";
 
 /// The ability of a runner, in the `ops` of its `hello`, to take
 /// [`Stage::repos`].
@@ -572,6 +582,7 @@ pub const UP_TYPES: &[&str] = &[
     "message",
     "tool_start",
     "tool_end",
+    "tool_quiet",
     "setup",
     "settled",
     "error",
@@ -795,6 +806,11 @@ mod tests {
                 args: Value::Null,
                 result: "ok".into(),
                 is_error: false,
+            },
+            Up::ToolQuiet {
+                seq: 13,
+                id: "t".into(),
+                quiet_ms: Some(600_000),
             },
             Up::Setup {
                 seq: 11,

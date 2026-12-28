@@ -19,7 +19,8 @@ import {
 } from '../api/hooks';
 import { actionCards, chatProject } from '../lib/cards';
 import { isCompany } from '../lib/company';
-import { letter } from '../lib/format';
+import { clock, letter } from '../lib/format';
+import { quietOf } from '../lib/runline';
 import { outbox } from '../lib/outbox';
 import { ownModels } from '../lib/picker';
 import { closedPanel, fabPlace, pageContext, panel, refsOf, type Panel } from '../lib/quick';
@@ -542,11 +543,12 @@ function Actions({ v, onKeep, keeping }: { v: ThreadView; onKeep: () => void; ke
 
 /** What the run does now, or what it asks. */
 function RunLine({ v, run }: { v: ThreadView; run: Run }) {
+  const quiet = quietOf(run);
   if (run.state === 'running' || run.state === 'queued')
     return (
       <div className="q-tool">
         <span className="f-live" />
-        <span>{(run.state === 'queued' && run.waiting) || run.activity || (run.state === 'queued' ? `Waiting for a free ${isCompany() ? 'sandbox' : 'node'}` : 'Reading')}</span>
+        <span>{quiet ? `No output since ${clock(quiet.since)}: ${quiet.command}` : (run.state === 'queued' && run.waiting) || run.activity || (run.state === 'queued' ? `Waiting for a free ${isCompany() ? 'sandbox' : 'node'}` : 'Reading')}</span>
       </div>
     );
   if (run.state === 'needs_input' && run.question) return <Question v={v} run={run} />;

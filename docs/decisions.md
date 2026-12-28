@@ -1019,6 +1019,15 @@ Built ([notice.rs](../crates/ether/src/notice.rs)). Two more notifications, and 
 
 **How it goes out once.** What ends the turn or asks the question also writes a small object, the notice, in the same write. The leader of the space reads the notices after a change in the space, looks at each one when it is due, and deletes it. So a tick reads no runs and no messages of the whole space, and a new leader or a restart sends nothing again that went out.
 
+### A command that never ends (2026-12-27)
+
+Issue #267. An agent can start a command that does not end, for example a development server. Pi has no time limit for a command, so the agent waits for all time.
+
+- **Silence is the sign.** After 10 minutes with no output, the thread shows the command, the time of its last output and a Stop button. The person gets one notification for each command.
+- **Ether does not stop the command.** A long build or test can also be silent. Only the person knows which one it is.
+- **The notification needs no switch.** The agent waits for the person, as with a question. It goes to the person whose message started the run, else to the person of the thread. For a helper, it goes to the person of the thread that the helper works for. A run that a project itself started tells nobody, but its thread shows the command.
+- **Not found:** a command that never ends and prints all the time. A local session has no such notice, because the person sees the terminal.
+
 ### Helpers (owner, 2026-12-25)
 
 Design: [design/helpers.md](design/helpers.md).

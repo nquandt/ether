@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { liveText } from './runline';
+import { liveText, quietOf } from './runline';
+
+describe('quietOf', () => {
+  const quiet = { command: 'npm run dev', since: 1 };
+
+  it('is there only while the command can still run', () => {
+    expect(quietOf({ state: 'running', stop_requested: false, quiet })).toEqual(quiet);
+    expect(quietOf({ state: 'running', stop_requested: true, quiet })).toBeNull();
+    expect(quietOf({ state: 'stopped', stop_requested: false, quiet })).toBeNull();
+    expect(quietOf({ state: 'running', stop_requested: false })).toBeNull();
+  });
+});
 
 describe('liveText', () => {
   it('shows why a queued run waits', () => {

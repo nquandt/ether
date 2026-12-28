@@ -98,6 +98,7 @@ const UP: Up[] = [
   { type: "message", seq: 2, text: "Hi", tokens: 10, cost: 0.01, stop_reason: "stop", error: null },
   { type: "tool_start", seq: 3, id: "c1", name: "write", args: { path: "x" } },
   { type: "tool_end", seq: 4, id: "c1", name: "write", args: { path: "x" }, result: "ok", is_error: false },
+  { type: "tool_quiet", seq: 14, id: "t1", quiet_ms: 600000 },
   { type: "settled", seq: 5, aborted: false },
   { type: "setup", seq: 11, state: "running", title: "Installing go 1.24.5", detail: null, what: "tools" },
   { type: "setup", seq: 12, state: "failed", title: "Could not install go 1.24.5 (3 s)", detail: "Blocked: dl.google.com", what: "tools" },

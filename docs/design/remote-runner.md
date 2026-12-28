@@ -141,7 +141,7 @@ The node speaks one protocol to every runner; Pi's shapes stay inside the Pi ada
 | down | `cancel`, `stop` | Abort the turn; end the harness and close |
 | down | `superseded` | This connection is replaced by a newer one of the same sandbox; close it |
 | down | `moved` | Protocol 2. This gateway does not serve the run now (it drains, or another gateway holds the run): close and dial the stable name again after `after_ms` (section 14) |
-| up | `text`, `message`, `tool_start`, `tool_end`, `settled`, `error` | Harness events in neutral form (see below) |
+| up | `text`, `message`, `tool_start`, `tool_end`, `tool_quiet`, `settled`, `error` | Harness events in neutral form (see below) |
 | up | `parked`, `shipped` | Parking is done, with the last checkpoint's sequence; the head commit of the run branch and whether a push happened, or the push's error |
 | up / down | `tool_call` / `tool_result` | A call of an Ether tool, and its result from the node |
 | up | `ckpt` | A checkpoint: the session (opaque bytes, tagged with the harness and its session format version), the change (diff against base, diff against start, numstat), and a hash of each |
@@ -160,6 +160,7 @@ The harness events in neutral form:
 - `message`: a finished message with its text, usage, cost and stop reason;
 - `tool_start`: a tool with its name and arguments;
 - `tool_end`: the end of a tool with its result and error flag;
+- `tool_quiet`: a command gives no output for a long time (`quiet_ms`), or it gives output again (null). Only to a node that names it in `welcome`;
 - `settled`: the harness will not continue by itself (with `aborted`);
 - `error`: a harness failure with its reason.
 

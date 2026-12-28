@@ -53,8 +53,14 @@ fn newest(parent: Option<&str>, limit: i64) -> Query {
 }
 
 /// Stores a new run with its number. With `once`, a run that is stored
-/// already is refused.
-pub(crate) async fn save_new_run(app: &App, space: &str, run: &mut Run, once: bool) -> Res<()> {
+/// already is refused. `more` goes into the same write.
+pub(crate) async fn save_new_run(
+    app: &App,
+    space: &str,
+    run: &mut Run,
+    once: bool,
+    more: Vec<Cmd>,
+) -> Res<()> {
     let scope = run.project.clone().unwrap_or_else(|| space.to_string());
     loop {
         let count = match app.spaces.get::<RunCount>(space, &scope).await? {
@@ -74,7 +80,7 @@ pub(crate) async fn save_new_run(app: &App, space: &str, run: &mut Run, once: bo
             }
         };
         run.number = Some(count.next);
-        let cmds = vec![
+        let mut cmds = vec![
             Cmd::Ensure {
                 kind: RunCount::KIND.into(),
                 id: scope.clone(),
@@ -93,6 +99,7 @@ pub(crate) async fn save_new_run(app: &App, space: &str, run: &mut Run, once: bo
                 false => put_cmd(run),
             },
         ];
+        cmds.extend(more.iter().cloned());
         let cmd = Cmd::Batch {
             cmds,
             effects: Vec::new(),

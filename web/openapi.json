@@ -12546,6 +12546,26 @@
           }
         }
       },
+      "QuietCommand": {
+        "type": "object",
+        "description": "A command that gives no output for a long time.",
+        "required": [
+          "command",
+          "since"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "The first line of the command."
+          },
+          "since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When its last output came, or its start.",
+            "minimum": 0
+          }
+        }
+      },
       "RemovalPlan": {
         "type": "object",
         "description": "What a removal does, for the dialog before it. Only counts: the names of\na person's accounts are their own.",
@@ -12860,6 +12880,17 @@
               {
                 "$ref": "#/components/schemas/Question",
                 "description": "What the run waits for, in `needs_input`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quiet": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QuietCommand",
+                "description": "A command of the agent that gives no output for a long time. It can be\none that never ends. Only while the run is running."
               },
               {
                 "type": "null"

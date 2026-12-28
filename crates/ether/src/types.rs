@@ -1588,6 +1588,10 @@ pub struct Run {
     /// More memory or disk than the project sets, for this thread.
     #[serde(default)]
     pub more_room: Option<crate::sandbox_settings::MoreRoom>,
+    /// A command of the agent that gives no output for a long time. It can be
+    /// one that never ends. Only while the run is running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<QuietCommand>,
     /// The run of a helper: the thread that it works for. It pushes nothing
     /// and tells nobody but its parent (see [`crate::helpers`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1608,6 +1612,18 @@ pub struct Run {
     pub starter: Option<String>,
 }
 obj!(Run, "run", opt_parent: project, sort: started);
+
+/// A command that gives no output for a long time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct QuietCommand {
+    /// The tool call. Internal: not in the API.
+    #[schema(ignore)]
+    pub call: String,
+    /// The first line of the command.
+    pub command: String,
+    /// When its last output came, or its start.
+    pub since: u64,
+}
 
 /// A wait of a run for its helpers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -1678,6 +1694,7 @@ impl Run {
             tries: Vec::new(),
             more_room: None,
             helper: thread.helper.as_ref().map(|h| h.parent.clone()),
+            quiet: None,
             waits_on: None,
             starter: None,
         }

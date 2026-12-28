@@ -54,6 +54,8 @@ export interface MessageEv {
   error: string | null;
 }
 export interface ToolStartEv { type: "tool_start"; seq: number; id: string; name: string; args: Json }
+/** A command of the agent gives no output for `quiet_ms`; null: it gives output again. Only to a node whose `ops` name `tool_quiet`. */
+export interface ToolQuietEv { type: "tool_quiet"; seq: number; id: string; quiet_ms: number | null }
 export interface ToolEndEv {
   type: "tool_end";
   seq: number;
@@ -121,6 +123,7 @@ export type Up =
   | MessageEv
   | ToolStartEv
   | ToolEndEv
+  | ToolQuietEv
   | SetupEv
   | SettledEv
   | ErrorEv
@@ -140,7 +143,7 @@ export type Up =
   | Unknown;
 
 /// The durable frames: kept in the spool until the node acks them.
-export type Durable = TextEv | MessageEv | ToolStartEv | ToolEndEv | SetupEv | SettledEv | ErrorEv | ParkedEv | ShippedEv | ReadyEv | ToolCallEv;
+export type Durable = TextEv | MessageEv | ToolStartEv | ToolEndEv | ToolQuietEv | SetupEv | SettledEv | ErrorEv | ParkedEv | ShippedEv | ReadyEv | ToolCallEv;
 /// A durable frame before the spool gives it its sequence.
 export type DurableNoSeq = Durable extends infer D ? (D extends { seq: number } ? Omit<D, "seq"> : never) : never;
 
@@ -296,6 +299,7 @@ export const UP_TYPES = [
   "message",
   "tool_start",
   "tool_end",
+  "tool_quiet",
   "setup",
   "settled",
   "error",

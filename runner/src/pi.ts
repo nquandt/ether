@@ -15,6 +15,9 @@ export const HARNESS = "pi";
 /** The tools whose end may change files: a checkpoint goes first. */
 const CHANGES_FILES = new Set(["write", "edit", "bash", "ether_helper_take"]);
 
+/** A command with no output for this long is quiet: it can be one that never ends. */
+export const QUIET_MS = 10 * 60_000;
+
 /** The generic Ether tools extension, written into the agent folder. */
 const EXTENSION = join(dirname(fileURLToPath(import.meta.url)), "..", "assets", "ether-tools.ts");
 
@@ -31,6 +34,8 @@ export interface PiOptions {
   stage: Stage;
   /** The runner's loopback base. */
   forward: string;
+  /** For tests: the time of {@link QUIET_MS}. */
+  quietMs?: number;
   onEvent: (e: PiEvent) => void;
   /** Pi exited; `expected` when the runner stopped it. */
   onExit: (reason: string, expected: boolean) => void;
@@ -90,6 +95,8 @@ export class Pi {
   private paused = false;
   private errors: string[] = [];
   private args = new Map<string, Json>();
+  /** The commands that run: the time of silence of each (ms). */
+  private quiet = new Map<string, { timer: NodeJS.Timeout; silent: number; told: boolean }>();
   /** The tool calls whose end Pi has told. */
   readonly ended = new Set<string>();
   /** The messages that the agent read in this turn, with the prompt. */
@@ -152,6 +159,7 @@ export class Pi {
     child.stdin.on("error", () => {});
     child.on("close", () => {
       this.child = null;
+      for (const id of [...this.quiet.keys()]) this.unwatch(id);
       const reason = this.errors.length ? `the harness stopped: ${this.errors.join(" / ")}` : "the harness stopped";
       this.o.onExit(reason, this.stopping);
     });
@@ -204,6 +212,42 @@ export class Pi {
       const t = setTimeout(() => c.kill("SIGKILL"), 5000);
       t.unref();
     });
+  }
+
+  /** Tells when the command of the call `id` gives no output for a long time. */
+  private watch(id: string): void {
+    const limit = this.o.quietMs ?? QUIET_MS;
+    // The clock of a timer can be slow in a small VM: on Windows it lost a
+    // fifth of the time. So the time of day counts, in steps: when the
+    // computer slept, only a part of that time counts.
+    const step = Math.min(15_000, limit / 5);
+    let last = Date.now();
+    const timer = setInterval(() => {
+      const now = Date.now();
+      q.silent += Math.min(Math.max(now - last, 0), 2 * step);
+      last = now;
+      if (q.told || q.silent < limit) return;
+      q.told = true;
+      this.o.onEvent({ frame: { type: "tool_quiet", id, quiet_ms: limit }, ckpt: null });
+    }, step);
+    timer.unref();
+    const q = { timer, silent: 0, told: false };
+    this.quiet.set(id, q);
+  }
+
+  /** The command gave output. */
+  private heardFrom(id: string): void {
+    const q = this.quiet.get(id);
+    if (!q) return;
+    q.silent = 0;
+    if (!q.told) return;
+    q.told = false;
+    this.o.onEvent({ frame: { type: "tool_quiet", id, quiet_ms: null }, ckpt: null });
+  }
+
+  private unwatch(id: string): void {
+    clearInterval(this.quiet.get(id)?.timer);
+    this.quiet.delete(id);
   }
 
   private onData(b: Buffer): void {
@@ -263,14 +307,20 @@ export class Pi {
         const args = (v.args ?? null) as Json;
         this.args.set(id, args);
         emit({ type: "tool_start", id, name: String(v.toolName ?? "tool"), args });
+        // The other tools end by themselves, or wait for a person or a helper.
+        if (v.toolName === "bash") this.watch(id);
         return;
       }
+      case "tool_execution_update":
+        this.heardFrom(String(v.toolCallId ?? ""));
+        return;
       case "tool_execution_end": {
         const id = String(v.toolCallId ?? "");
         const name = String(v.toolName ?? "tool");
         const args = (v.args ?? this.args.get(id) ?? null) as Json;
         this.args.delete(id);
         this.ended.add(id);
+        this.unwatch(id);
         const result = v.result as { content?: unknown } | undefined;
         emit(
           { type: "tool_end", id, name, args, result: textOf(result?.content), is_error: v.isError === true },

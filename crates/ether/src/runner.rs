@@ -429,15 +429,6 @@ async fn start_run_as(
     if let Some(id) = &key
         && let Some(r) = app.spaces.get::<Run>(space, id).await?
     {
-        if thread.run.as_deref() != Some(id.as_str()) {
-            app.spaces
-                .patch::<Thread>(
-                    space,
-                    &thread.id,
-                    json!({"run": id, "state": ThreadState::Running, "worker": r.worker, "updated": now_ms()}),
-                )
-                .await?;
-        }
         return Ok(r);
     }
     let (acts_as, be, model, worker) = actor(app, starter, space, &thread, backend, model).await?;
@@ -495,58 +486,38 @@ async fn start_run_as(
             now,
         )
     };
-    crate::progress::save_new_run(app, space, &mut run, key.is_some()).await?;
+    // All in one write: a run that is in the store has its session and the
+    // thread's changes, and its thread shows it.
+    let mut more = vec![crate::model::patch_cmd::<Thread>(
+        &thread.id,
+        json!({"run": run.id, "state": ThreadState::Running, "worker": worker, "updated": now}),
+    )];
     // The next run continues the Pi session of the previous one.
     if let Some(p) = &prev {
-        let st = app
-            .spaces
-            .query(
-                space,
-                Query::Get {
-                    kind: "runstate".into(),
-                    id: p.id.clone(),
-                },
-            )
-            .await?;
+        let of_prev = |kind: &str| Query::Get {
+            kind: kind.into(),
+            id: p.id.clone(),
+        };
+        let st = app.spaces.query(space, of_prev("runstate")).await?;
         if !st.is_null() {
-            app.spaces
-                .write(
-                    space,
-                    Cmd::Put {
-                        kind: "runstate".into(),
-                        id: run.id.clone(),
-                        parent: None,
-                        sort: 0,
-                        data: json!({"session": st["session"], "from": p.id, "fresh": true,
-                            "files": crate::step_files::carried(&st, &finished)}),
-                    },
-                )
-                .await?;
+            more.push(Cmd::Put {
+                kind: "runstate".into(),
+                id: run.id.clone(),
+                parent: None,
+                sort: 0,
+                data: json!({"session": st["session"], "from": p.id, "fresh": true,
+                    "files": crate::step_files::carried(&st, &finished)}),
+            });
         }
-        let diff = app
-            .spaces
-            .query(
-                space,
-                Query::Get {
-                    kind: "diff".into(),
-                    id: p.id.clone(),
-                },
-            )
-            .await?;
+        let diff = app.spaces.query(space, of_prev("diff")).await?;
         // A repository that left the list keeps its entry.
         let mut diff = diff_repos(&diff, p);
         diff.retain(|e| !finished.contains(&diff_key(e)));
         if !diff.is_empty() {
-            put_diff(app, space, &run.id, &diff).await?;
+            more.push(diff_cmd(&run.id, &diff));
         }
     }
-    app.spaces
-        .patch::<Thread>(
-            space,
-            &thread.id,
-            json!({"run": run.id, "state": ThreadState::Running, "worker": worker, "updated": now}),
-        )
-        .await?;
+    crate::progress::save_new_run(app, space, &mut run, key.is_some(), more).await?;
     Ok(run)
 }
 
@@ -662,7 +633,7 @@ fn diff_key(entry: &Value) -> String {
     entry["key"].as_str().unwrap_or_default().to_string()
 }
 
-async fn put_diff(app: &App, space: &str, run: &str, repos: &[Value]) -> Res<()> {
+fn diff_cmd(run: &str, repos: &[Value]) -> Cmd {
     let mut data = json!({ "repos": repos });
     // The form of v0.1.7, for the nodes that are not updated yet.
     if let [one] = repos {
@@ -670,19 +641,13 @@ async fn put_diff(app: &App, space: &str, run: &str, repos: &[Value]) -> Res<()>
             data[f] = one[f].clone();
         }
     }
-    app.spaces
-        .write(
-            space,
-            Cmd::Put {
-                kind: "diff".into(),
-                id: run.into(),
-                parent: None,
-                sort: 0,
-                data,
-            },
-        )
-        .await
-        .map(|_| ())
+    Cmd::Put {
+        kind: "diff".into(),
+        id: run.into(),
+        parent: None,
+        sort: 0,
+        data,
+    }
 }
 
 pub async fn answer(app: &App, space: &str, run: &str, text: &str) -> Res<()> {
@@ -2050,6 +2015,8 @@ struct Job {
     limits: SandboxLimits,
     /// The shell command that the agent runs now, for the text of a failure.
     during: Option<String>,
+    /// The commands whose silence the person knows of: one notification each.
+    told_quiet: std::collections::HashSet<String>,
 }
 
 enum End {
@@ -2106,6 +2073,7 @@ impl Job {
             setup: None,
             limits: SandboxLimits::default(),
             during: None,
+            told_quiet: Default::default(),
         }
     }
 
@@ -2671,6 +2639,10 @@ impl Job {
             })).collect::<Vec<_>>()}),
         };
         let mut setup = json!({"repos": repos, "activity": "Starting the sandbox"});
+        if adopt.is_none() {
+            // The command of the sandbox before it is gone.
+            setup["quiet"] = Value::Null;
+        }
         if remote.is_some() {
             // The run's current sandbox, and the acks from the store: a
             // fresh sandbox starts at 0, a reattach where the store is.
@@ -3364,9 +3336,9 @@ impl Job {
             }
         }
         if self.diff != before {
-            put_diff(self.app(), &self.space, &self.run.id, &self.diff)
-                .await
-                .map_err(|e| e.to_string())?;
+            let cmd = diff_cmd(&self.run.id, &self.diff);
+            let saved = self.app().spaces.write(&self.space, cmd).await;
+            saved.map_err(|e| e.to_string())?;
         }
         Ok(match set.is_empty() {
             true => json!({}),
@@ -3904,7 +3876,14 @@ impl Job {
                                     ev["args"] = a;
                                 }
                             self.during = None;
+                            self.on_quiet(&ev["toolCallId"], None, None).await?;
                             self.on_tool(&ev, pi, ws).await?;
+                        }
+                        "tool_quiet" => {
+                            let id = &ev["toolCallId"];
+                            let args = tool_args.get(id.as_str().unwrap_or_default());
+                            let command = args.and_then(|a| a["command"].as_str());
+                            self.on_quiet(id, ev["quiet_ms"].as_u64(), command).await?;
                         }
                         "extension_ui_request" => {
                             self.on_ui(&ev, pi).await?;
@@ -3929,6 +3908,59 @@ impl Job {
                 }
             }
         }
+    }
+
+    /// The command of the tool call `id` gives no output for `ms`. None: it
+    /// gives output again, or it ended.
+    async fn on_quiet(
+        &mut self,
+        id: &Value,
+        ms: Option<u64>,
+        command: Option<&str>,
+    ) -> Result<(), String> {
+        let id = id.as_str().unwrap_or_default();
+        let Some(ms) = ms else {
+            if self.run.quiet.as_ref().is_some_and(|q| q.call == id) {
+                self.commit(None, json!({"quiet": null}), None).await?;
+            }
+            return Ok(());
+        };
+        // A node that took the run over did not see the start of the command:
+        // its text has it.
+        let activity = self.run.activity.as_deref().unwrap_or_default();
+        let command = match command {
+            Some(c) => short_command(c),
+            None => activity.split('`').nth(1).unwrap_or("a command").into(),
+        };
+        let now = now_ms();
+        let quiet = QuietCommand {
+            call: id.into(),
+            command,
+            since: now.saturating_sub(ms),
+        };
+        let mut more = Vec::new();
+        if !self.told_quiet.contains(id)
+            && let Some(person) = self.who_waits().await?
+        {
+            let n = crate::notice::Notice::of_quiet(&self.run, person, id, now);
+            more.push(crate::model::put_cmd(&n));
+        }
+        self.commit_and(None, json!({"quiet": quiet}), None, Vec::new(), more)
+            .await?;
+        self.told_quiet.insert(id.into());
+        Ok(())
+    }
+
+    /// The person who waits for the run: the one whose message started it,
+    /// else the one of the thread. For a helper, the one of the thread that
+    /// it works for. None when the project itself started it.
+    async fn who_waits(&self) -> Result<Option<String>, String> {
+        if let Some(p) = &self.run.starter {
+            return Ok(Some(p.clone()));
+        }
+        let id = self.run.helper.as_ref().unwrap_or(&self.run.thread);
+        let t = self.app().spaces.get::<Thread>(&self.space, id).await;
+        Ok(t.map_err(|e| e.to_string())?.and_then(|t| t.person()))
     }
 
     /// A step of the runner's own setup (the project's tools): what it does

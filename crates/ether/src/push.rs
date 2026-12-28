@@ -20,8 +20,8 @@
 //! gets nothing from before it turned the notifications on, and nothing that
 //! is older than [`LATE_MS`].
 //!
-//! **Without an Inbox item.** The end of a turn, and a question in a local
-//! session, are a [`Notice`]. The end of a turn goes only to a device that
+//! **Without an Inbox item.** The end of a turn, a question in a local
+//! session, and a command with no output, are a [`Notice`]. The end of a turn goes only to a device that
 //! wants it ([`PushTo::finished`]).
 
 use std::collections::{HashMap, HashSet};
@@ -427,7 +427,7 @@ impl What {
         match self {
             What::Notice { n, .. } => match n.about {
                 About::Finished { .. } => to.finished,
-                About::Asks { .. } => true,
+                About::Asks { .. } | About::Quiet { .. } => true,
             },
             _ => true,
         }
