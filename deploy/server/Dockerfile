@@ -22,9 +22,11 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 # `ether` embeds sandbox/Dockerfile, the Pi extensions, the runner's
-# sources and its protocol schema at build time.
+# sources with its protocol schema, and the services image at build time.
+# A test in harness.rs checks that no folder is missing here.
 COPY sandbox/ sandbox/
 COPY runner/ runner/
+COPY services/ services/
 RUN cargo build --release --locked -p ether
 
 # ---- The runtime ----

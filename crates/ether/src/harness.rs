@@ -902,6 +902,41 @@ mod tests {
         assert!(DOCKERFILE.contains("COPY runner/src /opt/ether-runner/src"));
     }
 
+    /// The server image compiles this program from the folders that its
+    /// Dockerfile copies. Only a release builds that image, so a missing
+    /// folder must show here.
+    #[test]
+    fn the_server_image_has_every_embedded_folder() {
+        fn embedded(dir: &Path, found: &mut std::collections::BTreeSet<String>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    embedded(&path, found);
+                } else if path.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    // In two parts, so that this line is not a match.
+                    for part in text.split(concat!("include_str!(\"", "../")).skip(1) {
+                        let file = part.split('"').next().unwrap();
+                        let file = file.trim_start_matches("../");
+                        if let Some((top, _)) = file.split_once('/') {
+                            found.insert(top.into());
+                        }
+                    }
+                }
+            }
+        }
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut found = Default::default();
+        embedded(&crates.join("src"), &mut found);
+        assert!(found.contains("runner"), "{found:?}");
+        let image = crates.join("../../deploy/server/Dockerfile");
+        let image = std::fs::read_to_string(image).unwrap();
+        for top in found {
+            let copy = format!("COPY {top}/ {top}/");
+            assert!(image.lines().any(|l| l == copy), "no line: {copy}");
+        }
+    }
+
     #[test]
     fn a_resumed_session_moves_to_the_new_folder() {
         let s = "{\"type\":\"session\",\"version\":3,\"id\":\"a\",\"cwd\":\"/old\"}\n{\"type\":\"message\"}\n";
