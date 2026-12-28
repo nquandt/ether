@@ -1025,7 +1025,8 @@ Issue #267. An agent can start a command that does not end, for example a develo
 
 - **Silence is the sign.** After 10 minutes with no output, the thread shows the command, the time of its last output and a Stop button. The person gets one notification for each command.
 - **Ether does not stop the command.** A long build or test can also be silent. Only the person knows which one it is.
-- **The notification needs no switch.** The agent waits for the person, as with a question. It goes to the person whose message started the run, else to the person of the thread. For a helper, it goes to the person of the thread that the helper works for. A run that a project itself started tells nobody, but its thread shows the command.
+- **The notification needs no switch.** The agent waits for the person, as with a question. It goes to the person whose message started the run, else to the person of the thread. A run that a project itself started tells nobody, but its thread shows the command.
+- **For a helper, its parent hears of it, not the person (issue #308).** The parent can act: it stops the helper, or waits again. So `ether_helper_wait` ends with the command. Each command ends one wait, else the next wait would end at once. The thread of the helper shows the box. The person hears of it only when the main agent itself waits for a command.
 - **Not found:** a command that never ends and prints all the time. A local session has no such notice, because the person sees the terminal.
 
 ### Helpers (owner, 2026-12-25)

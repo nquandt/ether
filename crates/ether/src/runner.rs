@@ -3952,13 +3952,16 @@ impl Job {
     }
 
     /// The person who waits for the run: the one whose message started it,
-    /// else the one of the thread. For a helper, the one of the thread that
-    /// it works for. None when the project itself started it.
+    /// else the one of the thread. None when the project itself started it,
+    /// and for a helper: its parent hears of it (see [`crate::helpers`]).
     async fn who_waits(&self) -> Result<Option<String>, String> {
         if let Some(p) = &self.run.starter {
             return Ok(Some(p.clone()));
         }
-        let id = self.run.helper.as_ref().unwrap_or(&self.run.thread);
+        if self.run.helper.is_some() {
+            return Ok(None);
+        }
+        let id = &self.run.thread;
         let t = self.app().spaces.get::<Thread>(&self.space, id).await;
         Ok(t.map_err(|e| e.to_string())?.and_then(|t| t.person()))
     }

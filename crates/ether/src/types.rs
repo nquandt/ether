@@ -1604,6 +1604,11 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(ignore)]
     pub heard: Option<String>,
+    /// A command with no output that the parent of this helper heard of.
+    /// Internal: not in the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(ignore)]
+    pub heard_quiet: Option<HeardQuiet>,
     /// The person whose own message started it: they can get a notification
     /// at its end (see [`crate::notice`]). None for a schedule, a trigger, a
     /// helper, and a run that Ether starts. Internal: not in the API.
@@ -1623,6 +1628,15 @@ pub struct QuietCommand {
     pub command: String,
     /// When its last output came, or its start.
     pub since: u64,
+}
+
+/// The parent of a helper heard of a [`QuietCommand`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeardQuiet {
+    /// The tool call of the helper.
+    pub command: String,
+    /// The call of the parent that told it first.
+    pub by: String,
 }
 
 /// A wait of a run for its helpers.
@@ -1669,6 +1683,7 @@ impl Run {
             tokens: 0,
             question: None,
             heard: None,
+            heard_quiet: None,
             error: None,
             activity: None,
             started: now,
