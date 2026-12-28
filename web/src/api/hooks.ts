@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
-import { notifyManager, type QueryKey, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { notifyManager, type QueryClient, type QueryKey, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { api, call } from './client';
 import { namedCanvas, parseCanvas, shelfOf, type Shelf } from '../lib/canvas';
 import { MAX_SHOWN } from '../lib/files';
@@ -7,7 +7,7 @@ import { guarded, RETRY_MS, useReach, useUpdating } from '../lib/reach';
 import { pushState } from '../lib/push';
 import { mergeRepos } from '../lib/repos';
 import { pushFacts } from '../pwa/push';
-import type { AuditFilter, InboxItem, Thread, ThreadFile } from './client';
+import type { AuditFilter, InboxItem, Thread, ThreadFile, ThreadView } from './client';
 import type { components } from './schema';
 
 export const keys = {
@@ -321,6 +321,27 @@ export function useAct<A, R>(fn: (a: A) => Promise<R>) {
     onSuccess: () => qc.invalidateQueries(),
   });
   return { ...m, blocked: m.isPending || off };
+}
+
+/**
+ * Like [`useAct`], for a button that opens a thread. The page goes there when
+ * the node answers: `useAct` first waits until each query of the old page
+ * has its data again, also the slow ones such as the list of repositories.
+ */
+export function useStart<A, R>(fn: (a: A) => Promise<R>, view?: (r: R) => ThreadView | undefined) {
+  const qc = useQueryClient();
+  const off = useReach() !== 'live';
+  const m = useMutation({ mutationFn: guarded(fn), onSuccess: started(qc, view) });
+  return { ...m, blocked: m.isPending || off };
+}
+
+/** What [`useStart`] does with the answer: the thread page has its data at once. */
+export function started<R>(qc: QueryClient, view?: (r: R) => ThreadView | undefined) {
+  return (r: R): void => {
+    const v = view?.(r);
+    if (v) qc.setQueryData(keys.thread(v.thread.space, v.thread.id), v);
+    void qc.invalidateQueries();
+  };
 }
 
 /** Inbox items that wait for the person: not resolved, not snoozed. */

@@ -2,7 +2,7 @@ import { Fragment, useState } from 'react';
 import { Link, useCanGoBack, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import type { ItemState, ListedItem, Project, ListedThread } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useComments, usePeople, useProjects, useSourceComments, useThreads, useWork } from '../api/hooks';
+import { useAct, useComments, usePeople, useProjects, useSourceComments, useStart, useThreads, useWork } from '../api/hooks';
 import { agoWords, capital, initials, letter, money, plural, useIsPhone } from '../lib/format';
 import { decisionLine, decisionOf, itemTone, statusLine, type Decision } from '../lib/work';
 import { talk } from '../lib/workSource';
@@ -75,7 +75,10 @@ function ItemBody({ i, t, project, docked }: { i: ListedItem; t: ListedThread | 
   const people = usePeople();
   const { offline } = useCtx();
   const who = useAssigned()(i, t);
-  const start = useAct(() => call(api.POST('/work/{id}/start', { params: { path: { id: i.id } } })));
+  const start = useStart(
+    () => call(api.POST('/work/{id}/start', { params: { path: { id: i.id } } })),
+    (v) => v,
+  );
   const patch = useAct((state: ItemState) => call(api.PATCH('/work/{id}', { params: { path: { id: i.id } }, body: { state } })));
   const d = decisionOf(i, t);
   const prs = i.prs ?? [];

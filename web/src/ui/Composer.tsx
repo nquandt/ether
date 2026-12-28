@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { api, call, isOffline } from '../api/client';
-import { useAct, useAgents, useBackends, useComputers, useGit, useProjects, useRepos } from '../api/hooks';
+import { useAgents, useBackends, useComputers, useGit, useProjects, useRepos, useStart } from '../api/hooks';
 import { folderOptions, placeOptions, placeProblem, SANDBOX, startIds, startThere, typedFolders } from '../lib/computers';
 import { letter } from '../lib/format';
 import { agentOptions, projectForAgent } from '../lib/agents';
@@ -167,13 +167,16 @@ export function StartComposer({
   // It gets a sandbox ready.
   useTyping(text === first ? '' : text, noModel || problem != null || there ? null : place);
 
-  const start = useAct(async () => {
+  const start = useStart(async () => {
     const what = {
       text: text.trim(),
       backend: scope === PERSONAL && be ? be.id : null,
       model: scope === PERSONAL && be ? model || be.default_model : null,
     };
-    if (!there) return (await call(api.POST('/threads', { body: { ...what, ...place } }))).thread;
+    if (!there) {
+      const view = await call(api.POST('/threads', { body: { ...what, ...place } }));
+      return { ...view.thread, view };
+    }
     const space = me.person.space;
     const body = { ...what, folder: dir };
     const id = ids.of(JSON.stringify([there, body]));
@@ -184,12 +187,12 @@ export function StartComposer({
         () => call(api.GET('/s/{space}/computers/{id}/starts/{start}', { params: { path: { ...path, start: id } } })),
       );
       ids.done();
-      return { space, id: thread };
+      return { space, id: thread, view: undefined };
     } catch (e) {
       if (!isOffline(e)) ids.done();
       throw e;
     }
-  });
+  }, (t) => t.view);
 
   // "Ask <agent>" shows whom and where, also on the phone.
   const [opts, setOpts] = useState(asked !== undefined);
