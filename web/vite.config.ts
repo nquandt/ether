@@ -67,6 +67,7 @@ export default defineConfig({
     proxy: {
       '/api': { target: node, changeOrigin: false },
       '/gw': { target: node, changeOrigin: false },
+      '/get': { target: node, changeOrigin: false },
     },
   },
   build: { outDir: 'dist', emptyOutDir: true },

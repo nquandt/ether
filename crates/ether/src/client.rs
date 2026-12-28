@@ -287,6 +287,28 @@ impl Api {
         self
     }
 
+    /// A client for the files outside the API, with no session: they are
+    /// public.
+    pub(crate) fn files_client(&self) -> Result<reqwest::Client> {
+        let mut h = reqwest::header::HeaderMap::new();
+        if let Some((id, secret)) = &self.access {
+            for (k, v) in [
+                ("cf-access-client-id", id),
+                ("cf-access-client-secret", secret),
+            ] {
+                let v = v.parse().map_err(|_| {
+                    ClientError::Other(format!("{k} has a character that a header cannot have"))
+                })?;
+                h.insert(k, v);
+            }
+        }
+        Ok(reqwest::Client::builder()
+            .user_agent(user_agent(&host_name()))
+            .default_headers(h)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?)
+    }
+
     async fn raw<B: Serialize>(
         &self,
         method: Method,

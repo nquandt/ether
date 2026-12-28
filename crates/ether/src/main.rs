@@ -120,6 +120,15 @@ enum Cmd {
     Whoami,
     /// Show the state of the node.
     Status,
+    /// Get the version of `ether` that your Ether has, from there. For a
+    /// computer that is not a node: a node updates itself.
+    Update {
+        /// Put this program into the folder (the install script does this).
+        #[arg(long, hide = true, value_name = "DIR", requires = "from")]
+        into: Option<PathBuf>,
+        #[arg(long, hide = true, value_name = "URL")]
+        from: Option<String>,
+    },
     /// Work with an agent in this terminal, on this computer, with its files
     /// and tools (no sandbox). It uses your models in Ether, and saves the
     /// conversation as a thread in your own space. Needs Node 22.19 or later.
@@ -768,6 +777,22 @@ async fn run_cli(cli: Cli) -> Res {
         Cmd::Logout => logout(url.as_deref()).await,
         Cmd::Whoami => whoami(way(&client_file()?)).await,
         Cmd::Status => status(way(&client_file()?)?).await,
+        Cmd::Update {
+            into: Some(dir),
+            from,
+        } => Ok(ether::client_update::into(&dir, &from.unwrap_or_default()).await?),
+        Cmd::Update { .. } => {
+            let url = match url {
+                Some(u) => u,
+                None => match client_file()?.get(None) {
+                    Some(l) => l.url.clone(),
+                    None => return Err("sign in with `ether login <address>` first".into()),
+                },
+            };
+            let api = Api::new(&url, &client::host_name(), None)?;
+            let api = api.with_access(client::access_from_env());
+            Ok(ether::client_update::run(&api).await?)
+        }
         Cmd::Chat { cmd: Some(cmd), .. } => Ok(match cmd {
             ChatCmd::List => ether::chat_window::list().await,
             ChatCmd::Attach { id } => ether::chat_window::attach_to(id.as_deref()).await,

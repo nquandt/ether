@@ -9883,6 +9883,13 @@
             "type": "object",
             "description": "The model as an entry of Pi's model list."
           },
+          "ether": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version of the node that answered."
+          },
           "model": {
             "type": "string"
           },

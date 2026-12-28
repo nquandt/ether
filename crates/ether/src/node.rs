@@ -281,6 +281,7 @@ impl Node {
             gateway_limits: cfg.gateway_limits,
             clock: crate::app::wall_clock(),
             stopped: stopped.clone(),
+            shelf: crate::get::Shelf::default(),
             updater: crate::update::Updater::new(
                 cfg.update_program
                     .clone()

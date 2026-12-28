@@ -7,7 +7,9 @@ ether login
 ether chat
 ```
 
-You need `ether login` once on each computer. The computer does not have to be a node. The first start gets the agent program (Pi) from npm.
+If the computer has no `ether` yet, open **Settings**, **My devices** in the web app. The card **Ether in a terminal** shows one command that installs it from your own Ether, with no admin rights. The computer does not become a node.
+
+You need `ether login` once on each computer. The first start gets the agent program (Pi) from npm.
 
 Pi needs one of these on the computer. With neither, `ether chat` and `ether chat web on` stop and say so:
 
@@ -17,6 +19,8 @@ Pi needs one of these on the computer. With neither, `ether chat` and `ether cha
 If Windows does not find `ether`, use the full path, `& "C:\Program Files\Ether\ether.exe" chat`, or add that folder to your PATH.
 
 The agent works in the folder where you start it. The folder can be anything; it does not have to be a Git repository. It uses your models in Ether, and it has the same Ether tools as the Assistant in a normal chat: it can search your history, read your projects, add work items and show you files. A change of your setup, such as a new project, waits for you as a card in the thread and in the Inbox.
+
+When your Ether has a newer version than the computer, `ether chat` says so. `ether update` gets that version from your Ether. Open sessions go on with the old version. A node updates itself.
 
 ## It is a thread in your own space
 

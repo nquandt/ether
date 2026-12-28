@@ -22,7 +22,7 @@ The decision is in [decisions.md](decisions.md), "Install scopes".
 
 | Role | Commands | Talks to | Rights |
 | --- | --- | --- | --- |
-| Client | `ether login [<url>]`, `ether logout`, `ether whoami`, `ether status`, `ether storage show\|test\|move`, `ether ticket` | the HTTP API of a node | the signed-in person's, as in the web (storage is owner-only) |
+| Client | `ether login [<url>]`, `ether logout`, `ether whoami`, `ether status`, `ether update`, `ether storage show\|test\|move`, `ether ticket` | the HTTP API of a node | the signed-in person's, as in the web (storage is owner-only) |
 | Node (daemon) | `ether node setup\|run\|install\|uninstall\|doctor\|claim\|join\|remove\|id\|up\|sandbox-image\|status` | the data folder and local socket of the node on this computer | whoever can read the data folder (admins on a system install) |
 | Tools | `ether owner`, `ether release`, `ether openapi` | files | |
 

@@ -724,6 +724,10 @@ impl Updater {
         }
     }
 
+    pub(crate) fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
     /// The node takes no new runs while it waits to update.
     pub fn draining(&self) -> bool {
         self.draining.load(Ordering::SeqCst)

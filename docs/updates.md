@@ -154,6 +154,22 @@ Hosting the folder:
 - **Your own GitHub releases**: make a release with tag `v<version>` in a repository of yours, with the files of `<dir>/v<version>/` as its assets, and set the source to `https://github.com/<owner>/<repo>/releases/download`. A release URL has no place for `stable.json`, so use the policy `pinned:<version>` with such a source, and change the pin to roll out a version.
 - **A file share**: give the folder path as the source; every node must be able to read it.
 
+### Computers that are not nodes
+
+A computer that only runs `ether chat` gets `ether` from its own Ether, not from GitHub (code: [get.rs](../crates/ether/src/get.rs), [client_update.rs](../crates/ether/src/client_update.rs)).
+
+| Address on each node | Gives |
+| --- | --- |
+| `/get/install.sh`, `/get/install.ps1` | the install script. Settings, My devices shows the command |
+| `/get/v<version>/<file>` | the manifest, its signature and the archives of the node's own version, in the layout of a mirror |
+
+- The node gets a file at the first request, from the update source of the deployment (upstream or a mirror), at its own version. It checks the signature, the size and the SHA-256 as for an update, and keeps it in `<data>/get/`. A node in a container does this too: it needs a way to the update source.
+- No sign-in is needed: a release is public. No other version and no other file is served. After a failure, the node waits 30 seconds before it asks its source again, and the reason is only in its log.
+- The script checks the SHA-256, and starts the new `ether`, which puts itself into `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\Ether`; `ETHER_DIR` changes it). It has no key to check with, so the first install trusts the address of the Ether.
+- `ether update` gets the version of the Ether where the computer is signed in. It checks the signature with the keys in the program. It never goes to an older version. It does nothing on a node.
+- A mirror that you signed again keeps the first signature (`.upstream`). The node gives that one to the computers, because their programs know only the upstream keys.
+- Behind Cloudflare Access the script gets the sign-in page: install from the GitHub release there. `ether update` sends the service token.
+
 ### First update: manual reinstall
 
 ### Move to the supervisor: one admin step
