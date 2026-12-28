@@ -54,7 +54,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use data_encoding::BASE64;
 use ether::harness::SandboxKind;
+use ether::model::Query;
 use ether::notice::{About, Notice};
+use ether::outbox::OPEN_PR;
 use ether::runner_protocol::Down;
 use ether::step_files::{CheckpointKey, Scope};
 use ether::types::{AuthorKind, EgressCall, GatewayCall, GitCall, Run, Thread, ThreadState};
@@ -721,7 +723,7 @@ impl World {
         self.done(path, v["run"]["id"].as_str().unwrap()).await
     }
 
-    /// The thread when `run` is done, in one go.
+    /// The thread when `run` is done, in one go, and its PRs are open.
     async fn done(&mut self, path: &str, run: &str) -> Value {
         let v = self
             .c
@@ -733,7 +735,25 @@ impl World {
             })
             .await;
         in_one_go(&v);
-        v
+        // The outbox opens the PRs after the end of the run.
+        let end = Instant::now() + GUARD;
+        while self.opens_prs(run).await {
+            assert!(Instant::now() < end, "the PRs of {run} do not open");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        self.c.ok("GET", path, Value::Null).await
+    }
+
+    async fn opens_prs(&self, run: &str) -> bool {
+        let q = Query::Outbox {
+            due: None,
+            state: Some("to_do".into()),
+            key: None,
+            limit: None,
+        };
+        let rows = self.node.app().spaces.query(&self.space, q).await.unwrap();
+        let mut rows = rows.as_array().unwrap().iter();
+        rows.any(|e| e["kind"] == OPEN_PR && e["payload"]["run"] == run)
     }
 
     /// The branches of the repository on the host.

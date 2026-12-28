@@ -1049,7 +1049,11 @@ async fn a_command_with_no_output_shows_on_the_run_and_gives_one_notice() {
     let (w, mut creates) = World::new(shared_group(SandboxKind::Host));
     let a = w.start("node-a", Roles::BOTH).await;
     let p = post_run(&a, "run-quiet").await;
-    let (_, mut ws, _) = first_half(&a, &mut creates, &p.run).await;
+    let (_, mut ws, log) = first_half(&a, &mut creates, &p.run).await;
+    // The runner says it only to a node that takes it.
+    let welcome = log.iter().find(|f| f["type"] == "welcome").unwrap();
+    let ops = welcome["ops"].as_array().unwrap();
+    assert!(ops.contains(&json!("tool_quiet")), "{ops:?}");
     let quiet = |seq, quiet_ms| Up::ToolQuiet {
         seq,
         id: "c2".into(),
@@ -1203,7 +1207,13 @@ async fn the_tick_finds_a_late_message_and_starts_one_run() {
     spaces.patch::<Run>(SPACE, &next, end).await.unwrap();
     let who = spaces.get::<Person>(DEPLOYMENT, &t.created_by).await;
     let who = who.unwrap().unwrap();
-    let start = || ether::runner::start_next(c.app(), &who, &run);
+    // Each finds the new run in the thread at once, also one that is second.
+    let start = || async {
+        let got = ether::runner::start_next(c.app(), &who, &run).await;
+        let shown = thread_of(&c, &p.thread).await.run;
+        assert_ne!(shown.as_ref(), Some(&run.id));
+        got
+    };
     let (a, b, d) = tokio::join!(start(), start(), start());
     let next = a.unwrap().unwrap().id;
     // One that comes after the start finds that the thread went on.

@@ -63,7 +63,8 @@ use tokio::sync::{mpsc, watch};
 use crate::app::App;
 use crate::gateway::{self, Caller};
 use crate::runner_protocol::{
-    Checkpoint, DOWN_TYPES, Down, Hello, Parsed, RefuseCode, START, Up, VERSIONS, parse_up,
+    Checkpoint, DOWN_TYPES, Down, Hello, Parsed, RefuseCode, START, TOOL_QUIET, Up, VERSIONS,
+    parse_up,
 };
 use crate::types::{KeptSandbox, Run, RunState};
 
@@ -707,7 +708,7 @@ async fn serve(app: Arc<App>, target: For, mut socket: WebSocket) {
             .iter()
             .filter(|t| version >= 2 || **t != "moved")
             .copied()
-            .chain([START])
+            .chain([START, TOOL_QUIET])
             .map(String::from)
             .collect();
         let _ = tx.send(Out::Frame(frame(&Down::Welcome {

@@ -95,8 +95,8 @@ export class Pi {
   private paused = false;
   private errors: string[] = [];
   private args = new Map<string, Json>();
-  /** The commands that run: the time of silence of each. */
-  private quiet = new Map<string, { timer: NodeJS.Timeout; told: boolean }>();
+  /** The commands that run: the time of silence of each (ms). */
+  private quiet = new Map<string, { timer: NodeJS.Timeout; silent: number; told: boolean }>();
   /** The tool calls whose end Pi has told. */
   readonly ended = new Set<string>();
   /** The messages that the agent read in this turn, with the prompt. */
@@ -217,28 +217,36 @@ export class Pi {
   /** Tells when the command of the call `id` gives no output for a long time. */
   private watch(id: string): void {
     const limit = this.o.quietMs ?? QUIET_MS;
-    const timer = setTimeout(() => {
-      const q = this.quiet.get(id);
-      if (!q) return;
+    // The clock of a timer can be slow in a small VM: on Windows it lost a
+    // fifth of the time. So the time of day counts, in steps: when the
+    // computer slept, only a part of that time counts.
+    const step = Math.min(15_000, limit / 5);
+    let last = Date.now();
+    const timer = setInterval(() => {
+      const now = Date.now();
+      q.silent += Math.min(Math.max(now - last, 0), 2 * step);
+      last = now;
+      if (q.told || q.silent < limit) return;
       q.told = true;
       this.o.onEvent({ frame: { type: "tool_quiet", id, quiet_ms: limit }, ckpt: null });
-    }, limit);
+    }, step);
     timer.unref();
-    this.quiet.set(id, { timer, told: false });
+    const q = { timer, silent: 0, told: false };
+    this.quiet.set(id, q);
   }
 
   /** The command gave output. */
   private heardFrom(id: string): void {
     const q = this.quiet.get(id);
     if (!q) return;
-    q.timer.refresh();
+    q.silent = 0;
     if (!q.told) return;
     q.told = false;
     this.o.onEvent({ frame: { type: "tool_quiet", id, quiet_ms: null }, ckpt: null });
   }
 
   private unwatch(id: string): void {
-    clearTimeout(this.quiet.get(id)?.timer);
+    clearInterval(this.quiet.get(id)?.timer);
     this.quiet.delete(id);
   }
 

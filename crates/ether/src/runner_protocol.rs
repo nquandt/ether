@@ -478,6 +478,8 @@ pub const SETUP_COMMAND: &str = "setup_command";
 /// The ability of a node, in the `ops` of its `welcome`, to take `setup`
 /// frames for the clone and for the end of the start.
 pub const START: &str = "start";
+/// The same: it takes `tool_quiet` frames.
+pub const TOOL_QUIET: &str = "tool_quiet";
 
 /// The ability of a runner, in the `ops` of its `hello`, to take
 /// [`Stage::repos`].

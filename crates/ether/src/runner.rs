@@ -429,15 +429,6 @@ async fn start_run_as(
     if let Some(id) = &key
         && let Some(r) = app.spaces.get::<Run>(space, id).await?
     {
-        if thread.run.as_deref() != Some(id.as_str()) {
-            app.spaces
-                .patch::<Thread>(
-                    space,
-                    &thread.id,
-                    json!({"run": id, "state": ThreadState::Running, "worker": r.worker, "updated": now_ms()}),
-                )
-                .await?;
-        }
         return Ok(r);
     }
     let (acts_as, be, model, worker) = actor(app, starter, space, &thread, backend, model).await?;
@@ -495,58 +486,38 @@ async fn start_run_as(
             now,
         )
     };
-    crate::progress::save_new_run(app, space, &mut run, key.is_some()).await?;
+    // All in one write: a run that is in the store has its session and the
+    // thread's changes, and its thread shows it.
+    let mut more = vec![crate::model::patch_cmd::<Thread>(
+        &thread.id,
+        json!({"run": run.id, "state": ThreadState::Running, "worker": worker, "updated": now}),
+    )];
     // The next run continues the Pi session of the previous one.
     if let Some(p) = &prev {
-        let st = app
-            .spaces
-            .query(
-                space,
-                Query::Get {
-                    kind: "runstate".into(),
-                    id: p.id.clone(),
-                },
-            )
-            .await?;
+        let of_prev = |kind: &str| Query::Get {
+            kind: kind.into(),
+            id: p.id.clone(),
+        };
+        let st = app.spaces.query(space, of_prev("runstate")).await?;
         if !st.is_null() {
-            app.spaces
-                .write(
-                    space,
-                    Cmd::Put {
-                        kind: "runstate".into(),
-                        id: run.id.clone(),
-                        parent: None,
-                        sort: 0,
-                        data: json!({"session": st["session"], "from": p.id, "fresh": true,
-                            "files": crate::step_files::carried(&st, &finished)}),
-                    },
-                )
-                .await?;
+            more.push(Cmd::Put {
+                kind: "runstate".into(),
+                id: run.id.clone(),
+                parent: None,
+                sort: 0,
+                data: json!({"session": st["session"], "from": p.id, "fresh": true,
+                    "files": crate::step_files::carried(&st, &finished)}),
+            });
         }
-        let diff = app
-            .spaces
-            .query(
-                space,
-                Query::Get {
-                    kind: "diff".into(),
-                    id: p.id.clone(),
-                },
-            )
-            .await?;
+        let diff = app.spaces.query(space, of_prev("diff")).await?;
         // A repository that left the list keeps its entry.
         let mut diff = diff_repos(&diff, p);
         diff.retain(|e| !finished.contains(&diff_key(e)));
         if !diff.is_empty() {
-            put_diff(app, space, &run.id, &diff).await?;
+            more.push(diff_cmd(&run.id, &diff));
         }
     }
-    app.spaces
-        .patch::<Thread>(
-            space,
-            &thread.id,
-            json!({"run": run.id, "state": ThreadState::Running, "worker": worker, "updated": now}),
-        )
-        .await?;
+    crate::progress::save_new_run(app, space, &mut run, key.is_some(), more).await?;
     Ok(run)
 }
 
@@ -662,7 +633,7 @@ fn diff_key(entry: &Value) -> String {
     entry["key"].as_str().unwrap_or_default().to_string()
 }
 
-async fn put_diff(app: &App, space: &str, run: &str, repos: &[Value]) -> Res<()> {
+fn diff_cmd(run: &str, repos: &[Value]) -> Cmd {
     let mut data = json!({ "repos": repos });
     // The form of v0.1.7, for the nodes that are not updated yet.
     if let [one] = repos {
@@ -670,19 +641,13 @@ async fn put_diff(app: &App, space: &str, run: &str, repos: &[Value]) -> Res<()>
             data[f] = one[f].clone();
         }
     }
-    app.spaces
-        .write(
-            space,
-            Cmd::Put {
-                kind: "diff".into(),
-                id: run.into(),
-                parent: None,
-                sort: 0,
-                data,
-            },
-        )
-        .await
-        .map(|_| ())
+    Cmd::Put {
+        kind: "diff".into(),
+        id: run.into(),
+        parent: None,
+        sort: 0,
+        data,
+    }
 }
 
 pub async fn answer(app: &App, space: &str, run: &str, text: &str) -> Res<()> {
@@ -3371,9 +3336,9 @@ impl Job {
             }
         }
         if self.diff != before {
-            put_diff(self.app(), &self.space, &self.run.id, &self.diff)
-                .await
-                .map_err(|e| e.to_string())?;
+            let cmd = diff_cmd(&self.run.id, &self.diff);
+            let saved = self.app().spaces.write(&self.space, cmd).await;
+            saved.map_err(|e| e.to_string())?;
         }
         Ok(match set.is_empty() {
             true => json!({}),
