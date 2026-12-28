@@ -577,6 +577,12 @@ async fn an_update_starts_the_starter_again() {
     let mut old = m.starter();
     let asleep = |v: &Value| v["thread"]["local"]["asleep"] == true;
     w.ben.thread("it sleeps", asleep).await;
+    // The thread sleeps since the crash: that is no sign of the starter.
+    let begun = Instant::now();
+    while m.pid_in("starter.json").is_none() {
+        assert!(begun.elapsed() < GUARD, "no starter");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let first = m.pid_in("starter.json");
 
     let program = std::mem::replace(&mut m.ether, new);
@@ -586,8 +592,18 @@ async fn an_update_starts_the_starter_again() {
     let out = tokio::task::spawn_blocking(move || cmd.output().unwrap());
     let out = out.await.unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert!(old.wait().unwrap().success(), "it ends by itself");
     let begun = Instant::now();
+    let ended = loop {
+        if let Some(s) = old.try_wait().unwrap() {
+            break s;
+        }
+        if begun.elapsed() > GUARD {
+            old.kill().unwrap();
+            panic!("the old starter goes on");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(ended.success(), "it ends by itself");
     while m.pid_in("starter.json").is_none_or(|p| Some(p) == first) {
         assert!(begun.elapsed() < GUARD, "no new starter");
         tokio::time::sleep(Duration::from_millis(20)).await;
