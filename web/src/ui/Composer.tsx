@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { api, call, isOffline } from '../api/client';
 import { useAct, useAgents, useBackends, useComputers, useGit, useProjects, useRepos } from '../api/hooks';
-import { folderOptions, placeOptions, placeProblem, SANDBOX, startIds, startThere } from '../lib/computers';
+import { folderOptions, placeOptions, placeProblem, SANDBOX, startIds, startThere, typedFolders } from '../lib/computers';
 import { letter } from '../lib/format';
 import { agentOptions, projectForAgent } from '../lib/agents';
 import { modelOptions, ownGit, ownModels } from '../lib/picker';
@@ -155,10 +155,12 @@ export function StartComposer({
   const [folder, setFolder] = useState('');
   const there = scope === PERSONAL ? computer : SANDBOX;
   const machine = computers.find((c) => c.id === there);
-  const dir = machine?.folders.find((f) => f === folder) ?? machine?.folders[0] ?? '';
+  // A path below a permitted folder can be one that the list does not have.
+  const free = (machine?.below ?? []).length > 0 && folder;
+  const dir = free || (machine?.folders.find((f) => f === folder) ?? machine?.folders[0] ?? '');
   const [ids] = useState(() => startIds(newCid));
 
-  const problem = scope !== PERSONAL ? null : there ? placeProblem(computers, there) : listProblem(picked);
+  const problem = scope !== PERSONAL ? null : there ? placeProblem(computers, there, dir) : listProblem(picked);
 
   // The text that the field started with is not typed.
   const place = { project: scope || null, agent: chosen || null, repos: scope === PERSONAL ? picked : [] };
@@ -224,12 +226,24 @@ export function StartComposer({
           label="Works on"
           icon={<NodeIc size={14} />}
           value={there}
-          onChange={setComputer}
+          onChange={(c) => {
+            setComputer(c);
+            setFolder('');
+          }}
           options={placeOptions(computers, there)}
         />
       )}
       {machine && (
-        <Picker variant="pill" label="Folder" icon={<FolderIc size={14} />} value={dir} onChange={setFolder} options={folderOptions(machine.folders)} />
+        <Picker
+          variant="pill"
+          label="Folder"
+          icon={<FolderIc size={14} />}
+          value={dir}
+          onChange={setFolder}
+          options={folderOptions(machine, dir)}
+          typed={machine.below?.length ? (text) => typedFolders(machine, text) : undefined}
+          none="Choose a folder"
+        />
       )}
       {scope === PERSONAL &&
         !there &&

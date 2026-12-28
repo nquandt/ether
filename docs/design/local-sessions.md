@@ -26,7 +26,7 @@ Some work needs the tools, files and sign-ins of one computer, and a sandbox doe
 | `ether chat attach [id]` | opens a window on one of them; with no ID, on the newest. A session that sleeps starts |
 | `ether chat kill <id>` | ends one |
 | `ether chat startup [on\|off]` | shows, or changes, whether sessions go on by themselves after a restart of the computer ([below](#after-a-crash-or-a-restart)) |
-| `ether chat web [on <folder>...\|off]` | shows, or changes, whether the person can start a session on this computer [from the web app](#a-start-from-the-web-app), and in which folders |
+| `ether chat web [on <folder>... --below <folder>\|off]` | shows, or changes, whether the person can start a session on this computer [from the web app](#a-start-from-the-web-app), and in which folders |
 
 The computer needs the `ether` CLI and a sign-in (`ether login`). It does not have to be a node. The terminal shows Pi's own TUI.
 
@@ -289,7 +289,9 @@ sequenceDiagram
 - **The computers** are in the memory of the leader. The open request is the heartbeat. A computer that is silent for 15 seconds shows as "not connected", and no session can start there. `off` takes it out of the list at once.
 - **A start** has the computer, a folder, a model and the first message. One that the computer does not take in 60 seconds is void.
 - **One start is one session.** The ID of the start is the ID of the Pi session, and so of the thread. When an answer is lost, the computer asks for the content again, for up to 60 seconds. It starts nothing for an ID that has a record or a lock file already.
-- **The folder** must be in the list as it is; a folder below it is not permitted. The starter compares the full path, and looks again where the path goes now, so a link that changed later is refused.
+- **The folder** must be in the list as it is, or below a folder that the person permitted with `--below`. The starter looks again where the path goes now, so a link that changed later is refused.
+- **Below a folder** (`ether chat web on --below <folder>`, issue #311): the real path must be below it. The folder itself, a hidden folder on the way (a dot, or the Windows attribute), and a link that leads out are refused. A path that does not look like one below it is not opened at all, because it can name a share of another computer. A path can start with `~/`; the computer knows what that is. The agent starts in the real path.
+- **The list of folders below** is a help for the person, not the rule. The starter looks each 30 seconds, two levels deep and not into Git repositories, and sends at most 300 folders. The server keeps them in memory only. The person can type a path that is not in the list. With no named folder the web app picks none: the person has to choose.
 - **After that it is an ordinary session** with no window: the same questions, `list`, `attach`, `kill`, sleep and return. It is never in auto mode, and web control is on.
 - **The first message** goes to Pi through the extension, not on the command line.
 - **When it does not start**, the web app shows the reason: not taken, folder not in the list, no Node.js, not signed in. If the computer says nothing after it took the start, the web app says so after 5 minutes.
@@ -301,7 +303,7 @@ Limits:
 
 - The session has the PATH of the terminal in which the person used `web on`, and no other variable of it.
 - A new leader does not know the starts of the old one. A start that waited is then gone, and the person sends it again.
-- At most 50 folders for a computer, and 20 computers for a person.
+- At most 50 permitted folders for a computer, and 20 computers for a person.
 - Whoever has the person's web session can start an agent in the folders of the list, and can answer its questions.
 
 ## What was tested

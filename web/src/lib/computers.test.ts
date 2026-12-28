@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError, type Computer, type StartNow } from '../api/client';
-import { folderOptions, placeOptions, placeProblem, SANDBOX, startIds, startThere } from './computers';
+import { folderOptions, placeOptions, placeProblem, SANDBOX, startIds, startThere, typedFolders } from './computers';
 
 const studio: Computer = { id: 'c1', name: 'STUDIO', folders: ['/work/shop'], connected: true };
 const laptop: Computer = { ...studio, id: 'c2', name: 'LAPTOP', connected: false };
@@ -13,23 +13,40 @@ describe('where the agent works', () => {
       ['STUDIO', false],
       ['LAPTOP', true],
     ]);
-    expect(placeProblem([studio, laptop], SANDBOX)).toBeNull();
-    expect(placeProblem([studio, laptop], 'c1')).toBeNull();
-    expect(placeProblem([studio, laptop], 'c2')).toContain('not connected');
+    expect(placeProblem([studio, laptop], SANDBOX, '')).toBeNull();
+    expect(placeProblem([studio, laptop], 'c1', '/work/shop')).toBeNull();
+    expect(placeProblem([studio, laptop], 'c1', '')).toBe('Choose a folder on STUDIO.');
+    expect(placeProblem([studio, laptop], 'c2', '/work/shop')).toContain('not connected');
   });
 
   it('does not change to a sandbox when the computer goes', () => {
     expect(placeOptions([], 'c1').map((x) => x.value)).toEqual([SANDBOX, 'c1']);
-    expect(placeProblem([], 'c1')).not.toBeNull();
+    expect(placeProblem([], 'c1', '/work/shop')).not.toBeNull();
   });
 
   it('names a folder by its last part', () => {
-    const o = folderOptions(['/work/shop', 'C:\\work\\site', '/']);
+    const o = folderOptions({ folders: ['/work/shop', 'C:\\work\\site', '/'] });
     expect(o.map((x) => x.label)).toEqual(['shop', 'site', '/']);
     expect(o[1]?.hint).toBe('C:\\work\\site');
-    const long = folderOptions([`/work/${'deep/'.repeat(20)}shop`])[0]?.hint;
+    const long = folderOptions({ folders: [`/work/${'deep/'.repeat(20)}shop`] })[0]?.hint;
     expect(long).toHaveLength(32);
     expect(long).toMatch(/^….*deep\/shop$/);
+  });
+
+  it('shows the folders below a permitted one, and takes a typed path', () => {
+    const c = { folders: ['/r/shop'], below: [{ folder: '/r', found: ['/r/shop', '/r/team/site'] }] };
+    expect(folderOptions(c).map((x) => x.label)).toEqual(['shop', 'team/site']);
+    expect(folderOptions(c, '/r/new').map((x) => x.label)).toEqual(['shop', 'team/site', 'new']);
+    const of = (text: string) => typedFolders(c, text).map((x) => x.value);
+    expect(of('new/app')).toEqual(['/r/new/app']);
+    expect(of('~/r/new')).toEqual(['~/r/new']);
+    expect(of('team/site')).toEqual([]);
+    const win = { folders: [], below: [{ folder: 'C:\\r', found: ['C:\\r\\team\\site'] }] };
+    expect(folderOptions(win)[0]?.label).toBe('team\\site');
+    expect(typedFolders(win, 'new')[0]?.value).toBe('C:\\r\\new');
+    expect(typedFolders(win, 'c:\\r\\x')[0]?.value).toBe('c:\\r\\x');
+    // Only named folders: there is nothing to type.
+    expect(typedFolders({ folders: ['/r/shop'] }, 'new')).toEqual([]);
   });
 });
 

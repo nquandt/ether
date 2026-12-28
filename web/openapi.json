@@ -7096,6 +7096,26 @@
           }
         }
       },
+      "Below": {
+        "type": "object",
+        "description": "A folder of a computer with many projects in it. The person can start in\neach folder below it, but not in itself.",
+        "required": [
+          "folder",
+          "found"
+        ],
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "found": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The first folders that the computer found there, with their full\npaths. There can be more."
+          }
+        }
+      },
       "Candidate": {
         "type": "object",
         "description": "A location to test or move to, with its credential.",
@@ -7423,6 +7443,13 @@
           "connected"
         ],
         "properties": {
+          "below": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Below"
+            },
+            "description": "A start is permitted in each folder below these."
+          },
           "connected": {
             "type": "boolean",
             "description": "It takes a start now."
@@ -7449,6 +7476,13 @@
           "folders"
         ],
         "properties": {
+          "below": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Below"
+            },
+            "description": "An older `ether` does not have it."
+          },
           "folders": {
             "type": "array",
             "items": {
@@ -14849,7 +14883,7 @@
           },
           "folder": {
             "type": "string",
-            "description": "One of the folders of the computer."
+            "description": "One of the folders of the computer, or a path below one of `below`.\nIt can start with `~/`."
           },
           "model": {
             "type": [
