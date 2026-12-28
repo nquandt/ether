@@ -66,6 +66,24 @@ pub fn real_dir(path: &Path) -> io::Result<PathBuf> {
     Ok(real)
 }
 
+/// Makes `link` a link to the folder `target`, for tests. On Windows it is a
+/// junction, which needs no admin rights.
+pub fn link_dir(target: &Path, link: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([link, target])
+            .output()?;
+        match made.status.success() {
+            true => Ok(()),
+            false => Err(io::Error::other("no junction")),
+        }
+    }
+}
+
 /// Whether file managers hide this file or folder: its name starts with a
 /// dot, or on Windows it has the attribute "hidden" or "system". One that
 /// cannot be read counts as hidden.

@@ -605,16 +605,14 @@ mod tests {
         assert_eq!(found(&w), ["shop", "team", "team/site"]);
 
         // A link that leads out.
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(top.join("outside"), repos.join("link")).unwrap();
-            assert_eq!(w.permits(&text(repos.join("link"))), None);
-            assert_eq!(found(&w), ["shop", "team", "team/site"]);
-            // The permitted folder is a link now.
-            std::fs::rename(&repos, top.join("moved")).unwrap();
-            std::os::unix::fs::symlink(top.join("moved"), &repos).unwrap();
-            assert_eq!(w.permits(&text(repos.join("shop"))), None);
-        }
+        let link = |to: &str, at: &Path| ether_os::files::link_dir(&top.join(to), at).unwrap();
+        link("outside", &repos.join("link"));
+        assert_eq!(w.permits(&text(repos.join("link"))), None);
+        assert_eq!(found(&w), ["shop", "team", "team/site"]);
+        // The permitted folder is a link now.
+        std::fs::rename(&repos, top.join("moved")).unwrap();
+        link("moved", &repos);
+        assert_eq!(w.permits(&text(repos.join("shop"))), None);
         w.below.clear();
         assert_eq!(w.permits(&text(top.join("repos-old/x"))), None);
     }
