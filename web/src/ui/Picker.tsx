@@ -28,10 +28,16 @@ export function Picker<V extends string>({
   style,
   className,
   mono,
+  typed,
+  none = '—',
 }: {
   value: V;
   options: PickOption<V>[];
   onChange: (v: V) => void;
+  /** More options from the text in the filter field, which then always shows. */
+  typed?: (text: string) => PickOption<V>[];
+  /** What the button says while nothing is picked. */
+  none?: string;
   /** What the choice is, for screen readers and the sheet heading. */
   label: string;
   variant?: 'pill' | 'field';
@@ -75,7 +81,7 @@ export function Picker<V extends string>({
         onKeyDown={onKey}
       >
         {icon}
-        <span className={'pick-v' + (mono ? ' mono' : '')}>{current?.label ?? '—'}</span>
+        <span className={'pick-v' + (mono ? ' mono' : '')}>{current?.label ?? none}</span>
         <span className="pick-c" aria-hidden="true">
           <ChevDown size={14} />
         </span>
@@ -87,6 +93,7 @@ export function Picker<V extends string>({
           options={options}
           label={label}
           mono={mono}
+          typed={typed}
           onPick={(v) => {
             close();
             if (v !== value) onChange(v);
@@ -105,6 +112,7 @@ export function PickerMenu<V extends string>({
   options,
   label,
   mono,
+  typed: fromText,
   onPick,
   onClose,
 }: {
@@ -113,14 +121,18 @@ export function PickerMenu<V extends string>({
   options: PickOption<V>[];
   label: string;
   mono?: boolean;
+  typed?: (text: string) => PickOption<V>[];
   onPick: (v: V) => void;
   onClose: (focus?: boolean) => void;
 }) {
   const phone = useIsPhone();
   const id = useId();
   const [query, setQuery] = useState('');
-  const withFilter = options.length > FILTER_AT;
-  const shown = useMemo(() => shownOrder(filterOptions(options, query)), [options, query]);
+  const withFilter = options.length > FILTER_AT || !!fromText;
+  const shown = useMemo(
+    () => shownOrder([...filterOptions(options, query), ...((query.trim() && fromText?.(query.trim())) || [])]),
+    [options, query, fromText],
+  );
   const groups = useMemo(() => groupOptions(shown), [shown]);
   const [active, setActive] = useState(() => {
     const i = shown.findIndex((o) => o.value === value);
@@ -247,7 +259,8 @@ export function PickerMenu<V extends string>({
             ref={filter}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter"
+            placeholder={fromText ? 'Filter, or type a path' : 'Filter'}
+            autoCapitalize="none"
             aria-label={`Filter: ${label}`}
             aria-controls={`${id}-list`}
             aria-activedescendant={active >= 0 ? optionId(active) : undefined}

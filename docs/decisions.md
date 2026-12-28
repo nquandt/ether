@@ -798,7 +798,8 @@ Issue #264. Design: [design/local-sessions.md](design/local-sessions.md#a-start-
 
 - **The starter does it, not the node.** The issue said "a computer that runs a node". The node can be another account, and it must get no right to act as a person. So the computer needs only a sign-in of the CLI, and does not have to be a node.
 - **Off by default, and turned on only at the computer**, for that person only, with a list of folders. No route of the API turns it on or changes the list. So a stolen web session cannot open a computer that is closed.
-- **The file on the computer decides.** The starter checks each start against its own list and does not trust the server. Only a folder of the list itself is permitted, not one below it: that is easy to check and to see.
+- **The file on the computer decides.** The starter checks each start against its own list and does not trust the server. A folder of the list is permitted, and not one below it, unless the person said `--below` (next point).
+- **One folder with many projects** (owner, 2026-12-28, issue #311): `--below ~/repos` permits each folder below it, also new ones. The computer decides by the real path. The home folder is possible with a warning, and a folder above it is refused, because the agent changes files in its start folder with no question.
 - **Only the person sees their computers.** The deployment owner has no exception, as with the sessions.
 - **Never auto mode.** The agent asks as in a terminal, and the person answers in the web app.
 - **A start has 60 seconds to be taken.** Then it is void, so nothing starts on a computer at a much later time.

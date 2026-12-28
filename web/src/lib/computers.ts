@@ -26,17 +26,45 @@ export function placeOptions(computers: Computer[], picked: string): PickOption[
 /** A longer hint takes the room of the name on a phone. */
 const HINT = 32;
 
-/** The last part of a path is its name. */
-export function folderOptions(folders: string[]): PickOption[] {
-  return folders.map((f) => ({ value: f, label: f.split(/[\\/]/).filter(Boolean).pop() ?? f, hint: f.length > HINT ? `…${f.slice(1 - HINT)}` : f }));
+const nameOf = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+const short = (path: string) => (path.length > HINT ? `…${path.slice(1 - HINT)}` : path);
+
+type Folders = Pick<Computer, 'folders' | 'below'>;
+
+/**
+ * The folders of a computer: the ones that the person named by their last part, and the ones below a permitted folder
+ * by their path from there. `picked` is in the list also when the person typed it.
+ */
+export function folderOptions({ folders, below = [] }: Folders, picked = ''): PickOption[] {
+  const out: PickOption[] = folders.map((f) => ({ value: f, label: nameOf(f), hint: short(f) }));
+  for (const { folder, found } of below) {
+    for (const f of found) {
+      if (!folders.includes(f)) out.push({ value: f, label: f.slice(folder.length).replace(/^[\\/]/, ''), group: `In ${short(folder)}` });
+    }
+  }
+  if (picked && below.length > 0 && !out.some((o) => o.value === picked)) out.push({ value: picked, label: nameOf(picked), group: 'Typed', hint: short(picked) });
+  return out;
+}
+
+/**
+ * The folders that a typed text can mean: a full path as it is, else a path below each permitted folder. The computer
+ * says no when it is not there, or not permitted.
+ */
+export function typedFolders({ folders, below = [] }: Folders, text: string): PickOption[] {
+  if (below.length === 0) return [];
+  const full = /^(~?[\\/]|[a-z]:[\\/])/i.test(text);
+  const paths = full ? [text] : below.map(({ folder }) => `${folder}${folder.includes('\\') ? '\\' : '/'}${text}`);
+  const known = [...folders, ...below.flatMap((b) => b.found)];
+  return paths.filter((p) => !known.includes(p)).map((p) => ({ value: p, label: `Use ${short(p)}`, group: 'Typed' }));
 }
 
 /** Why no session can start there now. */
-export function placeProblem(computers: Computer[], picked: string): string | null {
+export function placeProblem(computers: Computer[], picked: string, folder: string): string | null {
   if (picked === SANDBOX) return null;
   const c = computers.find((x) => x.id === picked);
   if (!c) return 'That computer takes no starts from here now. Choose where the agent works.';
-  return c.connected ? null : `${c.name} is not connected now.`;
+  if (!c.connected) return `${c.name} is not connected now.`;
+  return folder ? null : `Choose a folder on ${c.name}.`;
 }
 
 /** Each second a look, for longer than the node waits for the computer. */

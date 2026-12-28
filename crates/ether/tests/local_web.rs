@@ -67,7 +67,7 @@ async fn only_the_person_starts_on_their_computer() {
         .bytes_stream();
     lines.next().await.unwrap().unwrap();
     let there = json!([{"id": "studio-1", "name": "STUDIO", "folders": ["/work/shop"],
-        "connected": true}]);
+        "below": [], "connected": true}]);
     assert_eq!(w.ben.ok("GET", &base, Value::Null).await, there);
 
     // Not the owner of the deployment, and nobody without a sign-in.
@@ -223,6 +223,38 @@ async fn the_list_on_the_computer_decides() {
     let why = v["problem"].as_str().unwrap();
     assert!(!why.contains("permit") && !why.is_empty(), "{v}");
     assert!(w.ben.threads().await.is_empty());
+
+    // Each folder below one, also a new one, and none next to it.
+    let repos = m.home.join("repos");
+    for d in ["shop", ".hidden"] {
+        std::fs::create_dir_all(repos.join(d)).unwrap();
+    }
+    let out = m.run(&["web", "on", "--below", repos.to_str().unwrap()]);
+    assert!(out.contains("each folder below"), "{out}");
+    let found = |c: &[Value]| match c {
+        [c] => c["below"][0]["found"].as_array().map_or(0, Vec::len),
+        _ => 0,
+    };
+    let c = computers(&mut w.ben, "below", |c| found(c) == 1).await;
+    let root = c[0]["below"][0]["folder"].as_str().unwrap().to_string();
+    std::fs::create_dir(repos.join("new")).unwrap();
+    for (n, (dir, permitted)) in [
+        (format!("{root}/new"), true),
+        (format!("{root}/.hidden"), false),
+        (format!("{root}/../other"), false),
+        (root.clone(), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id_of = format!("below-{n:03}");
+        w.ben
+            .ok("POST", &starts, start(&id_of, &dir, "Hello"))
+            .await;
+        let v = result(&mut w.ben, &id, &id_of).await;
+        let why = v["problem"].as_str().unwrap();
+        assert_eq!(!why.contains("does not permit"), permitted, "{dir}: {v}");
+    }
 
     let out = m.run(&["startup", "off"]);
     assert!(out.contains("from the web app"), "{out}");

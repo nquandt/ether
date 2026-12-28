@@ -66,6 +66,30 @@ pub fn real_dir(path: &Path) -> io::Result<PathBuf> {
     Ok(real)
 }
 
+/// Whether file managers hide this file or folder: its name starts with a
+/// dot, or on Windows it has the attribute "hidden" or "system". One that
+/// cannot be read counts as hidden.
+pub fn is_hidden(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default();
+    if name.as_encoded_bytes().starts_with(b".") {
+        return true;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return true;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
+        meta.file_attributes() & HIDDEN_OR_SYSTEM != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
 /// Writes a new file that only the current user can read, in any folder:
 /// mode 0600 on Unix; on Windows, an access list that takes nothing from the
 /// folder. SYSTEM and the administrators may stay on it: Windows puts them on
@@ -271,6 +295,27 @@ mod tests {
         let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
         assert!(dir_is_private(&profile).unwrap());
         assert!(!dir_is_private(profile.parent().unwrap()).unwrap());
+    }
+
+    #[test]
+    fn a_hidden_folder_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, hidden) in [("shop", false), (".ssh", true)] {
+            let p = dir.path().join(name);
+            fs::create_dir(&p).unwrap();
+            assert_eq!(is_hidden(&p), hidden, "{name}");
+        }
+        assert!(is_hidden(&dir.path().join("gone")));
+        #[cfg(windows)]
+        {
+            let p = dir.path().join("shop");
+            let done = std::process::Command::new("attrib")
+                .arg("+h")
+                .arg(&p)
+                .status();
+            assert!(done.unwrap().success());
+            assert!(is_hidden(&p));
+        }
     }
 
     #[test]

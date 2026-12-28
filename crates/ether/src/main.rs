@@ -650,8 +650,12 @@ enum WebCmd {
     /// Permit it in these folders, and in those from before. Only you can
     /// start there, and the agent asks before commands.
     On {
-        #[arg(required = true)]
+        #[arg(required_unless_present = "below")]
         folders: Vec<PathBuf>,
+        /// Permit it in each folder below this one, also in new ones. Hidden
+        /// folders are left out.
+        #[arg(long, value_name = "FOLDER")]
+        below: Vec<PathBuf>,
     },
     /// Permit it nowhere.
     Off,
@@ -777,9 +781,9 @@ async fn run_cli(cli: Cli) -> Res {
                 cmd: Some(WebCmd::Off),
             } => ether::chat_web::off().await,
             ChatCmd::Web {
-                cmd: Some(WebCmd::On { folders }),
+                cmd: Some(WebCmd::On { folders, below }),
             } => match way(&client_file()?)? {
-                Target::Http(login) => ether::chat_web::on(&login, &folders).await,
+                Target::Http(login) => ether::chat_web::on(&login, &folders, &below).await,
                 Target::Local(_) => Err("sign in with `ether login` first, then try again".into()),
             },
         }?),
@@ -2348,7 +2352,12 @@ mod tests {
         assert!(matches!(chat(&["web"]).0, Some(ChatCmd::Web { cmd: None })));
         assert!(matches!(
             chat(&["web", "on", "a", "b c"]).0,
-            Some(ChatCmd::Web { cmd: Some(WebCmd::On { folders }) }) if folders.len() == 2
+            Some(ChatCmd::Web { cmd: Some(WebCmd::On { folders, .. }) }) if folders.len() == 2
+        ));
+        assert!(matches!(
+            chat(&["web", "on", "--below", "~/repos"]).0,
+            Some(ChatCmd::Web { cmd: Some(WebCmd::On { folders, below }) })
+                if folders.is_empty() && below.len() == 1
         ));
         assert_eq!(message(&[]), None);
         for m in ["list the files", "lst", "help", "Kill it"] {

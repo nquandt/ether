@@ -41,8 +41,10 @@ use crate::types::Thread;
 /// The capability of a node with these routes (see [`crate::forward`]).
 pub const CAP_COMPUTERS: &str = "computers/1";
 
-/// The most folders of a computer.
+/// The most folders that a person permits on a computer.
 pub const MAX_FOLDERS: usize = 50;
+/// The most folders that a computer shows below the permitted ones.
+pub const MAX_FOUND: usize = 300;
 /// The most computers of a person, and the most starts of a computer that are
 /// remembered.
 const MAX: usize = 20;
@@ -71,8 +73,21 @@ pub struct Computer {
     pub id: String,
     pub name: String,
     pub folders: Vec<String>,
+    /// A start is permitted in each folder below these.
+    #[serde(default)]
+    pub below: Vec<Below>,
     /// It takes a start now.
     pub connected: bool,
+}
+
+/// A folder of a computer with many projects in it. The person can start in
+/// each folder below it, but not in itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Below {
+    pub folder: String,
+    /// The first folders that the computer found there, with their full
+    /// paths. There can be more.
+    pub found: Vec<String>,
 }
 
 /// What the computer says about itself.
@@ -80,6 +95,9 @@ pub struct Computer {
 pub struct ComputerHere {
     pub name: String,
     pub folders: Vec<String>,
+    /// An older `ether` does not have it.
+    #[serde(default)]
+    pub below: Vec<Below>,
 }
 
 /// One line for the computer: a start waits.
@@ -100,7 +118,8 @@ pub struct NewWebStart {
 /// The session that the person wants.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct WebStartWhat {
-    /// One of the folders of the computer.
+    /// One of the folders of the computer, or a path below one of `below`.
+    /// It can start with `~/`.
     pub folder: String,
     /// A model backend; else the person's first one.
     #[serde(default)]
@@ -178,6 +197,7 @@ impl Start {
 struct Known {
     name: String,
     folders: Vec<String>,
+    below: Vec<Below>,
     /// When the computer last took something, also an empty line.
     seen: Instant,
     starts: Vec<Start>,
@@ -189,6 +209,7 @@ impl Known {
         Known {
             name: String::new(),
             folders: Vec::new(),
+            below: Vec::new(),
             seen: now,
             starts: Vec::new(),
             news: Arc::default(),
@@ -207,7 +228,9 @@ impl Known {
         if !self.connected(now) {
             return Err(refused(format!("{} is not connected now", self.name)));
         }
-        if !self.folders.contains(&what.folder) {
+        // Only the computer knows where a path below a folder goes. It looks
+        // before it starts, and says when it does not permit it.
+        if !self.folders.contains(&what.folder) && self.below.is_empty() {
             return Err(refused(format!(
                 "{} does not permit a start in that folder",
                 self.name
@@ -305,6 +328,7 @@ async fn list_computers(Me(p): Me, Path(space): Path<String>) -> R<Vec<Computer>
             id: id.clone(),
             name: k.name.clone(),
             folders: k.folders.clone(),
+            below: k.below.clone(),
             connected: k.connected(now),
         })
         .collect();
@@ -327,6 +351,9 @@ async fn start_on_computer(
     check_id(&b.id)?;
     if b.what.text.trim().is_empty() || b.what.text.len() > MAX_TEXT {
         return Err(bad(format!("a message has 1 to {MAX_TEXT} characters")));
+    }
+    if b.what.folder.is_empty() || b.what.folder.chars().count() > MAX_LABEL {
+        return Err(bad(format!("a folder has 1 to {MAX_LABEL} characters")));
     }
     // The same start again, on a new leader.
     if let Some(now) = started(&app, &p.id, &space, &b.id).await? {
@@ -390,9 +417,15 @@ async fn computer_orders(
 ) -> Result<Response, Fail> {
     own_space(&p, &space)?;
     check_id(&id)?;
-    if b.folders.len() > MAX_FOLDERS || b.folders.iter().any(|f| f.chars().count() > MAX_LABEL) {
+    let found = || b.below.iter().flat_map(|r| &r.found);
+    let mut all = b.folders.iter().chain(b.below.iter().map(|r| &r.folder));
+    if b.folders.len() + b.below.len() > MAX_FOLDERS
+        || found().count() > MAX_FOUND
+        || all.any(|f| f.chars().count() > MAX_LABEL)
+        || found().any(|f| f.chars().count() > MAX_LABEL)
+    {
         return Err(bad(format!(
-            "at most {MAX_FOLDERS} folders with {MAX_LABEL} characters each"
+            "at most {MAX_FOLDERS} folders, and {MAX_FOUND} below them, with {MAX_LABEL} characters each"
         )));
     }
     let key = (space.clone(), id.clone());
@@ -406,6 +439,7 @@ async fn computer_orders(
         let k = all.entry(key).or_insert_with(|| Known::new(now));
         k.name = label(&b.name);
         k.folders = b.folders;
+        k.below = b.below;
         k.seen = now;
         k.news.clone()
     };
@@ -566,6 +600,14 @@ mod tests {
         for folder in ["/work", "/work/shop/src", "/work/shop/", ""] {
             assert!(k.ask("start-01", what(folder), now).is_err(), "{folder}");
         }
+        // Below a folder, the computer says no itself.
+        k.below = vec![Below {
+            folder: "/repos".into(),
+            found: Vec::new(),
+        }];
+        k.ask("start-00", what("/repos/new"), now).unwrap();
+        k.starts.clear();
+        k.below.clear();
         let later = now + AWAY;
         assert!(!k.connected(later));
         assert!(k.ask("start-01", what("/work/shop"), later).is_err());

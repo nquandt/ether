@@ -99,8 +99,11 @@ Then, in **New chat** in your own space, select **Sandbox** and choose your comp
 | --- | --- |
 | `ether chat web` | shows whether it is on, and the folders |
 | `ether chat web on <folder>` | turns it on, or adds a folder |
+| `ether chat web on --below ~/repos` | permits each folder below `~/repos`, also new ones |
 | `ether chat web off` | turns it off, and forgets the folders |
 
+- **Many projects in one folder:** with `--below`, the web app lists the folders that it finds there, two levels deep. To use another one, type its path in the filter field, for example `~/repos/team/site/api`. `~/repos` itself, hidden folders, and links that lead out of it are not permitted. A new folder is in the list after half a minute.
+- Do not permit your whole home folder: it has your keys and settings in it. A folder with only your projects is safer.
 - Only you can do this, only on your computers, and only in these folders. Nobody can turn it on from the web.
 - The agent asks you before commands and before changes outside the folder, as always. You answer in the thread.
 - The computer must be on, and you must be signed in to it. Otherwise it shows as **not connected**.

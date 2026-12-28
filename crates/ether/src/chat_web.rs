@@ -27,12 +27,18 @@ use crate::chat_holder::{FromWeb, ToHold, spawn_with};
 use crate::chat_kept as kept;
 use crate::chat_wire::{self as wire, Frame, What};
 use crate::client::{Api, ClientError, Login, host_name};
-use crate::computers::{ComputerHere, MAX_FOLDERS, Waits, WebStartFailed, WebStartWhat, is_id};
-use crate::local_session::VOID;
+use crate::computers::{
+    Below, ComputerHere, MAX_FOLDERS, MAX_FOUND, Waits, WebStartFailed, WebStartWhat, is_id,
+};
+use crate::local_session::{MAX_LABEL, VOID};
 use crate::{chat_starter, chat_startup};
 
 /// How often the starter looks whether the person changed the list.
 const LOOK: Duration = Duration::from_secs(1);
+/// How often the starter looks for new folders below the permitted ones.
+const FIND: Duration = Duration::from_secs(30);
+/// The most entries of one folder that it looks at.
+const ENTRIES: usize = 5000;
 /// The pauses while Ether does not answer go from the first to the second.
 const PAUSE: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
 /// The pause when Ether says no: it can be an older version.
@@ -55,6 +61,9 @@ struct Web {
     person: String,
     /// Real paths. The person picks one of them, not a folder in it.
     folders: Vec<String>,
+    /// Real paths. The person picks a folder below one of them.
+    #[serde(default)]
+    below: Vec<String>,
     /// The programs that the person's terminal finds.
     path: Option<String>,
 }
@@ -100,11 +109,96 @@ impl Web {
         Ok(())
     }
 
-    fn permits(&self, folder: &str) -> bool {
+    /// The real path of `folder`, if a start is permitted there now.
+    fn permits(&self, folder: &str) -> Option<String> {
         // The real path again: a link can be in its place now.
-        self.folders.iter().any(|f| f == folder)
-            && ether_os::files::real_dir(Path::new(folder)).is_ok_and(|r| r == Path::new(folder))
+        let is_real =
+            |f: &str| ether_os::files::real_dir(Path::new(f)).is_ok_and(|r| r == Path::new(f));
+        if self.folders.iter().any(|f| f == folder) {
+            return is_real(folder).then(|| folder.into());
+        }
+        let path = from_home(Path::new(folder));
+        // The text comes from outside. A path that does not even look right
+        // is not opened: it can be a share of another computer.
+        let root = self.below.iter().find(|r| looks_below(&path, r))?;
+        if !is_real(root) {
+            return None;
+        }
+        let real = ether_os::files::real_dir(&path).ok()?;
+        let rest = real.strip_prefix(root).ok()?;
+        let mut at = PathBuf::from(root);
+        for part in rest {
+            at.push(part);
+            if ether_os::files::is_hidden(&at) {
+                return None;
+            }
+        }
+        // Not the folder itself.
+        (at != Path::new(root)).then(|| real.to_str().map(String::from))?
     }
+
+    /// The folders that the person can pick below the permitted ones, the
+    /// near ones first. It looks two folders deep, for `repos/shop` and
+    /// `repos/team/shop`, but not into a Git repository.
+    fn find(&self) -> Vec<Below> {
+        let mut left = MAX_FOUND;
+        let mut out = Vec::new();
+        for root in &self.below {
+            let mut found: Vec<PathBuf> = folders_in(Path::new(root));
+            let deeper: Vec<_> = found
+                .iter()
+                .take(left)
+                .filter(|d| !d.join(".git").exists())
+                .flat_map(|d| folders_in(d))
+                .take(left)
+                .collect();
+            found.extend(deeper);
+            let found: Vec<_> = found
+                .iter()
+                .filter_map(|f| f.to_str())
+                .filter(|f| f.chars().count() <= MAX_LABEL)
+                .take(left)
+                .map(String::from)
+                .collect();
+            left -= found.len();
+            out.push(Below {
+                folder: root.clone(),
+                found,
+            });
+        }
+        out
+    }
+}
+
+/// The folders in `dir` by their names, without links and hidden ones.
+fn folders_in(dir: &Path) -> Vec<PathBuf> {
+    let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut out: Vec<_> = all
+        .take(ENTRIES)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| e.file_name() != "node_modules")
+        .map(|e| e.path())
+        .filter(|p| !ether_os::files::is_hidden(p))
+        .collect();
+    out.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+    out
+}
+
+/// Windows gives a program `~` as it is.
+fn from_home(path: &Path) -> PathBuf {
+    let home = || ether_os::files::real_dir(&ether_os::folders::home()?).ok();
+    match path.strip_prefix("~") {
+        Ok(rest) => home().map_or(path.into(), |h| h.join(rest)),
+        Err(_) => path.into(),
+    }
+}
+
+/// Whether the text of `path` is one below `root`, in any case of letters.
+/// This is no proof: a link in it can go somewhere else.
+fn looks_below(path: &Path, root: &str) -> bool {
+    use std::path::Component::ParentDir;
+    let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    low(path).starts_with(low(Path::new(root))) && !path.components().any(|c| c == ParentDir)
 }
 
 async fn space_of(api: &Api) -> Result<String, ClientError> {
@@ -117,7 +211,7 @@ async fn space_of(api: &Api) -> Result<String, ClientError> {
 pub fn show() -> Result<(), String> {
     let Some(w) = read(&folder()?) else {
         println!(
-            "Off: nobody can start a session on this computer from the web app. Turn it on for some folders: ether chat web on <folder>..."
+            "Off: nobody can start a session on this computer from the web app. Turn it on for some folders: ether chat web on <folder>... Or for each folder below one: ether chat web on --below <folder>"
         );
         return Ok(());
     };
@@ -127,6 +221,9 @@ pub fn show() -> Result<(), String> {
     );
     for f in &w.folders {
         println!("  {f}");
+    }
+    for f in &w.below {
+        println!("  each folder below {f}, but not the hidden ones");
     }
     println!(
         "Only you can do that. The agent asks before commands and before changes outside the folder. Turn it off: ether chat web off"
@@ -144,8 +241,9 @@ pub fn show() -> Result<(), String> {
     Ok(())
 }
 
-/// `ether chat web on <folder>...`: adds the folders to the list.
-pub async fn on(login: &Login, folders: &[PathBuf]) -> Result<(), String> {
+/// `ether chat web on <folder>... --below <folder>`: adds the folders to the
+/// lists.
+pub async fn on(login: &Login, folders: &[PathBuf], below: &[PathBuf]) -> Result<(), String> {
     let dir = folder()?;
     let mut w = read(&dir).unwrap_or_else(|| Web {
         id: random_hex(12),
@@ -156,6 +254,7 @@ pub async fn on(login: &Login, folders: &[PathBuf]) -> Result<(), String> {
         url: login.url.clone(),
         person: login.person_id.clone(),
         folders: Vec::new(),
+        below: Vec::new(),
         path: None,
     });
     if (&w.url, &w.person) != (&login.url, &login.person_id) {
@@ -164,15 +263,36 @@ pub async fn on(login: &Login, folders: &[PathBuf]) -> Result<(), String> {
             w.url
         ));
     }
-    for f in folders {
-        let real = ether_os::files::real_dir(f);
+    let real = |f: &PathBuf| {
+        let real = ether_os::files::real_dir(&from_home(f));
         let real = real.map_err(|e| format!("{}: {e}", f.display()))?;
-        let real = real.to_str().ok_or("a folder has a name that is no text")?;
-        if !w.folders.iter().any(|f| f == real) {
-            w.folders.push(real.into());
+        let text = real.to_str().ok_or("a folder has a name that is no text")?;
+        Ok::<String, String>(text.into())
+    };
+    for f in folders {
+        let f = real(f)?;
+        if !w.folders.contains(&f) {
+            w.folders.push(f);
         }
     }
-    if w.folders.len() > MAX_FOLDERS {
+    let home = from_home(Path::new("~"));
+    for f in below {
+        let f = real(f)?;
+        if home != Path::new(&f) && home.starts_with(&f) {
+            return Err(format!(
+                "{f} has your home folder and more in it. Choose a folder with your projects, for example ~/repos"
+            ));
+        }
+        if home == Path::new(&f) {
+            println!(
+                "Caution: this is your whole home folder. Someone who gets into your Ether in a browser can start an agent in each folder of it. A folder with only your projects is safer, for example ~/repos"
+            );
+        }
+        if !w.below.contains(&f) {
+            w.below.push(f);
+        }
+    }
+    if w.folders.len() + w.below.len() > MAX_FOLDERS {
         return Err(format!("at most {MAX_FOLDERS} folders"));
     }
     w.path = std::env::var("PATH").ok();
@@ -221,8 +341,21 @@ pub async fn offer() {
             tokio::time::sleep(LOOK).await;
             continue;
         };
+        let find = || {
+            let w = w.clone();
+            async { tokio::task::spawn_blocking(move || w.find()).await }
+        };
+        let below = find().await.unwrap_or_default();
+        let new_folder = async {
+            loop {
+                tokio::time::sleep(FIND).await;
+                if !w.below.is_empty() && find().await.is_ok_and(|b| b != below) {
+                    return;
+                }
+            }
+        };
         let work = async {
-            let again = match listen(&w, &mut had).await {
+            let again = match listen(&w, &below, &mut had).await {
                 Ok(()) => {
                     pause = PAUSE.0;
                     pause
@@ -243,6 +376,8 @@ pub async fn offer() {
         };
         tokio::select! {
             () = work => {}
+            // It says so on a new request.
+            () = new_folder => {}
             () = changed => {
                 pause = PAUSE.0;
                 if read(&dir).is_none_or(|n| n.id != w.id) {
@@ -254,12 +389,13 @@ pub async fn offer() {
 }
 
 /// One request that keeps this computer in the list, until it ends.
-async fn listen(w: &Web, had: &mut HashSet<String>) -> Result<(), NoStart> {
+async fn listen(w: &Web, below: &[Below], had: &mut HashSet<String>) -> Result<(), NoStart> {
     let api = w.api()?;
     let base = format!("{}/computers/{}", space_of(&api).await?, w.id);
     let here = ComputerHere {
         name: w.name.clone(),
         folders: w.folders.clone(),
+        below: below.to_vec(),
     };
     let req = api.request(Method::POST, &format!("{base}/orders"), None);
     let lines = chat::each_line(&api, req.json(&here), |s: Waits| {
@@ -314,16 +450,18 @@ async fn take(api: &Api, path: &str) -> Option<WebStartWhat> {
     None
 }
 
-async fn start(w: &Web, id: &str, what: WebStartWhat) -> Result<(), NoStart> {
+async fn start(w: &Web, id: &str, mut what: WebStartWhat) -> Result<(), NoStart> {
     // The list of now: the person can have changed it a moment ago.
     let now = chat::folder().and_then(|d| read(&d));
-    let now = now.filter(|n| n.id == w.id && n.permits(&what.folder));
-    let Some(now) = now else {
+    let now = now.filter(|n| n.id == w.id);
+    let real = now.as_ref().and_then(|n| n.permits(&what.folder));
+    let (Some(now), Some(real)) = (now, real) else {
         return Err(NoStart::Failed(format!(
-            "{} does not permit a start in {}. The list is there: ether chat web",
+            "{} does not permit a start in {}, or the folder is not there. To see the list, use `ether chat web` on that computer.",
             w.name, what.folder
         )));
     };
+    what.folder = real;
     let order = ToHold::Web(FromWeb {
         id: id.into(),
         url: now.url,
@@ -379,16 +517,17 @@ mod tests {
             url: "https://ether.example.com".into(),
             person: "p1".into(),
             folders: vec![text(&shop), text(&gone)],
+            below: Vec::new(),
             path: None,
         };
-        assert!(w.permits(&text(&shop)));
+        assert_eq!(w.permits(&text(&shop)), Some(text(&shop)));
         for no in [
             shop.join("src"),
             shop.join("src").join(".."),
             shop.parent().unwrap().into(),
             gone,
         ] {
-            assert!(!w.permits(&text(&no)), "{}", no.display());
+            assert_eq!(w.permits(&text(&no)), None, "{}", no.display());
         }
 
         // One of another computer counts for nothing.
@@ -401,5 +540,92 @@ mod tests {
             ..w
         });
         assert_eq!(read(dir), None);
+    }
+
+    #[test]
+    fn a_folder_below_a_permitted_one_is_permitted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = ether_os::files::real_dir(tmp.path()).unwrap();
+        let repos = top.join("repos");
+        for d in [
+            "repos/shop/.git",
+            "repos/shop/src",
+            "repos/team/site/deep",
+            "repos/node_modules/x",
+            "repos/.secret/x",
+            "repos-old/x",
+            "outside",
+        ] {
+            std::fs::create_dir_all(top.join(d)).unwrap();
+        }
+        std::fs::write(repos.join("notes.txt"), "x").unwrap();
+        let text = |p: PathBuf| p.to_str().unwrap().to_string();
+        let mut w = Web {
+            id: "c1".into(),
+            host: kept::here(),
+            name: "STUDIO".into(),
+            url: "https://ether.example.com".into(),
+            person: "p1".into(),
+            folders: Vec::new(),
+            below: vec![text(repos.clone())],
+            path: None,
+        };
+        // Also one that the list does not show, and one that is new.
+        for yes in ["shop", "shop/src", "team/site/deep"] {
+            let real = yes.split('/').fold(repos.clone(), |p, d| p.join(d));
+            let got = w.permits(&text(repos.join(yes)));
+            assert_eq!(got, Some(text(real)), "{yes}");
+        }
+        for no in [
+            repos.clone(),
+            repos.join("."),
+            repos.join("gone"),
+            repos.join("notes.txt"),
+            repos.join(".secret"),
+            repos.join(".secret/x"),
+            repos.join("shop/.git"),
+            repos.join("shop/../../outside"),
+            repos.join("shop/.."),
+            top.join("repos-old/x"),
+            top.join("outside"),
+            top.clone(),
+            "shop".into(),
+            "".into(),
+            "~".into(),
+            r"\\server\share\x".into(),
+        ] {
+            assert_eq!(w.permits(&text(no.clone())), None, "{}", no.display());
+        }
+
+        let found = |w: &Web| -> Vec<String> {
+            let all = w.find().remove(0).found;
+            let cut = |f: String| f[text(repos.clone()).len() + 1..].replace('\\', "/");
+            all.into_iter().map(cut).collect()
+        };
+        assert_eq!(found(&w), ["shop", "team", "team/site"]);
+
+        // A link that leads out.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(top.join("outside"), repos.join("link")).unwrap();
+            assert_eq!(w.permits(&text(repos.join("link"))), None);
+            assert_eq!(found(&w), ["shop", "team", "team/site"]);
+            // The permitted folder is a link now.
+            std::fs::rename(&repos, top.join("moved")).unwrap();
+            std::os::unix::fs::symlink(top.join("moved"), &repos).unwrap();
+            assert_eq!(w.permits(&text(repos.join("shop"))), None);
+        }
+        w.below.clear();
+        assert_eq!(w.permits(&text(top.join("repos-old/x"))), None);
+    }
+
+    #[test]
+    fn a_path_can_start_at_the_home_folder() {
+        let home = ether_os::files::real_dir(&ether_os::folders::home().unwrap()).unwrap();
+        assert_eq!(from_home(Path::new("~/repos")), home.join("repos"));
+        assert_eq!(from_home(Path::new("~")), home);
+        for same in ["~ann/x", "/x/~", "x"] {
+            assert_eq!(from_home(Path::new(same)), Path::new(same));
+        }
     }
 }

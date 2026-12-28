@@ -2712,6 +2712,18 @@ export interface components {
              */
             version?: number | null;
         };
+        /**
+         * @description A folder of a computer with many projects in it. The person can start in
+         *     each folder below it, but not in itself.
+         */
+        Below: {
+            folder: string;
+            /**
+             * @description The first folders that the computer found there, with their full
+             *     paths. There can be more.
+             */
+            found: string[];
+        };
         /** @description A location to test or move to, with its credential. */
         Candidate: {
             credential?: components["schemas"]["Credential"] | null;
@@ -2822,6 +2834,8 @@ export interface components {
         ClaimKind: "new_owner" | "owner_sign_in" | "invite";
         /** @description A computer where the person can start a local session. */
         Computer: {
+            /** @description A start is permitted in each folder below these. */
+            below?: components["schemas"]["Below"][];
             /** @description It takes a start now. */
             connected: boolean;
             folders: string[];
@@ -2830,6 +2844,8 @@ export interface components {
         };
         /** @description What the computer says about itself. */
         ComputerHere: {
+            /** @description An older `ether` does not have it. */
+            below?: components["schemas"]["Below"][];
             folders: string[];
             name: string;
         };
@@ -5687,7 +5703,10 @@ export interface components {
         WebStartWhat: {
             /** @description A model backend; else the person's first one. */
             backend?: string | null;
-            /** @description One of the folders of the computer. */
+            /**
+             * @description One of the folders of the computer, or a path below one of `below`.
+             *     It can start with `~/`.
+             */
             folder: string;
             /** @description A model of it; else its default one. */
             model?: string | null;
