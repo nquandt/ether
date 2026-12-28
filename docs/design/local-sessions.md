@@ -294,7 +294,7 @@ sequenceDiagram
 - **The list of folders below** is a help for the person, not the rule. The starter looks each 30 seconds, two levels deep and not into Git repositories, and sends at most 300 folders. The server keeps them in memory only. The person can type a path that is not in the list. With no named folder the web app picks none: the person has to choose.
 - **After that it is an ordinary session** with no window: the same questions, `list`, `attach`, `kill`, sleep and return. It is never in auto mode, and web control is on.
 - **The first message** goes to Pi through the extension, not on the command line.
-- **When it does not start**, the web app shows the reason: not taken, folder not in the list, no Node.js, not signed in. If the computer says nothing after it took the start, the web app says so after 5 minutes.
+- **When it does not start**, the web app shows the reason: not taken, folder not in the list, no Node.js and no mise, not signed in. If the computer says nothing after it took the start, the web app says so after 5 minutes.
 - **Versions.** With an older server the starter looks again once a minute and says nothing. An older `ether` on the computer does not show up, so the web app looks as before.
 
 The code: [computers.rs](../../crates/ether/src/computers.rs) on the server, [chat_web.rs](../../crates/ether/src/chat_web.rs) on the computer, [computers.ts](../../web/src/lib/computers.ts) in the web app.

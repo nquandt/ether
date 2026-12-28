@@ -7,7 +7,12 @@ ether login
 ether chat
 ```
 
-You need `ether login` once on each computer. The computer does not have to be a node. It needs Node.js 22.19 or later. The first start gets the agent program (Pi) from npm.
+You need `ether login` once on each computer. The computer does not have to be a node. The first start gets the agent program (Pi) from npm.
+
+Pi needs one of these on the computer. With neither, `ether chat` and `ether chat web on` stop and say so:
+
+- **Node.js 22.19 or later**, or
+- **[mise](https://mise.jdx.dev)**. Ether then gets Node.js 24 with it. mise keeps that copy, and your projects keep their own versions.
 
 If Windows does not find `ether`, use the full path, `& "C:\Program Files\Ether\ether.exe" chat`, or add that folder to your PATH.
 

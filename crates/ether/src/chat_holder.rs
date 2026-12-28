@@ -258,7 +258,7 @@ impl Pi {
         let pty = native_pty_system()
             .openpty(size_of(size))
             .map_err(|e| text(&e))?;
-        let mut cmd = CommandBuilder::new("node");
+        let mut cmd = CommandBuilder::new(p.node);
         cmd.args(p.args);
         cmd.cwd(p.folder);
         // Its own idea of the environment on Windows has the PATH of the

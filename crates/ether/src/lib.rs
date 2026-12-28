@@ -13,6 +13,7 @@ pub mod certs;
 pub mod chat;
 pub mod chat_holder;
 pub mod chat_kept;
+pub mod chat_node;
 pub mod chat_session;
 pub mod chat_starter;
 pub mod chat_startup;

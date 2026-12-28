@@ -63,7 +63,7 @@ use crate::local_session::{
     LocalSetup, LocalStart, LocalStarted, MODEL, Numbered, Order,
 };
 use crate::types::LocalQuestion;
-use crate::{chat_starter, chat_window};
+use crate::{chat_node, chat_starter, chat_window};
 
 const EXTENSION: &str = include_str!("../../../runner/local/local-session.ts");
 const TOOLS_EXTENSION: &str = include_str!("../../../runner/assets/ether-tools.ts");
@@ -75,8 +75,6 @@ const SAVED: [(&str, &str); 2] = [
     ("secrets.ts", include_str!("../../../runner/src/secrets.ts")),
 ];
 const PACKAGE: &str = "@earendil-works/pi-coding-agent";
-/// The oldest Node that Pi takes.
-const NODE: (u64, u64) = (22, 19);
 /// How often an open session with no news says that it is there.
 const ALIVE: Duration = Duration::from_secs(60);
 /// How long one request with messages may take.
@@ -1409,24 +1407,6 @@ pub fn folder() -> Option<PathBuf> {
     Some(ether_os::folders::data()?.join("ether").join("chat"))
 }
 
-async fn check_node() -> Result<(), String> {
-    let need = format!("`ether chat` needs Node {}.{} or later", NODE.0, NODE.1);
-    let out = Command::new("node")
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .map_err(|_| {
-            format!("{need}, and there is no `node` on this computer: https://nodejs.org")
-        })?;
-    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let mut parts = v.trim_start_matches('v').split('.').map(str::parse::<u64>);
-    match (parts.next(), parts.next()) {
-        (Some(Ok(a)), Some(Ok(b))) if (a, b) >= NODE => Ok(()),
-        _ => Err(format!("{need}; this computer has {v}")),
-    }
-}
-
 /// The program file of the Pi package in `modules`.
 fn cli_of(modules: &Path) -> io::Result<PathBuf> {
     let package = modules.join(PACKAGE);
@@ -1442,7 +1422,7 @@ fn cli_of(modules: &Path) -> io::Result<PathBuf> {
 /// without the install scripts of packages. `ETHER_CHAT_MODULES` (tests, a
 /// computer with no npm) is a `node_modules` folder with Pi in it.
 /// `quiet`: there is no terminal.
-async fn pi(dir: &Path, quiet: bool) -> Result<PathBuf, String> {
+async fn pi(dir: &Path, node: &Path, quiet: bool) -> Result<PathBuf, String> {
     if let Some(m) = std::env::var_os("ETHER_CHAT_MODULES") {
         return cli_of(Path::new(&m)).map_err(|e| format!("ETHER_CHAT_MODULES: {e}"));
     }
@@ -1461,6 +1441,7 @@ async fn pi(dir: &Path, quiet: bool) -> Result<PathBuf, String> {
         .args(["--loglevel", "error", "--prefix", "."])
         .arg(format!("{PACKAGE}@{version}"))
         .current_dir(&new)
+        .env("PATH", chat_node::path_with(node))
         .stdin(Stdio::null());
     if quiet {
         npm.stdout(Stdio::null()).stderr(Stdio::null());
@@ -1540,7 +1521,8 @@ pub struct Start {
     /// Pi's ID of the session, when it is known.
     pub chosen: Option<String>,
     auto: bool,
-    /// Pi's program file.
+    /// The program file of Node.js, then the one of Pi.
+    node: PathBuf,
     cli: PathBuf,
     /// Pi's arguments that say which session it opens, then the message.
     args: Vec<String>,
@@ -1558,6 +1540,7 @@ pub struct Start {
 /// How Pi starts.
 #[derive(Default)]
 pub struct PiStart {
+    pub node: PathBuf,
     pub args: Vec<OsString>,
     pub env: Vec<(&'static str, OsString)>,
     pub folder: PathBuf,
@@ -1703,6 +1686,7 @@ impl Start {
             control: k.control,
             chosen: Some(k.key.clone()),
             auto: k.auto,
+            node: PathBuf::new(),
             cli: PathBuf::new(),
             args: vec!["--session".into(), file.to_string_lossy().into_owned()],
             message: None,
@@ -1743,6 +1727,7 @@ impl Start {
             control: true,
             chosen: Some(w.id.clone()),
             auto: false,
+            node: PathBuf::new(),
             cli: PathBuf::new(),
             args: vec!["--session-id".into(), w.id.clone()],
             message: None,
@@ -1755,8 +1740,9 @@ impl Start {
     /// Makes Pi ready, with no word to a terminal.
     pub async fn find_pi(&mut self) -> Result<(), String> {
         let dir = folder().ok_or("this user has no data folder")?;
-        check_node().await?;
-        self.cli = pi(&dir, true).await?;
+        let at = Path::new(&self.place.folder);
+        self.node = chat_node::find(at, &dir, true).await?;
+        self.cli = pi(&dir, &self.node, true).await?;
         write_settings(&dir.join("agent")).map_err(|e| e.to_string())
     }
 
@@ -1764,13 +1750,13 @@ impl Start {
     async fn prepare(login: Login, computer: String, o: &Options) -> Result<Start, NoStart> {
         let text = |e: io::Error| e.to_string();
         let api = api_of(&login, &computer)?;
-        check_node().await?;
         let dir = folder().ok_or("this user has no data folder")?;
         let (agent, sessions) = (dir.join("agent"), dir.join("sessions"));
         for d in [&dir, &agent, &sessions] {
             ether_os::files::make_private_dir(d).map_err(text)?;
         }
         let mut cwd = std::env::current_dir().map_err(text)?;
+        let node = chat_node::find(&cwd, &dir, false).await?;
         let mut resumed: Option<Resumed> = None;
         // One that sleeps on this computer goes on here: nobody else has it
         // while its file can change.
@@ -1810,7 +1796,7 @@ impl Start {
         let (space, setup) = Chat::ask(&api, &place, o)
             .await
             .map_err(|e| NoStart::Failed(e.to_string()))?;
-        let cli = pi(&dir, false).await?;
+        let cli = pi(&dir, &node, false).await?;
         write_settings(&agent).map_err(text)?;
 
         let note = resumed.as_ref().and_then(|r| r.note.clone());
@@ -1844,6 +1830,7 @@ impl Start {
             control: !o.no_web_control,
             chosen: resumed.map(|r| r.key),
             auto: o.auto,
+            node,
             cli,
             args,
             message: o.message.clone(),
@@ -1931,7 +1918,12 @@ impl Start {
         env.extend(more);
         Ok(Open {
             chat,
-            pi: PiStart { args, env, folder },
+            pi: PiStart {
+                node: self.node,
+                args,
+                env,
+                folder,
+            },
             _files: files,
         })
     }
@@ -1976,7 +1968,7 @@ pub async fn run(login: Login, computer: String, o: Options) -> Result<(), Strin
         };
     }
     let open = start.open(None).await?;
-    let mut cmd = Command::new("node");
+    let mut cmd = Command::new(open.pi.node);
     cmd.args(open.pi.args)
         .envs(open.pi.env)
         .current_dir(open.pi.folder);
