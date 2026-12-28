@@ -178,6 +178,18 @@ async fn the_list_on_the_computer_decides() {
 
     let other = m.home.join("other");
     std::fs::create_dir_all(&other).unwrap();
+    // With no Node.js and no mise it does not go on.
+    for args in [&["chat"][..], &["chat", "web", "on", "."]] {
+        let mut ether = m.program();
+        let out = ether.args(args).env("PATH", &other).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            said.contains("or mise. This computer has neither"),
+            "{said}"
+        );
+    }
+    assert!(m.run(&["web"]).contains("Off"));
     let out = m.run(&["web", "on", "."]);
     assert!(out.contains("On:") && out.contains("work folder"), "{out}");
     assert!(!out.contains("Caution"), "{out}");

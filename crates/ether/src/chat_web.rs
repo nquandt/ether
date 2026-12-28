@@ -31,7 +31,7 @@ use crate::computers::{
     Below, ComputerHere, MAX_FOLDERS, MAX_FOUND, Waits, WebStartFailed, WebStartWhat, is_id,
 };
 use crate::local_session::{MAX_LABEL, VOID};
-use crate::{chat_starter, chat_startup};
+use crate::{chat_node, chat_starter, chat_startup};
 
 /// How often the starter looks whether the person changed the list.
 const LOOK: Duration = Duration::from_secs(1);
@@ -245,6 +245,10 @@ pub fn show() -> Result<(), String> {
 /// lists.
 pub async fn on(login: &Login, folders: &[PathBuf], below: &[PathBuf]) -> Result<(), String> {
     let dir = folder()?;
+    // Now, and not when they are away from this computer.
+    if let Some(data) = chat::folder() {
+        chat_node::find(&from_home(Path::new("~")), &data, false).await?;
+    }
     let mut w = read(&dir).unwrap_or_else(|| Web {
         id: random_hex(12),
         host: kept::here(),
