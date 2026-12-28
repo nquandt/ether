@@ -1807,6 +1807,9 @@ impl Start {
             "Model: {} ({}). /model shows your others. This session is a thread in your own space.",
             setup.model, setup.backend_name
         );
+        if let Some(n) = crate::client_update::notice(&api.base, setup.ether.as_deref()) {
+            println!("{n}");
+        }
         if setup.company {
             println!("The people who run the servers of this Ether can read it.");
         }

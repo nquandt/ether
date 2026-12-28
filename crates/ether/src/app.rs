@@ -55,6 +55,8 @@ pub struct App {
     pub stopped: tokio::sync::watch::Receiver<bool>,
     /// Self-update of this node.
     pub updater: crate::update::Updater,
+    /// The release that this node gives to computers (see [`crate::get`]).
+    pub shelf: crate::get::Shelf,
     /// Where the store is, and a move of it.
     pub storage: crate::storage::Ctl,
     /// The certificates of the nodes (see [`crate::certs`]).

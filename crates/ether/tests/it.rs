@@ -32,6 +32,7 @@ mod entra;
 mod entra_access;
 mod files;
 mod gateway;
+mod get;
 mod git_route;
 mod githost;
 mod github_manifest;

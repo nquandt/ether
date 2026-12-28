@@ -4,6 +4,7 @@ import type { Backend, Device, MeInfo } from '../../api/client';
 import { api, call } from '../../api/client';
 import { useAct, useBackends, useCompany, useDevices, useGit, useNodes, useOidc, usePairings, usePush, useVersion } from '../../api/hooks';
 import { text } from '../../lib/changed';
+import { installCommand, installOs, type InstallOs } from '../../lib/install';
 import { deviceRow } from '../../lib/pairing';
 import { pushText } from '../../lib/push';
 import { backendRow, microsoftLine, signInApps, spaceNodeRows } from '../../lib/settings';
@@ -14,6 +15,7 @@ import { useSignOut } from '../../shell/Shell';
 import { Confirm, ErrorLine, Field, Group, QueryState, Seg, useConfirm } from '../../ui/bits';
 import { Changed, useEdit } from '../../ui/changed';
 import { GitForm, GithubSignInButtons, kindName, ModelForm, useCopilotSignIn, useGithubSignIn } from '../../ui/forms';
+import { Copy } from '../../ui/icons';
 import { PairRequestRow } from '../../ui/pairing';
 import { Card, useSaved } from '../../ui/SettingsFrame';
 import { oidcStart } from '../SignIn';
@@ -157,6 +159,7 @@ export function MyDevicesPage() {
     <>
       <YouHead title="My devices">Where you are signed in, and where your personal space is.</YouHead>
       <DevicesPart />
+      <TerminalPart />
       <NotificationsPart />
       <BrowserPart />
       <SpaceNodesPart />
@@ -290,6 +293,48 @@ function DevicesPart() {
         To sign in on a new device, open Ether there{entra ? ' and sign in with Microsoft' : ': this device gets a prompt to approve it'}. A
         device that is not used for 30 days is signed out.
       </EmptyLine>
+    </Card>
+  );
+}
+
+/** How to get `ether` for a computer that is not a node, from this Ether. */
+function TerminalPart() {
+  const [os, setOs] = useState<InstallOs>(() => installOs(navigator.platform));
+  const [copied, setCopied] = useState(false);
+  const cmd = installCommand(os, window.location.origin);
+  return (
+    <Card title="Ether in a terminal">
+      <p className="s-note">
+        For an agent that works on your own computer, with <code>ether chat</code>. Run this in a terminal there. The computer does not
+        become a node.
+      </p>
+      <Seg
+        label="The computer"
+        value={os}
+        options={[
+          { value: 'unix', label: 'Mac or Linux' },
+          { value: 'windows', label: 'Windows' },
+        ]}
+        onChange={(v) => {
+          setOs(v);
+          setCopied(false);
+        }}
+      />
+      <div className="copy-line">
+        <span>{cmd}</span>
+        <button
+          type="button"
+          className="f-ib"
+          aria-label="Copy the command"
+          onClick={() => void navigator.clipboard?.writeText(cmd).then(() => setCopied(true))}
+        >
+          <Copy />
+        </button>
+      </div>
+      {copied && <span className="faint">Copied.</span>}
+      <p className="s-note">
+        Later, <code>ether update</code> gets the version of this Ether.
+      </p>
     </Card>
   );
 }

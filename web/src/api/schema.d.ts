@@ -3831,6 +3831,8 @@ export interface components {
             company: boolean;
             /** @description The model as an entry of Pi's model list. */
             entry: Record<string, never>;
+            /** @description The version of the node that answered. */
+            ether?: string | null;
             model: string;
             /**
              * @description All models that the person can change to in the session, this one

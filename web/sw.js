@@ -5,8 +5,8 @@
 // - The shell (index.html and the hashed assets) is kept at install. A new build has a new VERSION, and the old copy goes.
 // - A page load asks the network first, and takes the kept index.html only
 //   when no node answers.
-// - The API (/api/, /gw/) never goes through this worker's cache. The
-//   read-only copy of the data is the query cache that the app keeps itself,
+// - The API (/api/, /gw/) and the downloads (/get/) never go through this
+//   worker's cache. The read-only copy of the data is the query cache that the app keeps itself,
 //   so an old answer is never shown as a live one.
 // - /version.json (the build id the app checks for a new build) and
 //   /cdn-cgi/ (a sign-in proxy such as Cloudflare Access) are never kept or
@@ -24,7 +24,7 @@
 const VERSION = '__VERSION__';
 const SHELL = __SHELL__;
 const CACHE = `ether-shell-${VERSION}`;
-const BYPASS = ['/api/', '/gw/', '/cdn-cgi/', '/version.json', '/manifest.webmanifest', '/icon', '/favicon', '/apple-touch-icon'];
+const BYPASS = ['/api/', '/gw/', '/get/', '/cdn-cgi/', '/version.json', '/manifest.webmanifest', '/icon', '/favicon', '/apple-touch-icon'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

@@ -1107,6 +1107,16 @@ Decided in the build:
 - **Not for a company's deployment yet,** and not for nodes in containers: the small web role has no memory for it, and the engine is not in the image. The setting refuses with a clear text.
 - **No correction pass.** The models understand raw text. The place for one is the function that puts a finished phrase into the field ([dictate.tsx](../web/src/ui/dictate.tsx)), or a step before Send.
 
+### `ether` for a computer, from its own Ether (owner, 2026-12-28)
+
+A laptop that only runs `ether chat` got `ether` from GitHub by hand, and no updates. Now its own Ether gives it, in the version that this Ether has ([updates.md](updates.md#computers-that-are-not-nodes), #317).
+
+- **The server is only a carrier.** `ether update` checks the signature with the keys in the program, so a changed server cannot give it another program. It never goes to an older version, which could have a known fault.
+- **Computers do not give the program to each other.** One address is easier to control and to check.
+- **GitHub stays** as the other way.
+- **It says so, and does not update by itself.** A session can be open, and the person decides. `ether chat` shows one line when there is a newer version.
+- **The script is small.** It checks the SHA-256 and starts the new program, which does the rest. So one tested code puts the program in place on each OS.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):

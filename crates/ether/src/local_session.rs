@@ -136,6 +136,9 @@ pub struct LocalSetup {
     /// first.
     #[serde(default)]
     pub models: Vec<LocalModel>,
+    /// The version of the node that answered.
+    #[serde(default)]
+    pub ether: Option<String>,
 }
 
 /// A model that the person can use in a local session.
@@ -428,6 +431,7 @@ async fn set_up(
         tools,
         rules,
         company: app.company(),
+        ether: Some(app.version.into()),
     }))
 }
 

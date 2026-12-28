@@ -92,6 +92,12 @@ async fn make_sure() -> Result<(), String> {
     start(&dir, &exe).map_err(|e| e.to_string())
 }
 
+/// Starts the starter again, with the program `exe`.
+pub async fn again(exe: &Path) -> Result<(), String> {
+    stop().await;
+    start(&chat_folder()?, exe).map_err(|e| e.to_string())
+}
+
 fn start(dir: &Path, exe: &Path) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("chat-starter")

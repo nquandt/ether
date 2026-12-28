@@ -18,14 +18,14 @@ use tempfile::TempDir;
 const T0: u64 = 1_800_000_000;
 const TARGET: &str = "x86_64-unknown-linux-gnu";
 
-struct Client {
+pub struct Client {
     http: reqwest::Client,
     base: String,
     cookie: Option<String>,
 }
 
 impl Client {
-    fn new(base: &str) -> Client {
+    pub fn new(base: &str) -> Client {
         Client {
             http: reqwest::Client::new(),
             base: base.into(),
@@ -33,7 +33,12 @@ impl Client {
         }
     }
 
-    async fn send(&mut self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    pub async fn send(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let url = format!("{}/api/v1{path}", self.base);
         let mut req = self.http.request(method.parse().unwrap(), url);
         if let Some(c) = &self.cookie {
@@ -98,7 +103,7 @@ fn publish(mirror: &Path, key: &SigningKey, version: &str, edit: impl FnOnce(&mu
 }
 
 /// Serves `dir` over HTTP; returns its URL.
-async fn serve(dir: &Path) -> String {
+pub async fn serve(dir: &Path) -> String {
     let app = axum::Router::new().fallback_service(tower_http::services::ServeDir::new(dir));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -122,7 +127,7 @@ fn program(tmp: &TempDir) -> PathBuf {
     p
 }
 
-async fn start(tmp: &TempDir) -> Node {
+pub async fn start(tmp: &TempDir) -> Node {
     let owner = OwnerKey::generate();
     let trust = TrustRoot {
         deployment: "dep-1".into(),

@@ -561,3 +561,36 @@ async fn one_pi_runs_when_all_want_the_session_at_once() {
     assert_eq!(m.records_in("running").len(), 1);
     assert_eq!(w.asked.lock().unwrap().len(), 2, "one agent asked");
 }
+
+/// `ether update` puts a new program in place while the starter runs from the
+/// old one. Then the starter is the new program, and it has the sessions.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_starts_the_starter_again() {
+    let mut w = world().await;
+    let mut m = Machine::new(&w.ben, "one", &w.tmp.path().join("one"));
+    let new = m.ether.clone();
+    let bin = m.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    m.ether = bin.join(ether::update::exe_name());
+    std::fs::copy(&new, &m.ether).unwrap();
+    crashed(&mut w, &m, |_| ()).await;
+    let mut old = m.starter();
+    let asleep = |v: &Value| v["thread"]["local"]["asleep"] == true;
+    w.ben.thread("it sleeps", asleep).await;
+    let first = m.pid_in("starter.json");
+
+    let program = std::mem::replace(&mut m.ether, new);
+    let mut cmd = m.program();
+    cmd.args(["update", "--from", "http://e.test", "--into"])
+        .arg(&bin);
+    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap());
+    let out = out.await.unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(old.wait().unwrap().success(), "it ends by itself");
+    let begun = Instant::now();
+    while m.pid_in("starter.json").is_none_or(|p| Some(p) == first) {
+        assert!(begun.elapsed() < GUARD, "no new starter");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(program.is_file());
+}
