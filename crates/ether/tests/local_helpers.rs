@@ -332,6 +332,55 @@ async fn a_wait_with_no_names_tells_each_end_once() {
     w.node.stop().await;
 }
 
+/// A helper with a command that gives no output: each such command ends one
+/// wait, and the next wait goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_with_no_output_ends_one_wait() {
+    let mut w = world().await;
+    let t = session(&mut w).await;
+    let one = start(&t, json!({})).await;
+    let run = w.run().await;
+    let now = |call: &'static str| {
+        let (app, run) = (w.node.app(), &run);
+        async move {
+            let r = wait_here(app, run, call, &json!({"all": true}), Duration::ZERO).await;
+            r.map_err(|e| format!("{e:?}")).unwrap()
+        }
+    };
+    let again = "Call ether_helper_wait again";
+    let since = ether::app::now_ms() - 600_000;
+    let hangs = |call: &str| {
+        let quiet = json!({"call": call, "command": "npm run dev", "since": since});
+        json!({"state": RunState::Running, "quiet": quiet})
+    };
+    let wait = async {
+        let r = good(&t, WAIT, json!({"helpers": [one]})).await;
+        assert!(
+            r.contains("no output for 10 minutes:\n\nnpm run dev"),
+            "{r}"
+        );
+        assert!(!r.contains(again), "{r}");
+    };
+    tokio::join!(wait, w.set(&one, hangs("c1")));
+    let said = now("c-second").await;
+    assert!(said.contains(again), "{said}");
+
+    // Another command. The same call after a lost connection hears it too.
+    w.set(&one, hangs("c2")).await;
+    for _ in 0..2 {
+        let said = now("c-third").await;
+        assert!(!said.contains(again), "{said}");
+    }
+    assert!(now("c-fourth").await.contains(again));
+
+    // Its end is still news.
+    w.finish(&one, "It is blue.").await;
+    let said = now("c-fifth").await;
+    assert!(said.contains("It is blue."), "{said}");
+    assert!(!said.contains("no output"), "{said}");
+    w.node.stop().await;
+}
+
 /// What stands between a terminal and its node does to a call of a tool.
 enum Line {
     /// The answer stops after its first bytes.

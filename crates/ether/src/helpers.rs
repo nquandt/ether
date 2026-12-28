@@ -158,7 +158,8 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             WAIT,
-            "Wait until a helper finished or asks you something. The answer has its report or its question. \
+            "Wait until a helper finished, asks you something, or has a command that gives no output for a long time. \
+             The answer has its report, its question or the command. \
              A message of the person also ends the wait: read it, and wait again if you still need the helpers.",
             vec![
                 (
@@ -234,7 +235,8 @@ pub fn local_tools() -> Vec<Tool> {
                 json!(["title", "task"]),
             ),
             WAIT => Tool {
-                description: "Wait until a helper finished or asks you something. The answer has its report or its question. \
+                description: "Wait until a helper finished, asks you something, or has a command that gives no output for a long time. \
+                     The answer has its report, its question or the command. \
                      After about two minutes the answer says that they still work: call it again, or do other work first. \
                      A message of the person also ends the wait."
                     .into(),
@@ -1182,7 +1184,7 @@ pub async fn wait_here(
     let until = tokio::time::Instant::now() + most;
     loop {
         let all = waited(app, &run.space, &w).await?;
-        if ended(&w, &all) {
+        if ended(&w, &all, call) {
             let text = outcomes(app, &all).await?.join(BETWEEN);
             heard(app, &run.space, call, &told(&all)).await?;
             return Ok(text);
@@ -1204,20 +1206,33 @@ pub async fn wait_here(
     }
 }
 
-/// The runs in `all` that finished.
+/// The runs in `all` that finished, or that have a command with no output.
 fn told(all: &[Waited]) -> Vec<Run> {
     let runs = all.iter().filter_map(|(_, _, r)| r.clone());
-    runs.filter(|r| !r.state.active()).collect()
+    runs.filter(|r| !r.state.active() || hangs(r).is_some())
+        .collect()
 }
 
-/// The parent heard with `call` that `runs` finished. The first call stays:
-/// when it comes again after a lost connection, it gets the same answer.
+/// The parent heard with `call` that `runs` finished, or of their command
+/// with no output. The first call stays: when it comes again after a lost
+/// connection, it gets the same answer.
 pub async fn heard(app: &App, space: &str, call: &str, runs: &[Run]) -> Res<()> {
-    for r in runs.iter().filter(|r| r.heard.is_none()) {
-        let patch = json!({ "heard": call });
+    for r in runs {
+        let patch = match hangs(r) {
+            Some(q) if r.heard_quiet.as_ref().is_none_or(|h| h.command != q.call) => {
+                json!({"heard_quiet": HeardQuiet { command: q.call.clone(), by: call.into() }})
+            }
+            None if !r.state.active() && r.heard.is_none() => json!({ "heard": call }),
+            _ => continue,
+        };
         app.spaces.patch::<Run>(space, &r.id, patch).await?;
     }
     Ok(())
+}
+
+/// The command of a run at work that gives no output for a long time.
+fn hangs(r: &Run) -> Option<&QuietCommand> {
+    r.quiet.as_ref().filter(|_| r.state == RunState::Running)
 }
 
 async fn wait_of(app: &App, run: &Run, call: &str, args: &Value, newest: usize) -> Out<HelperWait> {
@@ -1268,7 +1283,7 @@ pub struct WaitEnd {
     pub text: String,
     /// The last message of a person that is in it.
     pub seen: Option<u64>,
-    /// The finished runs that are in it, for [`heard`].
+    /// What is in it for [`heard`].
     pub told: Vec<Run>,
 }
 
@@ -1291,11 +1306,22 @@ async fn waited(app: &App, space: &str, w: &HelperWait) -> Res<Vec<Waited>> {
     Ok(all)
 }
 
-/// A helper asks, or one finished (or all, if the wait is for all).
-fn ended(w: &HelperWait, all: &[Waited]) -> bool {
+/// A helper asks, or one finished (or all, if the wait is for all), or one
+/// has a command with no output that the parent did not hear of before
+/// `call`. Each such command ends one wait: the parent can wait again.
+fn ended(w: &HelperWait, all: &[Waited], call: &str) -> bool {
+    let news = |(_, _, r): &Waited| {
+        r.as_ref().is_some_and(|r| {
+            hangs(r).is_some_and(|q| {
+                let h = r.heard_quiet.as_ref();
+                h.is_none_or(|h| h.command != q.call || h.by == call)
+            })
+        })
+    };
     let works = |(_, _, r): &Waited| r.as_ref().is_some_and(|r| r.state.active());
     let asking = |(_, _, r): &Waited| r.as_ref().and_then(asks).is_some();
     all.iter().any(asking)
+        || all.iter().any(news)
         || match w.all {
             true => !all.iter().any(works),
             false => !all.iter().all(works),
@@ -1336,7 +1362,8 @@ pub async fn wait_end(app: &App, run: &Run) -> Res<Option<WaitEnd>> {
     };
     let mut said = app.spaces.list_q::<Message>(&run.space, q).await?;
     said.retain(|m| m.author == AuthorKind::Person);
-    if said.is_empty() && !ended(w, &all) {
+    let call = run.ui_request.as_deref().unwrap_or_default();
+    if said.is_empty() && !ended(w, &all, call) {
         return Ok(None);
     }
     let mut parts = Vec::new();
@@ -1441,7 +1468,16 @@ fn outcome(t: &Thread, run: Option<&Run>, last: Option<&str>) -> String {
             )
         }
         (RunState::Stopped, None) => format!("{who} was stopped. {changed}").trim_end().into(),
-        _ => format!("{who} still works."),
+        _ => match hangs(run) {
+            Some(q) => format!(
+                "{who} still works, but its command gives no output for {} minutes:\n\n{}\n\n\
+                 It can be a long task, or a command that never ends. Wait again if this is normal. \
+                 If not, stop the helper with ether_helper_stop: its change up to now stays.",
+                now_ms().saturating_sub(q.since) / 60_000,
+                q.command
+            ),
+            None => format!("{who} still works."),
+        },
     }
 }
 
@@ -1599,6 +1635,16 @@ mod tests {
         assert!(s.ends_with("- and 2 more"), "{s}");
         r.state = RunState::Running;
         assert!(outcome(&helper(), Some(&r), None).ends_with("still works."));
+        r.quiet = Some(QuietCommand {
+            call: "c1".into(),
+            command: "npm run dev".into(),
+            since: now_ms() - 610_000,
+        });
+        let s = outcome(&helper(), Some(&r), None);
+        assert!(
+            s.contains("no output for 10 minutes:\n\nnpm run dev\n"),
+            "{s}"
+        );
     }
 
     #[test]

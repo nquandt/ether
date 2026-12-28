@@ -25,7 +25,7 @@ A thread with a parent. It has its own run, messages, steps and sandbox, so ever
 | Tool | Does |
 | --- | --- |
 | `ether_helper_start` | starts one with a short title and the task; answers at once with its ID |
-| `ether_helper_wait` | waits until one (or all) of the named helpers finished, or one asks something. With no names it is for each one that works, and each one that finished and the parent did not hear of it |
+| `ether_helper_wait` | waits until one (or all) of the named helpers finished, or one asks something or has a command with no output for 10 minutes. With no names it is for each one that works, and each one that finished and the parent did not hear of it |
 | `ether_helper_message` | answers the question of a helper, or gives a finished one more work: it goes on with what it knows and with its own files. One that works takes no message |
 | `ether_helper_take` | [takes the change](#take-the-change-of-a-helper) of one that does not work any more into the parent's own files |
 | `ether_helper_stop` | stops one |
@@ -43,6 +43,8 @@ The end of a wait is a state that any node can find again from the store, not an
 The run of a finished helper keeps the ID of the call that first told the parent (`heard`). So a wait with no names does not miss a helper that finished before the call, and tells each end once. The same call again, after a lost connection, gets the same answer.
 
 A message of a person in the parent's thread ends the wait. The agent reads the message, and can wait again.
+
+A command of a helper that gives no output for 10 minutes ends the wait too. The parent hears the command, and stops the helper or waits again. The run of the helper keeps which command the parent heard of (`heard_quiet`), so each command ends one wait only.
 
 ## Questions
 

@@ -771,6 +771,31 @@ async fn a_message_of_the_person_ends_the_wait() {
     w.node.stop().await;
 }
 
+/// A command of the helper gives no output: its parent hears of it, and
+/// nobody else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_with_no_output_of_a_helper_ends_the_wait() {
+    if !enabled() {
+        return;
+    }
+    let mut w = on(2, 1).await;
+    let path = w.thread(&task(&[endless("One"), wait()])).await;
+    let v = w.waits(&path, 1).await;
+    let helper = w.helper(&v, 0);
+    let h = w.c.ok("GET", &helper, Value::Null).await;
+    let id = h["run"]["id"].as_str().unwrap();
+    let since = ether::app::now_ms() - 600_000;
+    let quiet = json!({"quiet": {"call": "c1", "command": "npm run dev", "since": since}});
+    let spaces = w.node.app().spaces.clone();
+    spaces.patch::<Run>(&w.space, id, quiet).await.unwrap();
+    let v = w.ends(&path).await;
+    let said = last_agent_message(&v);
+    assert!(said.contains("still works, but its command"), "{said}");
+    assert!(said.contains("npm run dev"), "{said}");
+    w.stopped(&helper).await;
+    w.node.stop().await;
+}
+
 /// The node dies while the parent waits and the helper works: both go on on
 /// another node, and the report arrives.
 #[tokio::test(flavor = "multi_thread")]
