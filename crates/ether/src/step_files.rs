@@ -92,7 +92,7 @@ pub struct Scope {
     pub deployment: String,
     pub space: String,
     pub thread: String,
-    /// Who the run acts as ([`crate::identity::label`]).
+    /// Who the run acts as ([`ether_identity::sandbox::label`]).
     pub owner: String,
     /// What the run uses; every copy of the scope shares it.
     pub meter: Arc<Meter>,

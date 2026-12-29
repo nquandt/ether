@@ -1,26 +1,65 @@
-//! The Microsoft account of a person: the refresh token of their last sign-in,
-//! sealed in the deployment space, and what Ether makes from it. That is a new
-//! ID token (the groups of `entra.rs`), and a token to act as them on Azure
-//! DevOps ([`person_token`]).
+//! The Entra token of who acts, and the Microsoft account of a person.
+//!
+//! Azure DevOps with Microsoft Entra ([`ether_data::types::GitAuth::Entra`]):
+//!
+//! - An agent: its agent user's token, from [`ether_sign_in::agent_id`]. No Agent ID
+//!   set up: the run stops, "set up the agent".
+//! - A person: their delegated token, from the refresh token of their last
+//!   Entra sign-in (kept sealed in the deployment space). None: the run stops,
+//!   "connect your Microsoft account".
+//!
+//! There is no fallback to the deployment's own identity: it is never an
+//! Azure DevOps identity.
 
 use ether_bucket::token::{REFRESH_BEFORE, Token};
-use ether_core::Core;
-use ether_core::facts::refused;
-use ether_core::spaces::Res;
-use ether_data::model::{Cmd, DEPLOYMENT, Obj};
-use ether_data::types::{MsAccount, Person};
-use ether_data::util::now_ms;
-use ether_sign_in::entra_sign_in::{Entra, RedeemError};
-use ether_sign_in::oidc;
 
-use crate::People;
+use crate::Credentials;
+use ether_core::facts::{Core, refused};
+use ether_core::spaces::Res;
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::{ActsAs, Agent, MsAccount, Person};
+use ether_sign_in::entra_sign_in::{Entra, RedeemError};
+
+/// An Entra token of `acts_as` for `scope`: the agent user's, or the
+/// person's delegated token. Refused, before any call to the host, when the
+/// identity is not set up.
+pub async fn entra_token(creds: &Credentials, acts_as: &ActsAs, scope: &str) -> Res<String> {
+    let entra = creds.entra.as_ref().ok_or_else(|| {
+        refused("Azure DevOps with Microsoft Entra needs Entra sign-in on this deployment (ETHER_ENTRA_TENANT and the rest)")
+    })?;
+    match acts_as {
+        ActsAs::Agent { agent } => {
+            let team = creds
+                .core
+                .deployment()
+                .await?
+                .map(|d| d.team_space)
+                .unwrap_or_default();
+            let a = creds
+                .core
+                .spaces
+                .get::<Agent>(&team, agent)
+                .await?
+                .ok_or_else(|| refused(format!("the agent {agent} is gone")))?;
+            let Some(setup) = a.agent_id.as_ref() else {
+                return Err(refused(ether_sign_in::agent_id::not_set_up(&a.name)));
+            };
+            let id = entra
+                .agent_id
+                .as_ref()
+                .ok_or_else(|| refused(ether_sign_in::agent_id::NO_BLUEPRINT))?;
+            id.user_token(setup, scope)
+                .await
+                .map_err(|e| refused(format!("the agent {}: {e}", a.name)))
+        }
+        ActsAs::Owner { person } => person_token(&creds.core, entra, person, scope).await,
+    }
+}
 
 /// Why a person's run cannot reach Azure DevOps: no Microsoft account.
-const CONNECT_ACCOUNT: &str = "connect your Microsoft account: sign out and sign in again with Microsoft (Settings, My accounts), so that Ether can act as you on Azure DevOps";
+pub const CONNECT_ACCOUNT: &str = "connect your Microsoft account: sign out and sign in again with Microsoft (Settings, My accounts), so that Ether can act as you on Azure DevOps";
 
-/// The delegated token of `person` for `scope`, from the refresh token of their
-/// last sign-in with Microsoft. Refused with none: they sign in again.
-pub async fn person_token(app: &Core, entra: &Entra, person: &str, scope: &str) -> Res<String> {
+async fn person_token(core: &Core, entra: &Entra, person: &str, scope: &str) -> Res<String> {
     let key = format!("{person} {scope}");
     let mut cache = entra.delegated().lock().await;
     let now = entra.now_s();
@@ -29,12 +68,12 @@ pub async fn person_token(app: &Core, entra: &Entra, person: &str, scope: &str) 
     {
         return Ok(t.value.clone());
     }
-    let p = app
+    let p = core
         .spaces
         .get::<Person>(DEPLOYMENT, person)
         .await?
         .ok_or_else(|| refused("the person is gone"))?;
-    let acct = app
+    let acct = core
         .spaces
         .get::<MsAccount>(DEPLOYMENT, &p.id)
         .await?
@@ -50,7 +89,7 @@ pub async fn person_token(app: &Core, entra: &Entra, person: &str, scope: &str) 
             // The refresh token is no good any more: forget it, so that
             // Settings says to connect again. With no answer it stays.
             if !matches!(e, RedeemError::Failed(_)) {
-                let _ = forget_refused(app, &p, &acct).await;
+                let _ = forget_refused(core, &p, &acct).await;
             }
             return Err(refused(e.words()));
         }
@@ -60,7 +99,7 @@ pub async fn person_token(app: &Core, entra: &Entra, person: &str, scope: &str) 
     {
         // The cache is locked here: keep the account only (the new token
         // goes into the cache below).
-        keep(app, entra, &p, new, acct.account.clone()).await?;
+        keep(core, entra, &p, new, acct.account.clone()).await?;
     }
     let t: Token = r.token;
     let v = t.value.clone();
@@ -69,7 +108,7 @@ pub async fn person_token(app: &Core, entra: &Entra, person: &str, scope: &str) 
 }
 
 /// Why there are no new claims of a person.
-pub(crate) enum NoClaims {
+pub enum NoClaims {
     /// Entra no longer lets the account in.
     Gone,
     /// No kept refresh token, or Entra refuses it: the person signs in again.
@@ -81,17 +120,17 @@ pub(crate) enum NoClaims {
 /// The person's ID token claims as Entra gives them now, with no sign-in:
 /// from their kept refresh token. The token is checked as at a sign-in, and
 /// must be of the same `subject`.
-pub(crate) async fn renewed_claims(
-    app: &Core,
+pub async fn renewed_claims(
+    core: &Core,
     entra: &Entra,
     p: &Person,
     subject: &str,
-) -> Result<oidc::IdClaims, NoClaims> {
+) -> Result<ether_sign_in::oidc::IdClaims, NoClaims> {
     let failed = |e: String| NoClaims::Failed(e);
     // The lock of the delegated tokens: one redemption of a refresh token at
     // a time, because each one may rotate it.
     let _one = entra.delegated().lock().await;
-    let acct = app
+    let acct = core
         .spaces
         .get::<MsAccount>(DEPLOYMENT, &p.id)
         .await
@@ -101,8 +140,8 @@ pub(crate) async fn renewed_claims(
         .open(&p.id, &acct.sealed)
         .await
         .map_err(NoClaims::Failed)?;
-    let http = oidc::http();
-    let d = oidc::discover(&http, &entra.cfg.issuer)
+    let http = ether_sign_in::oidc::http();
+    let d = ether_sign_in::oidc::discover(&http, &entra.cfg.issuer)
         .await
         .map_err(NoClaims::Failed)?;
     let r = match entra
@@ -112,7 +151,7 @@ pub(crate) async fn renewed_claims(
         Ok(r) => r,
         Err(RedeemError::Failed(e)) => return Err(NoClaims::Failed(e)),
         Err(e) => {
-            let _ = forget_refused(app, p, &acct).await;
+            let _ = forget_refused(core, p, &acct).await;
             return Err(match e {
                 RedeemError::Gone(_) => NoClaims::Gone,
                 _ => NoClaims::SignIn,
@@ -122,21 +161,23 @@ pub(crate) async fn renewed_claims(
     if let Some(new) = &r.refresh_token
         && *new != rt
     {
-        keep(app, entra, p, new, acct.account.clone())
+        keep(core, entra, p, new, acct.account.clone())
             .await
             .map_err(|e| failed(e.to_string()))?;
     }
     let id_token = r
         .id_token
         .ok_or_else(|| failed("Entra sent no new ID token".into()))?;
-    let keys = oidc::jwks(&http, &d).await.map_err(NoClaims::Failed)?;
-    let c = oidc::verify(
+    let keys = ether_sign_in::oidc::jwks(&http, &d)
+        .await
+        .map_err(NoClaims::Failed)?;
+    let c = ether_sign_in::oidc::verify(
         &id_token,
         &keys,
         &entra.cfg.issuer,
         &entra.cfg.client_id,
         None,
-        now_ms() / 1000,
+        ether_data::util::now_ms() / 1000,
     )
     .map_err(NoClaims::Failed)?;
     if c.sub != subject {
@@ -147,14 +188,14 @@ pub(crate) async fn renewed_claims(
 
 /// Keeps `refresh_token` of `person`, sealed, and
 /// drops their cached tokens (a new sign-in).
-pub(crate) async fn store(
-    app: &Core,
+pub async fn store(
+    core: &Core,
     entra: &Entra,
     person: &Person,
     refresh_token: &str,
     account: Option<String>,
 ) -> Res<()> {
-    keep(app, entra, person, refresh_token, account).await?;
+    keep(core, entra, person, refresh_token, account).await?;
     entra
         .delegated()
         .lock()
@@ -166,7 +207,7 @@ pub(crate) async fn store(
 /// Writes the sealed `refresh_token` of `person` to the deployment space
 /// (every node holds it; a member's own space may be held by no node).
 async fn keep(
-    app: &Core,
+    core: &Core,
     entra: &Entra,
     person: &Person,
     refresh_token: &str,
@@ -181,32 +222,32 @@ async fn keep(
         person: person.id.clone(),
         sealed,
         account,
-        updated: app.now(),
+        updated: core.now(),
     };
-    app.spaces.put(DEPLOYMENT, &a).await?;
+    core.spaces.put(DEPLOYMENT, &a).await?;
     Ok(())
 }
 
 /// Forgets the account that Entra refused, unless a sign-in stored a new
 /// refresh token in the meantime.
-async fn forget_refused(app: &Core, person: &Person, refused: &MsAccount) -> Res<()> {
-    match app.spaces.get::<MsAccount>(DEPLOYMENT, &person.id).await? {
-        Some(a) if a.sealed == refused.sealed => forget(app, person).await,
+async fn forget_refused(core: &Core, person: &Person, refused: &MsAccount) -> Res<()> {
+    match core.spaces.get::<MsAccount>(DEPLOYMENT, &person.id).await? {
+        Some(a) if a.sealed == refused.sealed => forget(core, person).await,
         _ => Ok(()),
     }
 }
 
 /// Forgets the Microsoft account of `person` and the tokens made from it.
-pub(crate) async fn forget_all(app: &People, person: &Person) -> Res<()> {
-    match &app.entra {
-        Some(e) => forget_with_tokens(app, e, person).await,
-        None => forget(app, person).await,
+pub async fn forget_all(creds: &Credentials, person: &Person) -> Res<()> {
+    match &creds.entra {
+        Some(e) => forget_with_tokens(&creds.core, e, person).await,
+        None => forget(&creds.core, person).await,
     }
 }
 
 /// [`forget_all`] in a deployment with Entra sign-in.
-pub(crate) async fn forget_with_tokens(app: &Core, entra: &Entra, person: &Person) -> Res<()> {
-    forget(app, person).await?;
+pub async fn forget_with_tokens(core: &Core, entra: &Entra, person: &Person) -> Res<()> {
+    forget(core, person).await?;
     entra
         .delegated()
         .lock()
@@ -216,8 +257,9 @@ pub(crate) async fn forget_with_tokens(app: &Core, entra: &Entra, person: &Perso
 }
 
 /// Forgets the Microsoft account of `person`.
-async fn forget(app: &Core, person: &Person) -> Res<()> {
-    if app
+pub async fn forget(core: &Core, person: &Person) -> Res<()> {
+    use ether_data::model::Obj;
+    if core
         .spaces
         .get::<MsAccount>(DEPLOYMENT, &person.id)
         .await?
@@ -225,10 +267,10 @@ async fn forget(app: &Core, person: &Person) -> Res<()> {
     {
         return Ok(());
     }
-    app.spaces
+    core.spaces
         .write(
             DEPLOYMENT,
-            Cmd::Delete {
+            ether_data::model::Cmd::Delete {
                 kind: MsAccount::KIND.into(),
                 id: person.id.clone(),
             },
@@ -238,9 +280,13 @@ async fn forget(app: &Core, person: &Person) -> Res<()> {
 }
 
 /// Whether `person` has a Microsoft account connected, and its name.
-pub(crate) async fn account(app: &People, person: &Person) -> Res<Option<MsAccount>> {
-    if app.entra.is_none() {
+pub async fn account(creds: &Credentials, person: &Person) -> Res<Option<MsAccount>> {
+    if creds.entra.is_none() {
         return Ok(None);
     }
-    app.spaces.get::<MsAccount>(DEPLOYMENT, &person.id).await
+    creds
+        .core
+        .spaces
+        .get::<MsAccount>(DEPLOYMENT, &person.id)
+        .await
 }

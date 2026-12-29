@@ -32,7 +32,7 @@ impl People {
     /// after, the sign-in page.
     /// With Entra sign-in there are no codes: refused.
     pub async fn new_claim(&self, owner: bool) -> Res<(String, String)> {
-        if self.entra.is_some() {
+        if self.credentials.entra.is_some() {
             return Err(SpaceError::Refused(CLAIM_OFF.into()));
         }
         let code = new_code();
@@ -99,8 +99,8 @@ async fn setup_state(State(app): S) -> R<SetupState> {
         None => false,
     };
     Ok(Json(SetupState {
-        claimed: d.is_some() || app.entra.is_some(),
-        entra: app.entra.is_some(),
+        claimed: d.is_some() || app.credentials.entra.is_some(),
+        entra: app.credentials.entra.is_some(),
         mode: d.as_ref().and_then(|d| d.mode),
         has_model,
         has_git,
@@ -130,7 +130,7 @@ async fn claim(
     headers: HeaderMap,
     Json(b): Json<ClaimBody>,
 ) -> Result<(CookieJar, Json<Person>), Fail> {
-    if app.entra.is_some() {
+    if app.credentials.entra.is_some() {
         return Err(bad(CLAIM_OFF));
     }
     let name = b.name.trim();
@@ -189,7 +189,7 @@ pub struct ClaimCheck {
 #[utoipa::path(post, path = "/claim/check", tag = "setup", request_body = ClaimCheckBody,
     responses((status = 200, body = ClaimCheck), (status = 400, body = ApiError)))]
 async fn claim_check(State(app): S, Json(b): Json<ClaimCheckBody>) -> R<ClaimCheck> {
-    if app.entra.is_some() {
+    if app.credentials.entra.is_some() {
         return Err(bad(CLAIM_OFF));
     }
     let hash = sha256_hex(&b.code.trim().to_uppercase());
@@ -315,7 +315,7 @@ async fn invite(State(app): S, p: Me) -> R<Invite> {
     if !p.owner {
         return Err(forbidden("only an owner can invite people"));
     }
-    if app.entra.is_some() {
+    if app.credentials.entra.is_some() {
         return Err(bad(CLAIM_OFF));
     }
     let (code, link) = app.new_claim(false).await?;

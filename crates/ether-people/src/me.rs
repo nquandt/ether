@@ -18,7 +18,8 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::oidc::OidcLink;
-use crate::{People, S, microsoft};
+use crate::{People, S};
+use ether_identity::microsoft;
 
 #[utoipa::path(get, path = "/me", tag = "setup", responses((status = 200, body = MeInfo), (status = 401, body = ApiError)))]
 async fn me(State(app): S, p: Me) -> R<MeInfo> {
@@ -32,9 +33,9 @@ async fn me(State(app): S, p: Me) -> R<MeInfo> {
         .list::<OidcLink>(DEPLOYMENT, Some(&p.id))
         .await?
         .is_empty();
-    let microsoft = match &app.entra {
+    let microsoft = match &app.credentials.entra {
         Some(e) => {
-            let acct = microsoft::account(&app, &p).await?;
+            let acct = microsoft::account(&app.credentials, &p).await?;
             Some(MicrosoftInfo {
                 keeps_accounts: e.keeps_refresh_tokens(),
                 connected: acct.is_some(),
@@ -60,7 +61,7 @@ async fn me(State(app): S, p: Me) -> R<MeInfo> {
 #[utoipa::path(delete, path = "/me/microsoft", tag = "setup",
     responses((status = 204, description = "Forgotten")))]
 async fn forget_microsoft(State(app): S, p: Me) -> Result<StatusCode, Fail> {
-    microsoft::forget_all(&app, &p).await?;
+    microsoft::forget_all(&app.credentials, &p).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -169,7 +170,7 @@ async fn remove_space_node(State(app): S, p: Me, Path(node): Path<String>) -> R<
 }
 
 async fn set_space_nodes(app: &People, mut p: Person, list: Vec<String>) -> R<Person> {
-    if app.entra.is_some() {
+    if app.credentials.entra.is_some() {
         return Err(bad(
             "this deployment's servers hold everyone's personal space: there is nothing to choose",
         ));

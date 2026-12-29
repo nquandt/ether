@@ -38,7 +38,8 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::oidc::OidcLogin;
-use crate::{People, S, microsoft};
+use crate::{People, S};
+use ether_identity::microsoft;
 
 /// One removal (or one return) at a time on the leader of the deployment
 /// space: so two owners cannot remove each other, and a return does not
@@ -232,7 +233,7 @@ pub async fn restore(app: &People, person: &str) -> Result<Person, No> {
             touch(
                 &p.id,
                 json!({
-                    "removed": false, "inactive": app.entra.is_some(),
+                    "removed": false, "inactive": app.credentials.entra.is_some(),
                     "removed_at": null, "removed_by": null, "cleared": null,
                 }),
             ),
@@ -465,7 +466,7 @@ async fn drop_accounts(app: &People, p: &Person) -> Res<bool> {
         cmds.push(delete::<GithubSignIn>(&p.id));
     }
     let clean = all(app, cmds).await?;
-    microsoft::forget_all(app, p).await?;
+    microsoft::forget_all(&app.credentials, p).await?;
     Ok(clean && !has.microsoft)
 }
 

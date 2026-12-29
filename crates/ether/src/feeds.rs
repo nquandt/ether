@@ -1,22 +1,27 @@
 //! What `ether-feeds` needs from the other features.
 
-use crate::egress_gw::GitConnections;
-use crate::problems::Ctl;
+use std::sync::Arc;
 
-impl ether_feeds::Problems for Ctl {
+use crate::egress_gw::GitConnections;
+use ether_identity::refusals::Refusals;
+
+/// The credentials of the feeds that a server refused.
+pub struct Refused(pub Arc<Refusals>);
+
+impl ether_feeds::Problems for Refused {
     fn answered(&self, feed: &str, status: u16) {
-        self.status(feed, status);
+        self.0.status(feed, status);
     }
 
     fn changed(&self) {
-        self.wake();
+        self.0.wake();
     }
 }
 
 #[async_trait::async_trait]
 impl ether_feeds::AdoIdentity for GitConnections {
     async fn authorization(&self, sandbox: &str, org: &str) -> Result<String, String> {
-        crate::identity::ado_authorization(&self.app, sandbox, org)
+        ether_identity::sandbox::ado_authorization(&self.app.credentials, sandbox, org)
             .await
             .map_err(|e| e.to_string())
     }

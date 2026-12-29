@@ -13,9 +13,9 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 use crate::People;
-use crate::microsoft::{self, NoClaims};
 use crate::oidc::{OidcLink, link_subject};
 use crate::session::REMOVED;
+use ether_identity::microsoft::{self, NoClaims};
 
 /// Why a person in neither Entra group is refused.
 const NOT_IN_GROUPS: &str = "your Microsoft Entra account is in neither of this Ether's groups: ask an admin to add you to its users group";
@@ -200,7 +200,7 @@ pub enum MayStart {
 /// Checks the person's Entra groups before a schedule or a trigger starts
 /// work for them.
 pub async fn may_start(app: &People, person: &str) -> MayStart {
-    let Some(e) = &app.entra else {
+    let Some(e) = &app.credentials.entra else {
         return MayStart::Yes;
     };
     match entra_recheck(app, e, person, 0).await {

@@ -1,4 +1,5 @@
-//! A person's sign-in to GitHub with the deployment's GitHub App.
+//! The tokens of a person who signed in to GitHub with the deployment's GitHub
+//! App.
 //!
 //! The GitHub App that the agents use can also sign people in, with the
 //! device flow ([`ether_git::device_flow`]): no other app, no client secret and
@@ -6,8 +7,6 @@
 //! its settings on GitHub. The person's token reaches only what both the
 //! person and the app may reach, and what it does shows as the person.
 //!
-//! - **The sign-in** ([`GithubSignIn`]) is a record in the deployment space,
-//!   so each node can show it. The node that started it polls GitHub.
 //! - **The tokens** are the secret of the person's connection
 //!   ([`GitAuth::User`]). An access token lives for 8 hours; Ether renews it
 //!   with the refresh token, which lives for 6 months from its last renewal.
@@ -27,16 +26,15 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::app::App;
+use crate::Credentials;
 use crate::connections::repo_owners;
-use ether_core::facts::{Core, refused};
+use ether_core::facts::refused;
 use ether_core::spaces::{Res, SpaceError, Spaces};
 use ether_data::model::{Cmd, DEPLOYMENT, put_cmd};
-use ether_data::types::{GitAuth, GitConn, GitHost, GithubSignIn, Secret, TokenRenewal};
+use ether_data::types::{GitAuth, GitConn, GitHost, Secret, TokenRenewal};
 use ether_data::util::{new_id, now_ms, sha256_hex};
-use ether_git::device_flow::{CALL_LIMIT, DeviceFlow, Poll, SignInState};
+use ether_git::device_flow::{CALL_LIMIT, DeviceFlow};
 use ether_git::github::Github;
-use ether_git::github_app::AppKey;
 
 /// An access token is renewed when less than this is left.
 const MARGIN_MS: u64 = 10 * 60 * 1000;
@@ -79,184 +77,34 @@ impl Tokens {
     }
 }
 
-// ---- The sign-in ----
-
-/// The GitHub App connection `id` of the deployment, or its only one, and
-/// the client ID of the app.
-async fn app_client(app: &App, id: Option<&str>) -> Result<String, String> {
-    let conn = app
-        .spaces
-        .list::<GitConn>(DEPLOYMENT, None)
-        .await
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .find(|c| {
-            c.host == GitHost::Github && c.auth == GitAuth::App && id.is_none_or(|id| c.id == id)
-        })
-        .ok_or("this Ether has no GitHub App: an owner connects it first (Settings, Shared Git)")?;
-    let pem = app
-        .secret(&conn.id)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or("the key of the GitHub App is gone")?;
-    let jwt = AppKey::from_pem(conn.app_id.as_deref().unwrap_or_default(), &pem)
-        .and_then(|k| k.jwt(now_ms() / 1000))
-        .map_err(|e| e.to_string())?;
-    Github::new(&app.git_hosts, &jwt)
-        .app_client_id()
-        .await
-        .map_err(|e| format!("GitHub did not say the client ID of the app: {e}"))
-}
-
-/// Starts a sign-in of `person` with the GitHub App of the connection
-/// `conn` (None: the first one). An earlier try of the same person ends.
-pub async fn start(
-    app: &Arc<App>,
+/// Keeps the tokens in GitHub's `answer` to a new sign-in of `person` with the
+/// app `client_id`. Gives the ID of the connection and the login.
+pub async fn connect(
+    creds: &Credentials,
     person: &str,
-    conn: Option<&str>,
-) -> Result<GithubSignIn, String> {
-    let client_id = app_client(app, conn).await?;
-    let code = app.github_device.start(&client_id, None).await?;
-    let s = GithubSignIn {
-        id: person.into(),
-        attempt: new_id("signin"),
-        state: SignInState::Pending,
-        user_code: code.user_code,
-        verification_uri: code.verification_uri,
-        expires_at: app.now() + code.expires_in * 1000,
-        login: None,
-        connection: None,
-        error: None,
-        created: app.now(),
-    };
-    app.spaces
-        .put(DEPLOYMENT, &s)
-        .await
-        .map_err(|e| e.to_string())?;
-    tokio::spawn(follow(
-        app.clone(),
-        s.clone(),
-        client_id,
-        code.device_code,
-        code.interval,
-    ));
-    Ok(s)
-}
-
-/// The sign-in of `person`, if there is one. A pending one whose node is
-/// gone ends with its code.
-pub async fn status(app: &Core, person: &str) -> Res<Option<GithubSignIn>> {
-    let s = app.spaces.get::<GithubSignIn>(DEPLOYMENT, person).await?;
-    Ok(s.map(|mut s| {
-        if s.state == SignInState::Pending && app.now() >= s.expires_at {
-            s.state = SignInState::Expired;
-            s.error = Some(EXPIRED.into());
-        }
-        s
-    }))
-}
-
-const EXPIRED: &str = "the code expired before it was entered: start again";
-
-/// Ends the sign-in of `person`.
-pub async fn cancel(app: &Core, person: &str) -> Res<()> {
-    app.spaces
-        .delete::<GithubSignIn>(DEPLOYMENT, person)
-        .await
-        .map(|_| ())
-}
-
-/// The try `s` is still the one of its person.
-async fn current(app: &Core, s: &GithubSignIn) -> Res<bool> {
-    let now = app.spaces.get::<GithubSignIn>(DEPLOYMENT, &s.id).await?;
-    Ok(now.is_some_and(|n| n.attempt == s.attempt))
-}
-
-/// Polls GitHub until the person approves, then keeps the login.
-async fn follow(
-    app: Arc<App>,
-    mut s: GithubSignIn,
-    client_id: String,
-    device_code: String,
-    interval: u64,
-) {
-    let mut stopped = app.stopped.clone();
-    let done = tokio::select! {
-        r = approved(&app, &s, &client_id, &device_code, interval) => r,
-        // The node stops: the person starts again.
-        _ = stopped.wait_for(|s| *s) => return,
-    };
-    match done {
-        // Cancelled, or a newer try took over.
-        Ok(None) => return,
-        Ok(Some((connection, login))) => {
-            s.state = SignInState::SignedIn;
-            s.connection = Some(connection);
-            s.login = Some(login);
-        }
-        Err((state, e)) => {
-            s.state = state;
-            s.error = Some(e);
-        }
-    }
-    if current(&app, &s).await.unwrap_or(false)
-        && let Err(e) = app.spaces.put(DEPLOYMENT, &s).await
-    {
-        ether_data::log::log_line(&format!("git: the state of a GitHub sign-in: {e}"));
-    }
-}
-
-async fn approved(
-    app: &App,
-    s: &GithubSignIn,
     client_id: &str,
-    device_code: &str,
-    mut interval: u64,
-) -> Result<Option<(String, String)>, (SignInState, String)> {
-    let failed = |e: String| (SignInState::Failed, e);
-    let answer = loop {
-        // RFC 8628: wait one interval before each poll, the first too.
-        tokio::time::sleep(app.github_device.wait_for(interval)).await;
-        if app.now() >= s.expires_at {
-            return Err((SignInState::Expired, EXPIRED.into()));
-        }
-        // With no answer of the space now, the next round asks again.
-        if !current(app, s).await.unwrap_or(true) {
-            return Ok(None);
-        }
-        match app
-            .github_device
-            .poll(client_id, device_code, interval)
-            .await
-            .map_err(failed)?
-        {
-            Poll::Done(v) => break v,
-            Poll::Pending => {}
-            Poll::SlowDown(next) => interval = next,
-        }
-    };
-    if !current(app, s).await.map_err(|e| failed(e.to_string()))? {
-        return Ok(None);
-    }
-    let t = Tokens::from_answer(client_id, &answer, app.now())
-        .ok_or_else(|| failed("GitHub gave an answer without a token".into()))?;
-    keep(app, &s.id, t).await.map(Some).map_err(failed)
+    answer: &Value,
+) -> Result<(String, String), String> {
+    let t = Tokens::from_answer(client_id, answer, creds.core.now())
+        .ok_or("GitHub gave an answer without a token")?;
+    keep(creds, person, t).await
 }
 
 /// Keeps the tokens of a new sign-in as the person's connection: the one
 /// that this account has already, or a new one. Gives its ID and the login.
-async fn keep(app: &App, person: &str, t: Tokens) -> Result<(String, String), String> {
+async fn keep(creds: &Credentials, person: &str, t: Tokens) -> Result<(String, String), String> {
     let said = |e: SpaceError| e.to_string();
     // An owner removed them while GitHub waited for the code.
-    app.still_here(person).await?;
-    let gh = Github::new(&app.git_hosts, &t.access);
+    creds.core.still_here(person).await?;
+    let gh = Github::new(&creds.git_hosts, &t.access);
     let login = gh
         .login()
         .await
         .map_err(|e| format!("GitHub did not say who signed in: {e}"))?;
     // Unknown now: Ether reads it at the first use.
     let owners = gh.user_app_repos().await.ok().map(|r| repo_owners(&r));
-    let old = app
+    let old = creds
+        .core
         .spaces
         .list::<GitConn>(DEPLOYMENT, None)
         .await
@@ -285,7 +133,9 @@ async fn keep(app: &App, person: &str, t: Tokens) -> Result<(String, String), St
         ended: false,
         created: old.map(|c| c.created).unwrap_or_else(now_ms),
     };
-    app.spaces
+    creds
+        .core
+        .spaces
         .write(
             DEPLOYMENT,
             batch(vec![put_cmd(&secret_of(&conn.id, &t)?), put_cmd(&conn)]),
@@ -322,16 +172,16 @@ async fn read(spaces: &Spaces, conn: &str) -> Res<Tokens> {
 
 /// The access token of the person's connection `conn`, renewed if it is
 /// about to expire.
-pub(crate) async fn token(app: &App, conn: &GitConn) -> Res<String> {
-    let t = read(&app.spaces, &conn.id).await?;
-    if t.lives(app.now(), MARGIN_MS) {
+pub(crate) async fn token(creds: &Credentials, conn: &GitConn) -> Res<String> {
+    let t = read(&creds.core.spaces, &conn.id).await?;
+    if t.lives(creds.core.now(), MARGIN_MS) {
         return Ok(t.access);
     }
     let r = Renew {
-        spaces: app.spaces.clone(),
-        device: app.github_device.clone(),
+        spaces: creds.core.spaces.clone(),
+        device: creds.github_device.clone(),
         conn: conn.clone(),
-        now: app.now(),
+        now: creds.core.now(),
         t,
     };
     // A task of its own: the refresh token works one time, so the new pair

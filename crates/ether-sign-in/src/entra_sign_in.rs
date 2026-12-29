@@ -20,7 +20,7 @@
 //! most once a day per session) and each start of a schedule or a trigger of
 //! a personal project (a project with an agent starts them as the agent):
 //! Ether redeems the person's kept refresh token for a new ID token
-//! (`renewed_claims` in `ether-people`). An owner who left the admin group
+//! (`ether_identity::microsoft::renewed_claims`). An owner who left the admin group
 //! becomes a member, and someone in neither group is signed out and nothing
 //! starts for them. When Entra gives no answer, the last known groups count
 //! for [`GRACE_MS`]; when it wants the person to sign in again, the session

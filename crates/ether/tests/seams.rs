@@ -4,9 +4,10 @@
 
 use std::sync::Arc;
 
-use ether::problems::{self, Ctl, ModelKeys};
+use ether::problems::ModelKeys;
 use ether_core::Core;
 use ether_data::util::now_ms;
+use ether_identity::refusals::{self, Refusals};
 use ether_models::testing::{Around, refusals_contract};
 use ether_testkit::core;
 use futures_util::future::BoxFuture;
@@ -14,34 +15,34 @@ use futures_util::future::BoxFuture;
 /// The calls of the runs, which hear the refusals, and the Inbox.
 struct Keys {
     core: Arc<Core>,
-    ctl: Arc<Ctl>,
+    refusals: Arc<Refusals>,
 }
 
 impl Around for Keys {
     fn refuse(&self, id: &str) {
-        self.ctl.hear(id, false, now_ms());
+        self.refusals.hear(id, false, now_ms());
     }
 
     fn keep(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async { problems::keep(&self.core, &self.ctl).await.unwrap() })
+        Box::pin(async { refusals::keep(&self.core, &self.refusals).await.unwrap() })
     }
 
     fn woken(&self) -> BoxFuture<'_, ()> {
-        Box::pin(self.ctl.woken())
+        Box::pin(self.refusals.woken())
     }
 }
 
 #[tokio::test]
 async fn the_refused_keys_of_the_node_keep_their_promises() {
     let core = core("seams-model-keys").await;
-    let ctl = Arc::new(Ctl::default());
+    let refusals = Arc::new(Refusals::default());
     let real = ModelKeys {
         core: core.clone(),
-        ctl: ctl.clone(),
+        refusals: refusals.clone(),
     };
     let around = Keys {
         core: core.clone(),
-        ctl,
+        refusals,
     };
     refusals_contract(&core, &real, &around).await;
 }

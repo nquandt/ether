@@ -103,7 +103,7 @@ async fn pair_start(
     jar: CookieJar,
     headers: HeaderMap,
 ) -> Result<(CookieJar, Json<PairStart>), Fail> {
-    if app.entra.is_some() {
+    if app.credentials.entra.is_some() {
         return Err(bad(PAIR_OFF));
     }
     if app.deployment().await?.is_none() {
@@ -333,7 +333,7 @@ async fn answer_pairing(
     Path(id): Path<String>,
     Json(b): Json<PairAnswer>,
 ) -> R<PairRequest> {
-    if app.entra.is_some() {
+    if app.credentials.entra.is_some() {
         return Err(bad(PAIR_OFF));
     }
     let x = app

@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::app::*;
+use crate::Credentials;
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::*;
@@ -94,7 +94,7 @@ impl Cache {
 
 /// Decides for the authors on one repository, for one look at the host.
 pub struct Check<'a> {
-    app: &'a App,
+    creds: &'a Credentials,
     host: &'a Host,
     repo: &'a str,
     /// Trusted without asking the host, in lower case: the project's names
@@ -107,7 +107,7 @@ impl<'a> Check<'a> {
     /// `people` are the person IDs whose own accounts count: the project's
     /// members, or the person of a personal thread.
     pub async fn new(
-        app: &'a App,
+        creds: &'a Credentials,
         host: &'a Host,
         repo: &'a str,
         named: &[String],
@@ -118,7 +118,7 @@ impl<'a> Check<'a> {
             Host::Github(_) => GitHost::Github,
             Host::Ado(_) => GitHost::AzureDevops,
         };
-        for c in app.spaces.list::<GitConn>(DEPLOYMENT, None).await? {
+        for c in creds.core.spaces.list::<GitConn>(DEPLOYMENT, None).await? {
             if c.host != kind || !c.person.as_ref().is_some_and(|p| people.contains(p)) {
                 continue;
             }
@@ -134,7 +134,7 @@ impl<'a> Check<'a> {
         }
         names.remove("");
         Ok(Check {
-            app,
+            creds,
             host,
             repo,
             names,
@@ -203,8 +203,8 @@ impl<'a> Check<'a> {
             }
         };
         let key = format!("{}|{}|{}", g.base(), self.repo, a.login).to_lowercase();
-        let now = self.app.now();
-        if let Some(Kept::Writer(w)) = self.app.authors.get(&key, now) {
+        let now = self.creds.core.now();
+        if let Some(Kept::Writer(w)) = self.creds.authors.get(&key, now) {
             return of(w);
         }
         if self.fails.load(Ordering::Relaxed) >= MAX_FAILS {
@@ -212,7 +212,7 @@ impl<'a> Check<'a> {
         }
         match g.can_write(self.repo, &a.login).await {
             Ok(w) => {
-                self.app.authors.put(key, Kept::Writer(w), now);
+                self.creds.authors.put(key, Kept::Writer(w), now);
                 of(w)
             }
             Err(e) => {
@@ -229,8 +229,8 @@ impl<'a> Check<'a> {
         // account must not get the answer of another one.
         let (project, _) = ether_git::ado::split(self.repo);
         let key = format!("{}|{project}|{}", a.org_url(), a.who()).to_lowercase();
-        let now = self.app.now();
-        if let Some(Kept::Teams(t)) = self.app.authors.get(&key, now) {
+        let now = self.creds.core.now();
+        if let Some(Kept::Teams(t)) = self.creds.authors.get(&key, now) {
             return Some(t);
         }
         // One answer is for everybody: one failure is enough.
@@ -246,7 +246,7 @@ impl<'a> Check<'a> {
         match read.await {
             Ok(t) => {
                 let t = Arc::new(t);
-                self.app.authors.put(key, Kept::Teams(t.clone()), now);
+                self.creds.authors.put(key, Kept::Teams(t.clone()), now);
                 Some(t)
             }
             Err(e) => {

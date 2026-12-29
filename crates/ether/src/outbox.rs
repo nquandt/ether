@@ -251,7 +251,7 @@ pub struct NodeHosts(pub Arc<App>);
 
 impl Hosts for NodeHosts {
     async fn host(&self, host: GitHost, acts_as: &ActsAs, repo: &str) -> Result<Host, String> {
-        crate::runner::git_conn(&self.0, host, acts_as, Some(repo))
+        ether_identity::connections::git_conn(&self.0.credentials, host, acts_as, Some(repo))
             .await
             .map(|(_, _, h)| h)
             .map_err(|e| e.to_string())

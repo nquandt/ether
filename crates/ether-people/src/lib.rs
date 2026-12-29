@@ -17,12 +17,12 @@
 //! those must do.
 //!
 //! `ether` makes one [`People`], gives it to the router of [`routes`], and
-//! starts [`run`]. It asks [`person_token`] when a run acts as a person.
+//! starts [`run`]. The Microsoft account of a person is in `ether-identity`:
+//! a run acts with it, and here a sign-in stores it and a removal deletes it.
 
 mod devices;
 mod entra;
 mod me;
-mod microsoft;
 mod oidc;
 mod pairing;
 mod removal;
@@ -32,7 +32,6 @@ mod setup;
 pub mod testing;
 
 pub use entra::{EntraGroups, MayStart, may_start};
-pub use microsoft::person_token;
 pub use removal::{No, remove, resume, run};
 
 use std::sync::Arc;
@@ -41,7 +40,7 @@ use axum::extract::State;
 use ether_core::Core;
 use ether_core::spaces::Res;
 use ether_http::{Gate, HasGate, Rule, Runs};
-use ether_sign_in::entra_sign_in::Entra;
+use ether_identity::Credentials;
 use futures_util::future::BoxFuture;
 use utoipa_axum::router::OpenApiRouter;
 
@@ -51,23 +50,23 @@ type S = State<Arc<People>>;
 pub struct People {
     core: Arc<Core>,
     gate: Arc<Gate>,
-    entra: Option<Arc<Entra>>,
+    credentials: Arc<Credentials>,
     leaving: Arc<dyn Leaving>,
 }
 
 impl People {
-    /// `gate` and `entra` are those of the node. `entra` is there in a company:
-    /// then codes, invites and pairings are off.
+    /// `gate` and `credentials` are those of the node. With an Entra in them it is
+    /// a company: then codes, invites and pairings are off.
     pub fn new(
         core: Arc<Core>,
         gate: Arc<Gate>,
-        entra: Option<Arc<Entra>>,
+        credentials: Arc<Credentials>,
         leaving: Arc<dyn Leaving>,
     ) -> Arc<People> {
         Arc::new(People {
             core,
             gate,
-            entra,
+            credentials,
             leaving,
         })
     }

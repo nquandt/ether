@@ -5,9 +5,8 @@
 //! store, so the test needs no Pi and no GitHub.
 
 use ether::Node;
-use ether::runner::git_conn;
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::{ActsAs, Backend, BackendKind, GitAuth, GitConn, GitHost};
+use ether_data::types::{ActsAs, Backend, BackendKind, GitAuth, GitConn, GitHost, GitOwner};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -276,12 +275,24 @@ async fn personal_logins_and_tokens_are_their_persons_only() {
     // With no connection of his own, Ben does not act with the shared one;
     // the owner does.
     let as_person = |id: &str| ActsAs::Owner { person: id.into() };
-    let e = git_conn(&app, GitHost::Github, &as_person(&ben_id), None)
-        .await
-        .err()
-        .expect("a member has no shared connection");
+    let e = ether_identity::connections::git_conn(
+        &app.credentials,
+        GitHost::Github,
+        &as_person(&ben_id),
+        None,
+    )
+    .await
+    .err()
+    .expect("a member has no shared connection");
     assert!(e.to_string().contains("connect GitHub first"), "{e}");
-    if let Err(e) = git_conn(&app, GitHost::Github, &as_person(&ana_id), None).await {
+    if let Err(e) = ether_identity::connections::git_conn(
+        &app.credentials,
+        GitHost::Github,
+        &as_person(&ana_id),
+        None,
+    )
+    .await
+    {
         assert!(!e.to_string().contains("connect GitHub first"), "{e}");
     }
 
@@ -491,5 +502,54 @@ async fn an_owner_sets_the_colors_of_the_logo() {
     assert_eq!(d["logo"], Value::Null);
     assert_eq!(&get("/favicon.svg").await.1[..], b"<svg>own</svg>");
 
+    node.stop().await;
+}
+
+/// A GitHub App that is on no account yet connects nothing, so the setup list
+/// does not count it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_git_step_counts_a_github_app_only_with_an_account() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let (mut ana, ..) = ana_and_ben(&node).await;
+    let mut conn = GitConn {
+        id: "git-app".into(),
+        host: GitHost::Github,
+        auth: GitAuth::App,
+        login: "ether-1a2b[bot]".into(),
+        org: None,
+        person: None,
+        app_id: Some("77".into()),
+        installation_id: None,
+        account: None,
+        owners: Some(Vec::new()),
+        ended: false,
+        created: 1,
+    };
+    let acme = GitOwner {
+        name: "acme".into(),
+        installation: Some(11),
+    };
+    for (owners, counts) in [(vec![], false), (vec![acme], true)] {
+        conn.owners = Some(owners);
+        node.app().spaces.put(DEPLOYMENT, &conn).await.unwrap();
+        let setup = ana.ok("GET", "/setup", None).await;
+        assert_eq!(setup["has_git"], json!(counts));
+    }
+    node.stop().await;
+}
+
+/// With several Azure DevOps organizations a repository can have its
+/// organization in front.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_takes_both_forms_of_an_azure_devops_name() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let (mut ana, ..) = ana_and_ben(&node).await;
+    let repo = |n: &str| json!({"host": "azure_devops", "name": n});
+    let p = json!({"name": "Shop", "repos": [repo("shop/app"), repo("globex/shop/site")]});
+    let p = ana.ok("POST", "/projects", Some(p)).await;
+    assert_eq!(p["repos"][0]["name"], "shop/app");
+    assert_eq!(p["repos"][1]["name"], "globex/shop/site");
     node.stop().await;
 }

@@ -124,7 +124,7 @@ fn oidc_redirect_url(app: &Core) -> String {
 /// sign-in page shows its button.
 #[utoipa::path(get, path = "/oidc", tag = "setup", responses((status = 200, body = OidcInfo)))]
 async fn oidc_info(State(app): S) -> R<OidcInfo> {
-    if let Some(e) = &app.entra {
+    if let Some(e) = &app.credentials.entra {
         return Ok(Json(OidcInfo {
             configured: true,
             name: Some(ether_sign_in::entra_sign_in::BUTTON.into()),
@@ -191,7 +191,7 @@ async fn set_oidc(State(app): S, p: Me, Json(b): Json<OidcSettings>) -> R<OidcIn
     if !p.owner {
         return Err(forbidden("only an owner can set the sign-in provider"));
     }
-    if app.entra.is_some() {
+    if app.credentials.entra.is_some() {
         return Err(bad(OIDC_FIXED));
     }
     let (name, issuer, client_id) = (b.name.trim(), b.issuer.trim(), b.client_id.trim());
@@ -257,7 +257,7 @@ async fn delete_oidc(State(app): S, p: Me) -> Result<StatusCode, Fail> {
     if !p.owner {
         return Err(forbidden("only an owner can remove the sign-in provider"));
     }
-    if app.entra.is_some() {
+    if app.credentials.entra.is_some() {
         return Err(bad(OIDC_FIXED));
     }
     for kind in ["oidc", "secret"] {
@@ -283,7 +283,7 @@ struct SignInProvider {
 }
 
 async fn sign_in_provider(app: &People) -> Result<SignInProvider, String> {
-    if let Some(e) = &app.entra {
+    if let Some(e) = &app.credentials.entra {
         return Ok(SignInProvider {
             issuer: e.cfg.issuer.clone(),
             client_id: e.cfg.client_id.clone(),
@@ -309,7 +309,7 @@ async fn client_auth(
     p: &SignInProvider,
 ) -> Result<ether_sign_in::oidc::ClientAuth, String> {
     use ether_sign_in::oidc::ClientAuth;
-    if let Some(e) = &app.entra {
+    if let Some(e) = &app.credentials.entra {
         return e.client_auth().await;
     }
     if !p.has_secret {
@@ -419,7 +419,7 @@ async fn start_login(
     };
     let claim = match q.code.as_deref().map(|c| c.trim().to_uppercase()) {
         Some(c) if !c.is_empty() => {
-            if app.entra.is_some() {
+            if app.credentials.entra.is_some() {
                 return Err(CLAIM_OFF.into());
             }
             let hash = sha256_hex(&c);
@@ -440,7 +440,7 @@ async fn start_login(
     let (verifier, challenge) = ether_sign_in::oidc::pkce();
     let state = random_hex(32);
     let nonce = random_hex(16);
-    let scope = match &app.entra {
+    let scope = match &app.credentials.entra {
         Some(e) => e.cfg.sign_in_scope(),
         None => ether_sign_in::oidc::SIGN_IN_SCOPE.to_string(),
     };
@@ -555,7 +555,7 @@ async fn finish_login(app: &People, jar: &CookieJar, q: OidcCallback) -> Result<
         now_ms() / 1000,
     )?;
 
-    if let Some(entra) = &app.entra {
+    if let Some(entra) = &app.credentials.entra {
         return entra_login(
             app,
             entra,

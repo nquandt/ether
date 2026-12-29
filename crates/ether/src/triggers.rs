@@ -11,7 +11,7 @@
 //! the event ID. The thread is inserted, and an insert of an ID that exists is
 //! refused, so a replayed tick or an event seen twice starts no second run.
 //!
-//! Only events of trusted authors fire (see [`crate::authors`]); the others
+//! Only events of trusted authors fire (see [`ether_identity::authors`]); the others
 //! wait for a person ([`crate::outside`]).
 //!
 //! The decisions are pure functions of the time that the caller gives
@@ -23,15 +23,16 @@ use futures_util::future::BoxFuture;
 use serde_json::json;
 
 use crate::app::*;
-use crate::authors::{Check, Verdict};
 use crate::outside;
-use crate::runner::{git_conn, start_run_once};
+use crate::runner::start_run_once;
 use ether_core::facts::refused;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::*;
 use ether_data::util::{is_seed, key_id, now_ms, sha256_hex, title_of};
 use ether_git::hosts::Host;
+use ether_identity::authors::{Check, Verdict};
+use ether_identity::connections::git_conn;
 use ether_people::{MayStart, may_start};
 
 /// A gap longer than this is a pause, not a failover. A schedule time or an
@@ -357,7 +358,14 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
                     continue;
                 }
             };
-            let check = Check::new(app, &host, &r.name, &p.trusted_authors, &p.members).await?;
+            let check = Check::new(
+                &app.credentials,
+                &host,
+                &r.name,
+                &p.trusted_authors,
+                &p.members,
+            )
+            .await?;
             // Ask again for the authors that could not be checked.
             for i in held
                 .iter_mut()
@@ -507,7 +515,7 @@ impl Source for GitHosts {
         r: &'a ProjectRepo,
     ) -> BoxFuture<'a, Result<Host, String>> {
         Box::pin(async move {
-            git_conn(app, r.host, &p.acts_as, Some(&r.name))
+            git_conn(&app.credentials, r.host, &p.acts_as, Some(&r.name))
                 .await
                 .map(|(_, _, host)| host)
                 .map_err(|e| e.to_string())

@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use axum::Router;
 use ether_core::Core;
+use ether_git::hosts::GitHosts;
 use ether_http::SignIn;
+use ether_identity::Credentials;
 use ether_people::testing::FakeLeaving;
 use ether_people::{EntraGroups, People, routes};
 use ether_sign_in::entra_sign_in::{Entra, EntraConfig, from_config};
@@ -56,7 +58,14 @@ impl Site {
         };
         let gate = gate_of(&core, sign_in);
         let leaving = FakeLeaving::new(core.clone());
-        let people = People::new(core.clone(), gate, entra, leaving.clone());
+        let credentials = Credentials::new(
+            core.clone(),
+            GitHosts::default(),
+            entra,
+            Arc::default(),
+            false,
+        );
+        let people = People::new(core.clone(), gate, credentials, leaving.clone());
         let (api, _) = routes().split_for_parts();
         let router = Router::new().nest("/api/v1", api.with_state(people.clone()));
         serve_on(port, router);

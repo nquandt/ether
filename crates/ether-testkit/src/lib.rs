@@ -13,7 +13,9 @@ pub mod fake_entra;
 mod http;
 mod nodes;
 
-pub use crate::core::{Someone, TestCore, core, core_on, core_with, membership, person};
+pub use crate::core::{
+    Someone, TestCore, core, core_grouped, core_on, core_with, membership, person,
+};
 pub use crate::http::{Client, forwarded, gate, gate_of, serve, serve_on};
 pub use crate::nodes::{FakeNodes, NodesWorld, nodes_contract};
 

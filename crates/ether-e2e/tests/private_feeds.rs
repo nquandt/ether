@@ -222,7 +222,9 @@ impl World {
     /// The feeds with an open problem, in the Inbox of Ana and of Ben.
     async fn problems(&self) -> (Vec<String>, Vec<String>) {
         let app = self.node.app();
-        ether::problems::keep(app, &app.problems).await.unwrap();
+        ether_identity::refusals::keep(app, &app.problems)
+            .await
+            .unwrap();
         ether::problems::reconcile(app).await.unwrap();
         let of = async |p: &Person| {
             let all = p.ok("GET", "/inbox", Value::Null).await;
@@ -272,7 +274,13 @@ async fn the_inbox_keeps_the_promises_of_the_problems() {
     let w = World::new().await;
     let app = w.node.app();
     let open = async || w.problems().await.0;
-    problems_contract(&*app.problems, app, "pf_contract", open).await;
+    problems_contract(
+        &ether::feeds::Refused(app.problems.clone()),
+        app,
+        "pf_contract",
+        open,
+    )
+    .await;
     w.node.stop().await;
 }
 

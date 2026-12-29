@@ -13,38 +13,26 @@
 //! docs/architecture.md) adds the acting identity's token to each call it
 //! lets through, because an Azure DevOps token cannot be narrowed to one
 //! repository or branch and the route enforces that.
-//!
-//! Azure DevOps with Microsoft Entra ([`ether_data::types::GitAuth::Entra`]):
-//!
-//! - An agent: its agent user's token, from [`ether_sign_in::agent_id`]. No Agent ID
-//!   set up: the run stops, "set up the agent".
-//! - A person: their delegated token, from the refresh token of their last
-//!   Entra sign-in (kept sealed in the deployment space). None: the run stops,
-//!   "connect your Microsoft account".
-//!
-//! There is no fallback to the deployment's own identity: it is never an
-//! Azure DevOps identity.
 
-use crate::app::App;
+use crate::Credentials;
 use ether_core::facts::{Core, refused};
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::{ActsAs, Agent, GitConn, GitHost, SandboxIdentity};
+use ether_data::types::{ActsAs, GitConn, GitHost, SandboxIdentity};
 use ether_git::hosts::Host;
-use ether_people::person_token;
 
 /// Binds `acts_as` to `sandbox`, for the run `run` in `space`. A sandbox
 /// that is made again (a retry of the same lease epoch) keeps its binding;
 /// a binding to another identity is refused.
-pub async fn bind(app: &Core, sandbox: &str, space: &str, run: &str, acts_as: &ActsAs) -> Res<()> {
+pub async fn bind(core: &Core, sandbox: &str, space: &str, run: &str, acts_as: &ActsAs) -> Res<()> {
     let b = SandboxIdentity {
         id: sandbox.into(),
         run: run.into(),
         space: space.into(),
         acts_as: acts_as.clone(),
-        created: app.now(),
+        created: core.now(),
     };
-    match app
+    match core
         .spaces
         .get::<SandboxIdentity>(DEPLOYMENT, sandbox)
         .await?
@@ -53,20 +41,20 @@ pub async fn bind(app: &Core, sandbox: &str, space: &str, run: &str, acts_as: &A
         Some(_) => Err(refused(format!(
             "the sandbox {sandbox} is bound to another identity"
         ))),
-        None => app.spaces.put(DEPLOYMENT, &b).await,
+        None => core.spaces.put(DEPLOYMENT, &b).await,
     }
 }
 
 /// Binds a kept sandbox to the next run of its thread. Only within the same
 /// space and the same acting identity: a sandbox never changes who it is.
 pub async fn rebind(
-    app: &Core,
+    core: &Core,
     sandbox: &str,
     space: &str,
     run: &str,
     acts_as: &ActsAs,
 ) -> Res<()> {
-    let old = app
+    let old = core
         .spaces
         .get::<SandboxIdentity>(DEPLOYMENT, sandbox)
         .await?
@@ -76,7 +64,7 @@ pub async fn rebind(
             "the sandbox {sandbox} is bound to another identity"
         )));
     }
-    app.spaces
+    core.spaces
         .put(
             DEPLOYMENT,
             &SandboxIdentity {
@@ -88,8 +76,8 @@ pub async fn rebind(
 }
 
 /// Who `sandbox` acts as.
-pub async fn acting(app: &Core, sandbox: &str) -> Res<ActsAs> {
-    app.spaces
+pub async fn acting(core: &Core, sandbox: &str) -> Res<ActsAs> {
+    core.spaces
         .get::<SandboxIdentity>(DEPLOYMENT, sandbox)
         .await?
         .map(|b| b.acts_as)
@@ -108,43 +96,48 @@ pub fn label(acts_as: &ActsAs) -> String {
 /// The Git host connection of the identity that `sandbox` acts as, its
 /// token (cached until five minutes before it expires), and the adapter.
 /// The one lookup for every call that leaves for a host on a sandbox's
-/// behalf: the Git route and the egress layer ([`crate::egress_gw`]). Only
+/// behalf: the Git route and the egress layer (`ether::egress_gw`). Only
 /// a node with the gateway role hands out a sandbox's credential.
 pub async fn token_for_sandbox(
-    app: &App,
+    creds: &Credentials,
     sandbox: &str,
     host: GitHost,
     repo: Option<&str>,
 ) -> Res<(GitConn, String, Host)> {
-    if !app.roles.gateway {
+    if !creds.gateway {
         return Err(refused(
             "this node has no gateway role: it serves no sandbox",
         ));
     }
-    let acts_as = acting(app, sandbox).await?;
-    crate::connections::git_conn(app, host, &acts_as, repo).await
+    let acts_as = acting(&creds.core, sandbox).await?;
+    crate::connections::git_conn(creds, host, &acts_as, repo).await
 }
 
 /// The `Authorization` value for `sandbox`'s reads of private Azure Artifacts
-/// feeds of the organization `org` ([`ether_feeds::AdoIdentity`]): the Azure DevOps
+/// feeds of the organization `org` (`ether_feeds::AdoIdentity`): the Azure DevOps
 /// token of the identity that it acts as, whatever Git host its run is on.
 /// From its connection to that organization; with none, from Microsoft Entra
 /// (an agent with an Agent ID, or a person with a Microsoft account).
-pub async fn ado_authorization(app: &App, sandbox: &str, org: &str) -> Res<String> {
-    if !app.roles.gateway {
+pub async fn ado_authorization(creds: &Credentials, sandbox: &str, org: &str) -> Res<String> {
+    if !creds.gateway {
         return Err(refused(
             "this node has no gateway role: it serves no sandbox",
         ));
     }
-    let acts_as = acting(app, sandbox).await?;
-    match crate::connections::of_org(app, &acts_as, org).await? {
+    let acts_as = acting(&creds.core, sandbox).await?;
+    match crate::connections::of_org(&creds.core, &acts_as, org).await? {
         Some(conn) => {
-            let token = crate::connections::conn_token(app, &conn, &acts_as, None).await?;
-            Ok(ether_git::ado::Ado::for_conn(&app.git_hosts, &conn, &token).authorization(&token))
+            let token = crate::connections::conn_token(creds, &conn, &acts_as, None).await?;
+            Ok(
+                ether_git::ado::Ado::for_conn(&creds.git_hosts, &conn, &token)
+                    .authorization(&token),
+            )
         }
-        None if app.entra.is_some() => entra_token(app, &acts_as, &ether_git::ado::ado_scope())
-            .await
-            .map(|t| format!("Bearer {t}")),
+        None if creds.entra.is_some() => {
+            crate::microsoft::entra_token(creds, &acts_as, &ether_git::ado::ado_scope())
+                .await
+                .map(|t| format!("Bearer {t}"))
+        }
         None => Err(refused(format!(
             "connect Azure DevOps first: the organization \"{org}\" (Settings, My accounts or Shared Git), with a token that may read packages"
         ))),
@@ -153,44 +146,14 @@ pub async fn ado_authorization(app: &App, sandbox: &str, org: &str) -> Res<Strin
 
 /// The token for `sandbox`'s REST reads of public GitHub repositories, when
 /// there is one that opens no private repository but `repo`, the run's own.
-pub async fn public_read_token(app: &App, sandbox: &str, repo: &str) -> Res<Option<String>> {
-    if !app.roles.gateway {
+pub async fn public_read_token(
+    creds: &Credentials,
+    sandbox: &str,
+    repo: &str,
+) -> Res<Option<String>> {
+    if !creds.gateway {
         return Ok(None);
     }
-    let acts_as = acting(app, sandbox).await?;
-    crate::connections::public_read_token(app, &acts_as, repo).await
-}
-
-/// An Entra token of `acts_as` for `scope`: the agent user's, or the
-/// person's delegated token. Refused, before any call to the host, when the
-/// identity is not set up.
-pub async fn entra_token(app: &App, acts_as: &ActsAs, scope: &str) -> Res<String> {
-    let entra = app.entra.as_ref().ok_or_else(|| {
-        refused("Azure DevOps with Microsoft Entra needs Entra sign-in on this deployment (ETHER_ENTRA_TENANT and the rest)")
-    })?;
-    match acts_as {
-        ActsAs::Agent { agent } => {
-            let team = app
-                .deployment()
-                .await?
-                .map(|d| d.team_space)
-                .unwrap_or_default();
-            let a = app
-                .spaces
-                .get::<Agent>(&team, agent)
-                .await?
-                .ok_or_else(|| refused(format!("the agent {agent} is gone")))?;
-            let Some(setup) = a.agent_id.as_ref() else {
-                return Err(refused(ether_sign_in::agent_id::not_set_up(&a.name)));
-            };
-            let id = entra
-                .agent_id
-                .as_ref()
-                .ok_or_else(|| refused(ether_sign_in::agent_id::NO_BLUEPRINT))?;
-            id.user_token(setup, scope)
-                .await
-                .map_err(|e| refused(format!("the agent {}: {e}", a.name)))
-        }
-        ActsAs::Owner { person } => person_token(app, entra, person, scope).await,
-    }
+    let acts_as = acting(&creds.core, sandbox).await?;
+    crate::connections::public_read_token(creds, &acts_as, repo).await
 }
