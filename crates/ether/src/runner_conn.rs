@@ -43,7 +43,7 @@
 //!   the push policy, the caps and the `gitcall` audit. The request body
 //!   streams up in parts, the answer streams back as a model call's does.
 //!
-//! The frames are in [`crate::runner_protocol`]. The design is
+//! The frames are in [`ether_runner_protocol`]. The design is
 //! `docs/design/remote-runner.md`.
 
 use std::collections::HashMap;
@@ -62,11 +62,11 @@ use tokio::sync::{mpsc, watch};
 
 use crate::app::App;
 use crate::gateway::{self, Caller};
-use crate::runner_protocol::{
+use ether_data::types::{KeptSandbox, Run, RunState};
+use ether_runner_protocol::{
     Checkpoint, DOWN_TYPES, Down, Hello, Parsed, RefuseCode, START, TOOL_QUIET, Up, VERSIONS,
     parse_up,
 };
-use ether_data::types::{KeptSandbox, Run, RunState};
 
 /// The largest frame the node takes: a stage with a big session.
 pub const MAX_FRAME: usize = 80 << 20;
@@ -1180,7 +1180,7 @@ fn build_git_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner_protocol::CkptReason;
+    use ether_runner_protocol::CkptReason;
 
     fn ckpt_bytes(session: &str) -> Vec<u8> {
         let c = Checkpoint {
@@ -1249,13 +1249,13 @@ mod tests {
 
     fn hello(run: &str, epoch: u64) -> Hello {
         Hello {
-            versions: vec![crate::runner_protocol::VERSION],
+            versions: vec![ether_runner_protocol::VERSION],
             run: run.into(),
             epoch,
-            runner: crate::runner_protocol::RunnerInfo {
+            runner: ether_runner_protocol::RunnerInfo {
                 version: "0.1.0".into(),
             },
-            harness: crate::runner_protocol::HarnessInfo {
+            harness: ether_runner_protocol::HarnessInfo {
                 name: "pi".into(),
                 version: "1.5.2".into(),
                 session_formats: vec![3],

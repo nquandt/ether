@@ -21,8 +21,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc};
 
 use crate::app::App;
-use crate::runner_protocol::{Down, StageFiles, TakeRepo};
 use ether_data::types::{Run, Thread};
+use ether_runner_protocol::{Down, StageFiles, TakeRepo};
 
 /// The largest saved file.
 pub const MAX_FILE: u64 = 20 << 20;
@@ -598,7 +598,7 @@ pub async fn sweep(app: &App, scope: &Scope, run: &str, epoch: u64, state: &Valu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ether_config::checkpoint::CheckpointKey;
+    use ether_core::checkpoint::CheckpointKey;
 
     fn scope() -> Scope {
         Scope {

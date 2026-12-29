@@ -3,10 +3,10 @@
 //! owner.rs, which this is a part of. A wait is on observable state, and its
 //! time limit is only a guard.
 
-use ether::runner_protocol::SetupState;
 use ether_data::failure::{FailureKind, empty_repo};
 use ether_data::start_steps::{StartState, StartWhat};
 use ether_data::types::{InboxItem, InboxKind, Project};
+use ether_runner_protocol::SetupState;
 
 use super::*;
 

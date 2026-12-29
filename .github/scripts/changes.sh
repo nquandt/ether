@@ -62,7 +62,7 @@ runner/package.json      ether-sandbox
 runner/src/*             ether-sandbox ether-client ether ether-e2e
 runner/assets/*          ether-sandbox ether-client
 runner/local/*           ether-client
-runner/protocol/*        ether
+runner/protocol/*        ether-runner-protocol
 runner/test/*            ether-e2e
 sandbox/Dockerfile       ether-sandbox
 sandbox/ask.ts           ether-sandbox

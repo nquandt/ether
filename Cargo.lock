@@ -1036,6 +1036,7 @@ dependencies = [
  "ether-identity",
  "ether-import",
  "ether-install",
+ "ether-keys",
  "ether-lease",
  "ether-local-sessions",
  "ether-mesh",
@@ -1047,6 +1048,7 @@ dependencies = [
  "ether-people",
  "ether-problems",
  "ether-release",
+ "ether-runner-protocol",
  "ether-runs",
  "ether-sandbox",
  "ether-sign-in",
@@ -1297,6 +1299,7 @@ dependencies = [
  "ether-http",
  "ether-identity",
  "ether-install",
+ "ether-keys",
  "ether-lease",
  "ether-local-sessions",
  "ether-mesh",
@@ -1307,6 +1310,7 @@ dependencies = [
  "ether-os",
  "ether-people",
  "ether-release",
+ "ether-runner-protocol",
  "ether-runs",
  "ether-sandbox",
  "ether-sign-in",
@@ -1483,6 +1487,27 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "ether-keys"
+version = "0.1.37"
+dependencies = [
+ "data-encoding",
+ "ether-core",
+ "ether-data",
+ "ether-lease",
+ "ether-mesh",
+ "ether-os",
+ "ether-sign-in",
+ "ether-store",
+ "ether-trust",
+ "futures-util",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1701,6 +1726,15 @@ dependencies = [
  "thiserror 2.0.21",
  "utoipa",
  "zip",
+]
+
+[[package]]
+name = "ether-runner-protocol"
+version = "0.1.37"
+dependencies = [
+ "ether-api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
