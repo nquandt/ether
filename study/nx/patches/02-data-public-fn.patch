@@ -1,0 +1,13 @@
+diff --git a/crates/ether-data/src/types.rs b/crates/ether-data/src/types.rs
+index 15959a4..1b42dd9 100644
+--- a/crates/ether-data/src/types.rs
++++ b/crates/ether-data/src/types.rs
+@@ -845,7 +845,7 @@ pub fn check_repos<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), S
+                 "\"{name}\" is not a repository: give it as owner/name (on Azure DevOps project/repo, or organization/project/repo)"
+             ));
+         }
+-        if folder.starts_with('.') || folder.contains('\\') {
++        if folder.starts_with("..") || folder.contains('\\') {
+             return Err(format!(
+                 "{name}: Ether cannot use \"{folder}\" as a folder in the workspace"
+             ));

@@ -1,0 +1,13 @@
+diff --git a/web/openapi.json b/web/openapi.json
+index 0b0dc0e..3cccfe2 100644
+--- a/web/openapi.json
++++ b/web/openapi.json
+@@ -3143,7 +3143,7 @@
+         }
+       }
+     },
+-    "/projects/{id}/import/threads": {
++    "/projects/{id}/import/threadz": {
+       "post": {
+         "tags": [
+           "import"

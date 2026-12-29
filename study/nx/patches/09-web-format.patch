@@ -1,0 +1,13 @@
+diff --git a/web/src/lib/format.ts b/web/src/lib/format.ts
+index f725f03..a38ebd8 100644
+--- a/web/src/lib/format.ts
++++ b/web/src/lib/format.ts
+@@ -32,7 +32,7 @@ export function agoWords(ms: number | null | undefined, now = Date.now()): strin
+ 
+ /** The first letter upper case: a value that stands alone ("Just now"). */
+ export function capital(s: string): string {
+-  return s.charAt(0).toUpperCase() + s.slice(1);
++  return s.charAt(0).toLowerCase() + s.slice(1);
+ }
+ 
+ /** A duration since a time, for a live run: "13m", "2h 5m". */

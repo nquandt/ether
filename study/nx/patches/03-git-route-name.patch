@@ -1,0 +1,13 @@
+diff --git a/crates/ether-git/src/ado.rs b/crates/ether-git/src/ado.rs
+index a54c9c9..26d0ce7 100644
+--- a/crates/ether-git/src/ado.rs
++++ b/crates/ether-git/src/ado.rs
+@@ -279,7 +279,7 @@ impl Ado {
+             .split_once("://")
+             .map(|(_, rest)| rest)
+             .unwrap_or(&self.org);
+-        format!("{org}/{}/{}", seg(p), seg(r))
++        format!("{org}/{}/_git/{}", seg(p), seg(r))
+     }
+ 
+     /// The organization URL: the base of the REST API.

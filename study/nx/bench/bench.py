@@ -35,7 +35,7 @@ env.pop("CARGO_TARGET_DIR", None)
 RUST = ["cargo fmt --all --check", "cargo clippy --all-targets --locked -- -D warnings",
         "bash .github/scripts/os-boundary.sh", "cargo test --locked"]
 AFF = f"node {HERE/'affected.mjs'} HEAD"
-NX = "node .nx/nxw.js affected -t test,lint,format --base=HEAD --outputStyle=static"
+NX = "node .nx/nxw.js affected -t test,lint,format,bundle --base=HEAD --outputStyle=static"
 SETUPS = {"today": None, "script": AFF, "nextest": AFF + " --nextest", "nx": NX}
 
 def sh(c, cwd=W, log=None, check=True):
@@ -115,7 +115,7 @@ def restore(name):
 
 def everything(name, log):
     if name == "nx":
-        return sh("node .nx/nxw.js run-many -t test,lint,format --outputStyle=static", log=log)
+        return sh("node .nx/nxw.js run-many -t test,lint,format,bundle --outputStyle=static", log=log)
     if name == "nextest":
         sh("cargo clippy --all-targets --locked -- -D warnings", log=log)
         return sh("cargo nextest run --locked -E 'not binary(supervisor)'", log=log)
@@ -175,4 +175,5 @@ def main():
                 print(case, setup, f"{s:.2f}", rc, flush=True)
     sh("git checkout -q .")
 
-main()
+if __name__ == "__main__":
+    main()

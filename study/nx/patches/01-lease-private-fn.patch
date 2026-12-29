@@ -1,0 +1,13 @@
+diff --git a/crates/ether-lease/src/elector.rs b/crates/ether-lease/src/elector.rs
+index a0d19cd..9dbd93c 100644
+--- a/crates/ether-lease/src/elector.rs
++++ b/crates/ether-lease/src/elector.rs
+@@ -447,7 +447,7 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
+             .unwrap_or(LEGACY_TTL);
+         let wait = self.cfg.ttl.max(holder_ttl) + self.cfg.grace;
+         let still = read.saturating_sub(since);
+-        let expired = still >= wait;
++        let expired = still >= wait * 9;
+         // A record with this node's ID and this process's instance was held
+         // by this process before. Another process with the same node ID (a
+         // new container revision next to the old one, or a restart after a

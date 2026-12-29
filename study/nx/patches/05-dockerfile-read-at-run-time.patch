@@ -1,0 +1,12 @@
+diff --git a/deploy/server/Dockerfile b/deploy/server/Dockerfile
+index d5a2891..df57dc1 100644
+--- a/deploy/server/Dockerfile
++++ b/deploy/server/Dockerfile
+@@ -26,7 +26,6 @@ COPY crates/ crates/
+ # A test in harness.rs checks that no folder is missing here.
+ COPY sandbox/ sandbox/
+ COPY runner/ runner/
+-COPY services/ services/
+ RUN cargo build --release --locked -p ether
+ 
+ # ---- The runtime ----

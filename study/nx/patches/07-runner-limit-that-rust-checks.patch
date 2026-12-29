@@ -1,0 +1,13 @@
+diff --git a/runner/src/saved.ts b/runner/src/saved.ts
+index 45f3631..54c8f23 100644
+--- a/runner/src/saved.ts
++++ b/runner/src/saved.ts
+@@ -13,7 +13,7 @@ import { holdsSecret, isSecretName } from "./secrets.ts";
+ /** The route of the tool (`SAVE` in the node's registry). */
+ export const SAVE = "ether_file_save";
+ /** The largest file (`MAX_FILE` in the node's files.rs). */
+-export const MAX_SAVED = 10 * 1024 * 1024;
++export const MAX_SAVED = 20 * 1024 * 1024;
+ 
+ const inside = (dir: string, path: string): boolean => {
+   const r = relative(dir, path);

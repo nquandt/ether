@@ -1,0 +1,10 @@
+diff --git a/crates/ether/src/lib.rs b/crates/ether/src/lib.rs
+index 50b18f2..59eea4f 100644
+--- a/crates/ether/src/lib.rs
++++ b/crates/ether/src/lib.rs
+@@ -107,3 +107,5 @@ pub use node::Node;
+ 
+ /// The error type of the node and the CLI.
+ pub type Error = Box<dyn std::error::Error + Send + Sync>;
++
++pub const STUDY: &str = include_str!("../../../design/first-run-failures-2026-12-19/README.md");

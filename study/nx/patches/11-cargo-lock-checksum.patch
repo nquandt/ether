@@ -1,0 +1,13 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index e53d626..bcd8953 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3704,7 +3704,7 @@ checksum = "5b55fb86dfd3a2f5f76ea78310a88f96c4ea21a3031f8d212443d56123fd0521"
+ name = "semver"
+ version = "1.0.28"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
++checksum = "0d2587a82fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+ 
+ [[package]]
+ name = "send_wrapper"
