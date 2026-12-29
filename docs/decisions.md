@@ -1126,6 +1126,7 @@ New features wait while the crate `ether` becomes several crates. Before this, 9
 - **`ether-data` has no network, no node and no HTTP.** Code that needs one of them stays out of it.
 - **`ether-sandbox` knows no node and no space.** It gets plain values; `node_group.rs` in `ether` reads the settings of the node for it.
 - **`ether-git` knows no node and no space.** Who acts, and with which connection, stays in `ether`.
+- **`ether-core` has the spaces and no feature.** It has no HTTP, no Git host and no sandbox. A feature crate reads and writes the data through it. Where a node gets its keys stays in `ether`.
 - **The old paths stay.** `ether::types`, `ether::model` and the others are the same items under their old names.
 
 ## Open questions

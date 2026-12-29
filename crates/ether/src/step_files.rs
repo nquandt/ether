@@ -14,8 +14,9 @@ use std::io::ErrorKind;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
+use aws_lc_rs::aead::{Aad, NONCE_LEN, Nonce};
 use data_encoding::BASE64;
+use ether_core::seal::{SEALED, aead, is_clear, is_ref};
 use ether_lease::{Cond, ObjectStore, StoreError};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -53,10 +54,6 @@ const RUN_AT_ONCE: usize = 8;
 /// runner asks again on a new connection, so there is room for some rounds.
 const RUN_CALLS: usize = 32;
 
-/// How the name of a piece ends in the bucket that is sealed with the key of
-/// its space (see [`crate::store_key`]). Its ref stays without it.
-pub(crate) const SEALED: &str = ether_store::seal::SEALED;
-
 /// Deletes at the same time.
 const DELETES: usize = 8;
 
@@ -93,10 +90,6 @@ impl From<CheckpointKey> for String {
     fn from(k: CheckpointKey) -> String {
         BASE64.encode(&k.0)
     }
-}
-
-pub(crate) fn aead(key: &[u8; 32]) -> LessSafeKey {
-    LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).expect("a key of 32 bytes"))
 }
 
 /// AES-256-GCM: a random nonce, then the ciphertext and its tag.
@@ -195,23 +188,6 @@ impl Meter {
             h.0 -= size;
         }
     }
-}
-
-/// `p` or `s` (sealed) and 32 hex digits.
-fn is_ref(r: &str) -> bool {
-    r.len() == 33
-        && matches!(r.as_bytes()[0], b'p' | b's')
-        && r.bytes()
-            .skip(1)
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// Whether `key` is the object of a piece that anyone can read who reads the
-/// bucket: not sealed for its owner, and not with the key of its space.
-pub(crate) fn is_clear(key: &str) -> bool {
-    key.rsplit('/')
-        .next()
-        .is_some_and(|r| is_ref(r) && r.starts_with('p'))
 }
 
 /// Where the pieces of a thread are; none for IDs that are no object key.

@@ -25,6 +25,7 @@ use crate::local::{
 };
 use crate::model::DEPLOYMENT;
 use crate::runner::Runner;
+pub use crate::spaces::describe;
 use crate::spaces::{CAP_REQ, Forwarded, Spaces};
 use crate::types::{ActsAs, Agent, Deployment, Person, Project};
 
@@ -2119,14 +2120,6 @@ async fn retire_record(referee: &Bucket, key: &str, to: &str) -> Result<(), Stri
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())
-}
-
-pub fn describe(role: &Role) -> String {
-    match role {
-        Role::Leader { epoch } => format!("leader, epoch {epoch}"),
-        Role::Follower { leader: Some(l) } => format!("follower of {l}"),
-        Role::Follower { leader: None } => "follower".to_string(),
-    }
 }
 
 fn serve(

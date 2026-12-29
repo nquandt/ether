@@ -11,8 +11,8 @@
 //! from the store: the run must be running with this sandbox as its
 //! current one ([`crate::runner_conn`]).
 
+use ether_core::seal::hmac;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::app::App;
 use crate::model::{Cmd, DEPLOYMENT};
@@ -56,25 +56,6 @@ pub enum Bad {
     /// The deployment's runner key cannot be read now (no leader of the
     /// deployment space, as while a gateway hands over): try again.
     Unavailable,
-}
-
-/// HMAC-SHA256 (RFC 2104).
-pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
-    const BLOCK: usize = 64;
-    let mut k = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        k[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = Sha256::new();
-    inner.update(k.map(|b| b ^ 0x36));
-    inner.update(msg);
-    let inner = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(k.map(|b| b ^ 0x5c));
-    outer.update(inner);
-    outer.finalize().into()
 }
 
 fn b64(b: &[u8]) -> String {
@@ -218,15 +199,6 @@ mod tests {
             e: 1,
             x: 2_000,
         }
-    }
-
-    #[test]
-    fn hmac_matches_rfc_4231_case_2() {
-        let mac = hmac(b"Jefe", b"what do ya want for nothing?");
-        assert_eq!(
-            data_encoding::HEXLOWER.encode(&mac),
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-        );
     }
 
     #[test]
