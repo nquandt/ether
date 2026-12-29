@@ -1,0 +1,17 @@
+[package]
+name = "ether-runs"
+description = "How a run starts, gets an answer and stops, as the store sees it"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

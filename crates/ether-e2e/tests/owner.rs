@@ -1166,7 +1166,7 @@ async fn a_message_that_the_agent_did_not_read_starts_the_next_run() {
     assert_eq!(next.starter.as_ref(), Some(&t.created_by));
     assert_eq!(t.state, ThreadState::Running);
     // The agent read the message of the other thread: nothing follows.
-    let again = ether::runner::read_late(a.app(), SPACE, &read.run).await;
+    let again = ether_runs::read_late(a.app(), SPACE, &read.run).await;
     assert!(again.unwrap().is_none());
     let t = thread_of(&a, &read.thread).await;
     assert_eq!(t.run.as_ref(), Some(&read.run));
@@ -1189,7 +1189,7 @@ async fn the_tick_finds_a_late_message_and_starts_one_run() {
     let end = json!({"state": RunState::Done, "seen_message": seen, "updated": seen});
     spaces.patch::<Run>(SPACE, &p.run, end).await.unwrap();
     let all = [SPACE.to_string()];
-    ether::runner::late_tick(c.app(), &all).await.unwrap();
+    ether_runs::late_tick(c.app(), &all).await.unwrap();
     assert_eq!(thread_of(&c, &p.thread).await.run, t.run);
 
     let mut m = ether_data::types::Message {
@@ -1205,7 +1205,7 @@ async fn the_tick_finds_a_late_message_and_starts_one_run() {
         tools: Vec::new(),
     };
     c.app().put_message(SPACE, &m).await.unwrap();
-    ether::runner::late_tick(c.app(), &all).await.unwrap();
+    ether_runs::late_tick(c.app(), &all).await.unwrap();
     let next = thread_of(&c, &p.thread).await.run.unwrap();
     assert_ne!(next, p.run);
     // The post of a message and the tick can find it at the same moment.
@@ -1216,7 +1216,7 @@ async fn the_tick_finds_a_late_message_and_starts_one_run() {
     let who = who.unwrap().unwrap();
     // Each finds the new run in the thread at once, also one that is second.
     let start = || async {
-        let got = ether::runner::start_next(c.app(), &who, &run).await;
+        let got = ether_runs::start_next(c.app(), &who, &run).await;
         let shown = thread_of(&c, &p.thread).await.run;
         assert_ne!(shown.as_ref(), Some(&run.id));
         got
@@ -1230,7 +1230,7 @@ async fn the_tick_finds_a_late_message_and_starts_one_run() {
     // The next run reads the thread when it starts.
     (m.id, m.created) = ("msg-late-2".into(), seen + 2);
     c.app().put_message(SPACE, &m).await.unwrap();
-    ether::runner::late_tick(c.app(), &all).await.unwrap();
+    ether_runs::late_tick(c.app(), &all).await.unwrap();
     assert_eq!(thread_of(&c, &p.thread).await.run, Some(next));
     let runs = spaces.list::<Run>(SPACE, None).await.unwrap();
     assert_eq!(runs.iter().filter(|r| r.thread == p.thread).count(), 3);

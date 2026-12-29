@@ -1218,7 +1218,7 @@ async fn new_thread(State(app): S, p: Me, Json(b): Json<NewThread>) -> R<ThreadV
         b.from.clone(),
     )
     .await?;
-    crate::runner::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
+    ether_runs::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
     Ok(Json(thread_view(&app, &p, &space, &thread.id).await?))
 }
 
@@ -1320,14 +1320,14 @@ async fn post_message(
         None => None,
     };
     match &run {
-        None => drop(crate::runner::start_run(&app, &p, &space, &id, None, None).await?),
+        None => drop(ether_runs::start_run(&app, &p, &space, &id, None, None).await?),
         Some(r) if !r.state.active() => {
-            crate::runner::start_next(&app, &p, r).await?;
+            ether_runs::start_next(&app, &p, r).await?;
         }
         Some(r) if r.state == RunState::NeedsInput => match r.waits_on {
             // The message ends the wait: the run finds it in the thread.
             Some(_) => app.wake_runs.notify_one(),
-            None => crate::runner::answer(&app, &space, &r.id, text).await?,
+            None => ether_runs::answer(&app, &space, &r.id, text).await?,
         },
         Some(_) => {}
     }
@@ -1353,7 +1353,7 @@ async fn open_thread_pr(
     if let Some(why) = view.thread.read_only() {
         return Err(Fail::new(StatusCode::CONFLICT, "refused", why));
     }
-    crate::runner::open_pr(&app, &p, &space, &id)
+    ether_runs::open_pr(&app, &p, &space, &id)
         .await
         .map_err(|e| match e {
             SpaceError::Refused(w) => Fail::new(StatusCode::CONFLICT, "refused", w),
@@ -1377,7 +1377,7 @@ async fn stop_thread(
         return Ok(Json(view));
     }
     if let Some(r) = view.run {
-        crate::runner::request_stop(&app, &space, &r.id).await?;
+        ether_runs::request_stop(&app, &app.wake_runs, &space, &r.id).await?;
     }
     Ok(Json(thread_view(&app, &p, &space, &id).await?))
 }
@@ -1454,7 +1454,7 @@ async fn new_quick_chat(State(app): S, p: Me, Json(b): Json<NewQuickChat>) -> R<
         b.from.clone(),
     )
     .await?;
-    crate::runner::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
+    ether_runs::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
     Ok(Json(thread_view(&app, &p, &space, &thread.id).await?))
 }
 
@@ -1518,7 +1518,7 @@ async fn run_diff(State(app): S, p: Me, Path((space, id)): Path<(String, String)
         .await?;
     let text = |e: &Value| e["text"].as_str().unwrap_or_default().to_string();
     let mut repos = Vec::new();
-    for e in crate::runner::diff_repos(&v, &run) {
+    for e in ether_runs::diff_repos(&v, &run) {
         let Some(r) = run.repos.iter().find(|r| e["name"] == r.name.as_str()) else {
             continue;
         };
@@ -1903,7 +1903,7 @@ async fn start_item(
     };
     item.updated = now;
     app.spaces.put(t, &item).await?;
-    crate::runner::start_run(app, p, t, &thread.id, None, None).await?;
+    ether_runs::start_run(app, p, t, &thread.id, None, None).await?;
     Ok((item, thread.id))
 }
 
@@ -2055,14 +2055,14 @@ async fn answer_inbox(
                         app.add_message(&space, th, AuthorKind::Person, &p.id, &p.name, a, None)
                             .await?;
                     }
-                    crate::runner::answer(&app, &space, run, a).await?;
+                    ether_runs::answer(&app, &space, run, a).await?;
                 }
                 InboxKind::Failed
                     if a == ether_data::failure::RETRY
                         || a.starts_with(ether_data::failure::RETRY_WITH) =>
                 {
                     let more = a != ether_data::failure::RETRY;
-                    crate::runner::retry(&app, &p, &space, run, more).await?;
+                    ether_runs::retry(&app, &p, &space, run, more).await?;
                 }
                 _ => {}
             }

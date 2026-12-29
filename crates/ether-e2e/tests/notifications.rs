@@ -4,13 +4,13 @@
 //! gives the fake push service too.
 
 use ether::Node;
-use ether::runner::start_run_once;
 use ether_data::model::DEPLOYMENT;
 use ether_data::notice::Notice;
 use ether_data::tool_types::{CardState, ToolCard};
 use ether_data::types::{Person, Run, Thread};
 use ether_notifications::DELAY_MS;
 use ether_notifications::testing::{FakeService, item};
+use ether_runs::start_run_once;
 use ether_testkit::{Client, membership, person, until};
 use ether_trust::{ManualWall, OwnerKey};
 use serde_json::{Value, json};

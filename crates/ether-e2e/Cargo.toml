@@ -43,6 +43,7 @@ ether-notifications = { path = "../ether-notifications", features = ["testing"] 
 ether-os = { path = "../ether-os" }
 ether-people = { path = "../ether-people" }
 ether-release = { path = "../ether-release" }
+ether-runs = { path = "../ether-runs" }
 ether-sandbox = { path = "../ether-sandbox" }
 ether-sign-in = { path = "../ether-sign-in" }
 ether-speech = { path = "../ether-speech", features = ["fake"] }

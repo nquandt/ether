@@ -1043,6 +1043,7 @@ dependencies = [
  "ether-os",
  "ether-people",
  "ether-release",
+ "ether-runs",
  "ether-sandbox",
  "ether-sign-in",
  "ether-store",
@@ -1305,6 +1306,7 @@ dependencies = [
  "ether-os",
  "ether-people",
  "ether-release",
+ "ether-runs",
  "ether-sandbox",
  "ether-sign-in",
  "ether-speech",
@@ -1606,6 +1608,17 @@ dependencies = [
  "thiserror 2.0.21",
  "utoipa",
  "zip",
+]
+
+[[package]]
+name = "ether-runs"
+version = "0.1.37"
+dependencies = [
+ "ether-core",
+ "ether-data",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

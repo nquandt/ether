@@ -185,6 +185,9 @@ impl ether_local_sessions::Helpers for Runs {
     }
 
     fn ended<'a>(&'a self, run: &'a Run) -> BoxFuture<'a, Res<()>> {
-        Box::pin(async move { helpers::parent_ended(&*self.app()?, run).await })
+        Box::pin(async move {
+            let app = self.app()?;
+            ether_runs::parent_ended(&app, &app.wake_runs, run).await
+        })
     }
 }

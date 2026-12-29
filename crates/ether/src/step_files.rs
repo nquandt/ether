@@ -451,25 +451,6 @@ pub async fn stage(app: &App, state: &Value, helper: bool) -> StageFiles {
     }
 }
 
-/// The `files` that the next run of a thread starts with.
-///
-/// `finished` are the repositories ([`ether_data::types::RunRepo::key`]) whose
-/// saved change and commits are finished work: their PR is merged or closed.
-pub fn carried(state: &Value, finished: &[String]) -> Value {
-    match &state["files"] {
-        Value::Null => Value::Null,
-        f => {
-            let mut all: Vec<String> = finished.to_vec();
-            all.extend(
-                finished_of(state)
-                    .into_iter()
-                    .filter(|k| !finished.contains(k)),
-            );
-            json!({"manifest": f["manifest"], "change": f["change"] != json!(false), "finished": all})
-        }
-    }
-}
-
 /// Copies what a helper starts with (see [`crate::helpers`]): the change and
 /// the local commits of the repositories in `folders`, from `state`, the
 /// `runstate` of its parent. They become pieces of the helper's own thread `to`, because a later
@@ -654,22 +635,6 @@ pub async fn own_patch(
         }
     }
     Ok((!patch.is_empty()).then(|| (start.into(), patch)))
-}
-
-/// The repositories whose saved change is finished work (see [`carried`]).
-pub fn finished_of(state: &Value) -> Vec<String> {
-    state["files"]["finished"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|k| k.as_str().map(String::from))
-        .collect()
-}
-
-/// Whether the saved change of the repository `key` belongs to the run's
-/// branch. In the state of an older version one answer is for all.
-pub fn change_of(state: &Value, key: &str) -> bool {
-    state["files"]["change"] != json!(false) && !finished_of(state).iter().any(|k| k == key)
 }
 
 async fn delete(app: &Core, prefix: &str, refs: impl IntoIterator<Item = String>) {
@@ -916,25 +881,6 @@ mod tests {
         assert_eq!(String::from(k), text);
         assert!(CheckpointKey::try_from(BASE64.encode(&[9u8; 16])).is_err());
         assert!(CheckpointKey::try_from("no key".to_string()).is_err());
-    }
-
-    #[test]
-    fn the_next_run_takes_the_change_only_on_the_same_branch() {
-        let st = json!({"session": "x", "files": {"manifest": ["p1"], "change": true}});
-        let next = |st: &Value, f: &[&str]| {
-            let f: Vec<String> = f.iter().map(|k| k.to_string()).collect();
-            json!({"files": carried(st, &f)})
-        };
-        let on = next(&st, &[]);
-        assert!(change_of(&on, "h:o/a") && change_of(&on, "h:o/b"));
-        let one = next(&st, &["h:o/a"]);
-        assert!(!change_of(&one, "h:o/a") && change_of(&one, "h:o/b"));
-        // A run that did nothing on the new branch keeps it so.
-        assert!(!change_of(&next(&one, &[]), "h:o/a"));
-        // An older version has one answer for all.
-        let old = json!({"files": {"manifest": ["p1"], "change": false}});
-        assert!(!change_of(&next(&old, &[]), "h:o/a"));
-        assert_eq!(carried(&json!({"session": "x"}), &[]), Value::Null);
     }
 
     #[test]
