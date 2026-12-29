@@ -1,5 +1,6 @@
 //! What the tests of a feature need in place of a node: a [`Core`] of their
-//! own, people who are signed in, an HTTP client, and a fake of the other nodes.
+//! own, people who are signed in, an HTTP client, a fake of the other nodes,
+//! and a fake Azure.
 //!
 //! Only tests use this crate. It never depends on `ether`: a test that needs a
 //! whole node belongs to `ether`.
@@ -7,6 +8,7 @@
 //! [`Core`]: ether_core::Core
 
 mod core;
+pub mod fake_azure;
 mod http;
 mod nodes;
 

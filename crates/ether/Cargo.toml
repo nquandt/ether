@@ -51,6 +51,7 @@ ether-dictation = { path = "../ether-dictation" }
 ether-git = { path = "../ether-git" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
+ether-models = { path = "../ether-models" }
 ether-notifications = { path = "../ether-notifications" }
 ether-os = { path = "../ether-os" }
 ether-sandbox = { path = "../ether-sandbox" }
@@ -84,6 +85,7 @@ workspace = true
 [dev-dependencies]
 aws-lc-rs = "1"
 ether-mesh = { path = "../ether-mesh" }
+ether-models = { path = "../ether-models", features = ["testing"] }
 ether-nodekit = { path = "../ether-nodekit" }
 ether-notifications = { path = "../ether-notifications", features = ["testing"] }
 ether-store = { version = "0.1.0", path = "../ether-store" }

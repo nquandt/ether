@@ -17,17 +17,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::RequestBuilder;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
 use utoipa::ToSchema;
 
-use crate::app::App;
-use ether_config::config::CopilotHosts;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{Backend, BackendKind};
 use ether_data::util::{new_id, now_ms, sha256_hex};
 use ether_git::device_flow::{DeviceFlow, Poll, SignInState};
+use ether_git::hosts::GitHosts;
+
+use crate::Models;
 
 /// The OAuth client ID of the device sign-in.
 const CLIENT_ID: &str = "Iv1.b507a08c87ecfe98";
@@ -48,6 +49,43 @@ const DEFAULT_API: &str = "https://api.individual.githubcopilot.com";
 const TOKEN_MARGIN_MS: u64 = 5 * 60 * 1000;
 /// The models offered when the Copilot model list cannot be read.
 const FALLBACK_MODELS: [&str; 3] = ["claude-sonnet-4.6", "claude-haiku-4.5", "gemini-3.8-flash"];
+
+/// The addresses that a GitHub Copilot login uses, for a test or GitHub
+/// Enterprise. Each one falls back to its environment variable
+/// (`ETHER_COPILOT_GITHUB`, `ETHER_COPILOT_GITHUB_API`, `ETHER_COPILOT_API`),
+/// then to the public host.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopilotHosts {
+    /// The GitHub web base of the device sign-in, for example
+    /// `https://github.com` (`/login/device/code`, `/login/oauth/access_token`).
+    #[serde(default)]
+    pub github: Option<String>,
+    /// The GitHub REST API base, for example `https://api.github.com`
+    /// (`/copilot_internal/v2/token`, `/user`).
+    #[serde(default)]
+    pub github_api: Option<String>,
+    /// The Copilot API base. Default: the endpoint that the token exchange
+    /// names.
+    #[serde(default)]
+    pub api: Option<String>,
+}
+
+impl CopilotHosts {
+    pub fn github(&self) -> String {
+        GitHosts::pick(&self.github, "ETHER_COPILOT_GITHUB")
+            .unwrap_or_else(|| "https://github.com".into())
+    }
+
+    pub fn github_api(&self) -> String {
+        GitHosts::pick(&self.github_api, "ETHER_COPILOT_GITHUB_API")
+            .unwrap_or_else(|| "https://api.github.com".into())
+    }
+
+    /// A fixed Copilot API base, if set.
+    pub fn api(&self) -> Option<String> {
+        GitHosts::pick(&self.api, "ETHER_COPILOT_API")
+    }
+}
 
 /// A device sign-in to GitHub Copilot. The device code stays on the node.
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -348,8 +386,8 @@ pub fn api_of(model: &str) -> &'static str {
 /// Starts a device sign-in for a person. An earlier one of the same person
 /// stops. GitHub is polled in the background; follow it with
 /// [`Copilot::status`].
-pub async fn start_sign_in(app: &Arc<App>, person: &str) -> Result<CopilotSignIn, String> {
-    let c = &app.copilot;
+pub async fn start_sign_in(m: &Arc<Models>, person: &str) -> Result<CopilotSignIn, String> {
+    let c = &m.copilot;
     c.cancel(person);
     let code = c.device.start(CLIENT_ID, Some(SCOPE)).await?;
     let state = CopilotSignIn {
@@ -365,7 +403,7 @@ pub async fn start_sign_in(app: &Arc<App>, person: &str) -> Result<CopilotSignIn
     };
     let tx = Arc::new(watch::channel(state.clone()).0);
     let task = tokio::spawn(poll(
-        app.clone(),
+        m.clone(),
         person.to_string(),
         code.device_code,
         tx.clone(),
@@ -382,12 +420,12 @@ pub async fn start_sign_in(app: &Arc<App>, person: &str) -> Result<CopilotSignIn
 
 /// The poll loop of one sign-in, then the store of the login.
 async fn poll(
-    app: Arc<App>,
+    m: Arc<Models>,
     person: String,
     device_code: String,
     tx: Arc<watch::Sender<CopilotSignIn>>,
 ) {
-    let c = &app.copilot;
+    let c = &m.copilot;
     let fail = |state: SignInState, e: String| {
         tx.send_modify(|s| {
             s.state = state;
@@ -417,7 +455,7 @@ async fn poll(
             Err(e) => return fail(SignInState::Failed, e),
         }
     };
-    match store(&app, &person, &github_token).await {
+    match store(&m, &person, &github_token).await {
         Ok((backend, login)) => tx.send_modify(|s| {
             s.state = SignInState::SignedIn;
             s.login = Some(login);
@@ -430,18 +468,18 @@ async fn poll(
 /// Checks the GitHub token against Copilot, reads the login and the models,
 /// and keeps the token as the secret of the person's `github_copilot`
 /// backend (one per person). Returns the backend ID and the login.
-async fn store(app: &App, person: &str, github_token: &str) -> Result<(String, String), String> {
-    let c = &app.copilot;
+async fn store(m: &Models, person: &str, github_token: &str) -> Result<(String, String), String> {
+    let (core, c) = (&m.core, &m.copilot);
     c.forget(person);
     // An owner removed them while GitHub waited for the code.
-    crate::offboard::still_here(app, person).await?;
+    core.still_here(person).await?;
     let t = c.token(person, github_token).await?;
     let login = c.login(github_token).await?;
     let mut models = c.models(&t).await.unwrap_or_default();
     if models.is_empty() {
         models = FALLBACK_MODELS.iter().map(|m| m.to_string()).collect();
     }
-    let mine = app
+    let mine = core
         .spaces
         .list::<Backend>(DEPLOYMENT, None)
         .await
@@ -473,10 +511,10 @@ async fn store(app: &App, person: &str, github_token: &str) -> Result<(String, S
         has_secret: true,
         created: mine.as_ref().map(|b| b.created).unwrap_or_else(now_ms),
     };
-    app.set_secret(&b.id, github_token)
+    core.set_secret(&b.id, github_token)
         .await
         .map_err(|e| e.to_string())?;
-    app.spaces
+    core.spaces
         .put(DEPLOYMENT, &b)
         .await
         .map_err(|e| e.to_string())?;

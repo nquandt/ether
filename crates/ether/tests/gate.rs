@@ -999,6 +999,10 @@ async fn a_gateway_that_leads_has_the_routes_of_each_feature() {
         ("computers", "GET", "/s/default/computers", "", 403, true),
         ("push", "GET", "/me/push", "", 200, false),
         ("speech", "GET", "/speech", "", 200, false),
+        ("models", "GET", "/backends", "", 200, true),
+        // It also forgets the Copilot token of the node that gets it.
+        ("models", "DELETE", "/backends/none", "", 204, false),
+        ("models", "GET", "/azure-models", "", 200, false),
         ("reach", "GET", "/reach?nonce=short", "", 400, false),
         ("tools", "GET", "/cards", "", 200, false),
         ("tools", "POST", "/quick/none/keep", "", 404, true),
@@ -1062,6 +1066,7 @@ async fn each_router_keeps_its_limit_of_a_body() {
             2 * MB,
         ),
         ("push", "PUT", "/me/push", 2 * MB),
+        ("models", "POST", "/backends", 2 * MB),
         ("speech", "PUT", "/speech", speech),
         (
             "speech",

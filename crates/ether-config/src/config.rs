@@ -2,6 +2,7 @@
 
 use ether_data::parts::GitLimits;
 use ether_git::hosts::GitHosts;
+use ether_models::copilot::CopilotHosts;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -351,43 +352,6 @@ fn default_max_calls() -> u64 {
 }
 fn default_max_request_bytes() -> u64 {
     32 * 1024 * 1024
-}
-
-/// The addresses that a GitHub Copilot login uses, for a test or GitHub
-/// Enterprise. Each one falls back to its environment variable
-/// (`ETHER_COPILOT_GITHUB`, `ETHER_COPILOT_GITHUB_API`, `ETHER_COPILOT_API`),
-/// then to the public host.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CopilotHosts {
-    /// The GitHub web base of the device sign-in, for example
-    /// `https://github.com` (`/login/device/code`, `/login/oauth/access_token`).
-    #[serde(default)]
-    pub github: Option<String>,
-    /// The GitHub REST API base, for example `https://api.github.com`
-    /// (`/copilot_internal/v2/token`, `/user`).
-    #[serde(default)]
-    pub github_api: Option<String>,
-    /// The Copilot API base. Default: the endpoint that the token exchange
-    /// names.
-    #[serde(default)]
-    pub api: Option<String>,
-}
-
-impl CopilotHosts {
-    pub fn github(&self) -> String {
-        GitHosts::pick(&self.github, "ETHER_COPILOT_GITHUB")
-            .unwrap_or_else(|| "https://github.com".into())
-    }
-
-    pub fn github_api(&self) -> String {
-        GitHosts::pick(&self.github_api, "ETHER_COPILOT_GITHUB_API")
-            .unwrap_or_else(|| "https://api.github.com".into())
-    }
-
-    /// A fixed Copilot API base, if set.
-    pub fn api(&self) -> Option<String> {
-        GitHosts::pick(&self.api, "ETHER_COPILOT_API")
-    }
 }
 
 /// The egress layer of the local sandbox groups (see `crate::egress_gw`).
@@ -748,6 +712,27 @@ mod tests {
         let mut public = cfg();
         public.http = "0.0.0.0:4747".into();
         assert_eq!(public.gateway_addrs(), vec!["127.0.0.1:4748"]);
+    }
+
+    /// `ether-models` has the type, and the settings files stay as they are.
+    #[test]
+    fn a_file_of_today_keeps_the_hosts_of_copilot() {
+        let hosts = r#""copilot_hosts":{"github":"https://git.example.com","github_api":null,"api":"https://api.example.com"}"#;
+        let file = format!(
+            r#"{{"referee":"referee","spaces":["default"],"network":"direct","http":"127.0.0.1:4747",{hosts}}}"#
+        );
+        let c: NodeConfig = serde_json::from_str(&file).unwrap();
+        assert_eq!(c.copilot_hosts.github(), "https://git.example.com");
+        assert_eq!(
+            c.copilot_hosts.api().as_deref(),
+            Some("https://api.example.com")
+        );
+        let again = serde_json::to_string(&c).unwrap();
+        assert!(again.contains(hosts), "{again}");
+        // Most files have none.
+        let old: NodeConfig =
+            serde_json::from_str(&file.replace(&format!(",{hosts}"), "")).unwrap();
+        assert_eq!(old.copilot_hosts, CopilotHosts::default());
     }
 
     #[test]
