@@ -1,7 +1,10 @@
 //! The settings of the updates: the source, the policy, the channel and the
-//! extra trusted keys. What a node does with them: `ether_install::update`.
+//! extra trusted keys, what people asked for, and what each node says of
+//! itself. What a node does with them: `ether_install::update`.
 
-use ether_data::model::Obj;
+use ether_core::Core;
+use ether_core::spaces::SpaceError;
+use ether_data::model::{DEPLOYMENT, Obj};
 use ether_release::{self as release, Channel, PublicKey};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -148,6 +151,15 @@ impl UpdateSettings {
     }
 }
 
+/// The settings of this deployment.
+pub async fn settings(core: &Core) -> Result<UpdateSettings, SpaceError> {
+    Ok(core
+        .spaces
+        .get::<UpdateSettings>(DEPLOYMENT, SETTINGS_ID)
+        .await?
+        .unwrap_or_default())
+}
+
 /// The seed of the settings from `ether install --update-source` and
 /// `--update-policy` (in `config.json`). It is used only while the
 /// deployment has no settings.
@@ -213,4 +225,117 @@ pub fn parse_policy(s: &str) -> Result<UpdatePolicy, String> {
     };
     probe.check()?;
     Ok(p)
+}
+
+/// What people asked for: "Check now" and "Update now".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UpdateAsk {
+    #[serde(default = "settings_id")]
+    pub id: String,
+    /// When someone last asked to check (ms).
+    #[serde(default)]
+    pub check: u64,
+    /// The version that an owner asked every node to update to.
+    #[serde(default)]
+    pub apply: Option<ApplyAsk>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ApplyAsk {
+    pub version: String,
+    pub at: u64,
+}
+
+/// The default has the one ID that the node reads: an ask made before any
+/// existed (`unwrap_or_default`) must land there, not under an empty ID.
+impl Default for UpdateAsk {
+    fn default() -> UpdateAsk {
+        UpdateAsk {
+            id: settings_id(),
+            check: 0,
+            apply: None,
+        }
+    }
+}
+
+impl Obj for UpdateAsk {
+    const KIND: &'static str = "update_ask";
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn sort(&self) -> i64 {
+        0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateState {
+    #[default]
+    Idle,
+    Downloading,
+    Staged,
+    Applying,
+    Failed,
+}
+
+/// The update state of one node, written by that node.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct NodeUpdate {
+    /// The node ID.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The release target of the node, if releases are built for it.
+    pub target: Option<String>,
+    /// A newer (or, when pinned, the pinned) version that the source offers.
+    pub available: Option<String>,
+    pub notes_url: Option<String>,
+    pub state: UpdateState,
+    /// What the node waits for, in words.
+    pub detail: Option<String>,
+    pub error: Option<String>,
+    /// A version that did not start on this node and was put back.
+    pub failed_version: Option<String>,
+    /// Whether a service manager runs the node, so it can restart itself.
+    pub supervised: bool,
+    /// The node runs from a container image ("managed by the image"): it
+    /// never updates itself; a redeploy with a newer image tag does.
+    #[serde(default)]
+    pub image: bool,
+    /// When the node last asked the source (ms).
+    pub checked: u64,
+    /// Set when the service manager waits before it starts the node again
+    /// after an update (the settings of an older install), with the fix.
+    #[serde(default)]
+    pub restart_settings: Option<String>,
+    /// What the node does (none from an older node).
+    #[serde(default)]
+    pub service: Option<ServiceKind>,
+    /// When the certificate of the node ends, in ms (none from an older
+    /// node).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_expires: Option<u64>,
+}
+
+impl Obj for NodeUpdate {
+    const KIND: &'static str = "node_update";
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn sort(&self) -> i64 {
+        0
+    }
+}
+
+/// What a service of the deployment does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceKind {
+    /// Serves the web app and the API.
+    Web,
+    /// Runs the agents.
+    Gateway,
+    /// One service that does both.
+    WebAndGateway,
 }

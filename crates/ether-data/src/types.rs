@@ -925,6 +925,14 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<AgentIdSetup>,
 }
+
+impl Agent {
+    /// It used its budget of the month `month` (see
+    /// [`crate::util::month_of`]).
+    pub fn over_budget(&self, month: &str) -> bool {
+        self.month == month && self.spent_cents >= self.budget_cents
+    }
+}
 obj!(Agent, "agent", sort: created);
 
 /// An agent's Microsoft Entra Agent ID: the agent identity of the
@@ -2275,7 +2283,7 @@ pub enum InboxKind {
     /// Schedules and events while Ether was paused.
     Paused,
     /// A node certificate ends soon. It closes by itself when the node has
-    /// a new one (see `ether::certs`).
+    /// a new one (see `ether_operations::certs`).
     Certificate,
     /// An outside effect (a PR, a comment) failed on every try. Retry
     /// tries it again. Or, with `about`, something that the person must

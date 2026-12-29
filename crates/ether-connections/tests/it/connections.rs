@@ -15,13 +15,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use data_encoding::BASE64;
 use ether_connections::FORWARD;
+use ether_core::refusals;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, GitAuth, GitConn, GitHost, GitOwner, TokenRenewal};
 use ether_data::util::{now_ms, sha256_hex};
 use ether_git::hosts::Host;
 use ether_http::{Runs, rule};
 use ether_identity::connections::git_conn;
-use ether_identity::refusals;
 use ether_identity::sandbox::{ado_authorization, bind, public_read_token};
 use ether_testkit::{Client, TestCore, core, core_grouped, serve};
 use serde_json::{Value, json};
@@ -919,9 +919,9 @@ async fn a_new_token_takes_the_place_of_a_refused_one() {
     let second = id_of(&w.connect(token.clone()).await);
     assert_ne!(first, second);
 
-    let refusals = &w.p.creds.refusals;
+    let refusals = &w.p.core.refusals;
     refusals.hear(&second, false, now_ms());
-    refusals::keep(&w.p.core, refusals).await.unwrap();
+    refusals::keep(&w.p.core).await.unwrap();
     assert_eq!(id_of(&w.connect(token.clone()).await), second);
     // It has a new secret, so it is not refused any more.
     let third = id_of(&w.connect(token).await);

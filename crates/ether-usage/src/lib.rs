@@ -9,9 +9,11 @@
 //! The count of a run is a total, and the run keeps how much of it is in its
 //! books ([`Counted`]). Only the difference is booked, so a call counts once
 //! over retries, a resume and a change of node.
+//!
+//! This crate knows no run, no gateway and no list of models: the caller gives
+//! the prices ([`Prices`]) and keeps the record of a call ([`Keep`]).
 
 use ether_data::parts::Counted;
-use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
@@ -21,10 +23,9 @@ use axum::response::Response;
 use futures_util::Stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
-use crate::gateway::Record;
-use ether_data::types::{Backend, BackendKind, GatewayCall};
+use ether_data::types::{BackendKind, GatewayCall};
 
 /// The tokens of one call. No token is in two of the first four counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,38 +141,21 @@ pub struct Booking {
     pub counted: Counted,
 }
 
-/// The prices of the models that the run's service has.
-#[derive(Clone, Debug)]
-pub struct Prices {
-    kind: BackendKind,
-    provider: Option<String>,
-    catalog: BTreeMap<String, String>,
-}
+/// The prices of a model of the run's service, by the name in the request:
+/// Pi's `cost` of the model (see [`Usage::micros`]).
+pub type Prices = Box<dyn Fn(&str) -> Value + Send + Sync>;
 
-impl Prices {
-    pub fn of(b: &Backend) -> Prices {
-        Prices {
-            kind: b.kind,
-            provider: b.provider.clone(),
-            catalog: b.catalog.clone(),
-        }
-    }
-
-    fn cost(&self, model: &str) -> Value {
-        let name = self.catalog.get(model).map_or(model, String::as_str);
-        let provider = self.provider.as_deref();
-        ether_models::pi_models::entry(self.kind, provider, "", model, name)["cost"].take()
-    }
-}
+/// Stores the record of a call, now with its usage.
+pub type Keep = Box<dyn FnOnce(GatewayCall) + Send>;
 
 /// The count of one run on this node, over all its calls.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Meter {
     sum: Mutex<Sum>,
     prices: OnceLock<Prices>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Sum {
     tokens: u64,
     micros: u64,
@@ -349,7 +333,7 @@ struct Counting {
     in_meter: (u64, u64),
     /// Ends the answer with the run: nobody waits for it then.
     over: Pin<Box<dyn Future<Output = ()> + Send>>,
-    record: Option<(mpsc::WeakUnboundedSender<Record>, GatewayCall)>,
+    record: Option<(GatewayCall, Keep)>,
     done: bool,
 }
 
@@ -374,7 +358,7 @@ impl Counting {
         }
         self.reader.end();
         self.count();
-        let Some((tx, mut rec)) = self.record.take() else {
+        let Some((mut rec, keep)) = self.record.take() else {
             return;
         };
         if !self.reader.found {
@@ -386,10 +370,7 @@ impl Counting {
         rec.cache_read_tokens = Some(u.cache_read);
         rec.cache_write_tokens = Some(u.cache_write);
         rec.cost_micros = Some(self.in_meter.1);
-        // The same record again, now with its usage.
-        if let Some(tx) = tx.upgrade() {
-            let _ = tx.send(Record::Gw(rec));
-        }
+        keep(rec);
     }
 }
 
@@ -427,12 +408,12 @@ impl Stream for Counting {
 
 /// The answer of a successful call, with its usage counted in `meter` and
 /// then in `record`.
-pub(crate) fn counted(
+pub fn counted(
     resp: Response,
     model: &str,
     meter: &Arc<Meter>,
     mut live: watch::Receiver<()>,
-    record: Option<(mpsc::WeakUnboundedSender<Record>, GatewayCall)>,
+    record: Option<(GatewayCall, Keep)>,
 ) -> Response {
     let (head, body) = resp.into_parts();
     let stream = head
@@ -448,7 +429,7 @@ pub(crate) fn counted(
         cost: meter
             .prices
             .get()
-            .map(|p| p.cost(model))
+            .map(|cost| cost(model))
             .unwrap_or_default(),
         in_meter: (0, 0),
         over: Box::pin(async move {
@@ -595,12 +576,7 @@ mod tests {
 
     fn meter(was: Counted, calls: &[GatewayCall]) -> Meter {
         let m = Meter::default();
-        let prices = Prices {
-            kind: BackendKind::Openai,
-            provider: None,
-            catalog: Default::default(),
-        };
-        m.start(prices, was, calls);
+        m.start(Box::new(|_| Value::Null), was, calls);
         m
     }
 

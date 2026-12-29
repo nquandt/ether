@@ -23,12 +23,13 @@ use std::sync::{LazyLock, Mutex};
 use serde_json::json;
 
 use crate::Credentials;
-use crate::refusals::Ear;
 use ether_core::facts::{Core, refused};
+use ether_core::refusals::Ear;
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::*;
 use ether_data::util::now_ms;
+
 use ether_git::github::{GhError, Github};
 use ether_git::github_app::{AppAuth, AppKey, TOKENS};
 use ether_git::hosts::{Host, Repo};
@@ -97,7 +98,7 @@ pub async fn git_conn(
 ) -> Res<(GitConn, String, Host)> {
     let conn = pick(creds, host_kind, acts_as, repo).await?;
     let token = conn_token(creds, &conn, acts_as, repo).await?;
-    let ear = Ear::new(&creds.refusals, &conn.id);
+    let ear = Ear::new(&creds.core.refusals, &conn.id);
     let host = match conn.host {
         GitHost::Github => Host::Github(
             Github::new(&creds.git_hosts, &token)
@@ -507,7 +508,7 @@ pub(crate) async fn conn_token(
     .inspect_err(|e| {
         // The app itself: its key was removed, or the app is gone.
         if e.0.starts_with("401") {
-            Ear::new(&creds.refusals, &conn.id).status(401);
+            Ear::new(&creds.core.refusals, &conn.id).status(401);
         }
     })
     .map_err(|e| refused(format!("GitHub App token: {e}")))

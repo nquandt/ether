@@ -106,14 +106,6 @@ pub fn new_pair_code() -> String {
     format!("{}-{}", &s[..3], &s[3..])
 }
 
-/// A color as `#rrggbb` in small letters; none if it is not one. The colors go
-/// into SVG text, so nothing else may pass.
-pub fn hex_color(color: &str) -> Option<String> {
-    let c = color.trim().to_ascii_lowercase();
-    let digits = c.strip_prefix('#')?;
-    (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then_some(c)
-}
-
 /// `YYYY-MM` of a time in ms.
 pub fn month_of(ms: u64) -> String {
     let days = (ms / 86_400_000) as i64;
@@ -127,6 +119,14 @@ pub fn month_of(ms: u64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     format!("{y:04}-{m:02}")
+}
+
+/// A color as `#rrggbb` in small letters; none if it is not one. The colors go
+/// into SVG text, so nothing else may pass.
+pub fn hex_color(color: &str) -> Option<String> {
+    let c = color.trim().to_ascii_lowercase();
+    let digits = c.strip_prefix('#')?;
+    (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then_some(c)
 }
 
 /// The name of a repository as Ether keeps it.
@@ -155,6 +155,12 @@ pub fn iso_of(ms: u64) -> String {
         rem % 3600 / 60,
         rem % 60
     )
+}
+
+/// The day of `ms`, for people: `2027-01-15`.
+pub fn day_of(ms: u64) -> String {
+    let day = iso_of(ms);
+    day.split('T').next().unwrap_or_default().to_string()
 }
 
 /// Parses an RFC 3339 time (`Z` or an offset, any fraction) into ms.
@@ -240,6 +246,11 @@ mod tests {
         assert_eq!(month_of(0), "1970-01");
         assert_eq!(month_of(1_798_675_200_000), "2026-12");
         assert_eq!(month_of(1_709_164_800_000), "2024-02");
+    }
+
+    #[test]
+    fn a_day_reads_as_a_date() {
+        assert_eq!(day_of(1_800_000_000_000), "2027-01-15");
     }
 
     #[test]

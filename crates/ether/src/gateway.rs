@@ -42,7 +42,6 @@ use tokio::task::JoinHandle;
 use crate::app::App;
 use crate::git_route::{GitRoute, GitState};
 use crate::throttle::{self, Limited, Refusal, Why};
-use crate::usage::Meter;
 use ether_config::config::GatewayLimits;
 use ether_core::facts::Core;
 use ether_data::model::{self, Cmd};
@@ -199,7 +198,7 @@ struct Entry {
     /// What the calls of the run wait for now.
     wait: Arc<Wait>,
     /// What the calls of the run used.
-    meter: Arc<Meter>,
+    meter: Arc<ether_usage::Meter>,
     /// Closes with the token: a model call in flight ends then.
     live: watch::Sender<()>,
 }
@@ -357,9 +356,19 @@ fn insert(
     );
 }
 
+/// The prices of the models of `b`, for the count of a run.
+pub fn prices(b: &Backend) -> ether_usage::Prices {
+    let (kind, provider, catalog) = (b.kind, b.provider.clone(), b.catalog.clone());
+    Box::new(move |model| {
+        let name = catalog.get(model).map_or(model, String::as_str);
+        let provider = provider.as_deref();
+        ether_models::pi_models::entry(kind, provider, "", model, name)["cost"].take()
+    })
+}
+
 /// The count of what the calls of a token use. It outlives the token, so
 /// the run can book the last call. A token that is not live has a new one.
-pub fn meter(token: &str) -> Arc<Meter> {
+pub fn meter(token: &str) -> Arc<ether_usage::Meter> {
     let routes = ROUTES.lock().expect("lock");
     routes
         .get(token)
@@ -853,7 +862,7 @@ struct Admitted {
     run: Option<(String, String)>,
     refused: Refused,
     wait: Arc<Wait>,
-    meter: Arc<Meter>,
+    meter: Arc<ether_usage::Meter>,
     live: watch::Receiver<()>,
 }
 
@@ -973,11 +982,18 @@ pub async fn serve(
             created: now,
         };
         let _ = tx.send(Record::Gw(rec.clone()));
-        (tx.downgrade(), rec)
+        let tx = tx.downgrade();
+        // The same record again, now with its usage.
+        let keep: ether_usage::Keep = Box::new(move |rec| {
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(Record::Gw(rec));
+            }
+        });
+        (rec, keep)
     });
     match asked {
         Some(model) if resp.status().is_success() => {
-            crate::usage::counted(resp, &model, &a.meter, a.live.clone(), record)
+            ether_usage::counted(resp, &model, &a.meter, a.live.clone(), record)
         }
         _ => resp,
     }
@@ -1034,8 +1050,8 @@ async fn call(
         Target::Tool(name) => return crate::tools::serve(app, a.run.as_ref(), name, &body).await,
         Target::Model(p) => p,
     };
-    let name = asked.insert(crate::usage::model_of(&body)).clone();
-    let body = crate::usage::asked(route.kind, rest, body);
+    let name = asked.insert(ether_usage::model_of(&body)).clone();
+    let body = ether_usage::asked(route.kind, rest, body);
     // Nobody waits for the answer once the run is over. The end of the run
     // waits for this call (its audit record), so the call must not wait for
     // the model.
@@ -1082,7 +1098,7 @@ async fn model(
                 }
             }
         };
-        let ear = ether_identity::refusals::Ear::new(&app.problems, &a.route.backend);
+        let ear = ether_core::refusals::Ear::new(&app.refusals, &a.route.backend);
         let mut resp = match ask(app, a, rest, &headers, body.clone()).await {
             Ok(r) => r,
             Err(r) => {

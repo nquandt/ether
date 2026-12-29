@@ -9,7 +9,6 @@
 //! - [`microsoft`]: the Microsoft account of a person, and the Entra token of
 //!   an agent or a person;
 //! - [`sandbox`]: who a sandbox acts as, and the credential of its calls;
-//! - [`refusals`]: which credentials a service refused;
 //! - [`authors`]: whose words on a Git host count.
 //!
 //! It has no route, and it knows no feature. How a person connects an account
@@ -19,7 +18,6 @@ pub mod authors;
 pub mod connections;
 pub mod github_user;
 pub mod microsoft;
-pub mod refusals;
 pub mod sandbox;
 
 use std::sync::Arc;
@@ -39,8 +37,6 @@ pub struct Credentials {
     pub github_device: Arc<DeviceFlow>,
     /// Sign-in with Microsoft Entra ID, if the deployment has it.
     pub entra: Option<Arc<Entra>>,
-    /// What the services said about the credentials.
-    pub refusals: Arc<refusals::Refusals>,
     /// This node has the gateway role: only such a node gives out the
     /// credential of a sandbox.
     gateway: bool,
@@ -53,7 +49,6 @@ impl Credentials {
         core: Arc<Core>,
         git_hosts: GitHosts,
         entra: Option<Arc<Entra>>,
-        refusals: Arc<refusals::Refusals>,
         gateway: bool,
     ) -> Arc<Credentials> {
         Arc::new(Credentials {
@@ -61,7 +56,6 @@ impl Credentials {
             github_device: Arc::new(DeviceFlow::new(git_hosts.github_git(), "ether-node")),
             git_hosts,
             entra,
-            refusals,
             gateway,
             authors: Default::default(),
         })

@@ -736,10 +736,7 @@ async fn patch_agent(
         a.budget_cents = x;
         // Ether stopped it at its budget: a higher budget starts it again.
         let month = month_of(now_ms());
-        if a.stopped
-            && crate::problems::over_budget(&before, &month)
-            && !crate::problems::over_budget(&a, &month)
-        {
+        if a.stopped && before.over_budget(&month) && !a.over_budget(&month) {
             a.stopped = false;
         }
     }
@@ -759,7 +756,7 @@ async fn patch_agent(
         a.stopped = x;
     }
     let saved = save_edit(&app, &t, &before, &a, b.version).await?;
-    app.problems.wake();
+    app.refusals.wake();
     Ok(Json(saved))
 }
 
@@ -2175,337 +2172,6 @@ async fn answer_inbox(
     Ok(Json(item))
 }
 
-// ---- Storage ----
-
-/// Where the data of the deployment lives (owner only). Never with a secret.
-#[utoipa::path(get, path = "/deployment/storage", tag = "setup",
-    responses((status = 200, body = ether_api::storage::StorageInfo), (status = 403, body = ApiError)))]
-async fn storage_info(State(app): S, p: Me) -> R<ether_api::storage::StorageInfo> {
-    if !p.owner {
-        return Err(forbidden("only an owner can see the storage"));
-    }
-    Ok(Json(crate::storage::info(&app).await))
-}
-
-/// Tests a storage location and its credential: write, conditional write,
-/// list, read, delete and a lease, under a temporary prefix. The answer says
-/// what failed; the credential is not kept.
-#[utoipa::path(post, path = "/deployment/storage/test", tag = "setup",
-    request_body = ether_api::storage::Candidate,
-    responses((status = 200, body = ether_api::storage::CheckReport), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
-async fn storage_test(
-    State(app): S,
-    p: Me,
-    Json(c): Json<ether_api::storage::Candidate>,
-) -> R<ether_api::storage::CheckReport> {
-    if !p.owner {
-        return Err(forbidden("only an owner can test storage"));
-    }
-    Ok(Json(
-        crate::storage::test(&c, &app.storage.ctx())
-            .await
-            .map_err(bad)?,
-    ))
-}
-
-/// The issuer key of a node, as `ether issuer-key` prints it.
-#[derive(Deserialize, ToSchema)]
-struct TrustKey {
-    key: String,
-}
-
-/// The node whose issuer key is now published.
-#[derive(Serialize, ToSchema)]
-struct TrustedKey {
-    node: String,
-}
-
-/// Publishes the issuer key of a node that could not publish it itself (a
-/// new node that knew no peer). The key must be signed by a member of this
-/// deployment. Needed only for a store with Entra federation.
-#[utoipa::path(post, path = "/deployment/storage/issuer-keys", tag = "setup",
-    request_body = TrustKey,
-    responses((status = 200, body = TrustedKey), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
-async fn storage_trust_key(State(app): S, p: Me, Json(t): Json<TrustKey>) -> R<TrustedKey> {
-    if !p.owner {
-        return Err(forbidden("only an owner can publish an issuer key"));
-    }
-    let k = crate::issuer::trust(&app, &t.key).await.map_err(bad)?;
-    Ok(Json(TrustedKey { node: k.node }))
-}
-
-/// An issuer document, public by design, with a short cache life.
-fn issuer_doc(v: Value) -> Response {
-    (
-        [
-            ("content-type", "application/json".to_string()),
-            (
-                "cache-control",
-                format!("public, max-age={}", crate::issuer::CACHE_SECONDS),
-            ),
-        ],
-        v.to_string(),
-    )
-        .into_response()
-}
-
-async fn openid_configuration(State(app): S) -> Response {
-    match app.storage.issuer() {
-        Some(i) => issuer_doc(i.discovery()),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
-async fn jwks(State(app): S) -> Response {
-    match app.storage.issuer() {
-        Some(i) => issuer_doc(i.jwks(&app.spaces.mesh().removals())),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
-/// Starts moving the store (the bucket and the referee) to a new location.
-/// Poll `GET /deployment/storage` for its state; a failed move leaves the
-/// old store in use.
-#[utoipa::path(post, path = "/deployment/storage/move", tag = "setup",
-    request_body = ether_api::storage::Candidate,
-    responses((status = 200, body = ether_api::storage::MoveState), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
-async fn storage_move(
-    State(app): S,
-    p: Me,
-    Json(c): Json<ether_api::storage::Candidate>,
-) -> R<ether_api::storage::MoveState> {
-    if !p.owner {
-        return Err(forbidden("only an owner can move the storage"));
-    }
-    Ok(Json(app.storage.start(&c).map_err(bad)?))
-}
-
-// ---- Nodes ----
-
-// ---- Updates ----
-
-/// A change to the update settings; fields left out stay.
-#[derive(Deserialize, ToSchema)]
-pub struct UpdateSettingsPatch {
-    pub source: Option<ether_config::updates::UpdateSource>,
-    pub policy: Option<ether_config::updates::UpdatePolicy>,
-    pub channel: Option<ether_release::Channel>,
-    /// Extra trusted public keys (base64): the whole list.
-    pub keys: Option<Vec<String>>,
-    /// The `version` of the object when the form opened. If it changed
-    /// since, nothing is saved: 409 `changed` with the current object. Leave
-    /// it out to save anyway (the last write wins).
-    pub version: Option<u64>,
-}
-
-/// The update settings of the deployment.
-#[utoipa::path(get, path = "/deployment/updates", tag = "updates",
-    responses((status = 200, body = ether_config::updates::UpdateSettings)))]
-async fn update_settings(State(app): S, _me: Me) -> R<ether_config::updates::UpdateSettings> {
-    Ok(Json(app.updater.settings(&app).await?))
-}
-
-/// Changes the update settings (owner).
-#[utoipa::path(patch, path = "/deployment/updates", tag = "updates", request_body = UpdateSettingsPatch,
-    responses((status = 200, body = ether_config::updates::UpdateSettings), (status = 403, body = ApiError), (status = 409, body = ChangedError)))]
-async fn patch_update_settings(
-    State(app): S,
-    p: Me,
-    Json(b): Json<UpdateSettingsPatch>,
-) -> R<ether_config::updates::UpdateSettings> {
-    if !p.owner {
-        return Err(forbidden("only an owner can change how Ether updates"));
-    }
-    let mut s = app.updater.settings(&app).await?;
-    let before = s.clone();
-    if let Some(src) = b.source {
-        s.source = src;
-    }
-    if let Some(pol) = b.policy {
-        s.policy = pol;
-    }
-    if let Some(c) = b.channel {
-        s.channel = c;
-    }
-    if let Some(k) = b.keys {
-        s.keys = k.into_iter().map(|k| k.trim().to_string()).collect();
-    }
-    if let ether_config::updates::UpdateSource::Mirror { url } = &mut s.source {
-        *url = url.trim().to_string();
-    }
-    s.check().map_err(bad)?;
-    s.updated = now_ms();
-    let s = save_edit(&app, DEPLOYMENT, &before, &s, b.version).await?;
-    app.updater.wake.notify_one();
-    Ok(Json(s))
-}
-
-/// In a company's deployment only an owner sees its services (see
-/// [`crate::system`]).
-fn may_see_services(app: &Core, p: &Person) -> Result<(), Fail> {
-    if app.company() && !p.owner {
-        return Err(forbidden("only an owner can see the system"));
-    }
-    Ok(())
-}
-
-/// The state of a company's deployment (Microsoft Entra sign-in), for its
-/// owners: the services, the sandboxes, the store and the problems. A
-/// personal deployment has `GET /nodes` instead.
-#[utoipa::path(get, path = "/system", tag = "nodes",
-    responses((status = 200, body = crate::system::SystemView), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
-async fn system(State(app): S, p: Me) -> R<crate::system::SystemView> {
-    if !app.company() {
-        return Err(not_found("system view"));
-    }
-    may_see_services(&app, &p)?;
-    Ok(Json(crate::system::view(&app).await))
-}
-
-/// The update state of every node (with Microsoft Entra sign-in: owners
-/// only).
-#[utoipa::path(get, path = "/updates", tag = "updates",
-    responses((status = 200, body = Vec<ether_install::update::NodeUpdate>), (status = 403, body = ApiError)))]
-async fn updates(State(app): S, p: Me) -> R<Vec<ether_install::update::NodeUpdate>> {
-    may_see_services(&app, &p)?;
-    all_updates(&app).await
-}
-
-async fn all_updates(app: &Core) -> R<Vec<ether_install::update::NodeUpdate>> {
-    Ok(Json(
-        app.spaces
-            .list::<ether_install::update::NodeUpdate>(DEPLOYMENT, None)
-            .await?,
-    ))
-}
-
-/// Asks the update source now: this node at once, the others at their
-/// next turn (within a minute).
-#[utoipa::path(post, path = "/updates/check", tag = "updates",
-    responses((status = 200, body = Vec<ether_install::update::NodeUpdate>), (status = 403, body = ApiError)))]
-async fn check_updates(State(app): S, p: Me) -> R<Vec<ether_install::update::NodeUpdate>> {
-    may_see_services(&app, &p)?;
-    let now = now_ms();
-    let mut ask = app
-        .spaces
-        .get::<ether_install::update::UpdateAsk>(DEPLOYMENT, ether_config::updates::SETTINGS_ID)
-        .await?
-        .unwrap_or_default();
-    ask.check = now;
-    app.spaces.put(DEPLOYMENT, &ask).await?;
-    app.updater.check_now(&app, now).await;
-    all_updates(&app).await
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct ApplyBody {
-    /// Default: the newest version that a node shows as available.
-    pub version: Option<String>,
-}
-
-/// Updates every node to a version now, one node at a time (owner). Each
-/// node updates when its runs end (at most an hour of waiting).
-#[utoipa::path(post, path = "/updates/apply", tag = "updates", request_body = ApplyBody,
-    responses((status = 200, body = ether_install::update::UpdateAsk), (status = 403, body = ApiError)))]
-async fn apply_update(
-    State(app): S,
-    p: Me,
-    Json(b): Json<ApplyBody>,
-) -> R<ether_install::update::UpdateAsk> {
-    if !p.owner {
-        return Err(forbidden("only an owner can update Ether"));
-    }
-    let version = match b.version {
-        Some(v) => v.trim().to_string(),
-        None => app
-            .spaces
-            .list::<ether_install::update::NodeUpdate>(DEPLOYMENT, None)
-            .await?
-            .into_iter()
-            .filter_map(|n| n.available)
-            .filter_map(|v| semver::Version::parse(&v).ok().map(|s| (s, v)))
-            .max_by(|a, b| a.0.cmp(&b.0))
-            .map(|(_, v)| v)
-            .ok_or_else(|| bad("no node shows a version to update to: check first"))?,
-    };
-    semver::Version::parse(&version).map_err(|e| bad(format!("version {version}: {e}")))?;
-    let mut ask = app
-        .spaces
-        .get::<ether_install::update::UpdateAsk>(DEPLOYMENT, ether_config::updates::SETTINGS_ID)
-        .await?
-        .unwrap_or_default();
-    ask.apply = Some(ether_install::update::ApplyAsk {
-        version,
-        at: now_ms(),
-    });
-    app.spaces.put(DEPLOYMENT, &ask).await?;
-    app.updater.wake.notify_one();
-    Ok(Json(ask))
-}
-
-/// The nodes and a join ticket. Refused with Microsoft Entra sign-in: such a
-/// deployment pairs no computer, and its owners have `GET /system`.
-#[utoipa::path(get, path = "/nodes", tag = "nodes",
-    responses((status = 200, body = NodesView), (status = 403, body = ApiError)))]
-async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
-    Ok(Json(nodes_of(&app).await?))
-}
-
-pub(crate) async fn nodes_of(app: &App) -> Result<NodesView, Fail> {
-    if app.company() {
-        return Err(forbidden(ether_sign_in::entra_sign_in::JOIN_OFF));
-    }
-    let mesh = app.spaces.mesh();
-    let roles = app.spaces.roles.lock().expect("lock").clone();
-    let leads_of = |id: &str| -> Vec<String> {
-        roles
-            .iter()
-            .filter_map(|(s, r)| match r {
-                ether_lease::Role::Leader { .. } if id == app.node_id => Some(s.clone()),
-                ether_lease::Role::Follower { leader: Some(l) } if l == id => Some(s.clone()),
-                _ => None,
-            })
-            .collect()
-    };
-    let mut nodes = vec![NodeInfo {
-        id: app.node_id.clone(),
-        name: app.node_name.clone(),
-        this_node: true,
-        online: true,
-        problem: None,
-        leads: leads_of(&app.node_id),
-        cert_expires: Some(mesh.cert().expires * 1000),
-        slots: Some(app.slots),
-        running: Some(crate::runner::running_count(app)),
-    }];
-    // What each other node says of itself (none from an older node).
-    let reports: Vec<ether_install::update::NodeUpdate> =
-        app.spaces.list(DEPLOYMENT, None).await.unwrap_or_default();
-    let gateways = app.board.live(ether_data::util::now_ms());
-    for (p, r) in mesh.ping_peers(ether_mesh::PEER_PING_LIMIT).await {
-        let problem = r.err().map(|e| e.to_string());
-        let id = p.id.to_string();
-        let report = reports.iter().find(|x| x.id == id);
-        let room = gateways.iter().find(|(n, _)| *n == id).map(|(_, c)| c);
-        nodes.push(NodeInfo {
-            leads: leads_of(&id),
-            id,
-            name: p.name,
-            this_node: false,
-            online: problem.is_none(),
-            problem,
-            cert_expires: report.and_then(|x| x.cert_expires),
-            slots: room.map(|c| c.slots as usize),
-            running: room.map(|c| c.slots.saturating_sub(c.free) as usize),
-        });
-    }
-    Ok(NodesView {
-        nodes,
-        deployment_id: mesh.cert().deployment.clone(),
-        ticket: mesh.ticket().to_string(),
-    })
-}
-
 // ---- Events ----
 
 #[derive(Serialize, ToSchema)]
@@ -2761,22 +2427,14 @@ fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi
         .routes(routes!(patch_work))
         .routes(routes!(inbox))
         .routes(routes!(answer_inbox))
-        .routes(routes!(nodes))
-        .routes(routes!(system))
-        .routes(routes!(update_settings, patch_update_settings))
-        .routes(routes!(updates))
-        .routes(routes!(check_updates))
-        .routes(routes!(apply_update))
-        .routes(routes!(storage_info))
-        .routes(routes!(storage_test))
-        .routes(routes!(storage_move))
-        .routes(routes!(storage_trust_key))
         .routes(routes!(events))
-        .merge(crate::reach::routes())
         .merge(crate::tools::api::routes())
         .merge(crate::files::routes())
         .merge(crate::typing::routes())
-        .merge(crate::certs::routes())
+        .merge(slice(
+            ether_operations::routes(),
+            app.map(|a| a.operations.clone()),
+        ))
         .merge(crate::import::server::routes())
         .split_for_parts()
 }
@@ -2793,11 +2451,7 @@ pub fn openapi_json() -> String {
 /// documents (Entra reads them from any node), nothing else.
 pub fn gateway_only_service(app: Arc<App>) -> axum::Router {
     axum::Router::new()
-        .route(
-            crate::issuer::DISCOVERY_PATH,
-            axum::routing::get(openid_configuration),
-        )
-        .route(crate::issuer::JWKS_PATH, axum::routing::get(jwks))
+        .merge(ether_operations::issuer_documents().with_state(app.operations.clone()))
         // The health probe of the gateway app.
         .route("/api/v1/version", axum::routing::get(version))
         .fallback(|| async { StatusCode::NOT_FOUND })
@@ -2855,11 +2509,7 @@ pub fn service(app: Arc<App>) -> axum::Router {
         .route("/git/{*rest}", axum::routing::any(crate::gateway::not_here))
         // The deployment's OpenID Connect issuer, for workload identity
         // federation. No session: Entra reads them.
-        .route(
-            crate::issuer::DISCOVERY_PATH,
-            axum::routing::get(openid_configuration),
-        )
-        .route(crate::issuer::JWKS_PATH, axum::routing::get(jwks))
+        .merge(ether_operations::issuer_documents().with_state(app.operations.clone()))
         // Demo data, only with `--allow-seed` (see `crate::seed`).
         .route(
             "/api/seed",

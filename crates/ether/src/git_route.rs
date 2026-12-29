@@ -1007,7 +1007,7 @@ async fn forward(
                 .await
         && conn.auth != ether_data::types::GitAuth::Entra
     {
-        ether_identity::refusals::Ear::new(&app.problems, &conn.id).status(status);
+        ether_core::refusals::Ear::new(&app.refusals, &conn.id).status(status);
     }
     if matches!(status, 401 | 403 | 407) {
         // Never a credential prompt in the sandbox: the credential is the

@@ -202,7 +202,7 @@ async fn moves_to(to: &str, credential: Value, secret: &str, check_new: Option<B
         .await;
     assert_eq!(code, StatusCode::OK, "{text}");
     no_secret(&text, secret);
-    let done = node.app().storage.wait().await;
+    let done = node.app().operations.storage.wait().await;
     assert_eq!(done.state, "done", "{done:?}");
 
     // The store is in its new place; nothing that the API says holds the
@@ -299,7 +299,7 @@ async fn only_an_owner_sees_or_changes_the_storage() {
         let (code, _) = ben.send(m, p, b).await;
         assert_eq!(code, StatusCode::FORBIDDEN, "{m} {p}");
     }
-    assert_eq!(node.app().storage.state().state, "idle");
+    assert_eq!(node.app().operations.storage.state().state, "idle");
     assert!(!tmp.path().join("x").exists());
     node.stop().await;
 }
@@ -334,7 +334,7 @@ async fn a_failed_move_leaves_the_old_store_and_no_secret() {
         .send("POST", "/deployment/storage/move", Some(candidate))
         .await;
     assert_eq!(code, StatusCode::OK, "{text}");
-    let failed = node.app().storage.wait().await;
+    let failed = node.app().operations.storage.wait().await;
     assert_eq!(failed.state, "failed");
     assert!(failed.error.unwrap().contains("cannot reach"));
 
@@ -424,7 +424,7 @@ async fn a_move_to_azurite_keeps_the_data() {
     );
     ana.ok("POST", "/deployment/storage/move", Some(wrong))
         .await;
-    assert_eq!(node.app().storage.wait().await.state, "failed");
+    assert_eq!(node.app().operations.storage.wait().await.state, "failed");
     assert!(check.list("").await.unwrap().is_empty());
     node.stop().await;
 

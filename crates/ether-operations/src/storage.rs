@@ -21,7 +21,7 @@ use ether_bucket::{Bucket, EntraMode, Location, OpenCtx};
 use ether_lease::{Cond, Elector, ElectorConfig, ManualClock, ObjectStore, Role, StoreError};
 use tokio::sync::{mpsc, watch};
 
-use crate::app::App;
+use crate::Operations;
 use ether_data::util::{now_ms, random_hex};
 
 use ether_api::storage::*;
@@ -361,11 +361,7 @@ impl Ctl {
         }
     }
 
-    pub(crate) fn set_issuer(
-        &self,
-        i: Arc<crate::issuer::Issuer>,
-        wall: Arc<dyn ether_trust::Wall>,
-    ) {
+    pub fn set_issuer(&self, i: Arc<crate::issuer::Issuer>, wall: Arc<dyn ether_trust::Wall>) {
         let _ = self.issuer.set((i, wall));
     }
 
@@ -384,7 +380,7 @@ impl Ctl {
         self.at.lock().expect("lock").clone()
     }
 
-    pub(crate) fn set_locations(&self, referee: Location, bucket: Location) {
+    pub fn set_locations(&self, referee: Location, bucket: Location) {
         *self.at.lock().expect("lock") = (referee, bucket);
     }
 
@@ -402,11 +398,11 @@ impl Ctl {
         s.clone()
     }
 
-    pub(crate) fn update(&self, f: impl FnOnce(&mut MoveState)) {
+    pub fn update(&self, f: impl FnOnce(&mut MoveState)) {
         self.state.send_modify(f);
     }
 
-    pub(crate) fn on_job(&self, tx: mpsc::UnboundedSender<Job>) {
+    pub fn on_job(&self, tx: mpsc::UnboundedSender<Job>) {
         let _ = self.jobs.set(tx);
     }
 
@@ -449,7 +445,7 @@ impl Ctl {
 
 /// Copies every key from `from` to `to` that is not there yet, then reads
 /// each one back. A key that is there with other data is an error.
-pub(crate) async fn copy(
+pub async fn copy(
     from: &Bucket,
     to: &Bucket,
     keys: &[String],
@@ -547,7 +543,7 @@ pub fn credential_view(
     (Some(kind.into()), None)
 }
 
-pub async fn info(app: &App) -> StorageInfo {
+pub async fn info(app: &Operations) -> StorageInfo {
     let (referee, bucket) = app.storage.locations();
     let health = app.spaces.health();
     let (credential, entra) = credential_view(&app.data_dir, &bucket, &app.storage);
