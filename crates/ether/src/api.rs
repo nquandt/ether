@@ -89,6 +89,12 @@ async fn new_session(
     Ok(jar.add(c))
 }
 
+/// Removes the cookie of [`new_session`] in the browser. The browser finds it by
+/// its name and its path, so both are the same here.
+fn without_session(jar: CookieJar) -> CookieJar {
+    jar.remove(Cookie::build(COOKIE).path("/"))
+}
+
 /// The device label of a request, from its `User-Agent` header.
 fn label_of(headers: &HeaderMap) -> String {
     device_label(
@@ -308,7 +314,7 @@ async fn sign_out(State(app): S, jar: CookieJar) -> Result<(CookieJar, StatusCod
             )
             .await?;
     }
-    Ok((jar.remove(Cookie::from(COOKIE)), StatusCode::NO_CONTENT))
+    Ok((without_session(jar), StatusCode::NO_CONTENT))
 }
 
 #[utoipa::path(get, path = "/me", tag = "setup", responses((status = 200, body = MeInfo), (status = 401, body = ApiError)))]
@@ -770,7 +776,7 @@ async fn sign_out_device(
     own_session(&app, &p, &id).await?;
     delete_session(&app, &id).await?;
     let jar = if id == this.id {
-        jar.remove(Cookie::build(COOKIE).path("/"))
+        without_session(jar)
     } else {
         jar
     };
