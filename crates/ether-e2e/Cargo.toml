@@ -42,7 +42,7 @@ ether-keys = { path = "../ether-keys" }
 ether-lease = { path = "../ether-lease" }
 ether-local-sessions = { path = "../ether-local-sessions", features = ["testing"] }
 ether-mesh = { path = "../ether-mesh" }
-ether-model-gateway = { path = "../ether-model-gateway" }
+ether-model-gateway = { path = "../ether-model-gateway", features = ["testing"] }
 ether-model-hosts = { path = "../ether-model-hosts" }
 ether-models = { path = "../ether-models", features = ["testing"] }
 ether-nodekit = { path = "../ether-nodekit" }
