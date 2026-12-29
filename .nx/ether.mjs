@@ -55,7 +55,8 @@ const npm = (root, script, more) => ({
 });
 const packages = {
   web: {
-    build: npm("web", "build", { outputs: ["{projectRoot}/dist"], inputs: ["default", node, { env: "ETHER_BUILD_ID" }] }),
+    // Not `build`: `nx affected -t build` would also build each crate.
+    bundle: npm("web", "build", { outputs: ["{projectRoot}/dist"], inputs: ["default", node, { env: "ETHER_BUILD_ID" }] }),
     test: npm("web", "test"),
   },
   // Its typecheck and its tests read services/src.

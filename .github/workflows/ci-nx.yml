@@ -1,0 +1,69 @@
+name: ci-nx
+
+# The jobs `rust`, `lint` and `web` of ci.yml, and the runner's own checks, with
+# `nx affected` in place of changes.sh. The job `end-to-end` is not here: its
+# steps set ETHER_TEST_* and are not targets of Nx.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  RUST_TEST_THREADS: "16"
+  # The commit to compare with. Nx takes the merge base of it and HEAD.
+  NX_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+  NX_HEAD: HEAD
+  # Nx names its list of results after the machine, so another runner would
+  # not find them. This gives it one name.
+  NX_DB_NAME: ci
+
+concurrency:
+  group: ci-nx-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  nx:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: test
+            run: -t test
+          # Not the builds of the crates: the tests compile them.
+          - name: lint
+            run: -t lint,format,bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Nx needs the base commit and the merge base.
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: rustup toolchain install
+      - uses: ./.github/actions/build-cache
+      # Written on main only: a pull request must not leave a result that main
+      # takes for its own.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            .nx/cache
+            .nx/workspace-data
+          key: nx-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: nx-${{ matrix.name }}-
+      - run: node .nx/nxw.js show projects --affected
+      - run: npm ci --prefix web && npm ci --prefix runner
+      - if: matrix.name == 'lint'
+        run: bash .github/scripts/os-boundary.sh
+      - run: node .nx/nxw.js affected ${{ matrix.run }} --outputStyle=static
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .nx/cache
+            .nx/workspace-data
+          key: nx-${{ matrix.name }}-${{ github.sha }}
