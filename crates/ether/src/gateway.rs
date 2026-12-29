@@ -12,6 +12,7 @@ use std::sync::Arc;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use ether_run_sandboxes::services;
 use ether_run_tokens::Caller;
 use tokio::net::TcpListener;
 
@@ -19,7 +20,7 @@ use crate::app::App;
 
 /// The service of the gateway listener (the sandbox listener):
 /// `/gw/<run token>/...`, `/git/<run token>/...`, the runner's WebSocket
-/// `/runner` and the connections of Docker ([`crate::services`]), nothing
+/// `/runner` and the connections of Docker ([`services`]), nothing
 /// else (no web app, no API).
 /// `egress` takes the calls that the ACA egress proxy rewrote from a ruled
 /// host (see [`ether_egress::middleware`]).
@@ -37,11 +38,17 @@ pub fn service(app: Arc<App>, egress: Option<Arc<ether_egress::NodeEgress>>) -> 
             "/runner",
             axum::routing::get(ether_runner_link::upgrade).with_state(app.runner_link.clone()),
         )
-        .route("/docker", axum::routing::get(crate::services::docker))
-        .route("/services", axum::routing::get(crate::services::services))
+        .route(
+            "/docker",
+            axum::routing::get(services::docker).with_state(app.sandboxes.clone()),
+        )
+        .route(
+            "/services",
+            axum::routing::get(services::services).with_state(app.sandboxes.clone()),
+        )
         .route(
             "/services/stream/{id}",
-            axum::routing::get(crate::services::stream),
+            axum::routing::get(services::stream).with_state(app.sandboxes.clone()),
         )
         .route("/git/{token}/{*rest}", axum::routing::get(git).post(git))
         .fallback(|| async { StatusCode::NOT_FOUND })

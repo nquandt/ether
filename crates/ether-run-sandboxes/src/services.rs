@@ -32,7 +32,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{Notify, mpsc, oneshot};
 
-use crate::app::App;
+use crate::RunSandboxes;
 use crate::remote::{Layer, RemoteSpec, Trust};
 use ether_runner_link::token::{Bad, Claims};
 use ether_sandbox::sandbox::egress::Secret;
@@ -209,7 +209,7 @@ pub fn open(spec: &RemoteSpec, layer: &Layer, sb: &SandboxRef) -> Option<Open> {
 impl Site {
     /// Makes or wakes the services VM, and comes back when its engine can
     /// take a connection.
-    async fn ready(&self, app: &App) -> Result<Line, String> {
+    async fn ready(&self, app: &RunSandboxes) -> Result<Line, String> {
         let mut bound = self.bound.lock().await;
         if *bound && let Some(l) = line(&self.vm.name) {
             return Ok(l);
@@ -294,7 +294,7 @@ impl Site {
     }
 
     /// One connection to the engine.
-    async fn connect(&self, app: &App) -> Result<WebSocket, String> {
+    async fn connect(&self, app: &RunSandboxes) -> Result<WebSocket, String> {
         let l = self.ready(app).await?;
         let id = format!("{}-{}", next_id(), ether_data::util::random_hex(8));
         let (tx, rx) = oneshot::channel();
@@ -335,7 +335,7 @@ fn line(vm: &str) -> Option<Line> {
 }
 
 /// The claims of the caller's token.
-async fn caller(app: &App, headers: &HeaderMap) -> Result<Claims, (StatusCode, String)> {
+async fn caller(app: &RunSandboxes, headers: &HeaderMap) -> Result<Claims, (StatusCode, String)> {
     let token = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -356,7 +356,10 @@ async fn caller(app: &App, headers: &HeaderMap) -> Result<Claims, (StatusCode, S
 }
 
 /// The caller, which must be a services VM.
-async fn caller_vm(app: &App, headers: &HeaderMap) -> Result<String, (StatusCode, String)> {
+async fn caller_vm(
+    app: &RunSandboxes,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, String)> {
     let c = caller(app, headers).await?;
     match sandbox::is_services(&c.b) {
         true => Ok(c.b),
@@ -372,7 +375,7 @@ fn sized(ws: WebSocketUpgrade) -> WebSocketUpgrade {
 /// failure before the upgrade is an HTTP answer with the reason, which the
 /// runner gives to the Docker client.
 pub async fn docker(
-    State(app): State<Arc<App>>,
+    State(app): State<Arc<RunSandboxes>>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
@@ -421,7 +424,7 @@ pub async fn docker(
 
 /// `GET /services`: the line of a services VM.
 pub async fn services(
-    State(app): State<Arc<App>>,
+    State(app): State<Arc<RunSandboxes>>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
@@ -473,7 +476,7 @@ fn forget(vm: &str, id: u64) {
 
 /// `GET /services/stream/{id}`: the services VM's end of one connection.
 pub async fn stream(
-    State(app): State<Arc<App>>,
+    State(app): State<Arc<RunSandboxes>>,
     UrlPath(id): UrlPath<String>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,

@@ -6,8 +6,8 @@ use ether_core::Core;
 use ether_install::update::Updater;
 use ether_sandbox::sandbox::Capacity;
 
-use crate::kept::Keeper;
-use crate::slots::Slots;
+use ether_run_sandboxes::kept::Keeper;
+use ether_run_sandboxes::slots::Slots;
 
 /// The sandboxes of this node, and what the others say of theirs.
 pub struct Sandboxes {

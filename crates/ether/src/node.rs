@@ -270,7 +270,7 @@ impl Node {
             keys: checkpoint_keys.clone(),
             next: Forwarded(spaces.clone()),
         }));
-        let slots = crate::slots::Slots::new(cfg.slots, cfg.sandbox_image_missing);
+        let slots = ether_run_sandboxes::slots::Slots::new(cfg.slots, cfg.sandbox_image_missing);
         let core = Arc::new(ether_core::facts::Core {
             spaces: spaces.clone(),
             node_id: mesh.id().to_string(),
@@ -339,7 +339,7 @@ impl Node {
                 Box::new(move || slots.running())
             },
         ));
-        let keeper = crate::kept::Keeper::new(
+        let keeper = ether_run_sandboxes::kept::Keeper::new(
             cfg.sandbox_warm_ms,
             cfg.sandbox_keep_ms,
             cfg.sandbox_kept_max,
@@ -391,6 +391,21 @@ impl Node {
             step_files.clone(),
             wake_runs.clone(),
         );
+        let sandboxes = ether_run_sandboxes::RunSandboxes::new(
+            core.clone(),
+            slots,
+            keeper,
+            runner_link.clone(),
+            wake_runs.clone(),
+            ether_run_sandboxes::Does {
+                gateway: cfg.roles.gateway,
+                control: cfg.roles.control,
+            },
+            {
+                let updater = updater.clone();
+                move || updater.draining()
+            },
+        );
         // What a removal of a person asks of the other features is in the app too.
         let app = Arc::new_cyclic(|app| {
             let people = ether_people::People::new(
@@ -432,7 +447,7 @@ impl Node {
                 files,
                 import,
                 projects,
-                slots,
+                sandboxes,
                 web_dir,
                 credentials,
                 git_gateway,
@@ -455,14 +470,14 @@ impl Node {
                 wake_runs,
                 traffic: Default::default(),
                 runner_link,
-                keeper,
+                runner: Default::default(),
             }
         });
         // What this node offers runs, from its config; the group's probe
         // fills in the kinds and images it really has.
         // A node with no gateway role offers runs nothing.
         if let Some(c) = crate::node_group::configured_capacity(cfg).filter(|_| cfg.roles.gateway) {
-            app.slots.board.set_mine(c);
+            app.sandboxes.slots.board.set_mine(c);
         }
         mesh.set_http(Arc::new(crate::forward::Leader::new(app.clone())));
         if app.company() {
@@ -553,7 +568,7 @@ impl Node {
                         return false;
                     };
                     let referee = inner.referee.lock().expect("lock").clone();
-                    find(&referee, &inner.mesh, &inner.app.slots.board, id).await
+                    find(&referee, &inner.mesh, &inner.app.sandboxes.slots.board, id).await
                 })
             }));
             // The leader of a space that this node does not hold, from its
@@ -571,7 +586,7 @@ impl Node {
         // The key for saved secret files, before the first run can start.
         {
             let referee = inner.referee.lock().expect("lock").clone();
-            let learn = learn_all(&referee, &mesh, &app.slots.board);
+            let learn = learn_all(&referee, &mesh, &app.sandboxes.slots.board);
             app.checkpoint_keys.sync(&referee, &mesh, learn).await;
         }
         // The key of the stores, before the first of them opens.
@@ -653,7 +668,7 @@ impl Node {
                                 if let Err(e) = publish(&referee, &inner.mesh, capacity).await {
                                     eprintln!("the node record: {e}");
                                 }
-                                learn_all(&referee, &inner.mesh, &inner.app.slots.board).await;
+                                learn_all(&referee, &inner.mesh, &inner.app.sandboxes.slots.board).await;
                                 let keys = &inner.app.checkpoint_keys;
                                 keys.sync(&referee, &inner.mesh, async {}).await;
                                 inner.settle_store_key(seal_store, &own_spaces).await;
@@ -756,7 +771,7 @@ impl Node {
         // that an earlier process of this node left; then the probe for the
         // capacity (dispatch and the node record), and the orphan sweep. A
         // run whose kind can run `ether-runner` creates its sandbox through
-        // the same group (see `crate::remote`).
+        // the same group (see `ether_run_sandboxes::remote`).
         let mut egress_local = false;
         let local_group = match group {
             Some(g) => Some(g),
@@ -771,31 +786,38 @@ impl Node {
             }
         };
         if let Some(group) = local_group.clone() {
-            let (inner, mut stopped) = (inner.clone(), stopped.clone());
-            let stopped_too = stopped.clone();
-            let stopped_image = stopped.clone();
             let deployment = mesh.cert().deployment.clone();
             let node = mesh.id().to_string();
             let kind = cfg.sandbox;
             tasks.push((
                 "the sandbox group",
-                tokio::spawn(async move {
-                    sandbox_group_loop(inner, group, kind, deployment, node, &mut stopped).await
-                }),
+                tokio::spawn(ether_run_sandboxes::group::run(
+                    app.sandboxes.clone(),
+                    group,
+                    kind,
+                    deployment,
+                    node,
+                    stopped.clone(),
+                )),
             ));
             // The sandboxes that stay between turns.
             tasks.push((
                 "the kept sandboxes",
-                tokio::spawn(app.keeper.clone().run(app.clone(), stopped_too)),
+                tokio::spawn(
+                    app.sandboxes
+                        .keeper
+                        .clone()
+                        .run(app.sandboxes.clone(), stopped.clone()),
+                ),
             ));
             if cfg.sandbox_image_missing {
                 tasks.push((
                     "the sandbox image",
-                    tokio::spawn(crate::sandbox_image::fetch(
-                        app.clone(),
+                    tokio::spawn(ether_run_sandboxes::sandbox_image::fetch(
+                        app.sandboxes.clone(),
                         cfg.sandbox,
                         cfg.msb_home.clone(),
-                        stopped_image,
+                        stopped.clone(),
                     )),
                 ));
             }
@@ -835,7 +857,7 @@ impl Node {
                 egress: Some(egress),
                 egress_local,
             });
-            let _ = app.keeper.runner.set(Arc::downgrade(&runner));
+            let _ = app.runner.set(Arc::downgrade(&runner));
             let (tx, rx) = watch::channel(false);
             (tx, runner.spawn(rx))
         };
@@ -1128,7 +1150,7 @@ impl Node {
     pub async fn abort(self) {
         self.runner.abort();
         let _ = self.runner.await;
-        self.inner.app.keeper.forget();
+        self.inner.app.sandboxes.keeper.forget();
         // The tasks first: one of them joins leases, and would else add a
         // lease task after the list was taken.
         for (_, t) in self.tasks {
@@ -1153,8 +1175,8 @@ impl Node {
 }
 
 /// How often a node writes its record in the referee and reads the others:
-/// the capacity in it is live for dispatch (see [`crate::dispatch`]).
-pub const NODE_RECORD_EVERY: Duration = crate::dispatch::RECORD_EVERY;
+/// the capacity in it is live for dispatch (see [`ether_run_sandboxes::dispatch`]).
+pub const NODE_RECORD_EVERY: Duration = ether_run_sandboxes::dispatch::RECORD_EVERY;
 
 /// What another node of the deployment needs to call this one, in the
 /// referee at `nodes/<node id>.json`: the certificate that the owner signed,
@@ -1176,72 +1198,6 @@ struct NodeRecord {
 
 fn record_key(id: &str) -> String {
     format!("nodes/{id}.json")
-}
-
-/// The sandbox group's background work (see `Node::start`).
-async fn sandbox_group_loop(
-    inner: Arc<Inner>,
-    group: Arc<dyn ether_sandbox::sandbox::SandboxGroup>,
-    kind: ether_sandbox::harness::SandboxKind,
-    deployment: String,
-    node: String,
-    stopped: &mut watch::Receiver<bool>,
-) {
-    use ether_sandbox::sandbox::sweep;
-    let lookup = {
-        let app = inner.app.clone();
-        move |space: String, run: String, sandbox: String| {
-            let app = app.clone();
-            async move { crate::kept::view(&app, &space, &run, &sandbox).await }
-        }
-    };
-    match sweep::sweep_own(&*group, &deployment, &node, lookup.clone()).await {
-        Ok(gone) if !gone.is_empty() => ether_data::log::log_line(&format!(
-            "sandboxes of an earlier start removed: {}",
-            gone.len()
-        )),
-        Ok(_) => {}
-        Err(e) => eprintln!("the sandbox group: {e}"),
-    }
-    let shared = match group.probe().await {
-        Ok(c) => {
-            inner.app.keeper.probed(group.clone(), kind, &c);
-            if let Some(mut mine) = inner.app.slots.board.mine() {
-                mine.slots = c.max_sandboxes;
-                mine.kinds = c.kinds;
-                mine.images = c.images;
-                inner.app.slots.board.set_mine(mine);
-            }
-            c.shared
-        }
-        Err(e) => {
-            eprintln!("the sandbox group: {e}");
-            false
-        }
-    };
-    inner.app.slots.set_group_shared(shared);
-    let mut timer = tokio::time::interval(sweep::SWEEP_EVERY);
-    timer.tick().await;
-    loop {
-        tokio::select! {
-            _ = timer.tick() => {}
-            _ = stopped.changed() => return,
-        }
-        // A local group is each node's to sweep. A shared group is the
-        // deployment leader's, or, when the leader may be a control-only
-        // node (the web app, which has no group), each gateway-only node's:
-        // a destroy is idempotent, and the verdict keeps each run's current
-        // sandbox. A control-only node sweeps nothing.
-        let roles = inner.app.roles;
-        let holds =
-            || roles.gateway && (!shared || !roles.control || inner.spaces.leads(DEPLOYMENT));
-        if !holds() {
-            continue;
-        }
-        if let Err(e) = sweep::sweep(&*group, &deployment, lookup.clone(), holds).await {
-            eprintln!("the sandbox sweep: {e}");
-        }
-    }
 }
 
 /// Writes this node's record, if it changed.
@@ -1278,7 +1234,7 @@ async fn publish(
 async fn find(
     referee: &Bucket,
     mesh: &Mesh,
-    board: &crate::dispatch::Board,
+    board: &ether_run_sandboxes::dispatch::Board,
     id: ether_mesh::EndpointId,
 ) -> bool {
     // During an update the old process of this node can still lead a space.
@@ -1310,7 +1266,7 @@ async fn find(
 }
 
 /// Takes in every node of the records whose certificate checks.
-async fn learn_all(referee: &Bucket, mesh: &Mesh, board: &crate::dispatch::Board) {
+async fn learn_all(referee: &Bucket, mesh: &Mesh, board: &ether_run_sandboxes::dispatch::Board) {
     let Ok(keys) = referee.list("nodes/").await else {
         return;
     };
@@ -1476,7 +1432,7 @@ impl Inner {
     async fn settle_store_key(self: &Arc<Self>, want: Option<bool>, own: &[String]) {
         let referee = self.referee.lock().expect("lock").clone();
         let old_nodes = async {
-            learn_all(&referee, &self.mesh, &self.app.slots.board).await;
+            learn_all(&referee, &self.mesh, &self.app.sandboxes.slots.board).await;
             let answers = self.mesh.ping_peers(ether_mesh::PEER_PING_LIMIT).await;
             let old = |id: &ether_mesh::EndpointId| {
                 let caps = self.mesh.caps(id).unwrap_or_default();

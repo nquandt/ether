@@ -1,0 +1,28 @@
+[package]
+name = "ether-run-sandboxes"
+description = "The sandboxes of the runs of a node: its slots, a run through the runner, the ones that stay between turns, and the services VM"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+data-encoding = "2.11.1"
+ether-api = { path = "../ether-api" }
+ether-checkpoints = { path = "../ether-checkpoints" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-egress = { path = "../ether-egress" }
+ether-run-tokens = { path = "../ether-run-tokens" }
+ether-runner-link = { path = "../ether-runner-link" }
+ether-runner-protocol = { path = "../ether-runner-protocol" }
+ether-runs = { path = "../ether-runs" }
+ether-sandbox = { path = "../ether-sandbox" }
+futures-util = "0.3.34"
+serde_json.workspace = true
+sha2 = "0.11.3"
+tokio.workspace = true
+
+[lints]
+workspace = true

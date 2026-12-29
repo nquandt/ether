@@ -14,11 +14,11 @@ use std::time::Duration;
 
 use axum::extract::Request;
 use ether::Node;
-use ether::remote::{Acks, Listener, Remote, RemoteSpec, SandboxEgress, Trust};
 use ether_data::types::BackendKind;
 use ether_egress as egress_gw;
 use ether_egress::settings::{EgressConfig, FeedHost};
 use ether_mesh::node_id;
+use ether_run_sandboxes::remote::{Acks, Listener, Remote, RemoteSpec, SandboxEgress, Trust};
 use ether_run_tokens::{self as run_tokens, Route as GwRoute};
 use ether_runner_protocol::{Stage, StageSetup};
 use ether_sandbox::harness::SandboxKind;
@@ -84,7 +84,7 @@ async fn spec(node: &Node, group: Arc<dyn SandboxGroup>, run: &str, token: &str)
             .await
             .unwrap();
     RemoteSpec {
-        app: Some(node.app().clone()),
+        app: Some(node.app().sandboxes.clone()),
         group,
         kind: SandboxKind::Microsandbox,
         image: "ether-sandbox:fake".into(),
@@ -488,7 +488,9 @@ async fn an_agent_uses_docker_in_a_real_sandbox() {
         rewrite_to: None,
     });
     s.stage = Stage {
-        work: ether::remote::folders(SandboxKind::Microsandbox).0.into(),
+        work: ether_run_sandboxes::remote::folders(SandboxKind::Microsandbox)
+            .0
+            .into(),
         model: "echo".into(),
         api: "openai-completions".into(),
         setup: Some(StageSetup {

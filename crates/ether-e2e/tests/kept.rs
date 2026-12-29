@@ -45,7 +45,7 @@ impl Clock {
 
 async fn probed(node: &Node) {
     until("the group probe", move || async move {
-        node.app().slots.group_shared()
+        node.app().sandboxes.slots.group_shared()
     })
     .await;
 }
@@ -248,7 +248,7 @@ async fn called(w: &World, call: String) {
 /// Waits until `node` has `n` suspended sandboxes and no warm one.
 async fn suspended(node: &Node, n: usize) {
     until("suspended sandbox", move || async move {
-        node.app().keeper.count() == (0, n)
+        node.app().sandboxes.keeper.count() == (0, n)
     })
     .await;
 }
@@ -347,7 +347,7 @@ async fn a_suspended_sandbox_is_resumed_and_ends_after_its_window() {
     suspended(&a, 1).await;
     clock.pass(48 * HOUR);
     gone(&w, &a, &spec.name, &p.thread).await;
-    assert_eq!(a.app().keeper.count(), (0, 0));
+    assert_eq!(a.app().sandboxes.keeper.count(), (0, 0));
     a.stop().await;
 }
 
@@ -530,16 +530,16 @@ async fn a_kept_sandbox_serves_only_its_thread_and_its_fingerprint() {
     let a = w.start("node-a", Roles::BOTH).await;
     let (p, spec, _ws, k) = first_turn(&a, &mut creates, "run-print").await;
     let app = a.app().clone();
-    let keeper = app.keeper.clone();
+    let keeper = app.sandboxes.keeper.clone();
     // Not for another thread, whatever its fingerprint.
     let other = keeper
-        .pick(&app, SPACE, "th-other", "run-x", &k.print, None)
+        .pick(&app.sandboxes, SPACE, "th-other", "run-x", &k.print, None)
         .await;
     assert!(other.is_none());
     assert_eq!(records(&a, &p.thread).await.len(), 1);
     // The same thread, but its run would make another sandbox.
     let changed = keeper
-        .pick(&app, SPACE, &p.thread, "run-x", "other", None)
+        .pick(&app.sandboxes, SPACE, &p.thread, "run-x", "other", None)
         .await;
     assert!(changed.is_none());
     gone(&w, &a, &spec.name, &p.thread).await;
@@ -554,7 +554,7 @@ async fn a_run_never_waits_for_an_idle_sandbox() {
         .start_with("node-a", Roles::BOTH, |c| c.sandbox_kept_max = Some(1))
         .await;
     let (p, one, _ws, _) = first_turn(&a, &mut creates, "run-one").await;
-    assert_eq!(a.app().keeper.count(), (1, 0));
+    assert_eq!(a.app().sandboxes.keeper.count(), (1, 0));
     // Another thread's run starts, in its own sandbox; the idle one is
     // suspended early and takes no slot then.
     let q = other_thread(&a, &p, "run-two").await;
@@ -711,7 +711,12 @@ async fn a_machine_that_stops_deletes_its_own_idle_sandbox() {
     let a = w.start("node-a", Roles::BOTH).await;
     let n = &a;
     until("group probe", move || async move {
-        n.app().slots.board.mine().is_some_and(|m| m.slots == 4)
+        n.app()
+            .sandboxes
+            .slots
+            .board
+            .mine()
+            .is_some_and(|m| m.slots == 4)
     })
     .await;
     let p = post_run(&a, "run-local").await;
@@ -782,8 +787,8 @@ async fn a_sandbox_goes_early_with_its_thread_project_or_access() {
         w.group.fake.insert(&r.id, BTreeMap::new(), running);
         app.spaces.put(SPACE, &r).await.unwrap();
         // With all in place this node takes it and it stays.
-        app.keeper.check(&app).await.unwrap();
-        app.keeper.check(&app).await.unwrap();
+        app.sandboxes.keeper.check(&app.sandboxes).await.unwrap();
+        app.sandboxes.keeper.check(&app.sandboxes).await.unwrap();
         let v = records(&a, &th.id).await;
         assert_eq!(v.len(), 1, "{case}");
         assert_eq!(v[0].node, app.node_id, "{case}");
@@ -812,7 +817,7 @@ async fn a_sandbox_goes_early_with_its_thread_project_or_access() {
             }
             _ => delete(&app, DEPLOYMENT, "person", &person.id).await,
         }
-        app.keeper.check(&app).await.unwrap();
+        app.sandboxes.keeper.check(&app.sandboxes).await.unwrap();
         gone(&w, &a, &r.id, &th.id).await;
     }
     a.stop().await;

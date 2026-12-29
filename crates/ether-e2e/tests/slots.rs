@@ -18,7 +18,7 @@ async fn one_slot(w: &World, name: &str) -> Node {
 }
 
 fn taken(node: &Node) -> usize {
-    node.app().slots.running()
+    node.app().sandboxes.slots.running()
 }
 
 async fn no_slot_taken(node: &Node) {
@@ -292,7 +292,10 @@ async fn two_people_who_type_at_the_same_moment_never_take_the_same_slot() {
                 .unwrap();
                 std::thread::spawn(move || {
                     start.wait();
-                    app.keeper.wait_for(&app, &rec).map(|place| (rec, place))
+                    app.sandboxes
+                        .keeper
+                        .wait_for(&app.sandboxes, &rec)
+                        .map(|place| (rec, place))
                 })
             })
             .collect();
@@ -301,9 +304,9 @@ async fn two_people_who_type_at_the_same_moment_never_take_the_same_slot() {
             .filter_map(|t| t.join().unwrap())
             .collect();
         assert_eq!(got.len(), 1, "round {round}");
-        assert_eq!(app.keeper.count(), (1, 0));
+        assert_eq!(app.sandboxes.keeper.count(), (1, 0));
         for (rec, place) in got {
-            app.keeper.cancel(&rec);
+            app.sandboxes.keeper.cancel(&rec);
             drop(place);
         }
     }

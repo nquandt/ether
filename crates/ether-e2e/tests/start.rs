@@ -28,7 +28,7 @@ pub(super) async fn aca_node(w: &World) -> Node {
         })
         .await;
     until("the group probe", || async {
-        node.app().slots.group_shared()
+        node.app().sandboxes.slots.group_shared()
     })
     .await;
     node
