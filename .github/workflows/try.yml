@@ -1,0 +1,27 @@
+name: try
+on:
+  push:
+    branches: [try-drain3]
+permissions:
+  contents: read
+jobs:
+  t:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        n: [1, 2, 3, 4]
+        include:
+          - { os: ubuntu-latest, n: 5 }
+          - { os: ubuntu-latest, n: 6 }
+          - { os: ubuntu-latest, n: 7 }
+          - { os: ubuntu-latest, n: 8 }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - run: cargo test --locked -p ether -p ether-os --no-run
+      - run: |
+          t=16; [ "${{ runner.os }}" = Linux ] && t=48
+          for i in 1 2 3 4; do cargo test --locked -p ether -p ether-os --no-fail-fast -- --test-threads $t > out.txt 2>&1 || true; awk '/^test result: F|\.\.\. FAILED/{print "RES " $0} /^test result: ok. 39/{print "RES ok"} /^failures:/{p=1} /^test result/{p=0} p && !/PR loop/' out.txt | head -300; done
