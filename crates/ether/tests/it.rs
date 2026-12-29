@@ -23,7 +23,6 @@ use ether_testkit::fake_entra;
 mod access;
 mod ado_enterprise;
 mod api;
-mod audit;
 mod certs;
 mod cli;
 mod entra;

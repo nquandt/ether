@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use serde_json::Value;
 use tower::ServiceExt;
@@ -70,6 +70,10 @@ enum To {
     Router(Router),
 }
 
+fn json_of(body: &[u8]) -> Value {
+    serde_json::from_slice(body).unwrap_or(Value::Null)
+}
+
 impl Client {
     /// A client of the server at `base`. Each path is added to `base`.
     pub fn new(base: &str) -> Client {
@@ -105,13 +109,22 @@ impl Client {
         body: Option<Value>,
     ) -> (StatusCode, Value) {
         let json = |b: Value| ("application/json", b.to_string().into_bytes());
-        self.call(method, path, body.map(json)).await
+        let (status, body) = self.call(method, path, body.map(json)).await;
+        (status, json_of(&body))
+    }
+
+    /// [`Client::send`] with no body, for an answer that is a text, such as a
+    /// file.
+    pub async fn text(&mut self, method: &str, path: &str) -> (StatusCode, String) {
+        let (status, body) = self.call(method, path, None).await;
+        (status, String::from_utf8_lossy(&body).into_owned())
     }
 
     /// [`Client::send`] with a body that is no JSON, such as audio.
     pub async fn bytes(&mut self, method: &str, path: &str, body: Vec<u8>) -> (StatusCode, Value) {
         let body = ("application/octet-stream", body);
-        self.call(method, path, Some(body)).await
+        let (status, body) = self.call(method, path, Some(body)).await;
+        (status, json_of(&body))
     }
 
     /// `body`: its content type and its bytes.
@@ -120,8 +133,8 @@ impl Client {
         method: &str,
         path: &str,
         body: Option<(&str, Vec<u8>)>,
-    ) -> (StatusCode, Value) {
-        let (status, headers, text) = match &self.to {
+    ) -> (StatusCode, Bytes) {
+        let (status, headers, body) = match &self.to {
             To::Socket(http, base) => {
                 let method = method.parse().expect("a method");
                 let mut req = http.request(method, format!("{base}{path}"));
@@ -152,7 +165,7 @@ impl Client {
         };
         self.keep_all(&headers);
         self.headers = headers;
-        (status, serde_json::from_slice(&text).unwrap_or(Value::Null))
+        (status, body)
     }
 
     /// [`Client::send`] for a call that must work (2xx): gives the body.

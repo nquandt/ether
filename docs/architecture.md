@@ -794,6 +794,7 @@ sequenceDiagram
 | Data objects and commands | [crates/ether-data/src/types.rs](../crates/ether-data/src/types.rs), [crates/ether-data/src/model.rs](../crates/ether-data/src/model.rs) |
 | Runs, placement, PR loop | [crates/ether/src/runner.rs](../crates/ether/src/runner.rs) |
 | Helpers: agents that an agent starts | [crates/ether/src/helpers.rs](../crates/ether/src/helpers.rs), tests in [tests/helpers.rs](../crates/ether-e2e/tests/helpers.rs) |
+| The audit view and its file, and how long the records stay | [crates/ether-audit/](../crates/ether-audit/src/lib.rs); the records and their index: [audit.rs](../crates/ether-data/src/audit.rs) of `ether-data` |
 | Run numbers, progress and spend on the lists | [crates/ether/src/progress.rs](../crates/ether/src/progress.rs) |
 | Space outbox (outside effects) | [crates/ether/src/outbox.rs](../crates/ether/src/outbox.rs) |
 | Sandboxes and Pi | [crates/ether-sandbox/src/harness.rs](../crates/ether-sandbox/src/harness.rs), [sandbox/](../sandbox/) |
@@ -850,7 +851,7 @@ A crate depends only on crates of its own layer or of an earlier one. So a chang
 | --- | --- | --- |
 | 1. Base | `ether-data`, `ether-core`, `ether-api`, `ether-os`, `ether-lease`, `ether-store`, `ether-bucket`, `ether-trust`, `ether-mesh`, `ether-http` | The data, the spaces and what all the others share |
 | 2. Adapters | `ether-git`, `ether-identity`, `ether-sandbox`, `ether-aca`, `ether-sign-in`, `ether-speech`, `ether-release`, `ether-supervisor` | One outside system each, and `ether-identity`, which finds the credential for a Git host or a cloud; they know no feature |
-| 3. Slices | `ether-connections`, `ether-dictation`, `ether-models`, `ether-notifications`, `ether-feeds`, `ether-people`. **Planned:** the other features, which are modules of `ether` today | One crate for each feature ([how to add one](#how-to-add-or-change-a-slice)); a slice never depends on a different slice, on `ether` or on `ether-config` ([decisions.md](decisions.md#the-crates-owner-2026-12-28)) |
+| 3. Slices | `ether-audit`, `ether-connections`, `ether-dictation`, `ether-models`, `ether-notifications`, `ether-feeds`, `ether-people`. **Planned:** the other features, which are modules of `ether` today | One crate for each feature ([how to add one](#how-to-add-or-change-a-slice)); a slice never depends on a different slice, on `ether` or on `ether-config` ([decisions.md](decisions.md#the-crates-owner-2026-12-28)) |
 | 4. Assembly | `ether-config`, `ether-install`, `ether-client`, `ether` | The settings, the installer, the client and the node |
 | 5. End to end | `ether-e2e` | The tests of the whole node. Nothing depends on it |
 

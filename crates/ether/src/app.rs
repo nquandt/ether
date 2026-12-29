@@ -11,8 +11,8 @@ pub struct App {
     pub core: Arc<Core>,
     /// Who may ask: the check of each request (see [`ether_http::Me`]).
     pub gate: Arc<ether_http::Gate>,
-    /// See [`ether_config::config::NodeConfig::audit_days`].
-    pub audit_days: u32,
+    /// The records of the calls of the runs (see [`ether_audit`]).
+    pub audit: Arc<ether_audit::Audit>,
     /// Sandbox slots on this node.
     pub slots: usize,
     /// The sandbox image is not on this computer yet: no runs until it is

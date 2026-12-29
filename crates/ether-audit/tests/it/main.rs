@@ -1,159 +1,84 @@
 //! The audit view: who may read it, its filters, pages and files, and how
 //! long the records stay. The records are put in the store as a gateway
-//! writes them; no run starts.
+//! writes them; no run and no node starts.
 
-use ether::Node;
-use ether::audit;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::http::StatusCode;
+use ether_audit::{Audit, prune, routes, run};
+use ether_core::Core;
+use ether_data::model::DEFAULT_SPACE as TEAM;
 use ether_data::types::*;
-use ether_mesh::node_id;
-use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
-use reqwest::StatusCode;
+use ether_data::util::now_ms;
+use ether_testkit::{Client, Someone, TestCore, core, gate, person, until};
 use serde_json::{Value, json};
-use tempfile::TempDir;
+use tokio::sync::watch;
 
-use crate::test_node;
+const AGENT: &str = "ag-audit";
 
-const T0: u64 = 1_800_000_000;
-
-struct Client {
-    http: reqwest::Client,
-    base: String,
-    cookie: Option<String>,
-}
-
-impl Client {
-    fn new(node: &Node) -> Self {
-        Client {
-            http: reqwest::Client::new(),
-            base: format!("http://{}", node.http()),
-            cookie: None,
-        }
-    }
-
-    async fn send(&mut self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-        let url = format!("{}/api/v1{path}", self.base);
-        let mut req = self.http.request(method.parse().unwrap(), url);
-        if let Some(c) = &self.cookie {
-            req = req.header("cookie", c);
-        }
-        if let Some(b) = body {
-            req = req.json(&b);
-        }
-        let resp = req.send().await.unwrap();
-        if let Some(c) = resp.headers().get("set-cookie") {
-            let c = c.to_str().unwrap();
-            self.cookie = Some(c.split(';').next().unwrap().to_string());
-        }
-        let status = resp.status();
-        let text = resp.text().await.unwrap();
-        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
-    }
-
-    /// The content type, the content disposition and the text of a file.
-    async fn file(&self, path: &str) -> (String, String, String) {
-        let url = format!("{}/api/v1{path}", self.base);
-        let cookie = self.cookie.clone().unwrap_or_default();
-        let r = self.http.get(url).header("cookie", cookie);
-        let r = r.send().await.unwrap().error_for_status().unwrap();
-        let h = |n: &str| r.headers()[n].to_str().unwrap().to_string();
-        let (kind, name) = (h("content-type"), h("content-disposition"));
-        (kind, name, r.text().await.unwrap())
-    }
-
-    async fn ok(&mut self, method: &str, path: &str, body: Option<Value>) -> Value {
-        let (s, v) = self.send(method, path, body).await;
-        assert!(s.is_success(), "{method} {path}: {s} {v}");
-        v
-    }
-}
-
+/// Ana is an owner of the deployment, Ben is a member. Rook is an agent.
 struct World {
-    tmp: TempDir,
-    owner: OwnerKey,
-    trust: TrustRoot,
+    core: TestCore,
+    audit: Arc<Audit>,
+    router: Router,
+    ana: Someone,
+    ben: Someone,
+}
+
+async fn world(name: &str, keep_days: u32) -> World {
+    let core = core(name).await;
+    let ana = person(&core, "Ana", true).await;
+    let ben = person(&core, "Ben", false).await;
+    let agent: Agent = serde_json::from_value(json!({
+        "id": AGENT, "space": TEAM, "name": "Rook", "persona": "", "backend": "be",
+        "model": "m", "projects": [], "budget_cents": 500, "spent_cents": 0,
+        "month": "2026-12", "stopped": false, "created": 1,
+    }))
+    .unwrap();
+    core.spaces.put(TEAM, &agent).await.unwrap();
+    let audit = Audit::new(core.clone(), gate(&core), keep_days);
+    World {
+        router: routes().with_state(audit.clone()).split_for_parts().0,
+        core,
+        audit,
+        ana,
+        ben,
+    }
 }
 
 impl World {
-    fn new() -> Self {
-        let owner = OwnerKey::generate();
-        let trust = TrustRoot {
-            deployment: "dep-1".into(),
-            owners: vec![owner.id()],
-        };
-        World {
-            tmp: TempDir::new().unwrap(),
-            owner,
-            trust,
-        }
+    fn client(&self, who: &Someone) -> Client {
+        Client::direct(self.router.clone()).signed_in(who)
     }
 
-    async fn start(&self, name: &str) -> Node {
-        let dir = self.tmp.path().join(name);
-        let id = node_id(&dir).unwrap().to_string();
-        let body = CertBody::new("dep-1", &id, name, Spaces::All, T0);
-        let member = Membership {
-            trust: self.trust.clone(),
-            cert: self.owner.certify(&body),
-        };
-        let mut cfg = test_node::config(self.tmp.path().join("referee"), vec!["default".into()]);
-        cfg.slots = 0;
-        Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
-            .await
-            .expect("node starts")
+    /// The first of `members` made it.
+    async fn project(&self, name: &str, members: &[&Person]) -> String {
+        let id = format!("prj-{}", name.to_lowercase());
+        let members: Vec<_> = members.iter().map(|p| &p.id).collect();
+        let pr: Project = serde_json::from_value(json!({
+            "id": id, "space": TEAM, "name": name, "key": "AUD", "repos": [],
+            "acts_as": {"kind": "agent", "agent": AGENT},
+            "members": members, "next_item": 1, "created": 1,
+        }))
+        .unwrap();
+        self.core.spaces.put(TEAM, &pr).await.unwrap();
+        id
     }
 }
 
-/// Ana claims (the owner), Ben is invited; a team with a shared model and an
-/// agent.
-async fn team(node: &Node) -> (Client, Client, Value) {
-    let mut ana = Client::new(node);
-    let (code, _) = node.app().new_claim(true).await.unwrap();
-    ana.ok("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
-        .await;
-    let inv = ana.ok("POST", "/invites", None).await;
-    let mut ben = Client::new(node);
-    ben.ok(
-        "POST",
-        "/claim",
-        Some(json!({"code": inv["code"], "name": "Ben"})),
-    )
-    .await;
-    ana.ok("PATCH", "/deployment", Some(json!({"mode": "team"})))
-        .await;
-    let be = ana
-        .ok(
-            "POST",
-            "/backends",
-            Some(json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"})),
-        )
-        .await;
-    let agent = ana
-        .ok(
-            "POST",
-            "/agents",
-            Some(json!({"name": "Rook", "backend": be["id"], "projects": [], "budget_cents": 500})),
-        )
-        .await;
-    (ana, ben, agent)
-}
-
-fn id_of(v: &Value) -> String {
-    v["id"].as_str().unwrap().to_string()
-}
-
-async fn me(c: &mut Client) -> Value {
-    c.ok("GET", "/me", None).await["person"].clone()
-}
-
-async fn project(c: &mut Client, name: &str, agent: &str) -> String {
-    let body = json!({"name": name, "host": "github", "repo": format!("acme/{}", name.to_lowercase()), "agent": agent});
-    id_of(&c.ok("POST", "/projects", Some(body)).await)
+/// The content type, the content disposition and the text of a file.
+async fn file(c: &mut Client, path: &str) -> (String, String, String) {
+    let (status, text) = c.text("GET", path).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let h = |n: &str| c.header(n).unwrap().to_string();
+    (h("content-type"), h("content-disposition"), text)
 }
 
 /// A run of `project` with its thread, and one record of each kind at the
 /// times `at`, `at + 1` and `at + 2`. The Git call was refused.
 async fn a_run(
-    node: &Node,
+    core: &Core,
     space: &str,
     id: &str,
     acts: Value,
@@ -161,7 +86,7 @@ async fn a_run(
     state: &str,
     at: u64,
 ) {
-    let sp = &node.app().spaces;
+    let sp = &core.spaces;
     let project = acts["project"].clone();
     let mut acts = acts;
     acts.as_object_mut().unwrap().remove("project");
@@ -210,24 +135,16 @@ fn ids(v: &Value) -> Vec<&str> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn owners_and_project_admins_read_filter_and_export_the_audit() {
-    let w = World::new();
-    let node = w.start("node-a").await;
-    let (mut ana, mut ben, agent) = team(&node).await;
-    let agent = id_of(&agent);
-    let (ana_id, ben_id) = (id_of(&me(&mut ana).await), id_of(&me(&mut ben).await));
-    let hers = project(&mut ana, "Billing", &agent).await;
-    let his = project(&mut ben, "Docs", &agent).await;
-    ana.ok(
-        "PATCH",
-        &format!("/projects/{hers}"),
-        Some(json!({"add_member": ben_id})),
-    )
-    .await;
-    let t = node.app().deployment().await.unwrap().unwrap().team_space;
+    let w = world("audit-read", 0).await;
+    let (mut ana, mut ben) = (w.client(&w.ana), w.client(&w.ben));
+    let (ana_id, ben_id) = (w.ana.id.clone(), w.ben.id.clone());
+    let hers = w.project("Billing", &[&w.ana, &w.ben]).await;
+    let his = w.project("Docs", &[&w.ben]).await;
+    let agent = AGENT;
     let by_agent = |p: &str| json!({"kind": "agent", "agent": agent, "project": p});
-    a_run(&node, &t, "r1", by_agent(&hers), &ana_id, "done", 1000).await;
-    a_run(&node, &t, "r2", by_agent(&his), &ben_id, "done", 2000).await;
-    a_run(&node, &t, "r3", by_agent(&his), "", "done", 3000).await;
+    a_run(&w.core, TEAM, "r1", by_agent(&hers), &ana_id, "done", 1000).await;
+    a_run(&w.core, TEAM, "r2", by_agent(&his), &ben_id, "done", 2000).await;
+    a_run(&w.core, TEAM, "r3", by_agent(&his), "", "done", 3000).await;
 
     // A member reads none of it, and the one who made a project only that
     // one. Without a sign-in there is no answer.
@@ -242,7 +159,9 @@ async fn owners_and_project_admins_read_filter_and_export_the_audit() {
             let (s, v) = ben.send("GET", &format!("{path}{q}"), None).await;
             assert_eq!(s, want, "{path}{q}: {v}");
         }
-        let (s, _) = Client::new(&node).send("GET", path, None).await;
+        let (s, _) = Client::direct(w.router.clone())
+            .send("GET", path, None)
+            .await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
     }
     let v = ben.ok("GET", &format!("/audit?project={his}"), None).await;
@@ -306,9 +225,8 @@ async fn owners_and_project_admins_read_filter_and_export_the_audit() {
     assert!(!v.to_string().contains("private title"), "{v}");
 
     // The files have all that the filter takes.
-    let (kind, name, text) = ana
-        .file(&format!("/audit/export?project={his}&format=csv"))
-        .await;
+    let (kind, name, text) =
+        file(&mut ana, &format!("/audit/export?project={his}&format=csv")).await;
     assert!(kind.starts_with("text/csv"), "{kind}");
     assert!(name.contains("ether-audit.csv"), "{name}");
     let lines: Vec<_> = text.lines().collect();
@@ -319,43 +237,30 @@ async fn owners_and_project_admins_read_filter_and_export_the_audit() {
         lines[2].contains("\"refused: a push to \"\"main\"\", not allowed\""),
         "{text}"
     );
-    let (_, _, text) = ana.file("/audit/export?format=json").await;
+    let (_, _, text) = file(&mut ana, "/audit/export?format=json").await;
     let list: Vec<ether_data::audit::AuditEntry> = serde_json::from_str(&text).unwrap();
     assert_eq!(list.len(), 9);
-    let (_, _, text) = ana.file("/audit/export?format=json&agent=none").await;
+    let (_, _, text) = file(&mut ana, "/audit/export?format=json&agent=none").await;
     assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!([]));
-    node.stop().await;
 }
 
 /// The old records go, in each space that the node leads; those of a run
 /// that works stay with their run.
 #[tokio::test(flavor = "multi_thread")]
 async fn old_records_are_deleted_and_a_working_run_keeps_its_own() {
-    let w = World::new();
-    let node = w.start("node-a").await;
-    let (mut ana, _, agent) = team(&node).await;
-    let agent = id_of(&agent);
-    let p = project(&mut ana, "Billing", &agent).await;
-    let who = me(&mut ana).await;
-    let own = who["space"].as_str().unwrap().to_string();
-    let t = node.app().deployment().await.unwrap().unwrap().team_space;
+    let w = world("audit-keep", 0).await;
+    let mut ana = w.client(&w.ana);
+    let agent = AGENT;
+    let p = w.project("Billing", &[&w.ana]).await;
+    let (who, own) = (&w.ana.id, w.ana.space.clone());
     let acts = || json!({"kind": "agent", "agent": agent, "project": p});
-    a_run(&node, &t, "old", acts(), &id_of(&who), "done", 1000).await;
-    a_run(
-        &node,
-        &t,
-        "works",
-        acts(),
-        &id_of(&who),
-        "needs_input",
-        1000,
-    )
-    .await;
-    a_run(&node, &t, "new", acts(), &id_of(&who), "done", 5000).await;
-    let mine = json!({"kind": "owner", "person": who["id"], "project": null});
-    a_run(&node, &own, "own", mine, &id_of(&who), "done", 1000).await;
+    a_run(&w.core, TEAM, "old", acts(), who, "done", 1000).await;
+    a_run(&w.core, TEAM, "works", acts(), who, "needs_input", 1000).await;
+    a_run(&w.core, TEAM, "new", acts(), who, "done", 5000).await;
+    let mine = json!({"kind": "owner", "person": who, "project": null});
+    a_run(&w.core, &own, "own", mine, who, "done", 1000).await;
 
-    assert_eq!(audit::prune(node.app(), 1002).await.unwrap(), 4);
+    assert_eq!(prune(&w.core, 1002).await.unwrap(), 4);
     let v = ana.ok("GET", "/audit", None).await;
     let left = [
         "new-net",
@@ -367,7 +272,7 @@ async fn old_records_are_deleted_and_a_working_run_keeps_its_own() {
         "works-gw",
     ];
     assert_eq!(ids(&v), left);
-    let sp = &node.app().spaces;
+    let sp = &w.core.spaces;
     let own_left = |v: usize| assert_eq!(v, 0);
     own_left(
         sp.list::<GatewayCall>(&own, Some("own"))
@@ -377,7 +282,33 @@ async fn old_records_are_deleted_and_a_working_run_keeps_its_own() {
     );
     own_left(sp.list::<GitCall>(&own, Some("own")).await.unwrap().len());
     // The runs and threads stay.
-    assert!(sp.get::<Run>(&t, "old").await.unwrap().is_some());
-    assert_eq!(audit::prune(node.app(), 1002).await.unwrap(), 0);
-    node.stop().await;
+    assert!(sp.get::<Run>(TEAM, "old").await.unwrap().is_some());
+    assert_eq!(prune(&w.core, 1002).await.unwrap(), 0);
+}
+
+/// The hourly look deletes what is older than the days of the node, and says
+/// them in each page.
+#[tokio::test]
+async fn the_look_of_a_node_deletes_what_is_older_than_its_days() {
+    let w = world("audit-look", 30).await;
+    let mut ana = w.client(&w.ana);
+    let p = w.project("Billing", &[&w.ana]).await;
+    let acts = || json!({"kind": "agent", "agent": AGENT, "project": p});
+    let day = 24 * 3600 * 1000;
+    let now = now_ms();
+    a_run(&w.core, TEAM, "past", acts(), "", "done", now - 31 * day).await;
+    a_run(&w.core, TEAM, "kept", acts(), "", "done", now - 29 * day).await;
+    let v = ana.ok("GET", "/audit", None).await;
+    assert_eq!((&v["keep_days"], ids(&v).len()), (&json!(30), 6));
+
+    let (stop, stopped) = watch::channel(false);
+    let look = tokio::spawn(run(w.audit.clone(), stopped));
+    until("the old records are gone", || async {
+        let mut ana = w.client(&w.ana);
+        let v = ana.ok("GET", "/audit", None).await;
+        ids(&v) == ["kept-net", "kept-git", "kept-gw"]
+    })
+    .await;
+    stop.send(true).unwrap();
+    look.await.unwrap();
 }
