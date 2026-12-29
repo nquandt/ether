@@ -23,6 +23,13 @@ has_group() {
   [[ " $(sed -n 's/^e2e=//p' <<< "$1") " == *" $2 "* ]]
 }
 
+metadata=$(cargo metadata --locked --no-deps --format-version 1)
+# targets_of -p <crate>...: the arguments of Cargo for each program with tests.
+targets_of() {
+  jq -r --arg crates "$*" '.packages[] | select(.name | IN($crates | split(" ")[])) | .targets[]
+    | if .kind == ["lib"] then "--lib" else "--\(.kind[0]) \(.name)" end' <<< "$metadata"
+}
+
 # check <name> <files> <diff> <what must be there>...
 # `+ether` and `-ether`: the crate is, or is not, in the selection. The full
 # lists are not here, so that a new crate needs no change. `+owner::` and
@@ -46,6 +53,12 @@ check() {
   # The job `end-to-end` runs these tests on a pull request, so `rust` does not.
   if sed -n 's/^tests=//p' <<< "$out" | grep -qE -- '-p ether-e2e|--workspace$'; then
     fail "$name: ether-e2e runs twice"
+  fi
+  # With only the wiring, CI names the test programs: none may be missing.
+  if grep -q '^wiring=.' <<< "$out"; then
+    while read -r line; do
+      [[ " $(sed -n 's/^targets=//p' <<< "$out") " == *" $line "* ]] || fail "$name: does not run $line"
+    done < <(targets_of $(sed -n 's/^tests=//p' <<< "$out"))
   fi
   # `ether` is tested one time: all of it, or only the wiring.
   local all_of_it=no part=no
@@ -115,7 +128,8 @@ check "only a slice" crates/ether-dictation/src/api.rs "" \
   +ether-dictation +ether +ether-e2e -ether-http "$slice_tests" "$wiring" "e2e=dictation::" end_to_end=true
 # The settings of a node have a type of this slice.
 check "a slice with settings" crates/ether-operations/src/lib.rs "" \
-  +ether-operations +ether-config +ether-install +ether -ether-dictation "$wiring" "e2e=storage:: updates:: certs:: system:: reach::"
+  +ether-operations +ether-config +ether-install +ether -ether-dictation "$wiring" "e2e=storage:: updates:: certs:: system:: reach::" \
+  "targets=--lib --test it --test reach"
 check "the settings" crates/ether-config/src/config.rs "" +ether-config +ether -ether-models wiring= "e2e=$every_group"
 check "a slice and the settings" $'crates/ether-operations/src/api.rs\ncrates/ether-config/src/config.rs' "" +ether wiring=
 check "a slice and docs" $'crates/ether-dictation/src/api.rs\ndocs/architecture.md' "" "$slice_tests" "$wiring"
@@ -177,7 +191,6 @@ done
 
 # Each crate, with its dependents found in a second way: one by one, upwards. A
 # crate that needs one only for its tests is the last step of a way.
-metadata=$(cargo metadata --locked --no-deps --format-version 1)
 while read -r crate folder; do
   got=$(select_for "$folder/src/lib.rs" | sed -n 's/^crates=//p')
   want=$(jq -r --arg crate "$crate" '
@@ -231,10 +244,6 @@ for slice in $slices; do
   grep -qxF -- "$slice" <<< "$crate_names" || fail "crate-boundary.sh: no crate $slice"
   out=$(select_for "crates/$slice/src/lib.rs")
   grep -qxF -- "$wiring" <<< "$out" || fail "$slice: a change of it does not run only the wiring of ether"
-  # ci.yml runs `--lib --test it` for a slice.
-  jq -e --arg slice "$slice" '.packages[] | select(.name == $slice) | [.targets[]
-    | select(.kind != ["lib"] and .kind != ["custom-build"])] | all(.kind == ["test"] and .name == "it")' \
-    <<< "$metadata" > /dev/null || fail "$slice: a slice has only its library and one test program, tests/it/main.rs"
   item=${slice//-/_}
   while IFS= read -r file; do
     module=$(basename "$file" .rs)
@@ -257,6 +266,7 @@ done
 out=$(select_for "$(printf 'crates/%s/src/lib.rs\n' $slices)")
 grep -qxF -- "$wiring" <<< "$out" || fail "a change of every slice does not run only the wiring of ether"
 ci=.github/workflows/ci.yml
+grep -qF -- '-p ether-e2e ${{ needs.changes.outputs.targets }}' "$ci" || fail "$ci: no step runs the tests of the slices"
 grep -qF 'needs.changes.outputs.wiring }}' "$ci" || fail "$ci: no step runs the wiring"
 skipped=$(grep -oE -- '--skip [a-z_]+::' "$ci" | cut -d' ' -f2 | sort)
 own_step=$(grep -oE 'cargo test --locked \$E2E [a-z_]+::' "$ci" | awk '{ print $NF }' | sort)

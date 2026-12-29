@@ -12,6 +12,8 @@
 #   wiring=...             the tests of `ether` that are enough, as filters for
 #                          its program `it`: `gate:: api::`. Empty when `tests`
 #                          has `ether`, or when nothing needs it
+#   targets=...            with `wiring`: the test programs of `tests`, such as
+#                          `--lib --test it`, so that no other one runs
 #   e2e=...                the groups of end-to-end tests, as filters for the
 #                          test program: `owner:: runpath::`
 #   end_to_end=true|false  the job `end-to-end` is needed
@@ -132,7 +134,7 @@ slices=$(sed -n 's/^slice  *//p' .github/scripts/crate-boundary.sh)
 wiring_tests=$(awk '!/^ *(#|$)/ { printf "%s%s::", space, $1; space = " " }' crates/ether/tests/wiring.txt)
 
 if [ -z "$base" ] && [ -z "${CHANGES_FILES+x}" ]; then
-  printf 'rust=true\ncrates=--workspace\ntests=--workspace\nwiring=\ne2e=%s\n' "$(groups_for everything)"
+  printf 'rust=true\ncrates=--workspace\ntests=--workspace\nwiring=\ntargets=\ne2e=%s\n' "$(groups_for everything)"
   printf 'end_to_end=true\nweb=true\nos_crates=false\nos=%s\n' "$all"
   exit 0
 fi
@@ -214,6 +216,7 @@ done <<< "$files"
 crates=""
 changed=""
 only_wiring=false
+targets=""
 if $everything; then
   crates=--workspace
   changed=everything
@@ -221,7 +224,8 @@ elif [ -n "$in_crates" ]; then
   # --no-deps reads only the Cargo.toml files of the workspace: no network. The
   # dependencies between its crates are in them, with their `path`.
   # The first line has the changed crates, the second one these and all that
-  # depend on them, the third one if `ether` is there only because of slices.
+  # depend on them, the third one if `ether` is there only because of slices, the
+  # fourth one the programs with tests of all these but `ether` and ether-e2e.
   # A file in tests/ is no part of the library, so it changes no other crate. In
   # the same way a dev-dependency only reaches the tests of a crate, not the
   # crates above it.
@@ -229,6 +233,7 @@ elif [ -n "$in_crates" ]; then
     (.workspace_root + "/") as $root
     | [.packages[] | {
         name,
+        targets,
         folder: (.manifest_path | ltrimstr($root) | rtrimstr("Cargo.toml")),
         needs: [.dependencies[] | select(.path and .kind != "dev") | .name],
         tests_need: [.dependencies[] | select(.path and .kind == "dev") | .name]
@@ -239,7 +244,7 @@ elif [ -n "$in_crates" ]; then
         | if . == null then null
           else {name, test: (.folder as $f | $file | startswith($f + "tests/"))} end] as $hits
     # A folder with no crate, such as a crate that is gone.
-    | if any($hits[]; . == null) then "everything", "--workspace", false else
+    | if any($hits[]; . == null) then "everything", "--workspace", false, "" else
         ([$hits[] | select(.test | not) | .name] | unique) as $changed
         | ([$hits[] | select(.test) | .name] | unique) as $tests
         | ({found: $changed, before: []}
@@ -249,12 +254,16 @@ elif [ -n "$in_crates" ]; then
             | .found = ($b + [$all[] | select(any(.needs[]; IN($b[]))) | .name] | unique))
         | .found) as $found
         | [$all[] | select(any(.tests_need[]; IN($found[]))) | .name] as $testers
+        | ($found + $tests + $testers | unique) as $selected
         | ($changed | join(" ")),
-        ($found + $tests + $testers | unique | map("-p " + .) | join(" ")),
+        ($selected | map("-p " + .) | join(" ")),
         (($changed - ($slices | split(" "))) == [] and any($found[]; . == "ether")
-          and (any($tests[]; . == "ether") | not))
+          and (any($tests[]; . == "ether") | not)),
+        ([$all[] | select(.name | IN($selected[]) and . != "ether" and . != "ether-e2e") | .targets[]
+          | if .kind == ["bin"] or .kind == ["test"] then "--\(.kind[0]) \(.name)" else "--lib" end]
+          | unique | join(" "))
       end')
-  { read -r changed; read -r crates; read -r only_wiring; } <<< "$selected"
+  { read -r changed; read -r crates; read -r only_wiring; read -r targets || true; } <<< "$selected"
 fi
 
 rust=false
@@ -267,6 +276,8 @@ wiring=""
 if $only_wiring && [ -n "$wiring_tests" ]; then
   wiring=$wiring_tests
   tests=$(sed 's/-p ether\( \|$\)//; s/ *$//' <<< "$tests")
+else
+  targets=""
 fi
 if $every_group; then changed="everything"; fi
 e2e=$(groups_for "$changed" "$own_groups")
@@ -279,6 +290,7 @@ echo "rust=$rust"
 echo "crates=$crates"
 echo "tests=$tests"
 echo "wiring=$wiring"
+echo "targets=$targets"
 echo "e2e=$e2e"
 echo "end_to_end=$end_to_end"
 echo "web=$web"
