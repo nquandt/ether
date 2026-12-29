@@ -1819,6 +1819,50 @@ mod tests {
         assert_eq!(echo_folders(&[], "Write"), [""]);
     }
 
+    /// The status of a refusal, or 200.
+    fn status<T>(r: Result<T, Response>) -> u16 {
+        r.map_or_else(|r| r.status().as_u16(), |_| 200)
+    }
+
+    #[test]
+    fn a_token_works_only_for_its_caller() {
+        let route = || Route {
+            kind: BackendKind::Echo,
+            upstream: String::new(),
+            secret: None,
+            provider: None,
+            backend: "be".into(),
+            person: None,
+            azure: None,
+            recall: None,
+        };
+        let (free, bound, ended) = ("tok-caller-free", "tok-caller-bound", "tok-caller-ended");
+        for t in [free, bound, ended] {
+            open(t, route());
+            assert!(open_git(t, GitRoute::public_read("h/o/r", "u"), 0));
+        }
+        bind_conn(bound, 7);
+        close(ended);
+        let callers = [
+            Caller::Http,
+            Caller::Conn(7),
+            Caller::Conn(8),
+            Caller::Egress,
+        ];
+        let model = |t: &str| callers.map(|c| status(admit(t, c)));
+        let git = |t: &str| callers.map(|c| status(git_states(t, c)));
+        assert_eq!(model(free), [200, 403, 403, 403]);
+        assert_eq!(git(free), [200, 403, 403, 200]);
+        assert_eq!(model(bound), [403, 200, 403, 403]);
+        assert_eq!(git(bound), [403, 200, 403, 200]);
+        for gone in [ended, "tok-caller-unknown"] {
+            assert_eq!(model(gone), [401; 4]);
+            assert_eq!(git(gone), [404; 4]);
+        }
+        close(free);
+        close(bound);
+    }
+
     #[test]
     fn each_backend_kind_may_call_only_its_model_endpoints() {
         use BackendKind::*;

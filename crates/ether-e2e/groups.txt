@@ -22,6 +22,7 @@ all            ether ether-e2e ether-nodekit ether-config ether-core ether-data 
 none           ether-audit ether-speech ether-supervisor
 
 # The run path.
+run_tokens     ether-sandbox
 runner         ether-sandbox
 runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit
 owner          ether-sandbox ether-keys
