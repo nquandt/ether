@@ -2949,7 +2949,7 @@ impl Job {
             .hosts(self.run.project.as_deref())
             .await
             .map_err(|e| format!("the private feeds: {e}"))?;
-        for h in ether_config::ruled::ruled_hosts(cfg) {
+        for h in ether_egress::settings::ruled::ruled_hosts(cfg) {
             if !ruled.contains(&h) {
                 ruled.push(h);
             }

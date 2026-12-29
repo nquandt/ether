@@ -43,6 +43,7 @@ ether-api = { path = "../ether-api" }
 ether-audit = { path = "../ether-audit" }
 ether-tools = { path = "../ether-tools" }
 ether-automation = { path = "../ether-automation" }
+ether-egress = { path = "../ether-egress" }
 ether-files = { path = "../ether-files" }
 ether-import = { path = "../ether-import" }
 ether-bucket = { path = "../ether-bucket" }

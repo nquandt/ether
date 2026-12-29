@@ -136,7 +136,7 @@ pub struct SandboxEgress {
     pub ruled: Vec<String>,
     pub bypass: Vec<String>,
     /// The public GitHub repositories that the sandbox may read
-    /// ([`ether_config::github_public::PublicGithub`]), for what the runner tells
+    /// ([`ether_egress::settings::github::PublicGithub`]), for what the runner tells
     /// the agent.
     pub github: String,
     /// The sandbox's egress key (never in the sandbox).

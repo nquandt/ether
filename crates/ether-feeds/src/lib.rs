@@ -7,7 +7,7 @@
 //!   app, with a credential that Ether keeps, and says which projects read it.
 //!
 //! The public package hosts are not here. They have no credential, and the
-//! settings of a node name them (`ether_config::feeds`).
+//! settings of a node name them (`ether_egress::settings::feeds`).
 //!
 //! The egress gateway of `ether` gets each call of a sandbox, and knows its
 //! run. It asks this crate which feed serves the call, and passes the call on.

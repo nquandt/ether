@@ -30,11 +30,11 @@ use axum::extract::{Request, State};
 use ether::Node;
 use ether::egress_gw::{self, NodeEgress};
 use ether::egress_gw::{Credential, CredentialSource, Purpose, RuledSandbox};
-use ether_config::config::{EgressConfig, FeedHost};
-use ether_config::github_public::PublicGithub;
 use ether_data::parts::GatewayLimits;
 use ether_data::parts::GitLimits;
 use ether_data::types::{BackendKind, EgressCall, GitCall, GitHost};
+use ether_egress::settings::github::PublicGithub;
+use ether_egress::settings::{EgressConfig, FeedHost};
 use ether_feeds::AdoIdentity;
 use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
@@ -419,7 +419,7 @@ async fn a_sandbox_reaches_github_with_no_token_and_the_node_adds_it() {
         let _ = got_tx.send(b);
     });
     let policy = EgressPolicy::only(Route::https("127.0.0.1", plain_port)).with_ruled(
-        ether_config::ruled::ruled_hosts(&cfg),
+        ether_egress::settings::ruled::ruled_hosts(&cfg),
         vec![],
         Secret::new(key.clone()),
     );
@@ -1274,7 +1274,7 @@ async fn git_clones_another_public_repository_and_cannot_push_to_it() {
     let proxy = EgressProxy::new();
     assert!(proxy.set_hooks(egress.clone()));
     let policy = EgressPolicy::deny_all().with_ruled(
-        ether_config::ruled::ruled_hosts(&cfg),
+        ether_egress::settings::ruled::ruled_hosts(&cfg),
         vec![],
         Secret::new(key),
     );
@@ -1371,14 +1371,14 @@ impl CredentialSource for ProofToken {
 async fn a_command_reaches_the_package_hosts_through_the_presets() {
     let command = std::env::var("ETHER_FEEDS_PROOF").expect("ETHER_FEEDS_PROOF is set");
     let list = std::env::var("ETHER_FEEDS_PROOF_LIST").unwrap_or_else(|_| {
-        let names: Vec<_> = ether_config::feeds::PRESETS
+        let names: Vec<_> = ether_egress::settings::feeds::PRESETS
             .iter()
             .map(|p| p.name)
             .collect();
         names.join(",")
     });
     let cfg = EgressConfig {
-        feeds: ether_config::feeds::parse(&list).unwrap(),
+        feeds: ether_egress::settings::feeds::parse(&list).unwrap(),
         ..Default::default()
     };
     let tmp = TempDir::new().unwrap();
@@ -1411,7 +1411,7 @@ async fn a_command_reaches_the_package_hosts_through_the_presets() {
         tx,
     })));
     let policy = EgressPolicy::deny_all().with_ruled(
-        ether_config::ruled::ruled_hosts(&cfg),
+        ether_egress::settings::ruled::ruled_hosts(&cfg),
         vec![],
         Secret::new(key),
     );

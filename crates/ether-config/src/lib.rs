@@ -6,8 +6,5 @@
 
 pub mod config;
 pub mod container;
-pub mod feeds;
-pub mod github_public;
-pub mod ruled;
 
 pub use config::{NetworkKind, NodeConfig};

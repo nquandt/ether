@@ -1030,6 +1030,7 @@ dependencies = [
  "ether-core",
  "ether-data",
  "ether-dictation",
+ "ether-egress",
  "ether-feeds",
  "ether-files",
  "ether-git",
@@ -1209,6 +1210,7 @@ dependencies = [
  "ether-bucket",
  "ether-core",
  "ether-data",
+ "ether-egress",
  "ether-git",
  "ether-model-hosts",
  "ether-operations",
@@ -1325,6 +1327,7 @@ dependencies = [
  "ether-core",
  "ether-data",
  "ether-dictation",
+ "ether-egress",
  "ether-feeds",
  "ether-git",
  "ether-http",
@@ -1371,6 +1374,16 @@ dependencies = [
  "tokio-tungstenite",
  "tower-http 0.7.1",
  "vt100",
+]
+
+[[package]]
+name = "ether-egress"
+version = "0.1.37"
+dependencies = [
+ "ether-git",
+ "ether-sandbox",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,18 @@
+[package]
+name = "ether-egress"
+description = "The egress layer of the sandboxes: which hosts a sandbox may reach"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+ether-git = { path = "../ether-git" }
+ether-sandbox = { path = "../ether-sandbox" }
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

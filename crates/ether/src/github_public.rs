@@ -33,7 +33,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use reqwest::Url;
 
-use ether_config::github_public::{FILE_HOSTS, PublicGithub, is_name};
+use ether_egress::settings::github::{FILE_HOSTS, PublicGithub, is_name};
 
 use crate::egress_gw::hop_by_hop;
 use crate::git_route::Target;
@@ -383,7 +383,7 @@ pub(crate) async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ether_config::github_public::{CODELOAD, RAW};
+    use ether_egress::settings::github::{CODELOAD, RAW};
 
     fn on(host: &str, method: Method, path: &str) -> Result<PublicRead, String> {
         let (p, q) = match path.split_once('?') {

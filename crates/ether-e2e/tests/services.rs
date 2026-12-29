@@ -16,8 +16,8 @@ use axum::extract::Request;
 use ether::Node;
 use ether::egress_gw::{self, NodeEgress};
 use ether::remote::{Acks, Listener, Remote, RemoteSpec, SandboxEgress, Trust};
-use ether_config::config::{EgressConfig, FeedHost};
 use ether_data::types::BackendKind;
+use ether_egress::settings::{EgressConfig, FeedHost};
 use ether_mesh::node_id;
 use ether_run_tokens::{self as run_tokens, Route as GwRoute};
 use ether_runner_protocol::{Stage, StageSetup};
@@ -448,12 +448,12 @@ async fn an_agent_uses_docker_in_a_real_sandbox() {
     let proof = include_str!("../../../services/proof/engine.sh").replace("\r\n", "\n");
     let tmp = TempDir::new().unwrap();
     let node = start(&tmp).await;
-    let names: Vec<_> = ether_config::feeds::PRESETS
+    let names: Vec<_> = ether_egress::settings::feeds::PRESETS
         .iter()
         .map(|p| p.name)
         .collect();
     let cfg = EgressConfig {
-        feeds: ether_config::feeds::parse(&names.join(",")).unwrap(),
+        feeds: ether_egress::settings::feeds::parse(&names.join(",")).unwrap(),
         ..Default::default()
     };
     let egress = NodeEgress::new(node.app().clone(), "dep-1", cfg.clone());
@@ -473,7 +473,7 @@ async fn an_agent_uses_docker_in_a_real_sandbox() {
     s.image = ether_sandbox::sandbox_image::reference().into();
     s.command = vec!["ether-runner".into()];
     s.egress = Some(SandboxEgress {
-        ruled: ether_config::ruled::ruled_hosts(&cfg),
+        ruled: ether_egress::settings::ruled::ruled_hosts(&cfg),
         bypass: vec![],
         github: "none".into(),
         key: Secret::new(egress_gw::new_key()),

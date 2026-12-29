@@ -4,7 +4,7 @@
 //! Every call from a sandbox goes out through a proxy: the node's egress
 //! proxy for a local group ([`ether_sandbox::sandbox::egress`]), the platform's
 //! egress proxy for the ACA group. A call to a **ruled host** (GitHub,
-//! Azure DevOps, a configured package feed: [`ether_config::ruled::ruled_hosts`]) comes here
+//! Azure DevOps, a configured package feed: [`ether_egress::settings::ruled::ruled_hosts`]) comes here
 //! decrypted, with the sandbox's egress key (never in the sandbox):
 //!
 //! - locally the proxy terminates TLS with a leaf of the deployment's egress
@@ -42,7 +42,7 @@
 //! Each sandbox connection leaves an `egresscall` record
 //! ([`ether_data::types::EgressCall`]).
 
-use ether_config::ruled::{RuledKind, kind_of};
+use ether_egress::settings::ruled::{RuledKind, kind_of};
 use ether_git::hosts::{GITHUB, GITHUB_API};
 use ether_sandbox::names::{HOST_HEADER, KEY_HEADER};
 use std::sync::Arc;
@@ -55,9 +55,9 @@ use axum::response::{IntoResponse, Response};
 use crate::app::App;
 use crate::egress_ca::DeploymentCa;
 use crate::github_public::{self, Kind};
-use ether_config::config::{EgressConfig, FeedHost};
-use ether_config::github_public::{FILE_HOSTS, SIGNING_HOSTS};
 use ether_data::types::GitHost;
+use ether_egress::settings::github::{FILE_HOSTS, SIGNING_HOSTS};
+use ether_egress::settings::{EgressConfig, FeedHost};
 use ether_feeds::{AdoFeeds, AdoIdentity, Found, Reader};
 use ether_run_tokens::GitCred;
 use ether_sandbox::sandbox::egress::{EgressHooks, EgressRecord, RuledCall, host_matches};
@@ -1079,7 +1079,7 @@ pub fn ca_env(pem: &str) -> String {
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
-    use ether_config::ruled::ruled_hosts;
+    use ether_egress::settings::ruled::ruled_hosts;
 
     #[test]
     fn the_ruled_hosts_and_their_kinds() {
@@ -1142,13 +1142,13 @@ mod tests {
         for h in crate::github_public::STORAGE {
             assert_eq!(kind_in(h, &cfg), None);
         }
-        cfg.github = ether_config::github_public::PublicGithub::Off;
+        cfg.github = ether_egress::settings::github::PublicGithub::Off;
         for h in FILE_HOSTS.into_iter().chain(SIGNING_HOSTS) {
             assert_eq!(kind_in(h, &cfg), None);
             assert!(!ruled_hosts(&cfg).iter().any(|r| r == h));
         }
         // A deployment that made it a feed keeps the feed.
-        cfg.feeds = ether_config::feeds::parse("raw.githubusercontent.com").unwrap();
+        cfg.feeds = ether_egress::settings::feeds::parse("raw.githubusercontent.com").unwrap();
         cfg.github = Default::default();
         assert!(matches!(
             kind_in("raw.githubusercontent.com", &cfg),

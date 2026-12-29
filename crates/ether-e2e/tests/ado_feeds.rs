@@ -20,10 +20,10 @@ use ether::Node;
 use ether::egress_gw::{
     self, Credential, CredentialSource, GitConnections, NodeEgress, Purpose, RuledSandbox,
 };
-use ether_config::config::{EgressConfig, FeedHost};
 use ether_data::model::DEPLOYMENT;
 use ether_data::parts::GatewayLimits;
 use ether_data::types::{ActsAs, Agent, AgentIdSetup, BackendKind, GitAuth, GitConn, GitHost};
+use ether_egress::settings::{EgressConfig, FeedHost};
 use ether_feeds::AdoIdentity;
 use ether_feeds::testing::{FakeAzure, STORE, identity_contract, tgz};
 use ether_git::ado_feeds::PKGS;
@@ -429,7 +429,7 @@ async fn npm_ci_and_dotnet_restore_work_with_the_repositorys_normal_config() {
     let proxy = EgressProxy::new();
     assert!(proxy.set_hooks(egress.clone()));
     let policy = EgressPolicy::deny_all().with_ruled(
-        ether_config::ruled::ruled_hosts(&cfg),
+        ether_egress::settings::ruled::ruled_hosts(&cfg),
         vec![],
         Secret::new(key),
     );
