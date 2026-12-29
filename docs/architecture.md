@@ -539,7 +539,7 @@ sequenceDiagram
 ```
 
 - **Which node.** Each feature says where its requests run, as data beside its routes: a list `FORWARD` of rules, each with paths and one of four answers ([rules.rs](../crates/ether-http/src/rules.rs)). `Leader`: the leader of the space, and what a leader must say that it can do. `Chosen`: the node that the settings of the deployment choose, such as the one with the speech engine. `Asked`: the node that gets the request, also from another node that asks it. `Here`: the node that gets it from the client, for an exception from a later rule. A path with no rule runs on the node that gets it. [api.rs](../crates/ether/src/api.rs) collects the lists (`FORWARD`), the first rule that has the path counts, and [forward.rs](../crates/ether/src/forward.rs) does what it says. A test in forward.rs has the node of each kind of request.
-- **How a feature asks one node.** It uses `Nodes` ([nodes.rs](../crates/ether-http/src/nodes.rs)): `can`, `ask` for an answer and `tell` for a hint. The request goes in the same message as a forwarded one (`Envelope`), with the person's own credential, and the other node checks it in the same place (`Leader::run` in [forward.rs](../crates/ether/src/forward.rs)). The message keeps its form, because nodes of two versions talk to each other during an update; a test has its text.
+- **How a feature asks one node.** It uses `Nodes` ([nodes.rs](../crates/ether-http/src/nodes.rs)): `can`, `ask` for an answer and `tell` for a hint. The request (`NodeRequest`) takes the person's own credential from the headers of the request that the feature answers, so the feature never has it. It goes in the same message as a forwarded one (`Envelope`), and the other node checks it in the same place (`Leader::run` in [forward.rs](../crates/ether/src/forward.rs)). The message keeps its form, because nodes of two versions talk to each other during an update; a test has its text.
 - **Which leader.** `forward::target` maps a path to a space: `/s/{space}/...` goes to that space's leader; `/me`, `/people`, `/projects`, `/threads`, `/inbox` and the other shared lists go to the deployment space leader, which reads the other spaces through their leaders. Node-local paths (version, updates, storage, Nodes, the event stream, sign-in steps) stay on the node that got the request ([forward.rs](../crates/ether/src/forward.rs)).
 - **Ship before answer.** The leader answers a write only once it is in the bucket. Writes within `ship_group_ms` (200 ms) share one ship. A write not shipped within 10 s, or whose leader lost the lease first, ends with 503 and `Retry-After` ([spaces.rs](../crates/ether-core/src/spaces.rs) `local`, `durable`).
 - **Request IDs.** Each write gets a request ID where it starts. The space file keeps the last 10,000 (`_ether_req`), so a write sent again, also to a new leader, applies once ([ether-store](../crates/ether-store/src/lib.rs) `write_once`).
@@ -554,13 +554,26 @@ sequenceDiagram
 
 ### Who may ask
 
-Each operation that needs a person takes `Me`, and `Me` asks the gate of the node (`Gate`, [ether-http](../crates/ether-http/src/gate.rs)).
+The gate of the node (`Gate`, [ether-http](../crates/ether-http/src/gate.rs)) checks who asks. An operation gets the person from it in one of three ways:
+
+- **`Me`, a parameter of the handler.** Most operations that need a person take it. With nobody signed in the answer is 401, and the handler does not run.
+- **`me_and_session`.** Three of the four operations on the devices of a person and the five on their notifications need the session too, so they call it. It answers 401 as `Me` does.
+- **`session_of`.** The two pages that GitHub sends the browser back to, and the start of a sign-in that links an account, answer a person who is not signed in with a page or words, not with a 401. So they handle "nobody" themselves.
+
+The last two read the cookie only, so these routes run on the node that the browser asks. The rules for all of them:
 
 - **The gate** looks up the session of the request, renews it when it is due, and only then reads the person. In a company, a session renews only while the person is in one of the groups. If the gate cannot look the session up, the answer is 503, never 401: a 401 signs a person out in the app.
-- **One gate for a node.** Only [node.rs](../crates/ether/src/node.rs) makes one, with `Gate::new`. It fails if a company has no check of its groups, or if a different deployment has one, and then the node does not start. The gate has the same `Core`, with the same clock, and the same Entra client as the features.
+- **One gate for a node.** Only [node.rs](../crates/ether/src/node.rs) makes one, with `Gate::new`; a test takes `ether_testkit::gate`. `Gate::new` fails if a company has no check of its groups, or if a different deployment has one, and then the node does not start. The gate has the same `Core`, with the same clock, and the same Entra client as the features.
 - **A forwarded request** has the person's own session credential as its proof (`ForwardedFor`). Then only the proof counts, never the cookie. Only [forward.rs](../crates/ether/src/forward.rs) sets it.
 - **One place for all routes.** `router_and_doc` merges the router of each feature, also of a feature crate. So each route has the check for requests of other sites and goes to the leader, and it is in the API document, whose test asks each operation with no session ([tests/gate.rs](../crates/ether/tests/gate.rs)). A route that is added in another place has none of this.
-- **What CI refuses.** [crate-boundary.sh](../.github/scripts/crate-boundary.sh) fails on a second `Gate::new`, a `Me` made by hand, a handler with `Result<Me, _>`, and a request marked as forwarded outside of `forward.rs`. `Option<Me>` does not compile.
+
+**What stops a mistake**
+
+- **The types.** Only `ether-http` can make a `Me`: also a test signs a person in. A handler with `Option<Me>` or `Result<Me, Fail>` does not compile. The credential of a session is a `SessionToken`, which no log line and no answer can show.
+- **The lint.** [clippy.toml](../clippy.toml) refuses a call of `Gate::new`, `ForwardedFor::mark`, `SessionToken::expose` and `session_of`, also under another name. Each permitted place has an `#[expect(clippy::disallowed_methods, reason = "…")]`. It fails too when the lint finds nothing there.
+- **The script.** [crate-boundary.sh](../.github/scripts/crate-boundary.sh) has the list of these places, and fails when the lint is off in a different one. It also fails on `Result<Me, E>` where the compiler finds the type `E`, because that compiles.
+
+The script reads the text of the code, and code can still read the cookie or a person from the store by itself. So all of this stops mistakes. Somebody who wants to get around it can, and the review must see that.
 
 ## 6. Failover
 
@@ -839,11 +852,11 @@ A crate depends only on crates of its own layer or of an earlier one. So a chang
 | 5. End to end | `ether-e2e` | The tests of the whole node. Nothing depends on it |
 
 - **No re-exports.** A crate names the crate that has the item. A crate can re-export its own modules at its root. Today `ether`, `ether-config`, `ether-install` and `ether-client` have no item of a different crate under their own name. A few lower crates still have one.
-- **The check.** The CI job `lint` runs [crate-boundary.sh](../.github/scripts/crate-boundary.sh). It checks the layers of all crates and the re-exports of the four crates above, of `ether-http` and of each slice, and who may use the gate ([Who may ask](#who-may-ask)). A new crate needs a place in its list of layers. Its list of exceptions has one entry today, for the tests of `ether-http`, and can only become shorter.
+- **The check.** The CI job `lint` runs [crate-boundary.sh](../.github/scripts/crate-boundary.sh). It checks the layers of all crates and the re-exports of the four crates above, of `ether-http` and of each slice, and who may switch off the lint of the gate ([Who may ask](#who-may-ask)). A new crate needs a place in its list of layers. Its list of exceptions has one entry today, for the tests of `ether-http`, and can only become shorter.
 
 ### How to add or change a slice
 
-A slice is one feature in one crate: its routes, its state, its background work, its types and its tests. The example is [ether-dictation](../crates/ether-dictation/src/lib.rs) (voice to text). A pull request that changes only a slice tests the slice, and `ether` with it.
+A slice is one feature in one crate: its routes, its state, its background work, its types and its tests. The example is [ether-dictation](../crates/ether-dictation/src/lib.rs) (voice to text). A pull request that changes only a slice tests the slice, and how `ether` connects it ([what runs](#what-a-pull-request-tests)).
 
 **What the crate has**
 
@@ -853,7 +866,7 @@ A slice is one feature in one crate: its routes, its state, its background work,
 4. **Which node runs a request.** If it is not simply the node that gets it, the crate has a list `FORWARD` of rules (see [A write](#5-a-write), "Which node"). A new path that a leader serves always names a capability, because a leader of an earlier version does not know the path.
 5. **What it needs from other parts.** First look if the base has it already: the data comes from `Core`, and a feature asks another node with `Nodes` of [ether-http](../crates/ether-http/src/nodes.rs), which the state gets as an `Arc<dyn Nodes>`. If not, the crate declares a small trait, and its comment says what each implementation promises.
 6. **The proof of the trait.** One function checks each promise, and it runs for the fake in the tests of the slice, and for the real implementation where that has what it needs. For `Nodes` it is there: `nodes_contract` in [ether-testkit](../crates/ether-testkit/src/nodes.rs), beside the fake (`FakeNodes`); it runs with real nodes in `ether-e2e`. Voice to text adds what the node with the engine answers (`answers_contract` in [testing.rs](../crates/ether-dictation/src/testing.rs)). That is behind the feature `testing`, because the tests of two crates call it and a folder `tests` cannot be shared.
-7. **The tests.** They are one program, `tests/it/main.rs`. It makes a `Core`, people and a `Client::direct` with `ether-testkit`, and a gate with `Gate::new`. Only a test that needs real nodes goes to `ether-e2e`.
+7. **The tests.** They are one program, `tests/it/main.rs`. It makes a `Core`, a gate, people and a `Client::direct` with `ether-testkit`. `forwarded` sends a request as another node does. Only a test that needs real nodes goes to `ether-e2e`. The crate has no other test program and no test in a doc comment: CI does not run them for a change of only slices.
 
 **What `ether` gets**
 
@@ -868,9 +881,10 @@ A slice is one feature in one crate: its routes, its state, its background work,
 1. **[crate-boundary.sh](../.github/scripts/crate-boundary.sh):** the name in the line `slice`.
 2. **[groups.txt](../crates/ether-e2e/groups.txt):** the end-to-end tests that a change of the slice needs.
 3. **[tests/gate.rs](../crates/ether/tests/gate.rs):** one route in `a_gateway_that_leads_has_the_routes_of_each_feature`, and one in `each_router_keeps_its_limit_of_a_body`. The test of each operation with no session needs no change. If it fails, the router is in the wrong place.
-4. This page (the layers and the code map) and [decisions.md](decisions.md#the-crates-owner-2026-12-28).
+4. **[wiring.txt](../crates/ether/tests/wiring.txt):** nothing. But a test of the feature that is still in `crates/ether/tests` moves to the slice: changes.test.sh fails when a test there uses the slice and is not in this list.
+5. This page (the layers and the code map) and [decisions.md](decisions.md#the-crates-owner-2026-12-28).
 
-**When you change a slice,** run `cargo test -p ether-dictation`: it compiles neither `ether` nor a different slice. If you change a promise of a trait, change its comment, its check and both implementations. When you move a type into a slice, keep its name: the name is in the API document, and `web/openapi.json` must stay the same.
+**When you change a slice,** run `cargo test -p ether-dictation`: it compiles neither `ether` nor a different slice. Then run the modules of wiring.txt: `cargo test -p ether --test it -- gate:: api:: cli::`. If you change a promise of a trait, change its comment, its check and both implementations. When you move a type into a slice, keep its name: the name is in the API document, and `web/openapi.json` must stay the same.
 
 ### Code for one OS
 
@@ -891,8 +905,8 @@ What it does not have: a lease, a second node, the gateway, the loops of the nod
 
 A test that starts a node is slow: it opens stores, holds leases and listens on ports. These tests are in two places:
 
-- **[crates/ether/tests](../crates/ether/tests/it.rs), the program `it`:** that the node is put together right (each route, the sign-in in front of it, the command line), and the tests of the features that have no crate of their own yet. They go with the feature when it gets one. The tests of `ether chat` ([local_session.rs](../crates/ether/tests/local_session.rs)) stay here, because Cargo gives the real program `ether` only to the tests of its own crate.
-- **[crates/ether-e2e](../crates/ether-e2e/tests/e2e.rs), the program `e2e`:** what needs a whole node and several features at once: the run path, the owner of a run, failover, restore, the egress layer, the move of a store. Nothing depends on this crate.
+- **[crates/ether/tests](../crates/ether/tests/it.rs), the program `it`:** that the node is put together right (each route, the sign-in in front of it, the command line), and the tests of the features that have no crate of their own yet. They go with the feature when it gets one.
+- **[crates/ether-e2e](../crates/ether-e2e/tests/e2e.rs), the program `e2e`:** what needs a whole node and several features at once: the run path, the owner of a run, failover, restore, the egress layer, the move of a store, `ether chat`, how a computer gets `ether`. Nothing depends on this crate. Some of these tests start the real program. Cargo gives a program only to the tests of its own package, so `ether-e2e` has one too: both are only a call of [`ether::cli::main`](../crates/ether/src/cli.rs).
 
 Both take the settings of a test node and the fakes of Azure and Microsoft Entra from [ether-nodekit](../crates/ether-nodekit/src/lib.rs). It does not depend on `ether`: with that, `ether` and its tests would need each other.
 
@@ -905,12 +919,14 @@ The CI job `changes` looks at the changed files ([changes.sh](../.github/scripts
 | Changed | Crates that CI checks |
 | --- | --- |
 | A file in the folder of a crate | This crate and all crates that depend on it |
+| Only slices (the line `slice` in crate-boundary.sh) | The slices, and of `ether` only the tests that prove its wiring |
 | Only docs, the web app, deploy files or the version of a release (the same one in `Cargo.toml`, `Cargo.lock` and `web/openapi.json`) | None |
 | A dependency in `Cargo.lock`, the root `Cargo.toml`, the Rust version, CI, scripts, the runner, or a file that is not known | All |
 
 - **Files outside the crates.** Some crates embed or read files from other folders, such as `runner/src/` or `web/openapi.json`. Each of these files selects all crates. The list is `hidden` in changes.sh, and its test ([changes.test.sh](../.github/scripts/changes.test.sh)) fails when an embedded file is missing there. The test covers `include_str!`, `include_bytes!`, `include!` and `#[path]`, and it fails when the path of an `include` is not plain text. It does not find a file that Rust code reads while it runs: add such a file by hand.
-- **End to end.** `ether-e2e` depends on every crate, so by its dependencies it would run each time. In place of that, [groups.txt](../crates/ether-e2e/groups.txt) gives each group of its tests the crates that it needs a run for. A change of one of those crates runs the group; a change of `ether`, of the tests themselves or of a base crate runs all groups; so does a file that selects all crates. On a pull request the job `end-to-end` runs them, and the job `rust` leaves them out. A name in the list that does not exist, and a test file that is not in it, fail changes.test.sh.
-- **What a pull request can miss.** A change of a crate that is not in the line of a group can still break that group. The run on `main` finds it, so look at that run after a merge.
+- **Only slices.** `ether` depends on every slice, so by its dependencies all its tests would run. But a slice cannot reach a different one (crate-boundary.sh checks that), so it can break `ether` only where the two connect: the routes, the sign-in in front of them, the limits, the API document, the start of a node. The modules of the program `it` that prove this are in [wiring.txt](../crates/ether/tests/wiring.txt): `gate`, `api` and `cli`. CI runs only these, the tests of the slices and their end-to-end groups. Clippy still checks all of `ether`. changes.test.sh fails when wiring.txt names a module that does not exist, and when a different test of `ether` uses a slice or has its name. If the change also has a crate that is no slice, `Cargo.lock` (a new dependency) or `web/openapi.json` (a new API), the other rows of the table count, and all tests of `ether` run.
+- **End to end.** `ether-e2e` depends on every crate, so by its dependencies it would run each time. In place of that, [groups.txt](../crates/ether-e2e/groups.txt) gives each group of its tests the crates that it needs a run for. A change of one of those crates runs the group; a change of `ether`, of the tests themselves or of a base crate runs all groups; so does a file that selects all crates. On a pull request the job `end-to-end` runs them, and the job `rust` leaves them out. Each crate of the workspace is in the list: a crate that no group proves is in the line `none`, with the reason. changes.test.sh fails for a crate or a test file that is missing there, and for a name that does not exist.
+- **What a pull request can miss.** A change of a crate that is not in the line of a group can still break that group. A change of only slices can break a test of `ether` that is not in wiring.txt: one that uses the feature only through HTTP, or one that feels a feature of a shared dependency that the slice turned on in its `Cargo.toml` with the same `Cargo.lock`. No script can prove that there is none. The run on `main` finds it, so look at that run after a merge.
 - **After the merge.** On `main`, for a release and for a run by hand, all crates are tested on every OS, with every end-to-end group. Each night the groups that depend on time run many times ([repeat.sh](../.github/scripts/repeat.sh)).
 
 ## Keep this page current

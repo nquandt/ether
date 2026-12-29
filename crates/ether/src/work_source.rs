@@ -498,11 +498,7 @@ fn words(s: &str) -> String {
 /// ones that Ether wrote there. Empty for an item that is of Ether only.
 #[utoipa::path(get, path = "/work/{id}/source-comments", tag = "work", params(("id" = String, Path)),
     responses((status = 200, body = Vec<OutsideComment>), (status = 400, body = ApiError), (status = 404, body = ApiError)))]
-async fn source_comments(
-    State(app): S,
-    Me(p): Me,
-    Path(id): Path<String>,
-) -> R<Vec<OutsideComment>> {
+async fn source_comments(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<OutsideComment>> {
     let (t, i) = crate::tools::api::readable_item(&app, &p, &id).await?;
     let Some(s) = i.source.as_ref().filter(|s| s.live) else {
         return Ok(Json(Vec::new()));
@@ -570,7 +566,7 @@ async fn as_admin(app: &Core, p: &Person, id: &str) -> Result<(String, Project),
 /// Where the project takes its work items from.
 #[utoipa::path(get, path = "/projects/{id}/work-source", tag = "projects", params(("id" = String, Path)),
     responses((status = 200, body = WorkSourceView), (status = 404, body = ApiError)))]
-async fn work_source(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<WorkSourceView> {
+async fn work_source(State(app): S, p: Me, Path(id): Path<String>) -> R<WorkSourceView> {
     let (t, pr) = readable_project(&app, &p, &id).await?;
     Ok(Json(view(&app, &t, &pr).await?))
 }
@@ -582,7 +578,7 @@ async fn work_source(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Work
     responses((status = 200, body = WorkSourceView), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
 async fn set_work_source(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<WorkSource>,
 ) -> R<WorkSourceView> {
@@ -612,7 +608,7 @@ async fn set_work_source(
 /// worked with go away; the others stay as items of Ether.
 #[utoipa::path(delete, path = "/projects/{id}/work-source", tag = "projects", params(("id" = String, Path)),
     responses((status = 200, body = WorkSourceView), (status = 403, body = ApiError)))]
-async fn stop_work_source(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<WorkSourceView> {
+async fn stop_work_source(State(app): S, p: Me, Path(id): Path<String>) -> R<WorkSourceView> {
     let (t, mut pr) = as_admin(&app, &p, &id).await?;
     let mut cmds = vec![
         patch_cmd::<Project>(&pr.id, json!({"work_source": null})),
@@ -634,7 +630,7 @@ async fn stop_work_source(State(app): S, Me(p): Me, Path(id): Path<String>) -> R
 /// Reads the work items of the project's source now.
 #[utoipa::path(post, path = "/projects/{id}/work-source/sync", tag = "projects", params(("id" = String, Path)),
     responses((status = 200, body = WorkSourceView), (status = 400, body = ApiError)))]
-async fn sync_work_source(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<WorkSourceView> {
+async fn sync_work_source(State(app): S, p: Me, Path(id): Path<String>) -> R<WorkSourceView> {
     let (t, pr) = readable_project(&app, &p, &id).await?;
     writable(&pr)?;
     if pr.work_source.is_none() {

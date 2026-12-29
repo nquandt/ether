@@ -414,7 +414,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
 /// The certificates of the nodes, for `ether owner renew` (owner).
 #[utoipa::path(get, path = "/certificates", tag = "nodes",
     responses((status = 200, body = CertsView), (status = 403, body = ApiError)))]
-async fn certificates(State(app): S, Me(p): Me) -> R<CertsView> {
+async fn certificates(State(app): S, p: Me) -> R<CertsView> {
     if !p.owner {
         return Err(forbidden("only an owner can see the certificates"));
     }
@@ -426,7 +426,7 @@ async fn certificates(State(app): S, Me(p): Me) -> R<CertsView> {
 /// The node takes it by itself, with no restart.
 #[utoipa::path(post, path = "/certificates", tag = "nodes", request_body = Renewal,
     responses((status = 200, body = CertsView), (status = 400, body = ApiError), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
-async fn renew_certificate(State(app): S, Me(p): Me, Json(b): Json<Renewal>) -> R<CertsView> {
+async fn renew_certificate(State(app): S, p: Me, Json(b): Json<Renewal>) -> R<CertsView> {
     if !p.owner {
         return Err(forbidden("only an owner can renew a certificate"));
     }

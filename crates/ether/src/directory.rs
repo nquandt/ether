@@ -100,7 +100,7 @@ fn standing_of(request: Option<&InboxItem>, now: u64) -> Standing {
 /// open, and those that they can ask to join.
 #[utoipa::path(get, path = "/projects/directory", tag = "projects",
     responses((status = 200, body = Vec<DirectoryEntry>)))]
-async fn project_directory(State(app): S, Me(p): Me) -> R<Vec<DirectoryEntry>> {
+async fn project_directory(State(app): S, p: Me) -> R<Vec<DirectoryEntry>> {
     let t = team(&app).await?;
     let people = app.spaces.every::<Person>(DEPLOYMENT, None).await?;
     let now = now_ms();
@@ -148,7 +148,7 @@ pub struct JoinAsk {
     responses((status = 200, body = InboxItem), (status = 400, body = ApiError), (status = 404, body = ApiError)))]
 async fn ask_to_join(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<JoinAsk>,
 ) -> R<InboxItem> {
@@ -197,7 +197,7 @@ async fn ask_to_join(
     responses((status = 204), (status = 404, body = ApiError)))]
 async fn take_back_join(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
 ) -> Result<axum::http::StatusCode, Fail> {
     let t = team(&app).await?;

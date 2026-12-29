@@ -89,6 +89,12 @@ async fn new_session(
     Ok(jar.add(c))
 }
 
+/// Removes the cookie of [`new_session`] in the browser. The browser finds it by
+/// its name and its path, so both are the same here.
+fn without_session(jar: CookieJar) -> CookieJar {
+    jar.remove(Cookie::build(COOKIE).path("/"))
+}
+
 /// The device label of a request, from its `User-Agent` header.
 fn label_of(headers: &HeaderMap) -> String {
     device_label(
@@ -308,11 +314,11 @@ async fn sign_out(State(app): S, jar: CookieJar) -> Result<(CookieJar, StatusCod
             )
             .await?;
     }
-    Ok((jar.remove(Cookie::from(COOKIE)), StatusCode::NO_CONTENT))
+    Ok((without_session(jar), StatusCode::NO_CONTENT))
 }
 
 #[utoipa::path(get, path = "/me", tag = "setup", responses((status = 200, body = MeInfo), (status = 401, body = ApiError)))]
-async fn me(State(app): S, Me(p): Me) -> R<MeInfo> {
+async fn me(State(app): S, p: Me) -> R<MeInfo> {
     let d = app
         .deployment()
         .await?
@@ -336,7 +342,7 @@ async fn me(State(app): S, Me(p): Me) -> R<MeInfo> {
         None => None,
     };
     Ok(Json(MeInfo {
-        person: p,
+        person: p.into_person(),
         deployment: d,
         spaces,
         oidc_linked,
@@ -350,7 +356,7 @@ async fn me(State(app): S, Me(p): Me) -> R<MeInfo> {
 /// again.
 #[utoipa::path(delete, path = "/me/microsoft", tag = "setup",
     responses((status = 204, description = "Forgotten")))]
-async fn forget_microsoft(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
+async fn forget_microsoft(State(app): S, p: Me) -> Result<StatusCode, Fail> {
     crate::identity::forget_all(&app, &p).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -376,7 +382,8 @@ pub struct MePatch {
 /// Changes the signed-in person's own name, email or settings.
 #[utoipa::path(patch, path = "/me", tag = "setup", request_body = MePatch,
     responses((status = 200, body = Person), (status = 400, body = ApiError), (status = 409, body = ChangedError)))]
-async fn patch_me(State(app): S, Me(mut p): Me, Json(b): Json<MePatch>) -> R<Person> {
+async fn patch_me(State(app): S, me: Me, Json(b): Json<MePatch>) -> R<Person> {
+    let mut p = me.into_person();
     let before = p.clone();
     if let Some(n) = b.name {
         let n = n.trim();
@@ -422,7 +429,7 @@ async fn space_nodes_of(app: &Core, p: &Person) -> Vec<String> {
 /// lead or follow it (if its certificate allows the space too).
 #[utoipa::path(put, path = "/me/space-nodes/{node}", tag = "setup", params(("node" = String, Path)),
     responses((status = 200, body = Person), (status = 404, body = ApiError)))]
-async fn add_space_node(State(app): S, Me(p): Me, Path(node): Path<String>) -> R<Person> {
+async fn add_space_node(State(app): S, p: Me, Path(node): Path<String>) -> R<Person> {
     let known = node == app.node_id
         || app
             .spaces
@@ -437,17 +444,17 @@ async fn add_space_node(State(app): S, Me(p): Me, Path(node): Path<String>) -> R
     if !list.contains(&node) {
         list.push(node);
     }
-    set_space_nodes(&app, p, list).await
+    set_space_nodes(&app, p.into_person(), list).await
 }
 
 /// Takes a node's opt-in back: it no longer leads or follows the signed-in
 /// person's personal space. The last node stays.
 #[utoipa::path(delete, path = "/me/space-nodes/{node}", tag = "setup", params(("node" = String, Path)),
     responses((status = 200, body = Person), (status = 400, body = ApiError)))]
-async fn remove_space_node(State(app): S, Me(p): Me, Path(node): Path<String>) -> R<Person> {
+async fn remove_space_node(State(app): S, p: Me, Path(node): Path<String>) -> R<Person> {
     let mut list = space_nodes_of(&app, &p).await;
     if !list.contains(&node) {
-        return Ok(Json(p));
+        return Ok(Json(p.into_person()));
     }
     list.retain(|n| *n != node);
     if list.is_empty() {
@@ -455,7 +462,7 @@ async fn remove_space_node(State(app): S, Me(p): Me, Path(node): Path<String>) -
             "your personal space needs at least one node: opt another node in first",
         ));
     }
-    set_space_nodes(&app, p, list).await
+    set_space_nodes(&app, p.into_person(), list).await
 }
 
 async fn set_space_nodes(app: &App, mut p: Person, list: Vec<String>) -> R<Person> {
@@ -497,11 +504,7 @@ pub struct DeploymentPatch {
 
 #[utoipa::path(patch, path = "/deployment", tag = "setup", request_body = DeploymentPatch,
     responses((status = 200, body = Deployment), (status = 409, body = ChangedError)))]
-async fn patch_deployment(
-    State(app): S,
-    Me(p): Me,
-    Json(b): Json<DeploymentPatch>,
-) -> R<Deployment> {
+async fn patch_deployment(State(app): S, p: Me, Json(b): Json<DeploymentPatch>) -> R<Deployment> {
     if !p.owner {
         return Err(forbidden("only an owner can change the deployment"));
     }
@@ -556,7 +559,7 @@ pub struct Invite {
 
 /// Makes a one-time invite for a team member (10 minutes).
 #[utoipa::path(post, path = "/invites", tag = "setup", responses((status = 200, body = Invite)))]
-async fn invite(State(app): S, Me(p): Me) -> R<Invite> {
+async fn invite(State(app): S, p: Me) -> R<Invite> {
     if !p.owner {
         return Err(forbidden("only an owner can invite people"));
     }
@@ -601,7 +604,7 @@ impl From<crate::offboard::No> for Fail {
     responses((status = 200, body = crate::offboard::RemovalPlan), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn removal_plan(
     State(app): S,
-    Me(me): Me,
+    me: Me,
     Path(id): Path<String>,
 ) -> R<crate::offboard::RemovalPlan> {
     if !me.owner {
@@ -620,7 +623,7 @@ async fn removal_plan(
 #[utoipa::path(delete, path = "/people/{id}/access", tag = "setup",
     params(("id" = String, Path, description = "The person's ID")),
     responses((status = 200, body = Person), (status = 400, body = ApiError), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
-async fn remove_person(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<Person> {
+async fn remove_person(State(app): S, me: Me, Path(id): Path<String>) -> R<Person> {
     Ok(Json(crate::offboard::remove(&app, &me, &id).await?))
 }
 
@@ -630,7 +633,7 @@ async fn remove_person(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<P
 #[utoipa::path(put, path = "/people/{id}/access", tag = "setup",
     params(("id" = String, Path, description = "The person's ID")),
     responses((status = 200, body = Person), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
-async fn restore_person(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<Person> {
+async fn restore_person(State(app): S, me: Me, Path(id): Path<String>) -> R<Person> {
     if !me.owner {
         return Err(forbidden("only an owner can let people back in"));
     }
@@ -729,7 +732,7 @@ pub struct DevicePatch {
     request_body = DevicePatch, responses((status = 204), (status = 404, body = ApiError)))]
 async fn name_device(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<DevicePatch>,
 ) -> Result<StatusCode, Fail> {
@@ -773,7 +776,7 @@ async fn sign_out_device(
     own_session(&app, &p, &id).await?;
     delete_session(&app, &id).await?;
     let jar = if id == this.id {
-        jar.remove(Cookie::build(COOKIE).path("/"))
+        without_session(jar)
     } else {
         jar
     };
@@ -1064,7 +1067,7 @@ async fn pair_status(
 /// signed-in person sees them: approval signs the device in as the approver.
 #[utoipa::path(get, path = "/pairings", tag = "setup",
     responses((status = 200, body = Vec<PairRequest>), (status = 401, body = ApiError)))]
-async fn pairings(State(app): S, Me(p): Me) -> R<Vec<PairRequest>> {
+async fn pairings(State(app): S, p: Me) -> R<Vec<PairRequest>> {
     let now = app.now();
     let mut out: Vec<PairRequest> = app
         .spaces
@@ -1081,7 +1084,7 @@ async fn pairings(State(app): S, Me(p): Me) -> R<Vec<PairRequest>> {
 /// One pairing request: the page that the QR link opens.
 #[utoipa::path(get, path = "/pairings/{id}", tag = "setup", params(("id" = String, Path)),
     responses((status = 200, body = PairRequest), (status = 404, body = ApiError)))]
-async fn get_pairing(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<PairRequest> {
+async fn get_pairing(State(app): S, p: Me, Path(id): Path<String>) -> R<PairRequest> {
     let x = app
         .spaces
         .get::<Pairing>(DEPLOYMENT, &id)
@@ -1104,7 +1107,7 @@ pub struct PairAnswer {
     responses((status = 200, body = PairRequest), (status = 400, body = ApiError)))]
 async fn answer_pairing(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<PairAnswer>,
 ) -> R<PairRequest> {
@@ -1231,7 +1234,7 @@ pub struct OidcSettings {
 /// sign-in.
 #[utoipa::path(put, path = "/oidc", tag = "setup", request_body = OidcSettings,
     responses((status = 200, body = OidcInfo), (status = 400, body = ApiError), (status = 409, body = ChangedError)))]
-async fn set_oidc(State(app): S, Me(p): Me, Json(b): Json<OidcSettings>) -> R<OidcInfo> {
+async fn set_oidc(State(app): S, p: Me, Json(b): Json<OidcSettings>) -> R<OidcInfo> {
     if !p.owner {
         return Err(forbidden("only an owner can set the sign-in provider"));
     }
@@ -1297,7 +1300,7 @@ async fn set_oidc(State(app): S, Me(p): Me, Json(b): Json<OidcSettings>) -> R<Oi
 /// Removes the OIDC provider (owners only). Claim codes still sign people in.
 /// Refused when the deployment sets Entra sign-in.
 #[utoipa::path(delete, path = "/oidc", tag = "setup", responses((status = 204)))]
-async fn delete_oidc(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
+async fn delete_oidc(State(app): S, p: Me) -> Result<StatusCode, Fail> {
     if !p.owner {
         return Err(forbidden("only an owner can remove the sign-in provider"));
     }
@@ -1445,6 +1448,10 @@ async fn drop_expired_logins(app: &Core) -> Result<(), SpaceError> {
 async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String, String), String> {
     let p = sign_in_provider(app).await?;
     let link_person = if q.link {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a browser opens this: the answer is a page"
+        )]
         let (_, me) = session_of(&app.gate, jar)
             .await
             .map_err(|e| e.words())?
@@ -2076,7 +2083,7 @@ pub(crate) fn visible_to(person: Option<&str>, personal_kind: bool, me: &Person)
 /// The shared models and the signed-in person's own personal logins. Other
 /// people's personal logins are not listed.
 #[utoipa::path(get, path = "/backends", tag = "models", responses((status = 200, body = Vec<Backend>)))]
-async fn backends(State(app): S, Me(p): Me) -> R<Vec<Backend>> {
+async fn backends(State(app): S, p: Me) -> R<Vec<Backend>> {
     let all = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
     Ok(Json(
         all.into_iter()
@@ -2149,7 +2156,7 @@ async fn azure_models(_me: Me) -> Json<Vec<&'static str>> {
 /// node (see `GET /pi-logins`).
 #[utoipa::path(post, path = "/backends", tag = "models", request_body = NewBackend,
     responses((status = 200, body = Backend), (status = 400, body = ApiError)))]
-async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<Backend> {
+async fn add_backend(State(app): S, p: Me, Json(b): Json<NewBackend>) -> R<Backend> {
     if b.kind == BackendKind::GithubCopilot {
         return Err(bad(
             "sign in with GitHub Copilot instead (POST /copilot/sign-in)",
@@ -2228,11 +2235,7 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
 
 #[utoipa::path(delete, path = "/backends/{id}", tag = "models", params(("id" = String, Path)),
     responses((status = 204)))]
-async fn delete_backend(
-    State(app): S,
-    Me(p): Me,
-    Path(id): Path<String>,
-) -> Result<StatusCode, Fail> {
+async fn delete_backend(State(app): S, p: Me, Path(id): Path<String>) -> Result<StatusCode, Fail> {
     let be = app.spaces.get::<Backend>(DEPLOYMENT, &id).await?;
     match &be {
         Some(b) => may_change_backend(b, &p)?,
@@ -2280,7 +2283,7 @@ pub struct BackendPatch {
     responses((status = 200, body = Backend), (status = 400, body = ApiError), (status = 409, body = ChangedError)))]
 async fn patch_backend(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<BackendPatch>,
 ) -> R<Backend> {
@@ -2322,7 +2325,7 @@ pub struct DeviceSignIn {
 /// `GET /copilot/sign-in`. The login serves only this person's own runs.
 #[utoipa::path(post, path = "/copilot/sign-in", tag = "models",
     responses((status = 200, body = DeviceSignIn), (status = 502, body = ApiError)))]
-async fn copilot_sign_in(State(app): S, Me(p): Me) -> R<DeviceSignIn> {
+async fn copilot_sign_in(State(app): S, p: Me) -> R<DeviceSignIn> {
     let s = crate::copilot::start_sign_in(&app, &p.id)
         .await
         .map_err(|e| Fail::new(StatusCode::BAD_GATEWAY, "unavailable", e))?;
@@ -2337,7 +2340,7 @@ async fn copilot_sign_in(State(app): S, Me(p): Me) -> R<DeviceSignIn> {
 /// The signed-in person's device sign-in on this node.
 #[utoipa::path(get, path = "/copilot/sign-in", tag = "models",
     responses((status = 200, body = crate::copilot::CopilotSignIn), (status = 404, body = ApiError)))]
-async fn copilot_status(State(app): S, Me(p): Me) -> R<crate::copilot::CopilotSignIn> {
+async fn copilot_status(State(app): S, p: Me) -> R<crate::copilot::CopilotSignIn> {
     app.copilot
         .status(&p.id)
         .map(Json)
@@ -2346,7 +2349,7 @@ async fn copilot_status(State(app): S, Me(p): Me) -> R<crate::copilot::CopilotSi
 
 /// Stops the signed-in person's device sign-in.
 #[utoipa::path(delete, path = "/copilot/sign-in", tag = "models", responses((status = 204)))]
-async fn copilot_cancel(State(app): S, Me(p): Me) -> StatusCode {
+async fn copilot_cancel(State(app): S, p: Me) -> StatusCode {
     app.copilot.cancel(&p.id);
     StatusCode::NO_CONTENT
 }
@@ -2354,7 +2357,7 @@ async fn copilot_cancel(State(app): S, Me(p): Me) -> StatusCode {
 /// Signs the person out of GitHub Copilot: removes their `github_copilot`
 /// backend and its GitHub token.
 #[utoipa::path(delete, path = "/copilot", tag = "models", responses((status = 204)))]
-async fn copilot_sign_out(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
+async fn copilot_sign_out(State(app): S, p: Me) -> Result<StatusCode, Fail> {
     app.copilot.cancel(&p.id);
     let mine: Vec<Backend> = app
         .spaces
@@ -2429,7 +2432,7 @@ pub struct NewGitConn {
 }
 
 #[utoipa::path(get, path = "/git", tag = "git", responses((status = 200, body = Vec<GitConn>)))]
-async fn git_conns(State(app): S, Me(p): Me) -> R<Vec<GitConn>> {
+async fn git_conns(State(app): S, p: Me) -> R<Vec<GitConn>> {
     let all = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
     Ok(Json(
         all.into_iter()
@@ -2456,7 +2459,7 @@ fn shown_git(mut g: GitConn, p: &Person) -> GitConn {
 /// checks it first: for an app, it gets one installation token.
 #[utoipa::path(post, path = "/git", tag = "git", request_body = NewGitConn,
     responses((status = 200, body = GitConn), (status = 400, body = ApiError)))]
-async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitConn> {
+async fn add_git(State(app): S, p: Me, Json(b): Json<NewGitConn>) -> R<GitConn> {
     if b.auth == Some(GitAuth::App) {
         return add_github_app(&app, &p, b).await.map(Json);
     }
@@ -2684,11 +2687,7 @@ pub struct NewGithubSignIn {
 /// (follow it with `GET /git/sign-in`). It makes a personal connection.
 #[utoipa::path(post, path = "/git/sign-in", tag = "git", request_body = NewGithubSignIn,
     responses((status = 200, body = GithubSignIn), (status = 502, body = ApiError)))]
-async fn github_sign_in(
-    State(app): S,
-    Me(p): Me,
-    Json(b): Json<NewGithubSignIn>,
-) -> R<GithubSignIn> {
+async fn github_sign_in(State(app): S, p: Me, Json(b): Json<NewGithubSignIn>) -> R<GithubSignIn> {
     crate::github_user::start(&app, &p.id, b.app.as_deref())
         .await
         .map(Json)
@@ -2698,7 +2697,7 @@ async fn github_sign_in(
 /// The signed-in person's sign-in to GitHub.
 #[utoipa::path(get, path = "/git/sign-in", tag = "git",
     responses((status = 200, body = GithubSignIn), (status = 404, body = ApiError)))]
-async fn github_sign_in_status(State(app): S, Me(p): Me) -> R<GithubSignIn> {
+async fn github_sign_in_status(State(app): S, p: Me) -> R<GithubSignIn> {
     crate::github_user::status(&app, &p.id)
         .await?
         .map(Json)
@@ -2707,7 +2706,7 @@ async fn github_sign_in_status(State(app): S, Me(p): Me) -> R<GithubSignIn> {
 
 /// Stops the signed-in person's sign-in to GitHub.
 #[utoipa::path(delete, path = "/git/sign-in", tag = "git", responses((status = 204)))]
-async fn github_sign_in_cancel(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
+async fn github_sign_in_cancel(State(app): S, p: Me) -> Result<StatusCode, Fail> {
     crate::github_user::cancel(&app, &p.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2731,7 +2730,7 @@ fn may_change_git(c: &GitConn, p: &Person, what: &str) -> Result<(), Fail> {
 /// came after the connection was made.
 #[utoipa::path(post, path = "/git/{id}/refresh", tag = "git", params(("id" = String, Path)),
     responses((status = 200, body = GitConn), (status = 400, body = ApiError)))]
-async fn refresh_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<GitConn> {
+async fn refresh_git(State(app): S, p: Me, Path(id): Path<String>) -> R<GitConn> {
     let conn = app
         .spaces
         .get::<GitConn>(DEPLOYMENT, &id)
@@ -2755,7 +2754,7 @@ async fn refresh_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<GitC
 }
 
 #[utoipa::path(delete, path = "/git/{id}", tag = "git", params(("id" = String, Path)), responses((status = 204)))]
-async fn delete_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> Result<StatusCode, Fail> {
+async fn delete_git(State(app): S, p: Me, Path(id): Path<String>) -> Result<StatusCode, Fail> {
     let conn = app.spaces.get::<GitConn>(DEPLOYMENT, &id).await?;
     if let Some(c) = &conn {
         may_change_git(c, &p, "remove")?;
@@ -2789,7 +2788,7 @@ async fn delete_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> Result<
 
 #[utoipa::path(get, path = "/git/{id}/repos", tag = "git", params(("id" = String, Path)),
     responses((status = 200, body = Vec<Repo>)))]
-async fn git_repos(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<Vec<Repo>> {
+async fn git_repos(State(app): S, me: Me, Path(id): Path<String>) -> R<Vec<Repo>> {
     let conn = app
         .spaces
         .get::<GitConn>(DEPLOYMENT, &id)
@@ -2878,7 +2877,7 @@ fn in_readable(project: Option<&str>, ids: &HashSet<String>) -> bool {
 /// The projects that the signed-in person is a member of (all of them for
 /// the owner of the deployment).
 #[utoipa::path(get, path = "/projects", tag = "projects", responses((status = 200, body = Vec<Project>)))]
-async fn projects(State(app): S, Me(p): Me) -> R<Vec<Project>> {
+async fn projects(State(app): S, p: Me) -> R<Vec<Project>> {
     let t = team(&app).await?;
     let mut list = app.spaces.list::<Project>(&t, None).await?;
     list.retain(|pr| pr.readable_by(&p));
@@ -2951,7 +2950,7 @@ fn project_repos(list: Vec<NewRepo>) -> Result<Vec<ProjectRepo>, Fail> {
 
 #[utoipa::path(post, path = "/projects", tag = "projects", request_body = NewProject,
     responses((status = 200, body = Project)))]
-async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<Project> {
+async fn add_project(State(app): S, p: Me, Json(b): Json<NewProject>) -> R<Project> {
     Ok(Json(make_project(&app, &p, b, new_id("prj")).await?))
 }
 
@@ -3113,7 +3112,7 @@ fn author_names(list: Vec<String>) -> Result<Vec<String>, Fail> {
     request_body = ProjectPatch, responses((status = 200, body = Project), (status = 403, body = ApiError), (status = 409, body = ChangedError)))]
 async fn patch_project(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<ProjectPatch>,
 ) -> R<Project> {
@@ -3312,7 +3311,7 @@ async fn may_audit(app: &Core, p: &Person, f: &AuditFilter) -> Result<String, Fa
     responses((status = 200, body = AuditPage), (status = 403, body = ApiError)))]
 async fn audit_page(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Q(f): Q<AuditFilter>,
     Q(at): Q<AuditPlace>,
 ) -> R<AuditPage> {
@@ -3334,7 +3333,7 @@ async fn audit_page(
     responses((status = 200, body = String, content_type = "text/csv"), (status = 403, body = ApiError)))]
 async fn audit_export(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Q(f): Q<AuditFilter>,
     Q(file): Q<AuditFile>,
 ) -> Result<Response, Fail> {
@@ -3375,7 +3374,7 @@ pub(crate) fn admin_of(p: &Person, pr: &Project) -> bool {
 /// it, and only while none of its threads works.
 #[utoipa::path(post, path = "/projects/{id}/archive", tag = "projects", params(("id" = String, Path)),
     responses((status = 200, body = Project), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
-async fn archive_project(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Project> {
+async fn archive_project(State(app): S, p: Me, Path(id): Path<String>) -> R<Project> {
     Ok(Json(archive(&app, &p, &id).await?))
 }
 
@@ -3429,7 +3428,7 @@ pub(crate) async fn archive(app: &Core, p: &Person, id: &str) -> Result<Project,
 /// Unarchives a project: it is writable again and back in the main list.
 #[utoipa::path(post, path = "/projects/{id}/unarchive", tag = "projects", params(("id" = String, Path)),
     responses((status = 200, body = Project), (status = 403, body = ApiError)))]
-async fn unarchive_project(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Project> {
+async fn unarchive_project(State(app): S, p: Me, Path(id): Path<String>) -> R<Project> {
     let t = team(&app).await?;
     let mut pr = app
         .spaces
@@ -3447,7 +3446,7 @@ async fn unarchive_project(State(app): S, Me(p): Me, Path(id): Path<String>) -> 
 }
 
 #[utoipa::path(get, path = "/agents", tag = "agents", responses((status = 200, body = Vec<ListedAgent>)))]
-async fn agents(State(app): S, Me(p): Me) -> R<Vec<ListedAgent>> {
+async fn agents(State(app): S, p: Me) -> R<Vec<ListedAgent>> {
     let t = team(&app).await?;
     let ids = readable_ids(&app, &p).await?;
     let all = app.spaces.list::<Agent>(&t, None).await?;
@@ -3466,7 +3465,7 @@ pub struct NewAgent {
 
 #[utoipa::path(post, path = "/agents", tag = "agents", request_body = NewAgent,
     responses((status = 200, body = Agent)))]
-async fn add_agent(State(app): S, Me(p): Me, Json(b): Json<NewAgent>) -> R<Agent> {
+async fn add_agent(State(app): S, p: Me, Json(b): Json<NewAgent>) -> R<Agent> {
     if !p.owner {
         return Err(forbidden("only an owner can add an agent"));
     }
@@ -3524,7 +3523,7 @@ pub struct AgentPatch {
     request_body = AgentPatch, responses((status = 200, body = Agent), (status = 409, body = ChangedError)))]
 async fn patch_agent(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<AgentPatch>,
 ) -> R<Agent> {
@@ -3608,7 +3607,7 @@ pub struct AgentIdCheck {
 /// shows here and not in the first run.
 #[utoipa::path(post, path = "/agents/{id}/check", tag = "agents", params(("id" = String, Path)),
     responses((status = 200, body = AgentIdCheck), (status = 400, body = ApiError)))]
-async fn check_agent(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<AgentIdCheck> {
+async fn check_agent(State(app): S, p: Me, Path(id): Path<String>) -> R<AgentIdCheck> {
     if !p.owner {
         return Err(forbidden("only an owner can check an agent"));
     }
@@ -3659,7 +3658,7 @@ const AGENT_RUNS: usize = 50;
 /// Only the runs of projects that the signed-in person may read.
 #[utoipa::path(get, path = "/agents/{id}/runs", tag = "agents", params(("id" = String, Path)),
     responses((status = 200, body = Vec<Run>), (status = 404, body = ApiError)))]
-async fn agent_runs(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Vec<Run>> {
+async fn agent_runs(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<Run>> {
     let t = team(&app).await?;
     app.spaces
         .get::<Agent>(&t, &id)
@@ -3709,7 +3708,7 @@ pub(crate) async fn member_project(
 
 #[utoipa::path(get, path = "/projects/{id}/schedules", tag = "projects", params(("id" = String, Path)),
     responses((status = 200, body = Vec<Schedule>), (status = 403, body = ApiError)))]
-async fn schedules(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Vec<Schedule>> {
+async fn schedules(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<Schedule>> {
     let (t, _) = readable_project(&app, &p, &id).await?;
     Ok(Json(app.spaces.list::<Schedule>(&t, Some(&id)).await?))
 }
@@ -3733,7 +3732,7 @@ pub struct NewSchedule {
     request_body = NewSchedule, responses((status = 200, body = Schedule), (status = 400, body = ApiError)))]
 async fn add_schedule(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<NewSchedule>,
 ) -> R<Schedule> {
@@ -3781,7 +3780,7 @@ pub(crate) async fn make_schedule(
     params(("id" = String, Path), ("sid" = String, Path)), responses((status = 204)))]
 async fn delete_schedule(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((id, sid)): Path<(String, String)>,
 ) -> Result<StatusCode, Fail> {
     let (t, _) = member_project(&app, &p, &id).await?;
@@ -3804,7 +3803,7 @@ async fn delete_schedule(
 
 #[utoipa::path(get, path = "/projects/{id}/triggers", tag = "projects", params(("id" = String, Path)),
     responses((status = 200, body = Vec<Trigger>), (status = 403, body = ApiError)))]
-async fn triggers(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Vec<Trigger>> {
+async fn triggers(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<Trigger>> {
     let (t, _) = readable_project(&app, &p, &id).await?;
     Ok(Json(app.spaces.list::<Trigger>(&t, Some(&id)).await?))
 }
@@ -3824,7 +3823,7 @@ pub struct NewTrigger {
     request_body = NewTrigger, responses((status = 200, body = Trigger), (status = 400, body = ApiError)))]
 async fn add_trigger(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<NewTrigger>,
 ) -> R<Trigger> {
@@ -3872,7 +3871,7 @@ pub(crate) async fn make_trigger(
     params(("id" = String, Path), ("tid" = String, Path)), responses((status = 204)))]
 async fn delete_trigger(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((id, tid)): Path<(String, String)>,
 ) -> Result<StatusCode, Fail> {
     let (t, _) = member_project(&app, &p, &id).await?;
@@ -3897,7 +3896,7 @@ async fn delete_trigger(
 /// those that wait, newest first.
 #[utoipa::path(get, path = "/projects/{id}/outside", tag = "projects", params(("id" = String, Path)),
     responses((status = 200, body = Vec<OutsideItem>), (status = 403, body = ApiError)))]
-async fn outside_items(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Vec<OutsideItem>> {
+async fn outside_items(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<OutsideItem>> {
     let (t, _) = readable_project(&app, &p, &id).await?;
     let mut list = app.spaces.list::<OutsideItem>(&t, Some(&id)).await?;
     list.retain(|i| i.resolved.is_none());
@@ -3919,7 +3918,7 @@ pub struct OutsideAnswer {
     responses((status = 200, body = OutsideItem), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
 async fn answer_outside(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((id, oid)): Path<(String, String)>,
     Json(b): Json<OutsideAnswer>,
 ) -> R<OutsideItem> {
@@ -3975,7 +3974,7 @@ pub struct ListedThread {
 
 #[utoipa::path(get, path = "/threads", tag = "threads", params(ThreadFilter),
     responses((status = 200, body = Vec<ListedThread>)))]
-async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThread>> {
+async fn threads(State(app): S, p: Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThread>> {
     let ids = readable_ids(&app, &p).await?;
     let mut out = Vec::new();
     for space in app.spaces_of(&p).await? {
@@ -4038,7 +4037,7 @@ async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Liste
     responses((status = 200, body = ThreadView), (status = 409, body = ApiError)))]
 async fn archive_thread(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
 ) -> R<ThreadView> {
     let mut view = thread_view(&app, &p, &space, &id).await?;
@@ -4066,7 +4065,7 @@ async fn archive_thread(
     responses((status = 200, body = ThreadView)))]
 async fn unarchive_thread(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
 ) -> R<ThreadView> {
     let mut view = thread_view(&app, &p, &space, &id).await?;
@@ -4167,7 +4166,7 @@ pub(crate) async fn place_of(
 
 #[utoipa::path(post, path = "/threads", tag = "threads", request_body = NewThread,
     responses((status = 200, body = ThreadView)))]
-async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<ThreadView> {
+async fn new_thread(State(app): S, p: Me, Json(b): Json<NewThread>) -> R<ThreadView> {
     let text = b.text.trim();
     if text.is_empty() {
         return Err(bad("describe the task"));
@@ -4292,7 +4291,7 @@ pub(crate) async fn thread_view(
     params(("space" = String, Path), ("id" = String, Path)), responses((status = 200, body = ThreadView)))]
 async fn get_thread(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
 ) -> R<ThreadView> {
     Ok(Json(thread_view(&app, &p, &space, &id).await?))
@@ -4316,7 +4315,7 @@ pub struct NewMessage {
     responses((status = 200, body = ThreadView)))]
 async fn post_message(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
     Json(b): Json<NewMessage>,
 ) -> R<ThreadView> {
@@ -4409,7 +4408,7 @@ async fn post_message(
     responses((status = 200, body = ThreadView), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
 async fn open_thread_pr(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
 ) -> R<ThreadView> {
     let view = thread_view(&app, &p, &space, &id).await?;
@@ -4432,7 +4431,7 @@ async fn open_thread_pr(
     params(("space" = String, Path), ("id" = String, Path)), responses((status = 200, body = ThreadView)))]
 async fn stop_thread(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
 ) -> R<ThreadView> {
     let view = thread_view(&app, &p, &space, &id).await?;
@@ -4464,7 +4463,7 @@ pub struct NewQuickChat {
 /// the person's own space that closes 24 h after its last message.
 #[utoipa::path(get, path = "/quick", tag = "threads",
     responses((status = 200, body = Vec<Thread>)))]
-async fn quick_chats(State(app): S, Me(p): Me) -> R<Vec<Thread>> {
+async fn quick_chats(State(app): S, p: Me) -> R<Vec<Thread>> {
     match crate::quick::open_in(&app, &p.space, app.now()).await {
         Ok(list) => Ok(Json(list)),
         // The personal space can be paused while the team space is on.
@@ -4477,7 +4476,7 @@ async fn quick_chats(State(app): S, Me(p): Me) -> R<Vec<Thread>> {
 /// thread with `quick` set and the page context, and a run.
 #[utoipa::path(post, path = "/quick", tag = "threads", request_body = NewQuickChat,
     responses((status = 200, body = ThreadView)))]
-async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -> R<ThreadView> {
+async fn new_quick_chat(State(app): S, p: Me, Json(b): Json<NewQuickChat>) -> R<ThreadView> {
     let text = b.text.trim();
     if text.is_empty() {
         return Err(bad("write a question"));
@@ -4527,7 +4526,7 @@ async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -
 /// quick chat (any more) stays as it is.
 #[utoipa::path(post, path = "/quick/{id}/keep", tag = "threads", params(("id" = String, Path)),
     responses((status = 200, body = ThreadView), (status = 404, body = ApiError)))]
-async fn keep_quick_chat(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<ThreadView> {
+async fn keep_quick_chat(State(app): S, p: Me, Path(id): Path<String>) -> R<ThreadView> {
     let space = p.space.clone();
     let t = app
         .spaces
@@ -4559,7 +4558,7 @@ pub struct RepoDiff {
 
 #[utoipa::path(get, path = "/s/{space}/runs/{id}/diff", tag = "threads",
     params(("space" = String, Path), ("id" = String, Path)), responses((status = 200, body = Diff)))]
-async fn run_diff(State(app): S, Me(p): Me, Path((space, id)): Path<(String, String)>) -> R<Diff> {
+async fn run_diff(State(app): S, p: Me, Path((space, id)): Path<(String, String)>) -> R<Diff> {
     let t = team(&app).await?;
     if !app.can_see(&p, &space, &t) {
         return Err(forbidden("this space is private"));
@@ -4632,7 +4631,7 @@ pub struct GatewayCalls {
     params(("space" = String, Path), ("id" = String, Path)), responses((status = 200, body = GatewayCalls)))]
 async fn run_gateway(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
 ) -> R<GatewayCalls> {
     let t = team(&app).await?;
@@ -4686,7 +4685,7 @@ async fn run_gateway(
     responses((status = 200, body = Run)))]
 async fn set_auto_fix(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
     Json(b): Json<PrPatch>,
 ) -> R<Run> {
@@ -4773,7 +4772,7 @@ impl From<crate::recall::RecallError> for Fail {
 #[utoipa::path(get, path = "/search", tag = "search", params(SearchParams),
     responses((status = 200, body = crate::recall::SearchResult), (status = 400, body = ApiError),
         (status = 403, body = ApiError)))]
-async fn search(State(app): S, Me(p): Me, Q(q): Q<SearchParams>) -> R<crate::recall::SearchResult> {
+async fn search(State(app): S, p: Me, Q(q): Q<SearchParams>) -> R<crate::recall::SearchResult> {
     let f = q.filter().map_err(bad)?;
     Ok(Json(crate::recall::search(&app, &p, &f).await?))
 }
@@ -4789,7 +4788,7 @@ pub struct WorkFilter {
 /// The work items of the projects that the signed-in person may read.
 #[utoipa::path(get, path = "/work", tag = "work", params(WorkFilter),
     responses((status = 200, body = Vec<ListedItem>)))]
-async fn work(State(app): S, Me(p): Me, Q(f): Q<WorkFilter>) -> R<Vec<ListedItem>> {
+async fn work(State(app): S, p: Me, Q(f): Q<WorkFilter>) -> R<Vec<ListedItem>> {
     let t = team(&app).await?;
     let ids = readable_ids(&app, &p).await?;
     let mut items = app
@@ -4815,7 +4814,7 @@ pub struct NewWorkItem {
 
 #[utoipa::path(post, path = "/work", tag = "work", request_body = NewWorkItem,
     responses((status = 200, body = WorkItem)))]
-async fn add_work(State(app): S, Me(p): Me, Json(b): Json<NewWorkItem>) -> R<WorkItem> {
+async fn add_work(State(app): S, p: Me, Json(b): Json<NewWorkItem>) -> R<WorkItem> {
     let (t, pr) = readable_project(&app, &p, &b.project).await?;
     if let Some(a) = &b.assignee {
         progress::check_assignee(&app, &t, &pr, a).await?;
@@ -4974,7 +4973,7 @@ async fn start_item(
 /// Starts a thread for the work item, and returns it like `POST /threads`.
 #[utoipa::path(post, path = "/work/{id}/start", tag = "work", params(("id" = String, Path)),
     responses((status = 200, body = ThreadView), (status = 400, body = ApiError)))]
-async fn start_work(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<ThreadView> {
+async fn start_work(State(app): S, p: Me, Path(id): Path<String>) -> R<ThreadView> {
     let t = team(&app).await?;
     let item = app
         .spaces
@@ -5006,7 +5005,7 @@ pub struct WorkPatch {
     request_body = WorkPatch, responses((status = 200, body = WorkItem), (status = 409, body = ChangedError)))]
 async fn patch_work(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<WorkPatch>,
 ) -> R<WorkItem> {
@@ -5046,7 +5045,7 @@ async fn patch_work(
 // ---- Inbox ----
 
 #[utoipa::path(get, path = "/inbox", tag = "inbox", responses((status = 200, body = Vec<InboxItem>)))]
-async fn inbox(State(app): S, Me(p): Me) -> R<Vec<InboxItem>> {
+async fn inbox(State(app): S, p: Me) -> R<Vec<InboxItem>> {
     let t = team(&app).await?;
     let projects = app.spaces.list::<Project>(&t, None).await?;
     let mut out = Vec::new();
@@ -5092,7 +5091,7 @@ pub struct InboxAnswer {
     responses((status = 200, body = InboxItem)))]
 async fn answer_inbox(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
     Json(b): Json<InboxAnswer>,
 ) -> R<InboxItem> {
@@ -5156,7 +5155,7 @@ async fn answer_inbox(
 /// Where the data of the deployment lives (owner only). Never with a secret.
 #[utoipa::path(get, path = "/deployment/storage", tag = "setup",
     responses((status = 200, body = ether_api::storage::StorageInfo), (status = 403, body = ApiError)))]
-async fn storage_info(State(app): S, Me(p): Me) -> R<ether_api::storage::StorageInfo> {
+async fn storage_info(State(app): S, p: Me) -> R<ether_api::storage::StorageInfo> {
     if !p.owner {
         return Err(forbidden("only an owner can see the storage"));
     }
@@ -5171,7 +5170,7 @@ async fn storage_info(State(app): S, Me(p): Me) -> R<ether_api::storage::Storage
     responses((status = 200, body = ether_api::storage::CheckReport), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
 async fn storage_test(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Json(c): Json<ether_api::storage::Candidate>,
 ) -> R<ether_api::storage::CheckReport> {
     if !p.owner {
@@ -5202,7 +5201,7 @@ struct TrustedKey {
 #[utoipa::path(post, path = "/deployment/storage/issuer-keys", tag = "setup",
     request_body = TrustKey,
     responses((status = 200, body = TrustedKey), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
-async fn storage_trust_key(State(app): S, Me(p): Me, Json(t): Json<TrustKey>) -> R<TrustedKey> {
+async fn storage_trust_key(State(app): S, p: Me, Json(t): Json<TrustKey>) -> R<TrustedKey> {
     if !p.owner {
         return Err(forbidden("only an owner can publish an issuer key"));
     }
@@ -5247,7 +5246,7 @@ async fn jwks(State(app): S) -> Response {
     responses((status = 200, body = ether_api::storage::MoveState), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
 async fn storage_move(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Json(c): Json<ether_api::storage::Candidate>,
 ) -> R<ether_api::storage::MoveState> {
     if !p.owner {
@@ -5286,7 +5285,7 @@ async fn update_settings(State(app): S, _me: Me) -> R<ether_config::updates::Upd
     responses((status = 200, body = ether_config::updates::UpdateSettings), (status = 403, body = ApiError), (status = 409, body = ChangedError)))]
 async fn patch_update_settings(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Json(b): Json<UpdateSettingsPatch>,
 ) -> R<ether_config::updates::UpdateSettings> {
     if !p.owner {
@@ -5330,7 +5329,7 @@ fn may_see_services(app: &Core, p: &Person) -> Result<(), Fail> {
 /// personal deployment has `GET /nodes` instead.
 #[utoipa::path(get, path = "/system", tag = "nodes",
     responses((status = 200, body = crate::system::SystemView), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
-async fn system(State(app): S, Me(p): Me) -> R<crate::system::SystemView> {
+async fn system(State(app): S, p: Me) -> R<crate::system::SystemView> {
     if !app.company() {
         return Err(not_found("system view"));
     }
@@ -5342,7 +5341,7 @@ async fn system(State(app): S, Me(p): Me) -> R<crate::system::SystemView> {
 /// only).
 #[utoipa::path(get, path = "/updates", tag = "updates",
     responses((status = 200, body = Vec<ether_install::update::NodeUpdate>), (status = 403, body = ApiError)))]
-async fn updates(State(app): S, Me(p): Me) -> R<Vec<ether_install::update::NodeUpdate>> {
+async fn updates(State(app): S, p: Me) -> R<Vec<ether_install::update::NodeUpdate>> {
     may_see_services(&app, &p)?;
     all_updates(&app).await
 }
@@ -5359,7 +5358,7 @@ async fn all_updates(app: &Core) -> R<Vec<ether_install::update::NodeUpdate>> {
 /// next turn (within a minute).
 #[utoipa::path(post, path = "/updates/check", tag = "updates",
     responses((status = 200, body = Vec<ether_install::update::NodeUpdate>), (status = 403, body = ApiError)))]
-async fn check_updates(State(app): S, Me(p): Me) -> R<Vec<ether_install::update::NodeUpdate>> {
+async fn check_updates(State(app): S, p: Me) -> R<Vec<ether_install::update::NodeUpdate>> {
     may_see_services(&app, &p)?;
     let now = now_ms();
     let mut ask = app
@@ -5385,7 +5384,7 @@ pub struct ApplyBody {
     responses((status = 200, body = ether_install::update::UpdateAsk), (status = 403, body = ApiError)))]
 async fn apply_update(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Json(b): Json<ApplyBody>,
 ) -> R<ether_install::update::UpdateAsk> {
     if !p.owner {
@@ -5517,7 +5516,7 @@ pub fn restart_event(version: Option<&str>) -> Option<Event> {
     responses((status = 200, description = "text/event-stream of `change`, `pairing` and `restart` events", body = Change)))]
 async fn events(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     jar: CookieJar,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let session = session_id(&jar, None);

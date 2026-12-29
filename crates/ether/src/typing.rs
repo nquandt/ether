@@ -9,7 +9,6 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::{Extension, Json};
-use axum_extra::extract::CookieJar;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
@@ -47,7 +46,7 @@ pub struct Typing {
     responses((status = 204), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn typing(
     State(app): State<Arc<App>>,
-    Me(p): Me,
+    p: Me,
     forwarded: Option<Extension<ForwardedFor>>,
     headers: HeaderMap,
     Json(b): Json<Typing>,
@@ -96,14 +95,8 @@ async fn typing(
     if node != app.node_id {
         // A web node starts no sandbox. Another node does, once.
         if forwarded.is_none() {
-            let proof =
-                ether_http::session_token(&CookieJar::from_headers(&headers)).unwrap_or_default();
-            let req = NodeRequest {
-                method: Method::POST,
-                path: "/typing".into(),
-                body: serde_json::to_vec(&b).unwrap_or_default(),
-                proof,
-            };
+            let body = serde_json::to_vec(&b).unwrap_or_default();
+            let req = NodeRequest::new(&headers, Method::POST, "/typing", body);
             let nodes = MeshNodes(app.core.clone());
             tokio::spawn(async move { nodes.tell(&node, req).await });
         }

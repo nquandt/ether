@@ -4,7 +4,7 @@
 
 use std::ffi::OsString;
 
-use axum::http::Method;
+use axum::http::{HeaderMap, Method, header};
 use ether_http::{NodeRequest, Nodes};
 use ether_speech::{fake::Fake, serve};
 
@@ -48,15 +48,11 @@ pub fn engine_command(test: &str, how: &str) -> Vec<OsString> {
 
 /// Checks how the node `able` answers another one about voice to text, which is
 /// off. The tests with a fake of the other nodes count on it.
-/// `owner`: the session credential of an owner.
+/// `owner`: the cookie of an owner.
 pub async fn answers_contract(nodes: &dyn Nodes, able: &str, owner: &str) {
+    let headers = HeaderMap::from_iter([(header::COOKIE, owner.parse().unwrap())]);
     let ask = async |method: Method, body: Vec<u8>| {
-        let req = NodeRequest {
-            method,
-            path: SPEECH.into(),
-            body,
-            proof: owner.into(),
-        };
+        let req = NodeRequest::new(&headers, method, SPEECH, body);
         let answer = nodes.ask(able, CAP_SPEECH, req).await.expect("an answer");
         serde_json::from_slice::<SpeechInfo>(&answer).expect("the body of the answer")
     };

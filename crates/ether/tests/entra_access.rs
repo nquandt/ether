@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ether::Node;
 use ether::api::{MayStart, may_start};
 use ether::triggers::{GitHosts, tick_with};
-use ether_data::types::{ActsAs, Message, Run, Thread, ThreadState};
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::{ActsAs, Message, Person, Run, Session, Thread, ThreadState};
 use ether_mesh::node_id;
 use ether_sign_in::entra_sign_in::GRACE_MS;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -180,6 +181,31 @@ async fn an_outage_of_entra_signs_nobody_out_at_once_and_loses_no_account() {
     w.pass(GRACE_MS + 1);
     assert_eq!(w.may(&ana_id).await, MayStart::SignIn);
     assert!(me(&mut ana).await.is_none());
+    w.no_mistakes();
+}
+
+/// An answer of Entra from a moment ago is good enough for a second device. It is
+/// not for a person who is inactive since then: Entra is asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_answer_does_not_renew_an_inactive_person() {
+    let w = World::new().await;
+    let (mut phone, ben_id) = w.sign_in("ben", USERS).await;
+    let (mut laptop, _) = w.sign_in("ben", USERS).await;
+    let (mut tablet, _) = w.sign_in("ben", USERS).await;
+    w.pass(DAY + 1);
+    assert!(me(&mut phone).await.is_some());
+    assert!(me(&mut laptop).await.is_some());
+    assert_eq!(w.renewed(), 1, "one answer for both");
+
+    w.groups("ben", &[]);
+    let spaces = &w.node.app().spaces;
+    let inactive = json!({"inactive": true});
+    let done = spaces.patch::<Person>(DEPLOYMENT, &ben_id, inactive).await;
+    done.unwrap();
+    assert!(me(&mut tablet).await.is_none());
+    assert_eq!(w.renewed(), 2);
+    let left = spaces.list::<Session>(DEPLOYMENT, Some(&ben_id)).await;
+    assert_eq!(left.unwrap().len(), 0);
     w.no_mistakes();
 }
 

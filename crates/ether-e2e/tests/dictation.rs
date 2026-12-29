@@ -179,7 +179,7 @@ async fn the_way_to_real_nodes_keeps_the_contract() {
     // It ran with the mark of a forwarded request: B did not save the setting.
     let set = a.app().deployment().await.unwrap().unwrap();
     assert_eq!(set.speech_node, None);
-    testing::answers_contract(&nodes, able, owner.token()).await;
+    testing::answers_contract(&nodes, able, &owner.cookie).await;
     c.shutdown().await;
     b.stop().await;
     a.stop().await;

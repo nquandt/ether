@@ -15,8 +15,8 @@ mod rules;
 pub use edit::save_edit;
 pub use fail::{ARCHIVED, ChangedError, Fail, R, bad, changed, forbidden, not_found, writable};
 pub use gate::{
-    ForwardedFor, Gate, Groups, HasGate, Me, Recheck, SignIn, WrongGate, me_and_session,
-    session_ended, session_id, session_of, session_over, session_token,
+    ForwardedFor, Gate, Groups, HasGate, Me, Recheck, SessionToken, SignIn, WrongGate,
+    me_and_session, session_ended, session_id, session_of, session_over, session_token,
 };
 pub use nodes::{Envelope, Head, MeshNodes, NodeRequest, Nodes, caps, send};
 pub use rules::{Chosen, Rule, Runs, rule};

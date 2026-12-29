@@ -6,6 +6,7 @@ use std::time::Duration;
 use axum::extract::FromRequestParts;
 use axum::http::StatusCode;
 use axum::http::request::Parts;
+use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
 use ether_core::Core;
 use ether_core::people::{SESSION_COOKIE as COOKIE, SESSION_LIFE_MS};
@@ -62,7 +63,7 @@ pub enum SignIn {
 pub struct WrongGate(&'static str);
 
 impl Gate {
-    /// The only way to make a gate. A company with no check of its groups
+    /// The only way to make a gate, for `node.rs` only (`clippy.toml`). A company with no check of its groups
     /// would keep each person who left, so the node does not start with one.
     pub fn new(core: Arc<Core>, sign_in: SignIn) -> Result<Arc<Gate>, WrongGate> {
         match (core.company(), &sign_in) {
@@ -107,18 +108,21 @@ pub struct ForwardedFor {
 
 impl ForwardedFor {
     /// Marks a request that came over the mesh. Only the leader's side of the
-    /// forwarding calls it: from then on the cookie of `req` does not count.
+    /// forwarding calls it (`clippy.toml`): from then on the cookie of `req`
+    /// does not count.
     pub fn mark(req: &mut axum::extract::Request, proof: String) {
         req.extensions_mut().insert(ForwardedFor { proof });
     }
 }
 
-/// The signed-in person. A handler that takes it runs only for a person who is
-/// signed in. This works:
+/// The signed-in person: it reads as a [`Person`]. A handler that takes it runs
+/// only for a person who is signed in. This works:
 ///
 /// ```
 /// # use {axum::{Router, routing::get}, ether_http::{HasGate, Me}};
-/// async fn handler(Me(person): Me) {}
+/// async fn handler(me: Me) {
+///     let name: &str = &me.name;
+/// }
 /// fn routes<S: HasGate + Clone + Send + Sync + 'static>() -> Router<S> {
 ///     Router::new().route("/", get(handler))
 /// }
@@ -134,14 +138,61 @@ impl ForwardedFor {
 /// }
 /// ```
 ///
-/// `Result<Me, Fail>` does compile, because axum gives it to each extractor.
-/// `.github/scripts/crate-boundary.sh` refuses it.
-pub struct Me(pub Person);
+/// Also not with `Result`. axum gives that to each extractor, but the handler
+/// must name the error, and the error of `Me` has no public name:
+///
+/// ```compile_fail,E0277
+/// # use {axum::{Router, routing::get}, ether_http::{Fail, HasGate, Me}};
+/// async fn handler(person: Result<Me, Fail>) {}
+/// fn routes<S: HasGate + Clone + Send + Sync + 'static>() -> Router<S> {
+///     Router::new().route("/", get(handler))
+/// }
+/// ```
+///
+/// Nobody makes one of a [`Person`], also not a test:
+///
+/// ```compile_fail,E0423
+/// # use {ether_data::types::Person, ether_http::Me};
+/// fn me(person: Person) -> Me {
+///     Me(person)
+/// }
+/// ```
+pub struct Me(Person);
+
+/// The error of [`Me`]. `lib.rs` does not export it, so that no handler can
+/// name it and go on with nobody.
+pub struct NotSignedIn(Fail);
+
+impl<E: Into<Fail>> From<E> for NotSignedIn {
+    fn from(e: E) -> Self {
+        NotSignedIn(e.into())
+    }
+}
+
+impl IntoResponse for NotSignedIn {
+    fn into_response(self) -> Response {
+        self.0.into_response()
+    }
+}
+
+impl Me {
+    /// The person, to keep or to change.
+    pub fn into_person(self) -> Person {
+        self.0
+    }
+}
+
+impl std::ops::Deref for Me {
+    type Target = Person;
+    fn deref(&self) -> &Person {
+        &self.0
+    }
+}
 
 impl<S: HasGate + Send + Sync> FromRequestParts<S> for Me {
-    type Rejection = Fail;
+    type Rejection = NotSignedIn;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Fail> {
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, NotSignedIn> {
         let app = state.gate();
         let unauth = || Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first");
         // A request that another node forwarded: it carries the person's own
@@ -150,7 +201,7 @@ impl<S: HasGate + Send + Sync> FromRequestParts<S> for Me {
         // cookie; it never takes a person ID from the forwarding node.
         if let Some(f) = parts.extensions.get::<ForwardedFor>() {
             let Some(s) = checked_token(app, &f.proof).await? else {
-                return Err(unauth());
+                return Err(unauth().into());
             };
             return app
                 .core
@@ -159,17 +210,36 @@ impl<S: HasGate + Send + Sync> FromRequestParts<S> for Me {
                 .await?
                 .filter(|p| !p.removed)
                 .map(Me)
-                .ok_or_else(unauth);
+                .ok_or_else(|| unauth().into());
         }
         let jar = CookieJar::from_headers(&parts.headers);
-        signed_in(app, &jar).await?.map(Me).ok_or_else(unauth)
+        let person = signed_in(app, &jar).await?;
+        person.map(Me).ok_or_else(|| unauth().into())
     }
 }
 
-/// The session credential of the cookie, as it is: the proof that a
-/// follower forwards with a whole request. Never log it or store it.
-pub fn session_token(jar: &CookieJar) -> Option<String> {
-    jar.get(COOKIE).map(|c| c.value().to_string())
+/// The session credential of a person. Who has it is that person, so it has no
+/// `Debug`, no `Display` and no `Serialize`: a log or an answer cannot show it.
+///
+/// ```compile_fail,E0277
+/// fn log(token: ether_http::SessionToken) {
+///     println!("{token:?}");
+/// }
+/// ```
+pub struct SessionToken(String);
+
+impl SessionToken {
+    /// The credential as text. Only to send it to another node of the
+    /// deployment, as the proof of who asks. Never log it or store it.
+    pub fn expose(self) -> String {
+        self.0
+    }
+}
+
+/// The session credential of the cookie, with no check of it. Which session it
+/// is, without the credential: [`session_id`].
+pub fn session_token(jar: &CookieJar) -> Option<SessionToken> {
+    jar.get(COOKIE).map(|c| SessionToken(c.value().to_string()))
 }
 
 /// The ID of the session that asks: of the proof of a forwarded request, else
@@ -178,20 +248,30 @@ pub fn session_token(jar: &CookieJar) -> Option<String> {
 pub fn session_id(jar: &CookieJar, forwarded: Option<&ForwardedFor>) -> String {
     let token = match forwarded {
         Some(f) => Some(f.proof.clone()),
-        None => session_token(jar),
+        None => session_token(jar).map(|t| t.0),
     };
     sha256_hex(&token.unwrap_or_default())
 }
 
 /// The person of the session cookie, if it is valid.
 async fn signed_in(app: &Gate, jar: &CookieJar) -> Result<Option<Person>, Fail> {
-    Ok(session_of(app, jar).await?.map(|(_, p)| p))
+    Ok(of_cookie(app, jar).await?.map(|(_, p)| p))
 }
 
 /// The session of the cookie and its person, if it is valid. A session in
 /// use renews: at most once a day it gets a new `last_used` and expires 30
 /// days after it, so only a session idle for 30 days expires.
+///
+/// It is right only for a route that answers a person who is not signed in
+/// with something else than a 401, such as a page that a provider sends the
+/// browser to. The caller must handle `None`. Each other route takes [`Me`],
+/// or calls [`me_and_session`] if it needs the session too. It reads the
+/// cookie only, never the proof of a forwarded request.
 pub async fn session_of(app: &Gate, jar: &CookieJar) -> Result<Option<(Session, Person)>, Fail> {
+    of_cookie(app, jar).await
+}
+
+async fn of_cookie(app: &Gate, jar: &CookieJar) -> Result<Option<(Session, Person)>, Fail> {
     let Some(s) = checked_session(app, jar).await? else {
         return Ok(None);
     };
@@ -209,7 +289,7 @@ pub async fn session_of(app: &Gate, jar: &CookieJar) -> Result<Option<(Session, 
 /// is due. One read of the store (and a write once a day).
 async fn checked_session(app: &Gate, jar: &CookieJar) -> Result<Option<Session>, Fail> {
     match session_token(jar) {
-        Some(token) => checked_token(app, &token).await,
+        Some(token) => checked_token(app, &token.0).await,
         None => Ok(None),
     }
 }
@@ -296,7 +376,7 @@ async fn checked_token(app: &Gate, token: &str) -> Result<Option<Session>, Fail>
 
 /// The signed-in person and the session of this request.
 pub async fn me_and_session(app: &Gate, jar: &CookieJar) -> Result<(Session, Person), Fail> {
-    session_of(app, jar)
+    of_cookie(app, jar)
         .await?
         .ok_or_else(|| Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first"))
 }

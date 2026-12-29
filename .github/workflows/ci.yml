@@ -41,6 +41,7 @@ jobs:
       rust: ${{ steps.c.outputs.rust }}
       crates: ${{ steps.c.outputs.crates }}
       tests: ${{ steps.c.outputs.tests }}
+      wiring: ${{ steps.c.outputs.wiring }}
       e2e: ${{ steps.c.outputs.e2e }}
       end_to_end: ${{ steps.c.outputs.end_to_end }}
       os: ${{ steps.c.outputs.os }}
@@ -89,7 +90,16 @@ jobs:
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       # `tests` is `--workspace` or a list of `-p <crate>`. It is not an
       # environment variable: PowerShell on Windows does not split one.
-      - run: cargo test --locked ${{ needs.changes.outputs.tests }}
+      - if: needs.changes.outputs.wiring == ''
+        run: cargo test --locked ${{ needs.changes.outputs.tests }}
+      # Only slices (feature crates) changed. A slice reaches no other feature,
+      # so it can break `ether` just where the two connect: the second step
+      # tests that. ether-e2e has no such programs. It is there for its
+      # features: without them Cargo compiles again what the cache has.
+      - if: needs.changes.outputs.wiring != ''
+        run: cargo test --locked ${{ needs.changes.outputs.tests }} -p ether-e2e --lib --test it
+      - if: needs.changes.outputs.wiring != ''
+        run: cargo test --locked -p ether -p ether-e2e --test it -- ${{ needs.changes.outputs.wiring }}
 
   # Beside the tests, not before them.
   lint:
@@ -179,11 +189,9 @@ jobs:
     env:
       MINIO_TAG: RELEASE.2025-10-15T17-29-55Z
       AZURITE_IMAGE: mcr.microsoft.com/azure-storage/azurite:3.38.0
-      # Both crates in each command, with the same features, so that Cargo
-      # compiles nothing twice. `it` is only for local_session, which starts
-      # the program `ether`: Cargo gives that only to the tests of its crate.
+      # Both crates, so that Cargo takes the same features as for the cache of
+      # main. With `ether-e2e` alone it compiles `ether` again.
       E2E: -p ether -p ether-e2e --test e2e
-      IT: -p ether -p ether-e2e --test it
     steps:
       - uses: actions/checkout@v5
       # Node 22, as in the sandbox image.
@@ -229,7 +237,7 @@ jobs:
           ETHER_TEST_PI: "1"
       # `ether chat` in a terminal, with the TUI of Pi.
       - if: contains(needs.changes.outputs.e2e, 'local_session::')
-        run: 'ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked $IT local_session:: -- --nocapture'
+        run: 'ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked $E2E local_session:: -- --nocapture'
         env:
           ETHER_TEST_PI: "1"
       # The sandbox-group conformance suite on host processes.

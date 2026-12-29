@@ -305,7 +305,7 @@ async fn the_sign_in_starts_one_starter_until_the_person_turns_it_off() {
     // A program of its own, because this test updates it.
     let program = w.tmp.path().join("program");
     std::fs::create_dir_all(&program).unwrap();
-    let file = std::path::Path::new(env!("CARGO_BIN_EXE_ether"));
+    let file = std::path::Path::new(env!("CARGO_BIN_EXE_ether-e2e"));
     m.ether = program.join(file.file_name().unwrap());
     program_at(file, &m.ether).await;
     let registered = m.startup().join("registered");

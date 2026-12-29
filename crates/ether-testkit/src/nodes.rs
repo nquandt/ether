@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use axum::http::Method;
+use axum::http::{HeaderMap, Method, header};
 use ether_core::Core;
+use ether_core::people::SESSION_COOKIE;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{Person, Session};
-use ether_data::util::sha256_hex;
 use ether_http::{NodeRequest, Nodes};
 use futures_util::future::BoxFuture;
 
@@ -67,7 +67,7 @@ impl FakeNodes {
 
     async fn run(&self, fake: Fake, req: NodeRequest) -> Option<Vec<u8>> {
         let spaces = &self.core.spaces;
-        let id = sha256_hex(&req.proof);
+        let id = req.session_id();
         let session = spaces.get::<Session>(DEPLOYMENT, &id).await.unwrap()?;
         let person = spaces
             .get::<Person>(DEPLOYMENT, &session.person)
@@ -125,20 +125,22 @@ pub struct NodesWorld<'a> {
     pub write: (&'a str, Vec<u8>),
 }
 
+/// The headers of a request with this cookie ([`Someone::cookie`]), for
+/// [`NodeRequest::new`].
+fn headers(cookie: &str) -> HeaderMap {
+    let cookie = cookie.parse().expect("a cookie in text");
+    HeaderMap::from_iter([(header::COOKIE, cookie)])
+}
+
 /// Checks the promises of [`Nodes`] that a caller can see. It fails at the first
 /// one that `nodes` does not keep.
 /// That `tell` arrives is not seen here: with real nodes, a test of the hint of
 /// `/typing` shows it (`waiting.rs` of `ether-e2e`).
 pub async fn nodes_contract(nodes: &dyn Nodes, w: &NodesWorld<'_>) {
-    let req = |method: Method, path: &str, body: &[u8], proof: &str| NodeRequest {
-        method,
-        path: path.into(),
-        body: body.into(),
-        proof: proof.into(),
-    };
-    let (owner, member) = (w.owner.token(), w.member.token());
-    let read = |proof: &str| req(Method::GET, w.read, b"", proof);
-    let write = |proof: &str| req(Method::PUT, w.write.0, &w.write.1, proof);
+    let (owner, member) = (&*w.owner.cookie, &*w.member.cookie);
+    let read = |cookie: &str| NodeRequest::new(&headers(cookie), Method::GET, w.read, vec![]);
+    let (path, body) = &w.write;
+    let write = |cookie: &str| NodeRequest::new(&headers(cookie), Method::PUT, path, body.clone());
 
     assert!(nodes.can(w.able, w.cap).await, "the node says {}", w.cap);
     for (node, cap, why) in [
@@ -157,12 +159,12 @@ pub async fn nodes_contract(nodes: &dyn Nodes, w: &NodesWorld<'_>) {
     }
 
     // The node checks who asks, and what this person may do.
-    for proof in [owner, member] {
-        let answer = nodes.ask(w.able, w.cap, read(proof)).await;
+    for cookie in [owner, member] {
+        let answer = nodes.ask(w.able, w.cap, read(cookie)).await;
         assert!(answer.is_some(), "a person reads");
     }
-    for proof in ["", "no-session"] {
-        let answer = nodes.ask(w.able, w.cap, read(proof)).await;
+    for cookie in ["", &format!("{SESSION_COOKIE}=no-session")] {
+        let answer = nodes.ask(w.able, w.cap, read(cookie)).await;
         assert!(answer.is_none(), "nobody is signed in");
     }
     let answer = nodes.ask(w.able, w.cap, write(member)).await;

@@ -29,3 +29,10 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# A test packs, checks and unpacks the real program (about 200 MB in a debug
+# build). Without this, that takes a minute.
+[profile.dev.package]
+miniz_oxide.opt-level = 3
+sha2.opt-level = 3
+crc32fast.opt-level = 3

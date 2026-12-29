@@ -15,7 +15,7 @@ use tempfile::TempDir;
 use super::updates::{Client, serve, start};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const EXE: &str = env!("CARGO_BIN_EXE_ether");
+const EXE: &str = env!("CARGO_BIN_EXE_ether-e2e");
 
 fn target() -> &'static str {
     ether_release::own_target().expect("the tests run on a computer that releases are for")

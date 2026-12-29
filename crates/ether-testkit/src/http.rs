@@ -1,6 +1,7 @@
 //! Calls to a router, with a socket or without.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
@@ -8,7 +9,30 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use serde_json::Value;
 use tower::ServiceExt;
 
+use ether_core::Core;
+use ether_http::{ForwardedFor, Gate, SignIn};
+
 use crate::Someone;
+
+/// The check of who asks for the state of a feature, as a node makes it for a
+/// deployment that is not a company's.
+#[expect(clippy::disallowed_methods, reason = "a test has no node.rs")]
+pub fn gate(core: &Arc<Core>) -> Arc<Gate> {
+    Gate::new(core.clone(), SignIn::Personal).expect("no company")
+}
+
+/// `router` as the leader runs it for another node: each request is marked as
+/// forwarded, with `proof` as the proof of who asks. For a person that is
+/// [`Someone::token`]. A cookie does not count then.
+pub fn forwarded(router: Router, proof: &str) -> Router {
+    let proof = proof.to_string();
+    let mark = move |mut req: Request<Body>| {
+        #[expect(clippy::disallowed_methods, reason = "a test has no forward.rs")]
+        ForwardedFor::mark(&mut req, proof.clone());
+        async { req }
+    };
+    router.layer(axum::middleware::map_request(mark))
+}
 
 /// Serves `router` on a free port of this computer until the test ends, and
 /// gives its address: `http://127.0.0.1:<port>`.
@@ -25,6 +49,8 @@ pub async fn serve(router: Router) -> String {
 pub struct Client {
     to: To,
     cookies: BTreeMap<String, String>,
+    /// Of the last answer.
+    headers: HeaderMap,
 }
 
 enum To {
@@ -48,6 +74,7 @@ impl Client {
         Client {
             to,
             cookies: BTreeMap::new(),
+            headers: HeaderMap::new(),
         }
     }
 
@@ -112,6 +139,7 @@ impl Client {
             }
         };
         self.keep_all(&headers);
+        self.headers = headers;
         (status, serde_json::from_slice(&text).unwrap_or(Value::Null))
     }
 
@@ -120,6 +148,12 @@ impl Client {
         let (status, v) = self.send(method, path, body).await;
         assert!(status.is_success(), "{method} {path}: {status} {v}");
         v
+    }
+
+    /// A header of the last answer.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let value = self.headers.get(name)?;
+        Some(value.to_str().expect("a header in text"))
     }
 
     fn cookie(&self) -> Option<String> {

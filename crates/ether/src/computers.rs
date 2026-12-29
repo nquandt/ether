@@ -208,7 +208,7 @@ fn check_id(id: &str) -> Result<(), Fail> {
 /// The person's computers where a local session can start from the web app.
 #[utoipa::path(get, path = "/s/{space}/computers", tag = "threads",
     params(("space" = String, Path)), responses((status = 200, body = Vec<Computer>)))]
-async fn list_computers(Me(p): Me, Path(space): Path<String>) -> R<Vec<Computer>> {
+async fn list_computers(p: Me, Path(space): Path<String>) -> R<Vec<Computer>> {
     own_space(&p, &space)?;
     let now = Instant::now();
     let mut all = KNOWN.lock().expect("lock");
@@ -234,7 +234,7 @@ async fn list_computers(Me(p): Me, Path(space): Path<String>) -> R<Vec<Computer>
     responses((status = 200, body = WebStartNow)))]
 async fn start_on_computer(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
     Json(b): Json<NewWebStart>,
 ) -> R<WebStartNow> {
@@ -263,7 +263,7 @@ async fn start_on_computer(
     responses((status = 200, body = WebStartNow)))]
 async fn look_at_start(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id, start)): Path<(String, String, String)>,
 ) -> R<WebStartNow> {
     own_space(&p, &space)?;
@@ -302,7 +302,7 @@ async fn started(
     responses((status = 200, description = "One JSON object in a line for each start")))]
 async fn computer_orders(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     jar: CookieJar,
     forwarded: Option<Extension<ForwardedFor>>,
     Path((space, id)): Path<(String, String)>,
@@ -387,7 +387,7 @@ async fn computer_orders(
 #[utoipa::path(delete, path = "/s/{space}/computers/{id}", tag = "threads",
     params(("space" = String, Path), ("id" = String, Path)),
     responses((status = 200, body = Value)))]
-async fn remove_computer(Me(p): Me, Path((space, id)): Path<(String, String)>) -> R<Value> {
+async fn remove_computer(p: Me, Path((space, id)): Path<(String, String)>) -> R<Value> {
     own_space(&p, &space)?;
     if let Some(k) = KNOWN.lock().expect("lock").remove(&(space, id)) {
         k.news.notify_waiters();
@@ -401,7 +401,7 @@ async fn remove_computer(Me(p): Me, Path((space, id)): Path<(String, String)>) -
     params(("space" = String, Path), ("id" = String, Path), ("start" = String, Path)),
     responses((status = 200, body = WebStartWhat)))]
 async fn take_start(
-    Me(p): Me,
+    p: Me,
     Path((space, id, start)): Path<(String, String, String)>,
 ) -> R<WebStartWhat> {
     own_space(&p, &space)?;
@@ -414,7 +414,7 @@ async fn take_start(
     params(("space" = String, Path), ("id" = String, Path), ("start" = String, Path)),
     request_body = WebStartFailed, responses((status = 200, body = Value)))]
 async fn start_failed(
-    Me(p): Me,
+    p: Me,
     Path((space, id, start)): Path<(String, String, String)>,
     Json(b): Json<WebStartFailed>,
 ) -> R<Value> {

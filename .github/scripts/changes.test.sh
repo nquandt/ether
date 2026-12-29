@@ -47,6 +47,15 @@ check() {
   if sed -n 's/^tests=//p' <<< "$out" | grep -qE -- '-p ether-e2e|--workspace$'; then
     fail "$name: ether-e2e runs twice"
   fi
+  # `ether` is tested one time: all of it, or only the wiring.
+  local all_of_it=no part=no
+  if sed -n 's/^tests=//p' <<< "$out" | grep -qE -- '-p ether( |$)|--workspace'; then all_of_it=yes; fi
+  if grep -q '^wiring=.' <<< "$out"; then part=yes; fi
+  if has_crate "$out" ether || grep -qxF crates=--workspace <<< "$out"; then
+    [ "$all_of_it" != "$part" ] || fail "$name: all of ether: $all_of_it, only the wiring: $part"
+  elif [ "$all_of_it$part" != nono ]; then
+    fail "$name: ether is tested, and nothing needs it"
+  fi
 }
 
 # diff_of <file> <changed line>...
@@ -60,9 +69,9 @@ api_version=('-    "version": "0.1.1"' '+    "version": "0.1.2"')
 release=$'Cargo.toml\nCargo.lock\nweb/openapi.json'
 root_and_lock=$(diff_of Cargo.toml "${version[@]}"; diff_of Cargo.lock "${version[@]}")
 groups=crates/ether-e2e/groups.txt
-every_group=$(awk '!/^ *(#|$)/ && $1 != "all" { printf "%s%s::", s, $1; s = " " }' "$groups")
-all=(rust=true crates=--workspace end_to_end=true "e2e=$every_group")
-none=(rust=false crates= tests= e2e= end_to_end=false)
+every_group=$(awk '!/^ *(#|$)/ && $1 !~ /^(all|none)$/ { printf "%s%s::", s, $1; s = " " }' "$groups")
+all=(rust=true crates=--workspace wiring= end_to_end=true "e2e=$every_group")
+none=(rust=false crates= tests= wiring= e2e= end_to_end=false)
 
 check "an adapter" crates/ether-git/src/hosts.rs "" \
   rust=true +ether-git +ether +ether-e2e -ether-core -ether-bucket end_to_end=true web=false os_crates=false \
@@ -74,7 +83,27 @@ check "the node" crates/ether/src/node.rs "" +ether -ether-git end_to_end=true "
 check "an end-to-end test" crates/ether-e2e/tests/owner.rs "" \
   rust=true crates="-p ether-e2e" tests= "e2e=$every_group" end_to_end=true
 check "two crates, one with groups" $'crates/ether-speech/src/lib.rs\ncrates/ether-client/src/lib.rs' "" \
-  +local_session:: -cluster::
+  +local_session:: +get:: -cluster:: -updates::
+# Only slices: their tests, and the wiring of `ether`.
+wiring_file=crates/ether/tests/wiring.txt
+wiring_modules=$(awk '!/^ *(#|$)/ { print $1 }' "$wiring_file")
+wiring=wiring=$(sed 's/$/::/' <<< "$wiring_modules" | tr '\n' ' ' | sed 's/ $//')
+slices=$(sed -n 's/^slice  *//p' .github/scripts/crate-boundary.sh)
+slice_tests="tests=-p ether-dictation"
+check "only a slice" crates/ether-dictation/src/api.rs "" \
+  +ether-dictation +ether +ether-e2e -ether-http "$slice_tests" "$wiring" "e2e=dictation::" end_to_end=true
+check "a slice and docs" $'crates/ether-dictation/src/api.rs\ndocs/architecture.md' "" "$slice_tests" "$wiring"
+check "a slice and an end-to-end test" $'crates/ether-dictation/src/api.rs\ncrates/ether-e2e/tests/dictation.rs' "" \
+  "$slice_tests" "$wiring" "e2e=$every_group"
+check "the Cargo.toml of a slice, with the same Cargo.lock" crates/ether-dictation/Cargo.toml "" "$slice_tests" "$wiring"
+check "a slice with a new dependency" $'crates/ether-dictation/Cargo.toml\nCargo.lock' \
+  "$(diff_of Cargo.lock '+ "bzip2",')" "${all[@]}"
+check "a slice with a new API" $'crates/ether-dictation/src/api.rs\nweb/openapi.json' "" "${all[@]}"
+check "a slice and the node" $'crates/ether-dictation/src/api.rs\ncrates/ether/src/node.rs' "" +ether wiring=
+check "a slice and a base crate" $'crates/ether-dictation/src/api.rs\ncrates/ether-http/src/lib.rs' "" +ether wiring=
+check "a slice and an adapter" $'crates/ether-dictation/src/api.rs\ncrates/ether-speech/src/lib.rs' "" +ether wiring=
+check "a slice and what the tests of the node use" \
+  $'crates/ether-dictation/src/api.rs\ncrates/ether-testkit/src/lib.rs' "" +ether wiring=
 check "a crate for one OS" crates/ether-release/src/lib.rs "" \
   +ether-release +ether-supervisor +ether -ether-git os_crates=true
 check "a crate and docs" $'docs/guide/README.md\ncrates/ether-git/src/hosts.rs' "" \
@@ -102,6 +131,7 @@ check "the version of the API alone" web/openapi.json \
 check "a version in a crate's Cargo.toml" crates/ether-git/Cargo.toml \
   "$(diff_of crates/ether-git/Cargo.toml "${version[@]}")" +ether-git +ether -ether-core
 check "the toolchain" rust-toolchain.toml "" "${all[@]}"
+check "the rules of Clippy" clippy.toml "" "${all[@]}" web=false
 check "the settings of Cargo" .cargo/config.toml "" "${all[@]}"
 check "a workflow" .github/workflows/ci.yml "" "${all[@]}" web=true
 check "a script" scripts/clean-env.sh "" "${all[@]}"
@@ -123,11 +153,12 @@ while read -r crate folder; do
   got=$(select_for "$folder/src/lib.rs" | sed -n 's/^crates=//p')
   want=$(jq -r --arg crate "$crate" '
     .packages as $all
-    # The tests of ether-http use ether-testkit, which uses ether-http: $below
-    # ends such a circle.
-    | def up($below): . as $n | ($below + [$n]) as $to | $n, ($all[]
-        | select(.name | IN($to[]) | not) | select(any(.dependencies[]; .path and .name == $n)) | .name | up($to));
-    [$crate | up([])] | unique | map("-p " + .) | join(" ")' <<< "$metadata")
+    # The way up from the crate. It never visits a crate two times: a crate and
+    # the testkit of its tests can depend on each other.
+    | def up: . as $way | $way[-1] as $n | $n, ($all[]
+        | select(any(.dependencies[]; .path and .name == $n)) | .name
+        | select(IN($way[]) | not) | . as $next | $way + [$next] | up);
+    [[$crate] | up] | unique | map("-p " + .) | join(" ")' <<< "$metadata")
   [ "$got" = "$want" ] || fail "$crate: '$got', not '$want'"
 done < <(jq -r '(.workspace_root + "/") as $r | .packages[]
   | "\(.name) \(.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml"))"' <<< "$metadata")
@@ -137,20 +168,68 @@ done < <(jq -r '(.workspace_root + "/") as $r | .packages[]
 crate_names=$(jq -r '.packages[].name' <<< "$metadata")
 while read -r group crates; do
   case $group in
-    all) ;;
-    local_session) grep -qx "mod $group;" crates/ether/tests/it.rs || fail "$groups: no group $group" ;;
+    all | none) ;;
     *) grep -qx "mod $group;" crates/ether-e2e/tests/e2e.rs || fail "$groups: no group $group" ;;
   esac
   for crate in $crates; do
     grep -qxF -- "$crate" <<< "$crate_names" || fail "$groups: no crate $crate"
   done
 done < <(grep -vE '^ *(#|$)' "$groups")
+# A new crate has to say which groups it needs, or that it needs none.
+while read -r crate; do
+  in_lines=$(awk -v c="$crate" '
+    /^ *(#|$)/ { next }
+    { for (i = 2; i <= NF; i++) if ($i == c) print ($1 == "none" ? "none" : "group") }
+  ' "$groups" | sort -u | tr '\n' ' ')
+  case $in_lines in
+    "") fail "$groups: without the crate $crate: add it to 'all', to the groups that prove it, or to 'none'" ;;
+    "group none ") fail "$groups: $crate is in 'none' and also in a group" ;;
+  esac
+done <<< "$crate_names"
 while read -r group; do
   grep -qE "^$group( |\$)" "$groups" || fail "$groups: without the group $group"
 done < <(sed -n 's/^mod \(.*\);/\1/p' crates/ether-e2e/tests/e2e.rs)
+
+# The wiring of `ether`: each module is a real one, and a pull request that
+# changes only slices skips no test of `ether` that is about a slice.
+[ -n "$wiring_modules" ] || fail "$wiring_file: no module"
+while read -r module; do
+  grep -qx "mod $module;" crates/ether/tests/it.rs || fail "$wiring_file: no module $module in it.rs"
+done <<< "$wiring_modules"
+[ -n "$slices" ] || fail "crate-boundary.sh: no line 'slice'"
+for slice in $slices; do
+  grep -qxF -- "$slice" <<< "$crate_names" || fail "crate-boundary.sh: no crate $slice"
+  out=$(select_for "crates/$slice/src/lib.rs")
+  grep -qxF -- "$wiring" <<< "$out" || fail "$slice: a change of it does not run only the wiring of ether"
+  # ci.yml runs `--lib --test it` for a slice.
+  jq -e --arg slice "$slice" '.packages[] | select(.name == $slice) | [.targets[]
+    | select(.kind != ["lib"] and .kind != ["custom-build"])] | all(.kind == ["test"] and .name == "it")' \
+    <<< "$metadata" > /dev/null || fail "$slice: a slice has only its library and one test program, tests/it/main.rs"
+  item=${slice//-/_}
+  while IFS= read -r file; do
+    module=$(basename "$file" .rs)
+    grep -qxF -- "$module" <<< "$wiring_modules" ||
+      fail "$file uses $item, and a change of $slice does not run it: move the test to $slice, or add $module to $wiring_file"
+  done < <(grep -lE "^([^/]|/[^/])*\b$item\b" crates/ether/tests/*.rs)
+  if grep -qx "mod ${item#ether_};" crates/ether/tests/it.rs; then
+    fail "crates/ether/tests/${item#ether_}.rs has the name of $slice: its tests belong to $slice"
+  fi
+  # The unit tests of `ether` do not run either.
+  while IFS= read -r file; do
+    fail "$file: a unit test uses $item, and a change of $slice does not run it: move it to a module of $wiring_file"
+  done < <(find crates/ether/src -name '*.rs' -exec awk -v item="$item" '
+    FNR == 1 { tests = 0 }
+    /^#\[cfg\(test\)\]/ { tests = 1 }
+    tests && $1 !~ /^\/\// && $0 ~ "(^|[^a-z_])" item "([^a-z_]|$)" { print FILENAME; nextfile }
+  ' {} +)
+done
+# shellcheck disable=SC2086 # a list of names
+out=$(select_for "$(printf 'crates/%s/src/lib.rs\n' $slices)")
+grep -qxF -- "$wiring" <<< "$out" || fail "a change of every slice does not run only the wiring of ether"
 ci=.github/workflows/ci.yml
+grep -qF 'needs.changes.outputs.wiring }}' "$ci" || fail "$ci: no step runs the wiring"
 skipped=$(grep -oE -- '--skip [a-z_]+::' "$ci" | cut -d' ' -f2 | sort)
-own_step=$(grep -oE 'cargo test --locked \$(E2E|IT) [a-z_]+::' "$ci" | awk '{ print $NF }' | sort)
+own_step=$(grep -oE 'cargo test --locked \$E2E [a-z_]+::' "$ci" | awk '{ print $NF }' | sort)
 [ -n "$skipped" ] && [ "$skipped" = "$own_step" ] ||
   fail "$ci: the groups with a step of their own are not the ones that the first step skips"
 

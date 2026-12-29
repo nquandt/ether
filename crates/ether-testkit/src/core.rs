@@ -1,5 +1,6 @@
 //! A `Core` with no node around it.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,6 +29,10 @@ static EPOCH: AtomicU64 = AtomicU64::new(1);
 
 /// A [`Core`] that leads each space that a test asks for. It ends when it is
 /// dropped, and its folder goes with it.
+///
+/// For a store that fails: after [`Spaces::forget`] no node leads the space, and
+/// each read and each write of it fails at once with `Unavailable`. A fake that
+/// the product calls between two steps can do it there.
 pub struct TestCore {
     core: Arc<Core>,
     // Dropped before the folder: the ship loop ends on it.
@@ -99,16 +104,20 @@ pub async fn core_on(name: &str, bucket: Bucket) -> TestCore {
 }
 
 /// Leads each space at the first request for it, such as a new person's own.
+/// One that it led before stays without a leader: a test took it away.
 async fn lead(
     spaces: Arc<Spaces>,
     mut wanted: mpsc::UnboundedReceiver<ether_core::spaces::Want>,
     epoch: u64,
     mut stopped: watch::Receiver<bool>,
 ) {
+    let mut led = HashSet::from([DEPLOYMENT, DEFAULT_SPACE].map(String::from));
     loop {
         tokio::select! {
             Some((space, done)) = wanted.recv() => {
-                spaces.set_role(&space, Role::Leader { epoch }).await;
+                if led.insert(space.clone()) {
+                    spaces.set_role(&space, Role::Leader { epoch }).await;
+                }
                 let _ = done.send(());
             }
             _ = stopped.changed() => return,
@@ -139,7 +148,7 @@ pub struct Someone {
 }
 
 impl Someone {
-    /// The session credential: the proof of a request to another node.
+    /// The session credential: the value of the cookie.
     pub fn token(&self) -> &str {
         self.cookie.split_once('=').expect("name=token").1
     }

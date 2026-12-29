@@ -897,7 +897,7 @@ impl Machine {
     fn new(p: &Person, name: &'static str, dir: &std::path::Path) -> Machine {
         let m = Machine {
             name,
-            ether: env!("CARGO_BIN_EXE_ether").into(),
+            ether: env!("CARGO_BIN_EXE_ether-e2e").into(),
             home: dir.join("home"),
             work: dir.join("work folder"),
         };

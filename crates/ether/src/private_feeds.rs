@@ -703,7 +703,7 @@ pub(crate) fn routes() -> OpenApiRouter<Arc<App>> {
 /// The private package feeds, with no credential.
 #[utoipa::path(get, path = "/private-feeds", tag = "feeds",
     responses((status = 200, body = Vec<PrivateFeed>), (status = 403, body = ApiError)))]
-async fn list_private_feeds(State(app): S, Me(p): Me) -> R<Vec<PrivateFeed>> {
+async fn list_private_feeds(State(app): S, p: Me) -> R<Vec<PrivateFeed>> {
     owner(&p)?;
     Ok(Json(app.spaces.every(DEPLOYMENT, None).await?))
 }
@@ -711,11 +711,7 @@ async fn list_private_feeds(State(app): S, Me(p): Me) -> R<Vec<PrivateFeed>> {
 /// Connects a private package feed. Runs that start later can read it.
 #[utoipa::path(post, path = "/private-feeds", tag = "feeds", request_body = NewPrivateFeed,
     responses((status = 200, body = PrivateFeed), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
-async fn add_private_feed(
-    State(app): S,
-    Me(p): Me,
-    Json(b): Json<NewPrivateFeed>,
-) -> R<PrivateFeed> {
+async fn add_private_feed(State(app): S, p: Me, Json(b): Json<NewPrivateFeed>) -> R<PrivateFeed> {
     owner(&p)?;
     let text = |t: &Option<String>| t.clone().unwrap_or_default();
     let credential = checked_credential(b.auth, &text(&b.credential)).map_err(bad)?;
@@ -763,7 +759,7 @@ async fn one(app: &Core, id: &str) -> Result<PrivateFeed, Fail> {
     responses((status = 200, body = PrivateFeed), (status = 400, body = ApiError), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn change_private_feed(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<PrivateFeedPatch>,
 ) -> R<PrivateFeed> {
@@ -803,7 +799,7 @@ async fn change_private_feed(
     responses((status = 204), (status = 403, body = ApiError)))]
 async fn remove_private_feed(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Fail> {
     owner(&p)?;
@@ -831,7 +827,7 @@ async fn remove_private_feed(
 /// Calls the feed one time from this node, with its credential.
 #[utoipa::path(post, path = "/private-feeds/{id}/check", tag = "feeds", params(("id" = String, Path)),
     responses((status = 200, body = FeedCheck), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
-async fn check_private_feed(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<FeedCheck> {
+async fn check_private_feed(State(app): S, p: Me, Path(id): Path<String>) -> R<FeedCheck> {
     owner(&p)?;
     let feed = one(&app, &id).await?;
     let credential = match feed.auth {

@@ -1,0 +1,17 @@
+# The functions that only a few named places may call: see "Who may ask" in
+# docs/architecture.md. Clippy finds the function itself, whatever name the code
+# gives it, and CI runs it with `-D warnings`.
+#
+# - A place that may call one says `#[expect(clippy::disallowed_methods, reason =
+#   "…")]`, and .github/scripts/crate-boundary.sh counts these places. `expect`
+#   is an error too when the lint finds nothing, so a function that got a new name
+#   here or in ether-http does not switch the lint off.
+# - `allow-invalid`: Clippy does not find these paths while it checks ether-http
+#   itself, and would warn of it each time.
+# - A second clippy.toml in the folder of a crate would replace this one there.
+disallowed-methods = [
+    { path = "ether_http::Gate::new", allow-invalid = true, reason = "a node has one gate: take its Arc<Gate>. A test takes ether_testkit::gate" },
+    { path = "ether_http::ForwardedFor::mark", allow-invalid = true, reason = "only forward.rs marks a request that came from another node" },
+    { path = "ether_http::SessionToken::expose", allow-invalid = true, reason = "the credential goes only to another node, as the proof of who asks. For the ID of the session use ether_http::session_id" },
+    { path = "ether_http::session_of", allow-invalid = true, reason = "take Me, or call me_and_session: both answer 401 when nobody is signed in" },
+]

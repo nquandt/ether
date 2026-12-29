@@ -15,7 +15,8 @@ cd "$(dirname "$0")/../.."
 # The layers, from low to high. A crate may depend on crates of its own line
 # and of the lines before it. Each crate of the workspace is in one layer.
 # - A new feature crate: add its name to the line `slice`. Slices never depend
-#   on each other: what two of them need goes into a lower layer.
+#   on each other: what two of them need goes into a lower layer. changes.sh
+#   reads this line too: a change of only slices runs few tests of `ether`.
 # - `testkit` is for tests only: a [dev-dependencies] entry of a slice or higher.
 #   ether-nodekit too, but it needs the settings of the node, so no slice can
 #   use it.
@@ -38,7 +39,18 @@ for slice in $(sed -n 's/^slice//p' <<< "$layers"); do no_reexports+=" crates/$s
 # A dev-dependency on a higher layer is a finding too: with it, the tests of
 # a low crate run for each change above it.
 exceptions='
-dev:ether-http->ether-testkit its tests need a Core that leads
+dev:ether-http->ether-testkit its tests need a Core that leads and people who are signed in
+'
+
+# <file> <number> <why>. The places that may call a function of clippy.toml: how
+# many `#[expect(clippy::disallowed_methods, ...)]` the file has.
+may_allow='
+crates/ether/src/node.rs            1 the one gate of the node
+crates/ether/src/forward.rs         3 marks a request of another node, and sends the proof to one, two times
+crates/ether/src/api.rs             1 a page for a browser with no session
+crates/ether/src/github_manifest.rs 1 the same
+crates/ether-testkit/src/http.rs    2 the gate of a test, and a request of another node
+crates/ether-http/tests/gate.rs     1 the test of a gate that is refused
 '
 
 members() {
@@ -111,44 +123,49 @@ reexports() {
       }'
 }
 
-# Who may ask is decided in one place: `Gate` and `Me` of ether-http. The
-# compiler cannot refuse these, because each `pub` item is open to every crate.
-# - `Gate::new` is only in node.rs, one time. The tests of a feature make one
-#   too: a file in a folder `tests`.
-# - Nobody makes a `Me` by hand, and nobody goes on without one (`Result<Me`).
-# - Only the forwarding of requests marks one as forwarded.
+# Who may ask is decided in ether-http. Its types and clippy.toml refuse a
+# misuse, also under another name. This is what they cannot see:
+# - who switches the lint of clippy.toml off: only the places in `may_allow`,
+#   for one item each, never for a whole file or crate, and not by a second
+#   clippy.toml or in a Cargo.toml.
+# - `Result<Me, E>` as a parameter with a type E that the compiler finds. This
+#   rule reads the text, so it stops a mistake, not somebody who wants it.
 gate() {
-  git ls-files -z --cached --others --exclude-standard -- 'crates/*.rs' ':!crates/ether-http/' |
-    perl -0ne '
+  git ls-files -z --cached --others --exclude-standard -- 'crates/*.rs' '*Cargo.toml' '*clippy.toml' |
+    MAY_ALLOW="$may_allow" perl -0ne '
+      BEGIN { $may{$1} = $2 while $ENV{MAY_ALLOW} =~ /^(\S+) +(\d+) /gm }
       chomp;
       next if !-f;
       my $file = $_;
+      if ($file =~ /clippy\.toml$/) {
+        print "lint:$file\t$file: takes the place of the clippy.toml at the root: remove it\n" if $file ne "clippy.toml";
+        next;
+      }
       open my $fh, "<", $file or die "$file: $!";
       my $text = do { local $/; <$fh> };
       # Comments may name them. The line breaks stay, for the line numbers.
-      $text =~ s{^\s*//[^\n]*}{ my $c = $&; $c =~ s/[^\n]//g; $c }gme;
+      $text =~ s{^\s*(?://|\#(?![!\[]))[^\n]*}{ my $c = $&; $c =~ s/[^\n]//g; $c }gme;
       my $find = sub {
         my ($rule, $re, $what) = @_;
+        my $n = 0;
         while ($text =~ /$re/g) {
           my $line = 1 + (substr($text, 0, $-[0]) =~ tr/\n//);
-          print "$rule:$file\t$file:$line: $what\n";
+          print "$rule:$file\t$file:$line: $what\n" if $what;
+          $n++;
         }
+        return $n;
       };
-      my $new = () = $text =~ /\bGate\s*::\s*new\b/g;
-      if ($file eq "crates/ether/src/node.rs") {
-        $made = 1;
-        print "gate:$file\t$file: makes $new gates: a node has exactly one\n" if $new != 1;
-      } elsif ($file !~ m{^crates/[^/]+/tests/}) {
-        $find->("gate", qr/\bGate\s*::\s*new\b/, "makes a gate: use the one of the node");
+      my $lint = qr/clippy\s*::\s*(?:disallowed_methods|style|all)\b|warnings\b/;
+      if ($file =~ /\.toml$/) {
+        $find->("lint", qr/^\s*(?:disallowed[-_]methods|style|all|warnings)\s*=[^\n]*"allow"/m, "switches clippy.toml off");
+        next;
       }
-      # A handler takes `Me(p): Me`; each other `Me(` or `(Me)` makes one.
-      $find->("me", qr/\bMe\s*\((?!\s*(?:mut\s+)?\w+\s*\)\s*:)|\(\s*(?:ether_http\s*::\s*)?Me\s*\)/,
-        "makes a Me by hand: pass the Person");
-      $find->("me", qr/\b(?:Result|Option)\s*<\s*(?:ether_http\s*::\s*)?Me\b/,
-        "goes on when nobody is signed in: take Me");
-      $find->("forwarded", qr/\bForwardedFor\s*(?:::\s*mark\b|\{)/, "marks a request as forwarded")
-        if $file ne "crates/ether/src/forward.rs";
-      END { print "gate:node\tcrates/ether/src/node.rs is not there: say where the gate is made\n" if !$made }'
+      $find->("lint", qr/#\s*!\s*\[[^\]]*\b(?:allow|expect)\s*\((?:[^\]]*,)?\s*$lint/, "switches clippy.toml off for a whole file");
+      my $may = delete $may{$file} // 0;
+      my $n = $find->("lint", qr/#\s*\[[^\]]*\b(?:allow|expect)\s*\((?:[^\]]*,)?\s*$lint/);
+      print "lint:$file\t$file: switches clippy.toml off in $n places, not in $may: see may_allow\n" if $n != $may;
+      $find->("me", qr/\bResult\s*<\s*(?:ether_http\s*::\s*)?Me\b/, "goes on when nobody is signed in: take Me");
+      END { print "lint:$_\t$_ is not there: remove it from may_allow\n" for sort keys %may }'
 }
 
 edges=$(dependencies)

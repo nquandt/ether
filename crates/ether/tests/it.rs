@@ -9,6 +9,9 @@
 //!
 //! A node of a test takes its settings from `test_node::config`.
 //!
+//! wiring.txt has the modules that prove how `ether` connects the feature
+//! crates. A pull request that changes only such crates runs no other one.
+//!
 //! What needs a whole node and several features at once is in
 //! `crates/ether-e2e`.
 //!
@@ -31,11 +34,9 @@ mod entra_access;
 mod files;
 mod gate;
 mod gateway;
-mod get;
 mod git_route;
 mod github_manifest;
 mod import;
-mod local_session;
 mod offboard;
 mod oidc;
 mod outbox;
@@ -50,5 +51,4 @@ mod settings;
 mod system;
 mod tools;
 mod triggers;
-mod updates;
 mod work_source;

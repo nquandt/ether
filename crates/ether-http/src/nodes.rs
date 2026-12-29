@@ -4,10 +4,12 @@
 
 use std::sync::Arc;
 
-use axum::http::Method;
+use axum::http::{HeaderMap, Method};
+use axum_extra::extract::CookieJar;
 use ether_core::Core;
 use ether_core::spaces::FORWARD_LIMIT;
 use ether_data::model::DEPLOYMENT;
+use ether_data::util::sha256_hex;
 use ether_mesh::{BodyStream, EndpointId};
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -44,20 +46,36 @@ pub struct Head {
     pub moved: bool,
 }
 
-/// A request of a feature to one node, as the person of `proof`. It has no
-/// `Debug`, as [`Envelope`].
+/// A request of a feature to one node, as the person who asks this node now. It
+/// has no `Debug`, as [`Envelope`].
 #[derive(Clone)]
 pub struct NodeRequest {
     pub method: Method,
-    /// As in the routes, with no `/api/v1`. Its rule is
-    /// [`Runs::Asked`](crate::Runs::Asked), or the node refuses it.
+    /// As in the routes, with no `/api/v1`.
     pub path: String,
     /// JSON.
     pub body: Vec<u8>,
-    /// The session credential of the person ([`session_token`]).
-    ///
-    /// [`session_token`]: crate::session_token
-    pub proof: String,
+    proof: String,
+}
+
+impl NodeRequest {
+    /// `headers` are those of the request that the feature answers: the session
+    /// of their cookie goes with this one, as its proof. The rule of `path` is
+    /// [`Runs::Asked`](crate::Runs::Asked), or the node refuses it.
+    pub fn new(headers: &HeaderMap, method: Method, path: &str, body: Vec<u8>) -> NodeRequest {
+        let token = crate::session_token(&CookieJar::from_headers(headers));
+        NodeRequest {
+            method,
+            path: path.into(),
+            body,
+            proof: token.map(|t| t.expose()).unwrap_or_default(),
+        }
+    }
+
+    /// The ID of the session that asks, for a fake of the other nodes.
+    pub fn session_id(&self) -> String {
+        sha256_hex(&self.proof)
+    }
 }
 
 /// The way to the other nodes of the deployment, for each feature. The one of a

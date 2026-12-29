@@ -243,7 +243,7 @@ the files, the tools and the sign-ins are the person's own.\n\
     params(("space" = String, Path), Choice), responses((status = 200, body = LocalSetup)))]
 async fn set_up(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(space): Path<String>,
     Query(c): Query<Choice>,
 ) -> R<LocalSetup> {
@@ -312,7 +312,7 @@ fn local_model(be: &Backend, acts_as: &ActsAs, model: &str) -> Result<LocalModel
     responses((status = 200, body = LocalStarted)))]
 async fn start(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(space): Path<String>,
     Json(b): Json<LocalStart>,
 ) -> R<LocalStarted> {
@@ -406,7 +406,7 @@ async fn start(
     responses((status = 200, body = Value)))]
 async fn events(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
     Json(b): Json<LocalEvents>,
 ) -> R<Value> {
@@ -580,7 +580,7 @@ pub struct After {
     responses((status = 200, description = "One JSON object in a line for each order")))]
 async fn orders(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     jar: CookieJar,
     forwarded: Option<Extension<ForwardedFor>>,
     Path((space, id, conn)): Path<(String, String, u64)>,
@@ -665,7 +665,7 @@ async fn orders(
     responses((status = 200, body = Value)))]
 async fn answer(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
     Json(b): Json<LocalAnswer>,
 ) -> R<Value> {
@@ -694,11 +694,7 @@ async fn answer(
 #[utoipa::path(get, path = "/s/{space}/local/{id}", tag = "threads",
     params(("space" = String, Path), ("id" = String, Path)),
     responses((status = 200, body = LocalSaved)))]
-async fn saved(
-    State(app): S,
-    Me(p): Me,
-    Path((space, id)): Path<(String, String)>,
-) -> R<LocalSaved> {
+async fn saved(State(app): S, p: Me, Path((space, id)): Path<(String, String)>) -> R<LocalSaved> {
     let (thread, local) = session(&app, &p, &space, &id).await?;
     let state = match &thread.run {
         Some(r) => {
@@ -724,7 +720,7 @@ async fn saved(
     responses((status = 200, body = Value)))]
 async fn save(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id, conn)): Path<(String, String, u64)>,
     body: Bytes,
 ) -> R<Value> {
@@ -928,7 +924,7 @@ async fn token_of(
     responses((status = 200, description = "The answer, after a line with its status")))]
 async fn call(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id, conn, rest)): Path<(String, String, u64, String)>,
     req: Request,
 ) -> Result<Response, Fail> {

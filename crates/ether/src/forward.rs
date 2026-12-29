@@ -140,7 +140,13 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     // The identity: the person's own session credential, which the leader
     // checks.
     let jar = axum_extra::extract::CookieJar::from_headers(req.headers());
-    let proof = ether_http::session_token(&jar).unwrap_or_default();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the proof for the node that answers"
+    )]
+    let proof = ether_http::session_token(&jar)
+        .map(|t| t.expose())
+        .unwrap_or_default();
     let (parts, body) = req.into_parts();
     let body = match axum::body::to_bytes(body, MAX_BODY).await {
         Ok(b) => b,
@@ -355,6 +361,10 @@ impl Leader {
             }
         }
         let mut req = req.body(Body::from(env.body)).map_err(|e| e.to_string())?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the request came from another node"
+        )]
         ForwardedFor::mark(&mut req, proof);
         let router = self
             .router
@@ -390,6 +400,13 @@ async fn to_node(app: &Core, node: &str, chosen: &Chosen, req: Request) -> Respo
     let kind = parts.headers.get(axum::http::header::CONTENT_TYPE);
     let kind = kind.and_then(|v| Some(("content-type".into(), v.to_str().ok()?.into())));
     let jar = axum_extra::extract::CookieJar::from_headers(&parts.headers);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the proof for the node that answers"
+    )]
+    let proof = ether_http::session_token(&jar)
+        .map(|t| t.expose())
+        .unwrap_or_default();
     let env = Envelope {
         space: DEPLOYMENT.into(),
         method: parts.method.to_string(),
@@ -399,7 +416,7 @@ async fn to_node(app: &Core, node: &str, chosen: &Chosen, req: Request) -> Respo
             .map_or_else(|| parts.uri.path().to_string(), |p| p.as_str().to_string()),
         headers: kind.into_iter().collect(),
         body: body.to_vec(),
-        proof: Some(ether_http::session_token(&jar).unwrap_or_default()),
+        proof: Some(proof),
     };
     match ether_http::send(app, node, chosen.cap, &env, false).await {
         Ok((head, stream)) => {
