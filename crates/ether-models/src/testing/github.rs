@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use crate::copilot::CopilotHosts;
+use ether_model_hosts::copilot::CopilotHosts;
 
 /// The GitHub token of the person who signs in.
 pub const TOKEN: &str = "gho_test_token";

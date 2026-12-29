@@ -1,0 +1,19 @@
+[package]
+name = "ether-model-hosts"
+description = "The model services that Ether calls with a credential of its own (GitHub Copilot, Azure OpenAI), and what Pi knows of each model"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+ether-bucket = { path = "../ether-bucket" }
+ether-data = { path = "../ether-data" }
+ether-git = { path = "../ether-git" }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

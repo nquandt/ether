@@ -13,7 +13,7 @@ use ether::gateway::{self, Route, RunAudit};
 use ether_config::config::GatewayLimits;
 use ether_data::types::{ActsAs, Backend, GatewayCall};
 use ether_git::device_flow::SignInState;
-use ether_models::copilot::CopilotHosts;
+use ether_model_hosts::copilot::CopilotHosts;
 use ether_models::testing::{GitHub, TOKEN_LIFE_MS, has_copilot_headers};
 use ether_testkit::{Client, GUARD, membership};
 use ether_trust::{ManualWall, OwnerKey};
@@ -75,7 +75,7 @@ fn route(b: Value) -> Route {
 async fn a_run_reaches_azure_with_the_token_of_the_node() {
     let tmp = TempDir::new().unwrap();
     let (node, mut ana, _) = start(&tmp, CopilotHosts::default()).await;
-    let azure = &node.app().models.azure;
+    let azure = &node.app().model_hosts.azure;
     let az = Azure::start(|e, id, now, url| azure.set_fake(e, id, now, url)).await;
     let http = reqwest::Client::new();
     for (body, model, audience, path) in [
@@ -218,7 +218,7 @@ async fn a_run_reaches_azure_with_the_token_of_the_node() {
 async fn a_call_over_the_rate_limit_waits_and_goes_again() {
     let tmp = TempDir::new().unwrap();
     let (node, mut ana, _) = start(&tmp, CopilotHosts::default()).await;
-    let azure = &node.app().models.azure;
+    let azure = &node.app().model_hosts.azure;
     let az = Azure::start(|e, id, now, url| azure.set_fake(e, id, now, url)).await;
     let audit = |run: &str| RunAudit {
         app: node.app().clone(),
@@ -331,11 +331,11 @@ async fn a_person_signs_in_to_copilot_and_only_their_runs_use_it() {
     let tmp = TempDir::new().unwrap();
     let (node, mut ana, ana_id) = start(&tmp, github.hosts()).await;
     let app = node.app().clone();
-    let copilot = &app.models.copilot;
+    let copilot = &app.model_hosts.copilot;
     let clock = Arc::new(AtomicU64::new(T0_MS));
     let now = clock.clone();
     copilot.set_clock(move || now.load(SeqCst));
-    copilot.set_poll_unit(Duration::ZERO);
+    app.models.sign_ins.set_poll_unit(Duration::ZERO);
     let gw = format!("http://{}", node.gateway());
     let inv = ana.ok("POST", "/invites", None).await;
     let (mut ben, ben_id) = claim(&node, inv["code"].clone(), "Ben").await;
@@ -345,7 +345,7 @@ async fn a_person_signs_in_to_copilot_and_only_their_runs_use_it() {
     node.sync_people().await.unwrap();
 
     ana.ok("POST", "/copilot/sign-in", None).await;
-    let mut rx = copilot.watch(&ana_id).expect("a sign-in");
+    let mut rx = app.models.sign_ins.watch(&ana_id).expect("a sign-in");
     let settled = rx.wait_for(|s| s.state != SignInState::Pending);
     let settled = tokio::time::timeout(GUARD, settled).await;
     let settled = settled.expect("the sign-in settles").unwrap().clone();

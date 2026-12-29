@@ -308,12 +308,9 @@ impl Node {
         );
         let audit = ether_audit::Audit::new(core.clone(), gate.clone(), cfg.audit_days);
         let connections = ether_connections::Connections::new(gate.clone(), credentials.clone());
-        let models = ether_models::Models::new(
-            core.clone(),
-            gate.clone(),
-            cfg.copilot_hosts.clone(),
-            crate::gateway::SILENCE,
-        );
+        let model_hosts =
+            ether_model_hosts::ModelHosts::new(cfg.copilot_hosts.clone(), crate::gateway::SILENCE);
+        let models = ether_models::Models::new(core.clone(), gate.clone(), model_hosts.clone());
         let notifications = ether_notifications::Notifications::new(
             core.clone(),
             gate.clone(),
@@ -385,6 +382,7 @@ impl Node {
             credentials,
             connections,
             models,
+            model_hosts,
             throttle: Default::default(),
             gateway_limits: cfg.gateway_limits,
             shelf: crate::get::Shelf::default(),

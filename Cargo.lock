@@ -1038,6 +1038,7 @@ dependencies = [
  "ether-lease",
  "ether-local-sessions",
  "ether-mesh",
+ "ether-model-hosts",
  "ether-models",
  "ether-nodekit",
  "ether-notifications",
@@ -1178,7 +1179,7 @@ dependencies = [
  "ether-core",
  "ether-data",
  "ether-git",
- "ether-models",
+ "ether-model-hosts",
  "ether-operations",
  "ether-os",
  "ether-sandbox",
@@ -1301,6 +1302,7 @@ dependencies = [
  "ether-lease",
  "ether-local-sessions",
  "ether-mesh",
+ "ether-model-hosts",
  "ether-models",
  "ether-nodekit",
  "ether-notifications",
@@ -1520,20 +1522,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-model-hosts"
+version = "0.1.37"
+dependencies = [
+ "ether-bucket",
+ "ether-data",
+ "ether-git",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ether-models"
 version = "0.1.37"
 dependencies = [
  "axum",
  "ether-api",
- "ether-bucket",
  "ether-core",
  "ether-data",
  "ether-git",
  "ether-http",
+ "ether-model-hosts",
  "ether-models",
  "ether-sandbox",
  "ether-testkit",
- "reqwest",
  "serde",
  "serde_json",
  "tokio",

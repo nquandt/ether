@@ -12,7 +12,8 @@ use std::time::Duration;
 use axum::Router;
 use ether_core::refusals::keep;
 use ether_data::util::now_ms;
-use ether_models::copilot::CopilotHosts;
+use ether_model_hosts::ModelHosts;
+use ether_model_hosts::copilot::CopilotHosts;
 use ether_models::{Models, routes};
 use ether_testkit::{Client, Someone, TestCore, core, gate, person};
 
@@ -20,6 +21,7 @@ use ether_testkit::{Client, Someone, TestCore, core, gate, person};
 struct World {
     core: TestCore,
     models: Arc<Models>,
+    hosts: Arc<ModelHosts>,
     router: Router,
     ana: Someone,
     ben: Someone,
@@ -32,13 +34,15 @@ impl World {
 
     async fn with(name: &str, copilot: CopilotHosts) -> World {
         let core = core(name).await;
-        let models = Models::new(core.clone(), gate(&core), copilot, Duration::from_secs(60));
+        let hosts = ModelHosts::new(copilot, Duration::from_secs(60));
+        let models = Models::new(core.clone(), gate(&core), hosts.clone());
         World {
             router: routes().with_state(models.clone()).split_for_parts().0,
             ana: person(&core, "Ana", true).await,
             ben: person(&core, "Ben", false).await,
             core,
             models,
+            hosts,
         }
     }
 

@@ -69,7 +69,7 @@ impl ether_local_sessions::Gateway for Runs {
             backend: be.id.clone(),
             backend_name: be.name.clone(),
             model: model.into(),
-            entry: ether_models::pi_models::entry(
+            entry: ether_model_hosts::pi_models::entry(
                 route.kind,
                 route.provider.as_deref(),
                 api,

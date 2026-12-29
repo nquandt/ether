@@ -2,7 +2,7 @@
 
 use ether_data::parts::GitLimits;
 use ether_git::hosts::GitHosts;
-use ether_models::copilot::CopilotHosts;
+use ether_model_hosts::copilot::CopilotHosts;
 use ether_operations::updates::ServiceKind;
 use std::fs;
 use std::io;

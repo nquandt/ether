@@ -2079,7 +2079,7 @@ impl Job {
             gateway::route_for(&backend, &self.run.acts_as, &self.run.model, secret)?;
         route.recall = recall_person;
         let recall = route.recall.is_some();
-        let model_entry = ether_models::pi_models::entry(
+        let model_entry = ether_model_hosts::pi_models::entry(
             route.kind,
             route.provider.as_deref(),
             api,

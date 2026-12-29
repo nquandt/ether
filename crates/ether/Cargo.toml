@@ -57,6 +57,7 @@ ether-keys = { path = "../ether-keys" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-local-sessions = { path = "../ether-local-sessions" }
+ether-model-hosts = { path = "../ether-model-hosts" }
 ether-models = { path = "../ether-models" }
 ether-notifications = { path = "../ether-notifications" }
 ether-operations = { path = "../ether-operations" }
