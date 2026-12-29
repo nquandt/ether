@@ -1225,6 +1225,7 @@ dependencies = [
  "ether-api",
  "ether-core",
  "ether-data",
+ "ether-testkit",
  "futures-util",
  "serde",
  "serde_json",

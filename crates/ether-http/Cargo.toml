@@ -19,5 +19,8 @@ thiserror.workspace = true
 tokio.workspace = true
 utoipa = { version = "6", features = ["axum_extras"] }
 
+[dev-dependencies]
+ether-testkit = { path = "../ether-testkit" }
+
 [lints]
 workspace = true

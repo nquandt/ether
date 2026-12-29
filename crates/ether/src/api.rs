@@ -5348,6 +5348,10 @@ async fn system(State(app): S, Me(p): Me) -> R<crate::system::SystemView> {
     responses((status = 200, body = Vec<ether_install::update::NodeUpdate>), (status = 403, body = ApiError)))]
 async fn updates(State(app): S, Me(p): Me) -> R<Vec<ether_install::update::NodeUpdate>> {
     may_see_services(&app, &p)?;
+    all_updates(&app).await
+}
+
+async fn all_updates(app: &Core) -> R<Vec<ether_install::update::NodeUpdate>> {
     Ok(Json(
         app.spaces
             .list::<ether_install::update::NodeUpdate>(DEPLOYMENT, None)
@@ -5370,7 +5374,7 @@ async fn check_updates(State(app): S, Me(p): Me) -> R<Vec<ether_install::update:
     ask.check = now;
     app.spaces.put(DEPLOYMENT, &ask).await?;
     app.updater.check_now(&app, now).await;
-    updates(State(app), Me(p)).await
+    all_updates(&app).await
 }
 
 #[derive(Deserialize, ToSchema)]

@@ -3,7 +3,8 @@
 # change compiles and tests only what is above it (.github/workflows/ci.yml,
 # job lint).
 #
-#   crate-boundary.sh                   checks Cargo.toml files and re-exports
+#   crate-boundary.sh                   checks Cargo.toml files, re-exports and
+#                                       the use of the gate (ether-http)
 #   crate-boundary.sh each-crate-alone  compiles each crate by itself (slow)
 #
 # Fails, with a line for each finding, and also on an exception below that is
@@ -28,12 +29,13 @@ end      ether-e2e
 
 # These crates give nobody the items of another crate: a second path to an
 # item hides which crate a file really needs.
-no_reexports='crates/ether/src crates/ether-config/src crates/ether-install/src crates/ether-client/src'
+no_reexports='crates/ether/src crates/ether-config/src crates/ether-install/src crates/ether-client/src crates/ether-http/src'
 
 # <finding> <reason>. A finding is what the script prints in [ ].
 # A dev-dependency on a higher layer is a finding too: with it, the tests of
 # a low crate run for each change above it.
 exceptions='
+dev:ether-http->ether-testkit its tests need a Core that leads, and the testkit uses only crates below ether-http
 '
 
 members() {
@@ -106,9 +108,50 @@ reexports() {
       }'
 }
 
+# Who may ask is decided in one place: `Gate` and `Me` of ether-http. The
+# compiler cannot refuse these, because each `pub` item is open to every crate.
+# - `Gate::new` is only in node.rs, one time. The tests of a feature make one
+#   too: a file in a folder `tests`.
+# - Nobody makes a `Me` by hand, and nobody goes on without one (`Result<Me`).
+# - Only the forwarding of requests marks one as forwarded.
+gate() {
+  git ls-files -z --cached --others --exclude-standard -- 'crates/*.rs' ':!crates/ether-http/' |
+    perl -0ne '
+      chomp;
+      next if !-f;
+      my $file = $_;
+      open my $fh, "<", $file or die "$file: $!";
+      my $text = do { local $/; <$fh> };
+      # Comments may name them. The line breaks stay, for the line numbers.
+      $text =~ s{^\s*//[^\n]*}{ my $c = $&; $c =~ s/[^\n]//g; $c }gme;
+      my $find = sub {
+        my ($rule, $re, $what) = @_;
+        while ($text =~ /$re/g) {
+          my $line = 1 + (substr($text, 0, $-[0]) =~ tr/\n//);
+          print "$rule:$file\t$file:$line: $what\n";
+        }
+      };
+      my $new = () = $text =~ /\bGate\s*::\s*new\b/g;
+      if ($file eq "crates/ether/src/node.rs") {
+        $made = 1;
+        print "gate:$file\t$file: makes $new gates: a node has exactly one\n" if $new != 1;
+      } elsif ($file !~ m{^crates/[^/]+/tests/}) {
+        $find->("gate", qr/\bGate\s*::\s*new\b/, "makes a gate: use the one of the node");
+      }
+      # A handler takes `Me(p): Me`; each other `Me(` or `(Me)` makes one.
+      $find->("me", qr/\bMe\s*\((?!\s*(?:mut\s+)?\w+\s*\)\s*:)|\(\s*(?:ether_http\s*::\s*)?Me\s*\)/,
+        "makes a Me by hand: pass the Person");
+      $find->("me", qr/\b(?:Result|Option)\s*<\s*(?:ether_http\s*::\s*)?Me\b/,
+        "goes on when nobody is signed in: take Me");
+      $find->("forwarded", qr/\bForwardedFor\s*(?:::\s*mark\b|\{)/, "marks a request as forwarded")
+        if $file ne "crates/ether/src/forward.rs";
+      END { print "gate:node\tcrates/ether/src/node.rs is not there: say where the gate is made\n" if !$made }'
+}
+
 edges=$(dependencies)
 paths=$(reexports)
-printf '%s\n' "$edges" "$paths" | EXCEPTIONS="$exceptions" perl -ne '
+gates=$(gate)
+printf '%s\n' "$edges" "$paths" "$gates" | EXCEPTIONS="$exceptions" perl -ne '
   BEGIN {
     for (split /\n/, $ENV{EXCEPTIONS}) {
       next if !/\S/;
@@ -129,7 +172,7 @@ printf '%s\n' "$edges" "$paths" | EXCEPTIONS="$exceptions" perl -ne '
       $bad = 1;
     }
     if ($bad) {
-      print "\nThe order of the crates is at the top of .github/scripts/crate-boundary.sh.\n";
+      print "\nThe order of the crates and the rules of the gate are in .github/scripts/crate-boundary.sh.\n";
       exit 1;
     }
     printf "The order of the crates is right. Exceptions: %d.\n", scalar keys %used;

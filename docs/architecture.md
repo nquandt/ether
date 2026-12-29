@@ -558,6 +558,7 @@ Each operation that needs a person takes `Me`, and `Me` asks the gate of the nod
 - **One gate for a node.** Only [node.rs](../crates/ether/src/node.rs) makes one, with `Gate::new`. It fails if a company has no check of its groups, or if a different deployment has one, and then the node does not start. The gate has the same `Core`, with the same clock, and the same Entra client as the features.
 - **A forwarded request** has the person's own session credential as its proof (`ForwardedFor`). Then only the proof counts, never the cookie. Only [forward.rs](../crates/ether/src/forward.rs) sets it.
 - **One place for all routes.** `router_and_doc` merges the router of each feature. So each route has the check for requests of other sites and goes to the leader, and it is in the API document, whose test asks each operation with no session ([tests/gate.rs](../crates/ether/tests/gate.rs)). A route that is added in another place has none of this.
+- **What CI refuses.** [crate-boundary.sh](../.github/scripts/crate-boundary.sh) fails on a second `Gate::new`, a `Me` made by hand, a handler with `Result<Me, _>`, and a request marked as forwarded outside of `forward.rs`. `Option<Me>` does not compile.
 
 ## 6. Failover
 
@@ -833,7 +834,7 @@ A crate depends only on crates of its own layer or of an earlier one. So a chang
 | 4. Assembly | `ether-config`, `ether-install`, `ether-client`, `ether` | The settings, the installer, the client and the node |
 
 - **No re-exports.** A crate names the crate that has the item. A crate can re-export its own modules at its root. Today `ether`, `ether-config`, `ether-install` and `ether-client` have no item of a different crate under their own name. A few lower crates still have one.
-- **The check.** The CI job `lint` runs [crate-boundary.sh](../.github/scripts/crate-boundary.sh). It checks the layers of all crates and the re-exports of the four crates above. A new crate needs a place in its list of layers. Its list of exceptions is empty today and can only become shorter.
+- **The check.** The CI job `lint` runs [crate-boundary.sh](../.github/scripts/crate-boundary.sh). It checks the layers of all crates and the re-exports of the four crates above and of `ether-http`, and who may use the gate ([Who may ask](#who-may-ask)). A new crate needs a place in its list of layers. Its list of exceptions has one entry today, for the tests of `ether-http`, and can only become shorter.
 
 ### Code for one OS
 

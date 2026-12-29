@@ -113,7 +113,29 @@ impl ForwardedFor {
     }
 }
 
-/// The signed-in person.
+/// The signed-in person. A handler that takes it runs only for a person who is
+/// signed in. This works:
+///
+/// ```
+/// # use {axum::{Router, routing::get}, ether_http::{HasGate, Me}};
+/// async fn handler(Me(person): Me) {}
+/// fn routes<S: HasGate + Clone + Send + Sync + 'static>() -> Router<S> {
+///     Router::new().route("/", get(handler))
+/// }
+/// ```
+///
+/// A handler cannot make it optional and go on with nobody:
+///
+/// ```compile_fail
+/// # use {axum::{Router, routing::get}, ether_http::{HasGate, Me}};
+/// async fn handler(person: Option<Me>) {}
+/// fn routes<S: HasGate + Clone + Send + Sync + 'static>() -> Router<S> {
+///     Router::new().route("/", get(handler))
+/// }
+/// ```
+///
+/// `Result<Me, Fail>` does compile, because axum gives it to each extractor.
+/// `.github/scripts/crate-boundary.sh` refuses it.
 pub struct Me(pub Person);
 
 impl<S: HasGate + Send + Sync> FromRequestParts<S> for Me {
