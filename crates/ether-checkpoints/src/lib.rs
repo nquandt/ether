@@ -345,7 +345,7 @@ pub async fn stage(files: &StepFiles, state: &Value, helper: bool) -> StageFiles
     }
 }
 
-/// Copies what a helper starts with (`helpers.rs` of `ether`): the change and
+/// Copies what a helper starts with (`ether-helpers`): the change and
 /// the local commits of the repositories in `folders`, from `state`, the
 /// `runstate` of its parent. They become pieces of the helper's own thread `to`, because a later
 /// step of the parent deletes the ones of `from`.

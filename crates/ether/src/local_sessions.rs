@@ -19,8 +19,8 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::helpers;
 use ether_data::tool_types::Who;
+use ether_helpers as helpers;
 use ether_model_gateway as gateway;
 use ether_recall::No;
 use ether_run_tokens as run_tokens;
@@ -177,12 +177,12 @@ impl ether_local_sessions::Helpers for Runs {
             let app = self.app()?;
             let here = app.deployment_id.as_str();
             if tool == TAKE {
-                let take = helpers::take_here(&app, here, run, call, args).await;
+                let take = helpers::take_here(&app.helpers, here, run, call, args).await;
                 return take.map(|t| json!(t).to_string()).map_err(refusal);
             }
             // The session has no saved files on the node: no state.
             let none = Some(Value::Null);
-            let said = helpers::answer(&app, here, run, call, tool, args, none).await;
+            let said = helpers::answer(&app.helpers, here, run, call, tool, args, none).await;
             said.map_err(refusal)
         })
     }

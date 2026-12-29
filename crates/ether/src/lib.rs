@@ -16,7 +16,6 @@ pub mod get;
 pub mod git_route;
 pub mod github_public;
 pub mod handover;
-pub mod helpers;
 pub mod kept;
 pub mod local;
 pub mod local_sessions;

@@ -378,6 +378,7 @@ impl Node {
         );
         let wake_prs = Arc::<tokio::sync::Notify>::default();
         let wake_runs = Arc::<tokio::sync::Notify>::default();
+        let step_files = ether_checkpoints::StepFiles::new(core.clone(), checkpoint_keys.clone());
         // What a removal of a person asks of the other features is in the app too.
         let app = Arc::new_cyclic(|app| {
             let people = ether_people::People::new(
@@ -408,10 +409,13 @@ impl Node {
                     wake_runs.clone(),
                     outbox.kick.clone(),
                 ),
-                step_files: ether_checkpoints::StepFiles::new(
+                helpers: ether_helpers::Helpers::new(
                     core.clone(),
-                    checkpoint_keys.clone(),
+                    step_files.clone(),
+                    credentials.clone(),
+                    wake_runs.clone(),
                 ),
+                step_files,
                 people,
                 local_sessions,
                 core,

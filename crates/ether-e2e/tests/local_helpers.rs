@@ -7,9 +7,9 @@ use super::*;
 
 use axum::body::Body;
 use axum::extract::Request;
-use ether::helpers::{self, wait_here};
 use ether_api::helpers::{MESSAGE, START, STOP, TAKE, WAIT};
 use ether_data::types::{Message, Run, RunState, Thread};
+use ether_helpers::{self as helpers, wait_here};
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
 
@@ -238,6 +238,32 @@ async fn a_helper_of_a_session_starts_no_helper() {
     let path = format!("/s/{}/local/{id}/call/1/ether/{START}", w.ben.space);
     let (s, v) = w.ben.send("POST", &path, json!({"title": "a"})).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    w.node.stop().await;
+}
+
+/// A thread of the same person, in the same space, cannot read, steer, take
+/// or stop the helper of another thread.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_is_only_for_the_thread_that_started_it() {
+    let mut w = world().await;
+    let t = session(&mut w).await;
+    let one = start(&t, json!({})).await;
+    let other = with_files(&w.ben, w.tmp.path()).await;
+    other.event(json!({"type": "session", "id": "s-2"})).await;
+    other.says("user", "Look at something else").await;
+    let args = |name: &str| match name {
+        WAIT => json!({"helpers": [one]}),
+        MESSAGE => json!({"helper": one, "message": "Read more"}),
+        _ => json!({"helper": one}),
+    };
+    for name in [WAIT, MESSAGE, TAKE, STOP] {
+        let said = bad(&other, name, args(name)).await;
+        assert!(said.contains("this thread has no helper"), "{name}: {said}");
+    }
+    assert_eq!(w.state(&one).await, RunState::Queued);
+    // The thread that started it can.
+    let said = good(&t, STOP, args(STOP)).await;
+    assert!(said.contains("stops"), "{said}");
     w.node.stop().await;
 }
 
@@ -531,7 +557,7 @@ async fn only_the_end_of_the_session_stops_its_helpers() {
         .patch::<Thread>(&spaces[0], &run.thread, json!({"local": local}))
         .await
         .unwrap();
-    helpers::tick(app, &spaces).await.unwrap();
+    helpers::tick(&app.helpers, &spaces).await.unwrap();
     assert_eq!(w.state(&one).await, RunState::Queued);
     // Its report is there for the next wait.
     w.finish(&one, "It is green.").await;
@@ -542,7 +568,7 @@ async fn only_the_end_of_the_session_stops_its_helpers() {
 
     // One that a node did not stop at the end is found.
     w.set(&two, json!({"state": RunState::Queued})).await;
-    helpers::tick(app, &spaces).await.unwrap();
+    helpers::tick(&app.helpers, &spaces).await.unwrap();
     assert_eq!(w.state(&two).await, RunState::Stopped);
     // A call that comes late starts nothing.
     let (space, id) = (&w.ben.space, &run.thread);

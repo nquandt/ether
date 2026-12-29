@@ -17,7 +17,9 @@ mod spaces;
 mod start;
 mod stop;
 
-pub use changes::{carried, change_of, diff_cmd, diff_entry, diff_key, diff_repos, finished_of};
+pub use changes::{
+    carried, change_of, diff_cmd, diff_entry, diff_key, diff_repos, finished_of, slug,
+};
 pub use kept::{idle_of, waiting_for};
 pub use number::save_new_run;
 pub use spaces::spaces_of;

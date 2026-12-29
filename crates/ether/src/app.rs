@@ -26,6 +26,8 @@ pub struct App {
     pub automation: Arc<ether_automation::Automation>,
     /// The Ether tools of the runs, with their cards (see [`ether_tools`]).
     pub tools: Arc<ether_tools::Tools>,
+    /// The helpers that the runs start (see [`ether_helpers`]).
+    pub helpers: Arc<ether_helpers::Helpers>,
     /// Sandbox slots on this node.
     pub slots: usize,
     /// The sandbox image is not on this computer yet: no runs until it is

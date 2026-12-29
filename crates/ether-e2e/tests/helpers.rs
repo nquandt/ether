@@ -8,7 +8,7 @@
 
 use super::*;
 
-use ether::helpers;
+use ether_helpers as helpers;
 
 use crate::test_node;
 
@@ -379,7 +379,7 @@ async fn starts_at_the_same_moment_keep_the_limit() {
     let args = json!({"title": "Two", "task": "Read"});
     let call = |id: &'static str| {
         helpers::on_call(
-            app,
+            &app.helpers,
             "dep-1",
             &run,
             id,
@@ -704,7 +704,7 @@ async fn a_change_outlives_the_node_of_the_helper() {
     let run = app.spaces.get::<Run>(&w.space, id).await.unwrap().unwrap();
     let args = json!({"helper": v["helpers"][1]["id"]});
     for (can, why) in [(true, "still works"), (false, "too old")] {
-        let no = helpers::take(app, "dep-1", &run, "call-x", &args, can).await;
+        let no = helpers::take(&app.helpers, "dep-1", &run, "call-x", &args, can).await;
         assert!(no.unwrap_err().contains(why), "{why}");
     }
     move_to_node_b(&mut w).await;
@@ -752,7 +752,9 @@ async fn a_helper_with_no_parent_at_work_is_found_and_stops() {
     app.spaces.put(space, &t).await.unwrap();
     app.spaces.put(space, &run).await.unwrap();
     for _ in 0..2 {
-        helpers::tick(app, &[space.to_string()]).await.unwrap();
+        helpers::tick(&app.helpers, &[space.to_string()])
+            .await
+            .unwrap();
         let r = app.spaces.get::<Run>(space, "run-left").await.unwrap();
         assert_eq!(r.unwrap().state, ether_data::types::RunState::Stopped);
     }

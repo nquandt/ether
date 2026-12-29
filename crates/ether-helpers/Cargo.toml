@@ -1,0 +1,25 @@
+[package]
+name = "ether-helpers"
+description = "The helpers of an agent: who may start one, their tools, the wait for them, and their stop"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+data-encoding = "2.11.1"
+ether-api = { path = "../ether-api" }
+ether-checkpoints = { path = "../ether-checkpoints" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-git = { path = "../ether-git" }
+ether-identity = { path = "../ether-identity" }
+ether-recall = { path = "../ether-recall" }
+ether-runner-protocol = { path = "../ether-runner-protocol" }
+ether-runs = { path = "../ether-runs" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
