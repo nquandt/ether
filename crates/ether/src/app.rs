@@ -35,10 +35,12 @@ pub struct App {
     pub connections: Arc<ether_connections::Connections>,
     /// The models: their routes, GitHub Copilot and Azure OpenAI.
     pub models: Arc<ether_models::Models>,
+    /// The model services that the gateway calls.
+    pub model_hosts: Arc<ether_model_hosts::ModelHosts>,
     /// The model services that limit their calls now.
     pub throttle: crate::throttle::Throttle,
     /// The limits of the model calls of one run.
-    pub gateway_limits: ether_config::config::GatewayLimits,
+    pub gateway_limits: ether_data::parts::GatewayLimits,
     /// Self-update of this node.
     pub updater: Arc<ether_install::update::Updater>,
     /// The release that this node gives to computers (see [`crate::get`]).

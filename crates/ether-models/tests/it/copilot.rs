@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use ether_data::types::Person;
 use ether_git::device_flow::SignInState;
-use ether_models::copilot::CopilotHosts;
+use ether_model_hosts::copilot::CopilotHosts;
 use ether_models::testing::{GitHub, TOKEN, TOKEN_LIFE_MS};
 use ether_testkit::{Client, GUARD};
 use serde_json::{Value, json};
@@ -32,8 +32,8 @@ async fn setup(name: &str) -> Setup {
     let w = World::with(name, github.hosts()).await;
     let clock = Arc::new(AtomicU64::new(T0));
     let now = clock.clone();
-    w.models.copilot.set_clock(move || now.load(SeqCst));
-    w.models.copilot.set_poll_unit(Duration::ZERO);
+    w.hosts.copilot.set_clock(move || now.load(SeqCst));
+    w.models.sign_ins.set_poll_unit(Duration::ZERO);
     Setup {
         ana: w.client(&w.ana),
         ben: w.client(&w.ben),
@@ -46,7 +46,7 @@ async fn setup(name: &str) -> Setup {
 impl Setup {
     /// Waits until Ana's sign-in is over.
     async fn settled(&self) -> SignInState {
-        let sign_in = self.w.models.copilot.watch(&self.w.ana.id);
+        let sign_in = self.w.models.sign_ins.watch(&self.w.ana.id);
         let mut rx = sign_in.expect("a sign-in");
         tokio::time::timeout(GUARD, rx.wait_for(|s| s.state != SignInState::Pending))
             .await
@@ -134,7 +134,7 @@ async fn a_sign_in_makes_the_model_of_the_person() {
 async fn a_copilot_token_is_used_until_shortly_before_its_end() {
     let mut s = setup("copilot-token").await;
     s.sign_in().await;
-    let (copilot, ana) = (&s.w.models.copilot, &s.w.ana.id);
+    let (copilot, ana) = (&s.w.hosts.copilot, &s.w.ana.id);
     let token = async || copilot.token(ana, TOKEN).await.unwrap();
     // The one of the sign-in, until 5 minutes before it ends.
     let end = T0 + TOKEN_LIFE_MS - 5 * 60 * 1000;
@@ -157,7 +157,7 @@ async fn a_cancelled_sign_in_ends_and_the_login_before_it_stays() {
     let be = s.sign_in().await;
     let again = s.ana.ok("POST", "/copilot/sign-in", None).await;
     assert_eq!(again["user_code"], "ABCD-0002");
-    let mut rx = s.w.models.copilot.watch(&s.w.ana.id).unwrap();
+    let mut rx = s.w.models.sign_ins.watch(&s.w.ana.id).unwrap();
     let (st, _) = s.ana.send("DELETE", "/copilot/sign-in", None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
     assert_eq!(rx.borrow_and_update().state, SignInState::Cancelled);
@@ -184,7 +184,7 @@ async fn a_sign_out_removes_the_model_and_its_token() {
     let (st, _) = s.ana.send("GET", "/copilot/sign-in", None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     // The Copilot token in memory is gone too.
-    let copilot = &s.w.models.copilot;
+    let copilot = &s.w.hosts.copilot;
     copilot.token(&s.w.ana.id, TOKEN).await.unwrap();
     assert_eq!(s.github.exchanges(), 2);
 }
@@ -208,7 +208,7 @@ async fn a_removed_person_gets_no_login() {
         .await
         .unwrap();
     assert_eq!(s.settled().await, SignInState::Failed);
-    let state = s.w.models.copilot.status(&gone.id).unwrap();
+    let state = s.w.models.sign_ins.status(&gone.id).unwrap();
     assert!(state.error.unwrap().contains("no access"));
     assert_eq!(s.github.exchanges(), 0);
     assert_eq!(s.ben.ok("GET", "/backends", None).await, json!([]));

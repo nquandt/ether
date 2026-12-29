@@ -3,28 +3,22 @@
 //!
 //! - A model is a [`Backend`] in the deployment space: a shared one of an
 //!   owner, or a personal one with the person's own key or login (`api.rs`).
-//! - GitHub Copilot is a personal login ([`copilot`]).
-//! - Azure OpenAI takes the managed identity of the node, and no key
-//!   ([`azure`]).
-//! - What Pi must know of a model, with its prices, is a table
-//!   ([`pi_models`]).
+//! - GitHub Copilot is a personal login: the sign-in is here ([`copilot`]).
+//! - The services themselves are in `ether-model-hosts`: GitHub Copilot, Azure
+//!   OpenAI, and what Pi must know of each model.
 //!
-//! This crate makes no model call of a run. The gateway in `ether` does that,
-//! with what is here. It also waits for a service that limits its calls.
+//! This crate makes no model call of a run. The gateway in `ether` does that.
 //!
 //! `ether` makes one [`Models`] and gives it to the router of [`routes`].
 
 mod api;
-pub mod azure;
 pub mod copilot;
-pub mod pi_models;
 #[cfg(feature = "testing")]
 pub mod testing;
 
 pub use api::{BackendPatch, DeviceSignIn, NewBackend, PiLogin, routes};
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use ether_core::Core;
 use ether_core::refusals::is_refused;
@@ -32,34 +26,28 @@ use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::Backend;
 use ether_http::{Gate, HasGate, Rule, Runs};
+use ether_model_hosts::ModelHosts;
 
-use azure::AzureModels;
-use copilot::{Copilot, CopilotHosts};
+use copilot::SignIns;
 
-/// The state of the routes, and what the gateway needs for a model call.
+/// The state of the routes.
 pub struct Models {
     core: Arc<Core>,
     gate: Arc<Gate>,
-    /// The logins to GitHub Copilot: sign-ins in progress and Copilot tokens.
-    pub copilot: Copilot,
-    /// Azure OpenAI with the managed identity of the node.
-    pub azure: AzureModels,
+    /// The services of the node, the same as those of the gateway.
+    hosts: Arc<ModelHosts>,
+    /// The sign-ins to GitHub Copilot in progress.
+    pub sign_ins: SignIns,
 }
 
 impl Models {
-    /// `gate` is the one of the node. A model service on Azure that sends
-    /// nothing for `silence` is gone.
-    pub fn new(
-        core: Arc<Core>,
-        gate: Arc<Gate>,
-        copilot: CopilotHosts,
-        silence: Duration,
-    ) -> Arc<Models> {
+    /// `gate` and `hosts` are the ones of the node.
+    pub fn new(core: Arc<Core>, gate: Arc<Gate>, hosts: Arc<ModelHosts>) -> Arc<Models> {
         Arc::new(Models {
             core,
             gate,
-            copilot: Copilot::new(copilot),
-            azure: AzureModels::new(silence),
+            sign_ins: SignIns::new(&hosts.copilot),
+            hosts,
         })
     }
 }

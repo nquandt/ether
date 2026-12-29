@@ -93,10 +93,10 @@ slice_tests="tests=-p ether-dictation"
 check "only a slice" crates/ether-dictation/src/api.rs "" \
   +ether-dictation +ether +ether-e2e -ether-http "$slice_tests" "$wiring" "e2e=dictation::" end_to_end=true
 # The settings of a node have a type of this slice.
-check "a slice with settings" crates/ether-models/src/copilot.rs "" \
-  +ether-models +ether-config +ether-install +ether -ether-dictation "$wiring" "e2e=githost:: models:: problems::"
+check "a slice with settings" crates/ether-operations/src/lib.rs "" \
+  +ether-operations +ether-config +ether-install +ether -ether-dictation "$wiring" "e2e=storage:: updates:: certs:: system:: reach::"
 check "the settings" crates/ether-config/src/config.rs "" +ether-config +ether -ether-models wiring= "e2e=$every_group"
-check "a slice and the settings" $'crates/ether-models/src/api.rs\ncrates/ether-config/src/config.rs' "" +ether wiring=
+check "a slice and the settings" $'crates/ether-operations/src/api.rs\ncrates/ether-config/src/config.rs' "" +ether wiring=
 check "a slice and docs" $'crates/ether-dictation/src/api.rs\ndocs/architecture.md' "" "$slice_tests" "$wiring"
 check "a slice and an end-to-end test" $'crates/ether-dictation/src/api.rs\ncrates/ether-e2e/tests/dictation.rs' "" \
   "$slice_tests" "$wiring" "e2e=$every_group"

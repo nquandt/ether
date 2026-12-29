@@ -15,8 +15,8 @@ use std::time::Duration;
 use axum::extract::Request;
 use ether::Node;
 use ether::egress_gw::{self, NodeEgress};
-use ether::gateway::{self, Route as GwRoute};
 use ether::remote::{Acks, Listener, Remote, RemoteSpec, SandboxEgress, Trust};
+use ether::run_tokens::{self, Route as GwRoute};
 use ether_config::config::{EgressConfig, FeedHost};
 use ether_data::types::BackendKind;
 use ether_mesh::node_id;
@@ -77,7 +77,7 @@ fn route() -> GwRoute {
 }
 
 async fn spec(node: &Node, group: Arc<dyn SandboxGroup>, run: &str, token: &str) -> RemoteSpec {
-    gateway::open(token, route());
+    run_tokens::open(token, route());
     let name = sandbox::sandbox_name("dep-1", run, 1);
     let runner_token = ether::runner_token::issue(node.app(), "dep-1", "default", run, &name, 1)
         .await
@@ -248,7 +248,7 @@ async fn the_first_connection_starts_the_services_vm_and_the_node_joins_the_two(
     let (status, why) = dial(&own, &node, "/docker").await.unwrap_err();
     assert_eq!(status, 409);
     assert!(why.contains("not available"), "{why}");
-    gateway::finish(token).await;
+    run_tokens::finish(token).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -397,12 +397,12 @@ async fn the_key_of_a_services_vm_opens_only_package_hosts() {
         },
     );
     let token = "services-test-token-3";
-    gateway::open(token, route());
+    run_tokens::open(token, route());
     let (own, svc) = (egress_gw::new_key(), egress_gw::new_key());
-    assert!(gateway::bind_egress(token, &own, "sb-3"));
+    assert!(run_tokens::bind_egress(token, &own, "sb-3"));
     // Only next to the sandbox of the run.
-    assert!(!gateway::bind_services(token, &svc, "sb-4-svc", "sb-4"));
-    assert!(gateway::bind_services(token, &svc, "sb-3-svc", "sb-3"));
+    assert!(!run_tokens::bind_services(token, &svc, "sb-4-svc", "sb-4"));
+    assert!(run_tokens::bind_services(token, &svc, "sb-3-svc", "sb-3"));
     let send = async |sandbox: &str, key: &str, host: &str| {
         let call = RuledCall {
             sandbox: sandbox.into(),
@@ -435,7 +435,7 @@ async fn the_key_of_a_services_vm_opens_only_package_hosts() {
     assert_eq!(status, 403, "{why}");
     let (status, why) = send("sb-3-svc", &own, "packages.example.test").await;
     assert_eq!(status, 403, "{why}");
-    gateway::finish(token).await;
+    run_tokens::finish(token).await;
     assert_eq!(send("sb-3-svc", &svc, "packages.example.test").await.0, 403);
 }
 
@@ -517,7 +517,7 @@ async fn an_agent_uses_docker_in_a_real_sandbox() {
     };
     let ended = tokio::time::timeout(Duration::from_secs(300), ended).await;
     g.destroy(&sb).await.unwrap();
-    gateway::finish(token).await;
+    run_tokens::finish(token).await;
     if let Err(e) = ended.expect("the proof ends") {
         panic!("{e}");
     }

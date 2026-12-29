@@ -331,7 +331,7 @@ impl BackendKind {
 /// How an `azure_openai` backend reaches its models. The connection decides
 /// the resource of the token and the hosts that the endpoint may have (see
 /// `ether::azure_models`).
-// The module is `ether_models::azure`. The text above is in the API document,
+// The module is `ether_model_hosts::azure`. The text above is in the API document,
 // which stays the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

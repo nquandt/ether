@@ -15,7 +15,7 @@ const AI_GATEWAY: &str = "https://ai.gateway.azure.com";
 
 /// A fake Azure that the models of `w` use.
 async fn azure(w: &World) -> Arc<Azure> {
-    Azure::start(|e, id, now, url| w.models.azure.set_fake(e, id, now, url)).await
+    Azure::start(|e, id, now, url| w.hosts.azure.set_fake(e, id, now, url)).await
 }
 
 /// The message of a refused POST /backends.
@@ -161,7 +161,7 @@ async fn a_token_is_used_until_it_ends_or_is_refused() {
     let az = azure(&w).await;
     let send = async |mode, base: &str, model: &str| {
         let body = json!({"model": model, "input": "hi", "store": false}).to_string();
-        w.models.azure.send(mode, base, body).await
+        w.hosts.azure.send(mode, base, body).await
     };
     for (mode, base, model, audience) in [
         (AzureMode::Foundry, FOUNDRY, "fast", COGNITIVE),

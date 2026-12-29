@@ -18,7 +18,8 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::copilot::{self, CopilotSignIn};
-use crate::{Models, azure, pi_models, replaced};
+use crate::{Models, replaced};
+use ether_model_hosts::{azure, pi_models};
 
 type S = State<Arc<Models>>;
 
@@ -119,7 +120,7 @@ async fn check_azure(
         catalog.insert(model.to_string(), name.to_string());
     }
     for model in &models {
-        m.azure.check(mode, &base, model).await.map_err(bad)?;
+        m.hosts.azure.check(mode, &base, model).await.map_err(bad)?;
     }
     Ok((base, catalog))
 }
@@ -223,7 +224,7 @@ async fn delete_backend(State(m): S, p: Me, Path(id): Path<String>) -> Result<St
     remove_backend(&m.core, &id).await?;
     m.core.refusals.wake();
     if let Some(person) = be.and_then(|b| b.person) {
-        m.copilot.forget(&person);
+        m.hosts.copilot.forget(&person);
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -323,7 +324,7 @@ async fn copilot_sign_in(State(m): S, p: Me) -> R<DeviceSignIn> {
 #[utoipa::path(get, path = "/copilot/sign-in", tag = "models",
     responses((status = 200, body = CopilotSignIn), (status = 404, body = ApiError)))]
 async fn copilot_status(State(m): S, p: Me) -> R<CopilotSignIn> {
-    m.copilot
+    m.sign_ins
         .status(&p.id)
         .map(Json)
         .ok_or_else(|| not_found("sign-in"))
@@ -332,7 +333,7 @@ async fn copilot_status(State(m): S, p: Me) -> R<CopilotSignIn> {
 /// Stops the signed-in person's device sign-in.
 #[utoipa::path(delete, path = "/copilot/sign-in", tag = "models", responses((status = 204)))]
 async fn copilot_cancel(State(m): S, p: Me) -> StatusCode {
-    m.copilot.cancel(&p.id);
+    m.sign_ins.cancel(&p.id);
     StatusCode::NO_CONTENT
 }
 
@@ -340,7 +341,7 @@ async fn copilot_cancel(State(m): S, p: Me) -> StatusCode {
 /// backend and its GitHub token.
 #[utoipa::path(delete, path = "/copilot", tag = "models", responses((status = 204)))]
 async fn copilot_sign_out(State(m): S, p: Me) -> Result<StatusCode, Fail> {
-    m.copilot.cancel(&p.id);
+    m.sign_ins.cancel(&p.id);
     let mine: Vec<Backend> = m
         .core
         .spaces
@@ -354,7 +355,7 @@ async fn copilot_sign_out(State(m): S, p: Me) -> Result<StatusCode, Fail> {
     for b in mine {
         remove_backend(&m.core, &b.id).await?;
     }
-    m.copilot.forget(&p.id);
+    m.hosts.copilot.forget(&p.id);
     Ok(StatusCode::NO_CONTENT)
 }
 

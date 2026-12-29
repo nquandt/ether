@@ -12,7 +12,7 @@ ether-bucket = { path = "../ether-bucket" }
 ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-git = { path = "../ether-git" }
-ether-models = { path = "../ether-models" }
+ether-model-hosts = { path = "../ether-model-hosts" }
 ether-operations = { path = "../ether-operations" }
 ether-os = { path = "../ether-os" }
 ether-sandbox = { path = "../ether-sandbox" }

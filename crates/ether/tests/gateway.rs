@@ -13,8 +13,9 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Uri};
 use axum::response::IntoResponse;
 use ether::Node;
-use ether::gateway::{self, Route, RunAudit};
-use ether_config::config::GatewayLimits;
+use ether::gateway;
+use ether::run_tokens::{self, Route, RunAudit};
+use ether_data::parts::GatewayLimits;
 use ether_data::types::{BackendKind, GatewayCall};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -96,7 +97,7 @@ async fn the_gateway_is_only_on_its_own_listener() {
     assert!(node.gateway().ip().is_loopback(), "{}", node.gateway());
 
     let token = "gateway-listener-test-token";
-    gateway::open(token, echo_route());
+    run_tokens::open(token, echo_route());
 
     // The main listener: 404 for the gateway, with a valid run token, for
     // any method and for the tools under it.
@@ -145,7 +146,7 @@ async fn the_gateway_is_only_on_its_own_listener() {
         );
     }
 
-    gateway::close(token);
+    run_tokens::close(token);
     let (s, _) = chat(&gw, token).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     node.stop().await;
@@ -270,13 +271,13 @@ async fn the_gateway_counts_tokens_and_cost_of_each_answer() {
         let mut route = upstream_route(&base);
         route.kind = kind;
         let audit = RunAudit {
-            app: node.app().clone(),
+            core: node.app().core.clone(),
             space: "default".into(),
             run: run.clone(),
             calls: 0,
         };
-        gateway::open_run(&token, route, GatewayLimits::default(), audit);
-        let meter = gateway::meter(&token);
+        run_tokens::open_run(&token, route, GatewayLimits::default(), audit);
+        let meter = run_tokens::meter(&token);
         let none = ether_data::parts::Counted::default();
         let prices = || gateway::prices(&backend(name));
         meter.start(prices(), none, &[]);
@@ -289,7 +290,7 @@ async fn the_gateway_counts_tokens_and_cost_of_each_answer() {
         assert_eq!(r.status(), StatusCode::OK);
         // The answer itself is not changed.
         assert!(r.text().await.unwrap().ends_with("\n\n"));
-        gateway::finish(&token).await;
+        run_tokens::finish(&token).await;
 
         let recs = sp.list::<GatewayCall>("default", Some(&run)).await.unwrap();
         assert_eq!(recs.len(), 1);
@@ -364,7 +365,7 @@ async fn a_thread_goes_on_after_a_change_of_its_tools() {
     let node = start(&tmp).await;
     let (base, seen) = binding_upstream().await;
     let token = "gateway-old-thinking-token";
-    gateway::open(
+    run_tokens::open(
         token,
         Route {
             kind: BackendKind::Anthropic,
@@ -436,7 +437,7 @@ async fn a_thread_goes_on_after_a_change_of_its_tools() {
     // Any other 400 comes back as it is, once.
     let (base, up) = refusing_upstream().await;
     let token = "gateway-other-400-token";
-    gateway::open(
+    run_tokens::open(
         token,
         Route {
             kind: BackendKind::Anthropic,
@@ -495,7 +496,7 @@ async fn a_run_token_reaches_only_its_model_endpoints_within_its_limits() {
     let (base, up) = fake_upstream().await;
     let token = "gateway-allowlist-test-token";
     let run = "run-gw-test";
-    gateway::open_run(
+    run_tokens::open_run(
         token,
         upstream_route(&base),
         GatewayLimits {
@@ -504,7 +505,7 @@ async fn a_run_token_reaches_only_its_model_endpoints_within_its_limits() {
             ..Default::default()
         },
         RunAudit {
-            app: node.app().clone(),
+            core: node.app().core.clone(),
             space: "default".into(),
             run: run.into(),
             calls: 0,
@@ -565,7 +566,7 @@ async fn a_run_token_reaches_only_its_model_endpoints_within_its_limits() {
 
     // One audit record per admitted call, in order, with no secret, header
     // or body.
-    gateway::finish(token).await;
+    run_tokens::finish(token).await;
     let recs: Vec<GatewayCall> = node
         .app()
         .spaces
@@ -626,12 +627,12 @@ async fn a_model_call_in_flight_ends_with_its_run() {
     });
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let (token, run) = ("gateway-in-flight-test-token", "run-gw-in-flight");
-    gateway::open_run(
+    run_tokens::open_run(
         token,
         upstream_route(&base),
         GatewayLimits::default(),
         RunAudit {
-            app: node.app().clone(),
+            core: node.app().core.clone(),
             space: "default".into(),
             run: run.into(),
             calls: 0,
@@ -641,7 +642,7 @@ async fn a_model_call_in_flight_ends_with_its_run() {
     let call = tokio::spawn(reqwest::Client::new().post(url).body("{}").send());
     calls.recv().await.unwrap();
 
-    gateway::finish(token).await;
+    run_tokens::finish(token).await;
     let status = call.await.unwrap().unwrap().status();
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let recs = node
