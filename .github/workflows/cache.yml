@@ -32,7 +32,8 @@ jobs:
       - uses: ./.github/actions/build-cache
         with:
           same-lock: "true"
-      # The same command as in ci.yml: with other arguments it compiles again.
+      # The same commands as in ci.yml, for all crates. With other features or
+      # flags a pull request compiles again; with fewer crates it does not.
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked --no-run
       - run: git rev-parse HEAD > target/built-commit

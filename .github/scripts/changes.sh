@@ -3,50 +3,175 @@
 #
 #   changes.sh [<base commit>]
 #
-# Prints `rust=true|false`, `web=true|false`, `os=[...]`, the runners of the
-# Rust job, and `os_crates=true|false`: the job `os` is needed. With no base (a
-# merge to main, a release or a run by hand) the Rust job runs everything on every OS, so the
-# job `os` is not needed.
+# Prints:
+#   rust=true|false        the jobs `rust` and `lint` are needed
+#   crates=...             the crates for them, as arguments of Cargo:
+#                          `-p ether-git -p ether`, or `--workspace` for all
+#   end_to_end=true|false  the job `end-to-end` is needed
+#   web=true|false         the job `web` is needed
+#   os_crates=true|false   the job `os` is needed
+#   os=[...]               the runners of `rust` and `lint`
 #
-# - The Rust jobs are not needed when the change has only the web app, docs,
-#   deploy files, scripts that no crate reads, or new version numbers in
-#   Cargo.toml and Cargo.lock (a release).
+# With no base (a merge to main, a release or a run by hand) everything runs on
+# every OS, so the job `os` is not needed.
+#
+# - A file in the folder of a crate selects this crate and each crate that
+#   depends on it, also through other crates and for tests only. Cargo gives the
+#   folders and the dependencies, so no list here needs care.
+# - Docs, the web app, deploy files and some scripts of the sandbox select no
+#   crate. The new version of a release neither: the same one in the root
+#   Cargo.toml, Cargo.lock and web/openapi.json, with no other change in them.
+# - Every other file selects all crates: also a file or a folder that this
+#   script does not know, and the files in `hidden` below.
 # - A pull request runs on Linux only. Windows and macOS take more than twice as
 #   long, so they run after the merge to main, for a release and by hand
 #   (`gh workflow run ci.yml`).
 # - The code for one OS is in the crates ether-os, ether-supervisor and
 #   ether-release only (os-boundary.sh). A pull request that changes one of them
 #   also tests these crates on Windows and macOS (job `os`).
+#
+# changes.test.sh gives the changed files in CHANGES_FILES, and the diff of the
+# files of a release in CHANGES_DIFF, in place of a base.
 set -euo pipefail
 base="${1:-}"
 linux='["ubuntu-latest"]'
 all='["ubuntu-latest","windows-latest","macos-latest"]'
 
-if [ -z "$base" ]; then
-  printf 'rust=true\nweb=true\nos_crates=false\nos=%s\n' "$all"
+# Files outside the crates that a crate embeds (`include_str!`) or that a Rust
+# test reads. Each one selects all crates. changes.test.sh finds an embedded
+# file that is missing here. The names after a pattern are only a note of who
+# reads it: nothing checks or uses them.
+hidden='
+runner/package.json      ether-sandbox
+runner/src/*             ether-sandbox ether-client ether
+runner/assets/*          ether-sandbox ether-client
+runner/local/*           ether-client
+runner/protocol/*        ether
+runner/test/*            ether
+sandbox/Dockerfile       ether-sandbox
+sandbox/ask.ts           ether-sandbox
+sandbox/end.ts           ether-sandbox
+sandbox/recall.ts        ether-sandbox
+services/Dockerfile      ether-sandbox
+services/package.json    ether-sandbox
+services/runc            ether-sandbox
+services/src/*           ether-sandbox
+services/proof/engine.sh ether
+deploy/server/Dockerfile ether-sandbox
+web/openapi.json         ether
+'
+
+# A test of this crate reads the Rust files of all crates: the server image
+# must copy each folder that one of them embeds.
+reads_embeds=crates/ether-sandbox/
+
+if [ -z "$base" ] && [ -z "${CHANGES_FILES+x}" ]; then
+  printf 'rust=true\ncrates=--workspace\nend_to_end=true\nweb=true\nos_crates=false\nos=%s\n' "$all"
   exit 0
 fi
 
-# Captured first: `grep -q` at the end of a pipe can stop git early.
-files=$(git diff --name-only --no-renames "$base...HEAD")
-cargo=$(git diff -U0 "$base...HEAD" -- '*Cargo.toml' Cargo.lock)
+if [ -n "${CHANGES_FILES+x}" ]; then
+  files=$CHANGES_FILES
+  versions_diff=${CHANGES_DIFF:-}
+else
+  files=$(git -c core.quotePath=false diff --name-only --no-renames "$base...HEAD")
+  versions_diff=$(git diff -U0 --no-renames "$base...HEAD" -- Cargo.toml Cargo.lock web/openapi.json)
+fi
+cd "$(dirname "$0")/../.."
 
+# The three files with the version, if this is a release. One of them alone, or
+# with another version, is a normal change: a test compares them.
+release_files=$(awk '
+  /^diff --git /                 { head = 1; next }
+  /^@@ /                         { head = 0; next }
+  head && /^(---|\+\+\+) [ab]\// { file = substr($0, 7); next }
+  head || !/^[+-]/               { next }
+  file != "Cargo.toml" && file != "Cargo.lock" && file != "web/openapi.json" { next }
+  /^[+-]version = "[^"]*"$/ || /^[+-] *"version": "[^"]*",?$/ {
+    if (/^\+/) { split($0, part, /version"?[ :=]+"/); sub(/".*/, "", part[2]); new[part[2]]; has[file] }
+    next
+  }
+  { other = 1 }
+  END {
+    for (v in new) versions++
+    for (f in has) files++
+    if (!other && versions == 1 && files == 3) for (f in has) print f
+  }' <<< "$versions_diff")
+
+is_hidden() {
+  local pattern readers
+  while read -r pattern readers; do
+    # The pattern is not in quotes: `*` stands for any text.
+    # shellcheck disable=SC2053
+    if [ -n "$pattern" ] && [[ $1 == $pattern ]]; then return 0; fi
+  done <<< "$hidden"
+  return 1
+}
+
+everything=false
 web=false
-if grep -qE '^(web/|\.github/)' <<< "$files"; then web=true; fi
+os_crates=false
+in_crates=""
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  case $file in web/* | .github/*) web=true ;; esac
+  case $file in crates/ether-os/* | crates/ether-supervisor/* | crates/ether-release/*) os_crates=true ;; esac
+  if grep -qxF -- "$file" <<< "$release_files"; then continue; fi
+  if is_hidden "$file"; then
+    everything=true
+    continue
+  fi
+  case $file in
+    crates/*)
+      in_crates+="$file"$'\n'
+      if [ -f "$file" ] && grep -q 'include_[a-z]*!("\.\./' "$file"; then
+        in_crates+="$reads_embeds"$'\n'
+      fi ;;
+    web/* | docs/* | deploy/* | *.md | sandbox/isolation-check.sh | sandbox/proof/*) ;;
+    .github/* | .cargo/* | Cargo.toml | Cargo.lock | rust-toolchain.toml) everything=true ;;
+    runner/* | sandbox/* | services/* | scripts/* | design/*) everything=true ;;
+    .dockerignore | .gitattributes | .gitignore | NOTICE) everything=true ;;
+    # Not known: the web app can need it too.
+    *) everything=true web=true ;;
+  esac
+done <<< "$files"
 
-rust=false
-if grep -qvE '^(web|docs|deploy)/|\.md$|^Cargo\.(toml|lock)$|^sandbox/(isolation-check\.sh$|proof/)|^$' <<< "$files"; then rust=true; fi
-# Changed lines of Cargo.toml and Cargo.lock that are not a version. A new
-# version of a dependency changes its checksum line too, so it counts.
-changed=$(grep -E '^[+-]' <<< "$cargo" || true)
-if grep -qvE '^(\+\+\+|---) |^[+-]version = "[^"]*"$|^$' <<< "$changed"; then
-  rust=true
+crates=""
+if $everything; then
+  crates=--workspace
+elif [ -n "$in_crates" ]; then
+  # --no-deps reads only the Cargo.toml files of the workspace: no network. The
+  # dependencies between its crates are in them, with their `path`.
+  crates=$(cargo metadata --locked --no-deps --format-version 1 | jq -r --arg files "$in_crates" '
+    (.workspace_root + "/") as $root
+    | [.packages[] | {
+        name,
+        folder: (.manifest_path | ltrimstr($root) | rtrimstr("Cargo.toml")),
+        needs: [.dependencies[] | select(.path) | .name]
+      }] as $all
+    | [$files | split("\n")[] | select(. != "") | . as $file
+        | [$all[] | select(.folder as $f | $file | startswith($f)) | .name]
+        | if length == 1 then .[0] else null end] as $changed
+    # A folder with no crate, such as a crate that is gone.
+    | if any($changed[]; . == null) then "--workspace" else
+        {found: ($changed | unique), before: []}
+        | until(.found == .before;
+            .before = .found
+            | .before as $b
+            | .found = ($b + [$all[] | select(any(.needs[]; IN($b[]))) | .name] | unique))
+        | .found | map("-p " + .) | join(" ")
+      end')
 fi
 
-os_crates=false
-if grep -qE '^crates/ether-(os|supervisor|release)/' <<< "$files"; then os_crates=true; fi
+rust=false
+if [ -n "$crates" ]; then rust=true; fi
+# These tests start the node, and the bucket against real servers.
+end_to_end=false
+case " $crates " in *" --workspace "* | *" ether "* | *" ether-bucket "*) end_to_end=true ;; esac
 
 echo "rust=$rust"
+echo "crates=$crates"
+echo "end_to_end=$end_to_end"
 echo "web=$web"
 echo "os_crates=$os_crates"
 echo "os=$linux"
