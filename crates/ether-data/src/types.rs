@@ -1950,7 +1950,7 @@ pub const LISTS: [&str; 2] = ["repos", "prs"];
 /// first repository and its first PR. While the nodes are updated one by one,
 /// the versions share one store, and each applies the commands with its own
 /// code: a node of v0.1.7 finds here what it reads, and changes only these.
-/// Remove it (with [`absorb`]) when no v0.1.7 can be there.
+/// Remove it (with `absorb`) when no v0.1.7 can be there.
 pub fn both(kind: &str, v: &mut Value) {
     for list in LISTS {
         let first = match &v[list] {

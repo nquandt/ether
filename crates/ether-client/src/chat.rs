@@ -1,5 +1,5 @@
 //! `ether chat`: an agent in this terminal, on this computer, without a
-//! sandbox. The node's side is [`crate::local_session`]. See
+//! sandbox. The node's side is [`ether_api::local`]. See
 //! `docs/design/local-sessions.md`.
 //!
 //! It prepares the session in the person's terminal and gives it to a
@@ -19,7 +19,7 @@
 //! - `event`: what is said and done (`runner/local/local-session.ts`). It becomes
 //!   the thread in the person's own space, without secrets of known shapes.
 //!
-//! A tool of [`crate::helpers`] is also a request to Ether. The change that a
+//! A tool of [`ether_api::helpers`] is also a request to Ether. The change that a
 //! helper made comes as a patch into the files of this start; the agent
 //! applies it with its own tools.
 //!
@@ -51,19 +51,21 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::{Notify, mpsc};
 
-use crate::app::{now_ms, random_hex};
 use crate::chat_holder::{self, FromWeb, ToHold};
 use crate::chat_kept::{self as kept, Kept, Lock};
 use crate::chat_session::{self, Resumed};
 use crate::client::{Api, ClientError, ClientFile, Login, access_from_env};
-use crate::helpers;
-use crate::import::{ToolLine, clean};
-use crate::local_session::{
+use crate::program::Program;
+use crate::{chat_node, chat_starter, chat_window};
+use ether_api::helpers;
+use ether_api::local::{
     BACKEND, CALL, CallHead, LocalEvents, LocalMessage, LocalModel, LocalRole, LocalSaved,
     LocalSetup, LocalStart, LocalStarted, MODEL, Numbered, Order,
 };
-use crate::types::LocalQuestion;
-use crate::{chat_node, chat_starter, chat_window};
+use ether_api::secrets as clean;
+use ether_data::parts::ToolLine;
+use ether_data::types::LocalQuestion;
+use ether_data::util::{now_ms, random_hex};
 
 const EXTENSION: &str = include_str!("../../../runner/local/local-session.ts");
 const TOOLS_EXTENSION: &str = include_str!("../../../runner/assets/ether-tools.ts");
@@ -103,7 +105,7 @@ const BATCH: usize = 20;
 const RUNS_HERE: &str = "this session runs on this computer already: see `ether chat list`, \
      then `ether chat attach <id>`";
 /// Ether hears no more of the end of a turn that is older than this.
-const OLD: Duration = Duration::from_millis(crate::push::LATE_MS);
+const OLD: Duration = Duration::from_millis(ether_api::local::LATE_MS);
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -386,7 +388,7 @@ fn tail(s: &str, max: usize) -> String {
 
 /// A tool call as a line of the thread.
 fn tool_line(name: &str, args: &Value, failed: bool, output: &str) -> ToolLine {
-    let title = cleaned(&crate::runner::tool_title(&json!(name), args, true));
+    let title = cleaned(&ether_api::tools::tool_title(&json!(name), args, true));
     let command = args["command"].as_str().map(cleaned);
     // The text of a file that the agent read is not for the thread.
     let shown = (failed || name == "bash") && !output.trim().is_empty();
@@ -1359,7 +1361,7 @@ fn providers(base: &str, models: &[LocalModel]) -> Value {
         match all.get_mut(&name) {
             Some(p) => p["models"].as_array_mut().expect("a list").push(entry),
             None => {
-                let p = crate::harness::provider(&url, "ether", &m.api, &entry);
+                let p = ether_sandbox::harness::provider(&url, "ether", &m.api, &entry);
                 all.insert(name, p);
             }
         }
@@ -1395,7 +1397,7 @@ pub async fn listen(chat: Arc<Chat>) -> io::Result<String> {
 
 /// The version of Pi in the sandbox image: local sessions use the same.
 pub fn pi_version() -> &'static str {
-    crate::harness::DOCKERFILE
+    ether_sandbox::harness::DOCKERFILE
         .lines()
         .find_map(|l| l.strip_prefix("ARG PI_VERSION="))
         .expect("the image pins Pi")
@@ -1467,7 +1469,7 @@ fn write_settings(agent: &Path) -> io::Result<()> {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
-    let need = crate::harness::settings_json();
+    let need = ether_sandbox::harness::settings_json();
     let mut changed = false;
     for (k, x) in need.as_object().expect("an object") {
         changed |= v[k] != *x;
@@ -1747,7 +1749,12 @@ impl Start {
     }
 
     /// Asks and tells the person what there is to ask and to tell.
-    async fn prepare(login: Login, computer: String, o: &Options) -> Result<Start, NoStart> {
+    async fn prepare(
+        login: Login,
+        computer: String,
+        o: &Options,
+        program: &Program,
+    ) -> Result<Start, NoStart> {
         let text = |e: io::Error| e.to_string();
         let api = api_of(&login, &computer)?;
         let dir = folder().ok_or("this user has no data folder")?;
@@ -1807,7 +1814,7 @@ impl Start {
             "Model: {} ({}). /model shows your others. This session is a thread in your own space.",
             setup.model, setup.backend_name
         );
-        if let Some(n) = crate::client_update::notice(&api.base, setup.ether.as_deref()) {
+        if let Some(n) = (program.newer)(&api.base, setup.ether.as_deref()) {
             println!("{n}");
         }
         if setup.company {
@@ -1949,15 +1956,20 @@ pub fn last_words((link, left): (Option<(String, String)>, usize)) -> Vec<String
 
 /// `ether chat`: a window onto a session of its own, or onto one that runs on
 /// this computer. It ends when the session ends or goes on without a window.
-pub async fn run(login: Login, computer: String, o: Options) -> Result<(), String> {
+pub async fn run(
+    login: Login,
+    computer: String,
+    o: Options,
+    program: &Program,
+) -> Result<(), String> {
     let window = io::stdin().is_terminal() && io::stdout().is_terminal();
     if window {
-        chat_starter::at_first_use().await;
+        chat_starter::at_first_use(program).await;
         if let Some(runs) = chat_window::running(&o).await? {
             return chat_window::attach(&runs).await;
         }
     }
-    let mut start = match Start::prepare(login, computer, &o).await {
+    let mut start = match Start::prepare(login, computer, &o, program).await {
         Ok(s) => s,
         Err(NoStart::Runs) if window => return chat_window::attach_soon(&o).await,
         Err(e) => return Err(e.to_string()),

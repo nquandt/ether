@@ -287,7 +287,7 @@ pub enum Query {
         limit: Option<i64>,
     },
     /// The audit records, newest first. Only to a leader that has
-    /// [`crate::audit::CAP_AUDIT`]. With `ended`, not those of a run that
+    /// `CAP_AUDIT`. With `ended`, not those of a run that
     /// works.
     Audit {
         filter: crate::audit::AuditFilter,

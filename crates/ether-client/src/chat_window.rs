@@ -535,7 +535,7 @@ mod tests {
             folder: "/home/ben/app".into(),
             asks: true,
             working: true,
-            since: crate::app::now_ms() - 12 * 60_000,
+            since: ether_data::util::now_ms() - 12 * 60_000,
             thread: Some("th_1".into()),
             ..Status::default()
         };

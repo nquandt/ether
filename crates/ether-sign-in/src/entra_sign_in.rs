@@ -20,7 +20,7 @@
 //! most once a day per session) and each start of a schedule or a trigger of
 //! a personal project (a project with an agent starts them as the agent):
 //! Ether redeems the person's kept refresh token for a new ID token
-//! ([`crate::identity::renewed_claims`]). An owner who left the admin group
+//! (`identity::renewed_claims`). An owner who left the admin group
 //! becomes a member, and someone in neither group is signed out and nothing
 //! starts for them. When Entra gives no answer, the last known groups count
 //! for [`GRACE_MS`]; when it wants the person to sign in again, the session
@@ -41,7 +41,7 @@
 //! identity.
 //!
 //! The same deployment identity is the root of the acting identities (see
-//! [`crate::identity`]): it proves the Agent ID blueprint
+//! `identity`): it proves the Agent ID blueprint
 //! ([`crate::agent_id`]), and it is the client assertion when a person's
 //! refresh token is redeemed for their delegated Azure DevOps token. The
 //! sign-in asks for `offline_access` for that refresh token, which Ether
@@ -58,7 +58,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::agent_id::{AgentId, DeploymentAssertion, ManagedIdentityAssertion};
-use crate::container::{Env, KeyVault, SecretStore};
+use crate::key_vault::{Env, KeyVault, SecretStore};
 use crate::oidc::ClientAuth;
 
 /// Microsoft Graph in the public cloud.
@@ -136,7 +136,7 @@ impl EntraConfig {
 
     /// The scope of a sign-in. With a token key also `offline_access`: the
     /// refresh token that renews the groups and serves the person's Azure
-    /// DevOps calls (see [`crate::identity`]).
+    /// DevOps calls (see `identity`).
     pub fn sign_in_scope(&self) -> String {
         let offline = if self.token_key.is_some() {
             " offline_access"
@@ -240,8 +240,8 @@ impl EntraConfig {
             return Err("entra: the admin group and the users group must differ".into());
         }
         if let EntraCredential::KeyVaultSecret { vault, secret, .. } = &self.credential {
-            crate::container::check_vault_url(vault)?;
-            crate::container::check_secret_name(secret)
+            crate::key_vault::check_vault_url(vault)?;
+            crate::key_vault::check_secret_name(secret)
                 .map_err(|e| format!("the client secret's name: {e}"))?;
         }
         if let Some(g) = &self.graph {
@@ -256,8 +256,8 @@ impl EntraConfig {
         }
         match &self.token_key {
             Some(TokenKeySource::KeyVault { vault, secret }) => {
-                crate::container::check_vault_url(vault)?;
-                crate::container::check_secret_name(secret)
+                crate::key_vault::check_vault_url(vault)?;
+                crate::key_vault::check_secret_name(secret)
                     .map_err(|e| format!("the token key's name: {e}"))?;
             }
             Some(TokenKeySource::Value { base64 }) => {
@@ -508,7 +508,7 @@ pub struct Entra {
     /// at once when its session is due). Holds when a check last got no
     /// answer (ms; 0: never), so that in an outage the sessions do not each
     /// wait for their own timeout.
-    pub(crate) recheck: tokio::sync::Mutex<u64>,
+    pub recheck: tokio::sync::Mutex<u64>,
 }
 
 impl Entra {
@@ -618,7 +618,7 @@ impl Entra {
         if self.cfg.token_key.is_none() {
             return Ok(None);
         }
-        Ok(Some(ether_core::seal::hmac(self.key().await?, label)))
+        Ok(Some(ether_data::util::hmac(self.key().await?, label)))
     }
 
     /// Whether this deployment keeps people's refresh tokens.
@@ -681,8 +681,8 @@ impl Entra {
         })
     }
 
-    /// People's delegated tokens, by person (see [`crate::identity`]).
-    pub(crate) fn delegated(&self) -> &tokio::sync::Mutex<HashMap<String, Token>> {
+    /// People's delegated tokens, by person (see `identity`).
+    pub fn delegated(&self) -> &tokio::sync::Mutex<HashMap<String, Token>> {
         &self.delegated
     }
 
@@ -699,7 +699,7 @@ impl Entra {
     }
 
     /// Now, in Unix seconds, on the token clock.
-    pub(crate) fn now_s(&self) -> u64 {
+    pub fn now_s(&self) -> u64 {
         (self.clock)()
     }
 

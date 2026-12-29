@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ether::client::{self, Api, ClientError, ClientFile, Login, Target};
+use ether::client_program::PROGRAM;
 use ether::install::{self as inst, Account, Env, Options, Scope};
 use ether::local::call;
 use ether::update::Supervisor;
@@ -799,7 +800,7 @@ async fn run_cli(cli: Cli) -> Res {
             ChatCmd::Kill { id } => ether::chat_window::kill(&id).await,
             ChatCmd::Startup { set: None } => ether::chat_startup::show(),
             ChatCmd::Startup { set: Some(set) } => {
-                ether::chat_startup::turn(matches!(set, OnOff::On)).await
+                ether::chat_startup::turn(matches!(set, OnOff::On), &PROGRAM).await
             }
             ChatCmd::Web { cmd: None } => ether::chat_web::show(),
             ChatCmd::Web {
@@ -808,7 +809,9 @@ async fn run_cli(cli: Cli) -> Res {
             ChatCmd::Web {
                 cmd: Some(WebCmd::On { folders, below }),
             } => match way(&client_file()?)? {
-                Target::Http(login) => ether::chat_web::on(&login, &folders, &below).await,
+                Target::Http(login) => {
+                    ether::chat_web::on(&login, &folders, &below, &PROGRAM).await
+                }
                 Target::Local(_) => Err("sign in with `ether login` first, then try again".into()),
             },
         }?),
@@ -834,7 +837,7 @@ async fn run_cli(cli: Cli) -> Res {
                     model,
                     message,
                 };
-                Ok(ether::chat::run(login, client::host_name(), options).await?)
+                Ok(ether::chat::run(login, client::host_name(), options, &PROGRAM).await?)
             }
             Target::Local(_) => Err(
                 "a session belongs to a person: sign in with `ether login`, then try again".into(),
@@ -1302,7 +1305,7 @@ fn default_url(data: &Path) -> String {
         .map(|env| inst::layout(&env, &Options::new(Scope::System)).data);
     for dir in std::iter::once(data.to_path_buf()).chain(system) {
         if let Ok(cfg) = NodeConfig::load(&dir) {
-            return client::url_of_config(&cfg);
+            return ether::config::url_of_config(&cfg);
         }
     }
     client::DEFAULT_URL.to_string()

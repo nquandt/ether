@@ -1,0 +1,19 @@
+[package]
+name = "ether-api"
+description = "The types of the HTTP API that the server and the clients of Ether share"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+ether-bucket = { path = "../ether-bucket" }
+ether-data = { path = "../ether-data" }
+ether-mesh = { path = "../ether-mesh" }
+regex = "1.13.2"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+utoipa = { version = "6", features = ["axum_extras"] }
+
+[lints]
+workspace = true

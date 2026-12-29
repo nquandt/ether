@@ -16,17 +16,10 @@ use crate::model::{Cmd, DEPLOYMENT, Query};
 use crate::spaces::{Res, SpaceError};
 use crate::tools::types::{ToolCall, ToolCard};
 use crate::types::*;
-
-/// A quick chat closes this long after its last message.
-pub const QUICK_LIFE_MS: u64 = 24 * 3600 * 1000;
+pub use ether_core::facts::{QUICK_LIFE_MS, expires_after};
 
 /// The page context is cut to this many characters.
 pub const CONTEXT_MAX: usize = 200;
-
-/// When a quick chat whose last message is at `now` closes.
-pub fn expires_after(now: u64) -> u64 {
-    now + QUICK_LIFE_MS
-}
 
 /// The quick chat is open at `now`.
 pub fn is_open(t: &Thread, now: u64) -> bool {

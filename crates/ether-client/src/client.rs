@@ -4,7 +4,7 @@
 //!
 //! - Sign-in uses device pairing: the CLI asks the node for a pairing
 //!   request and shows its code; a signed-in browser approves it; the CLI
-//!   picks up the session. The device is "CLI on <host>" in Your devices and
+//!   picks up the session. The device is `CLI on <host>` in Your devices and
 //!   can be signed out from there.
 //! - The session token is kept per OS user in `client.json` (Windows
 //!   `%APPDATA%\ether`, else `~/.config/ether`), readable by that user only,
@@ -24,8 +24,10 @@ use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::api::{ApiError, MeInfo, NodesView, PairOutcome, PairStart, PairStatus, VersionInfo};
-use crate::storage::{Candidate, CheckReport, MoveState, StorageInfo};
+use ether_api::setup::{
+    ApiError, MeInfo, NodesView, PairOutcome, PairStart, PairStatus, VersionInfo,
+};
+use ether_api::storage::{Candidate, CheckReport, MoveState, StorageInfo};
 
 /// The first part of the CLI's user agent: `ether-cli/<version> (<host>)`.
 pub const CLI_AGENT: &str = "ether-cli/";
@@ -74,7 +76,7 @@ pub struct Login {
     pub person_id: String,
     pub person: String,
     pub owner: bool,
-    /// This device as Your devices shows it: "CLI on <host>".
+    /// This device as Your devices shows it: `CLI on <host>`.
     pub label: String,
 }
 
@@ -156,23 +158,6 @@ pub fn normalize_url(url: &str) -> String {
     } else {
         format!("http://{u}")
     }
-}
-
-/// The address of the node of a config: its public address, else its
-/// listen address (a wildcard address as the loopback one).
-pub fn url_of_config(cfg: &crate::NodeConfig) -> String {
-    if let Some(b) = &cfg.base_url {
-        return normalize_url(b);
-    }
-    let http = cfg.http.trim();
-    let http = if let Some(port) = http.strip_prefix("0.0.0.0:") {
-        format!("127.0.0.1:{port}")
-    } else if let Some(port) = http.strip_prefix("[::]:") {
-        format!("[::1]:{port}")
-    } else {
-        http.to_string()
-    };
-    normalize_url(&http)
 }
 
 /// The name of this computer, for the device label.
@@ -289,7 +274,7 @@ impl Api {
 
     /// A client for the files outside the API, with no session: they are
     /// public.
-    pub(crate) fn files_client(&self) -> Result<reqwest::Client> {
+    pub fn files_client(&self) -> Result<reqwest::Client> {
         let mut h = reqwest::header::HeaderMap::new();
         if let Some((id, secret)) = &self.access {
             for (k, v) in [
@@ -324,7 +309,7 @@ impl Api {
     }
 
     /// A request with the sign-in of this client.
-    pub(crate) fn request(
+    pub fn request(
         &self,
         method: Method,
         path: &str,
@@ -349,7 +334,7 @@ impl Api {
     }
 
     /// Sends a request, and makes an error of an answer that is none.
-    pub(crate) async fn checked(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    pub async fn checked(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response> {
         let resp = req.send().await?;
         let status = resp.status();
         if status.is_redirection() {
@@ -379,7 +364,7 @@ impl Api {
         Ok(resp)
     }
 
-    pub(crate) async fn json<T: DeserializeOwned, B: Serialize>(
+    pub async fn json<T: DeserializeOwned, B: Serialize>(
         &self,
         method: Method,
         path: &str,
@@ -395,7 +380,7 @@ impl Api {
         })
     }
 
-    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+    pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.json::<T, ()>(Method::GET, path, None).await
     }
 
@@ -411,13 +396,13 @@ impl Api {
         self.get("/nodes").await
     }
 
-    pub async fn certificates(&self) -> Result<crate::certs::CertsView> {
+    pub async fn certificates(&self) -> Result<ether_api::certs::CertsView> {
         self.get("/certificates").await
     }
 
     pub async fn renew_certificate(&self, cert: ether_mesh::Cert) -> Result<()> {
-        let body = crate::certs::Renewal { cert };
-        self.json::<crate::certs::CertsView, _>(Method::POST, "/certificates", Some(&body))
+        let body = ether_api::certs::Renewal { cert };
+        self.json::<ether_api::certs::CertsView, _>(Method::POST, "/certificates", Some(&body))
             .await
             .map(|_| ())
     }
@@ -577,20 +562,6 @@ mod tests {
             normalize_url(" https://ether.example.com/ "),
             "https://ether.example.com"
         );
-    }
-
-    #[test]
-    fn the_url_of_a_config_prefers_the_public_address() {
-        let mut cfg = crate::NodeConfig::new(
-            PathBuf::from("referee"),
-            vec!["default".into()],
-            crate::NetworkKind::Public,
-        );
-        assert_eq!(url_of_config(&cfg), "http://127.0.0.1:4747");
-        cfg.http = "0.0.0.0:4850".into();
-        assert_eq!(url_of_config(&cfg), "http://127.0.0.1:4850");
-        cfg.base_url = Some("https://ether.example.com/".into());
-        assert_eq!(url_of_config(&cfg), "https://ether.example.com");
     }
 
     #[test]

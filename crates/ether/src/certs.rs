@@ -24,12 +24,12 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
+pub use ether_api::certs::*;
 use ether_bucket::Bucket;
 use ether_lease::{Cond, ObjectStore};
 use ether_mesh::{Cert, CertBody};
 use ether_trust::{DAY, Membership, OwnerKey, RENEW_WITHIN, TrustRoot, Wall};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -91,31 +91,6 @@ async fn held(referee: &Bucket, key: &str) -> Result<Option<Cert>, String> {
     Ok(raw
         .and_then(|(raw, _)| serde_json::from_slice::<Held>(&raw).ok())
         .map(|h| h.cert))
-}
-
-/// The certificate of one node: the newest that the owner signed.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
-pub struct NodeCert {
-    /// The node ID.
-    pub node: String,
-    pub name: String,
-    /// When it ends (ms).
-    pub expires: u64,
-    /// The certificate as the owner signed it. It holds no secret.
-    #[schema(value_type = Object)]
-    pub cert: Cert,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-pub struct CertsView {
-    pub nodes: Vec<NodeCert>,
-}
-
-/// A certificate that the owner signed again.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-pub struct Renewal {
-    #[schema(value_type = Object)]
-    pub cert: Cert,
 }
 
 fn view(b: &CertBody, cert: Cert) -> NodeCert {

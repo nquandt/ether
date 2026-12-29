@@ -123,7 +123,7 @@ impl Cursor {
     }
 }
 
-/// What a leader answers to [`Query::Audit`].
+/// What a leader answers to `Query::Audit`.
 #[derive(Default, Serialize, Deserialize)]
 pub struct Found {
     pub entries: Vec<AuditEntry>,

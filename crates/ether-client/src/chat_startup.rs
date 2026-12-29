@@ -1,13 +1,13 @@
 //! `ether chat startup`: whether the starter ([`crate::chat_starter`]) comes
 //! at the person's sign-in to this computer. It is on from the first
-//! `ether chat` in a terminal, until the person turns it off. What each OS
-//! needs for it is in [`crate::install::startup`]: no admin rights.
+//! `ether chat` in a terminal, until the person turns it off. How it is
+//! registered is in the [`Program`]: no admin rights.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::install::{self, Env};
+use crate::program::Program;
 use crate::{chat, chat_starter, chat_web};
 
 /// Tests: a folder that stands for the sign-in of the computer.
@@ -58,7 +58,7 @@ fn exe() -> Result<PathBuf, String> {
 }
 
 /// Registers the starter at the sign-in, or removes that.
-async fn register(on: bool) -> Result<(), String> {
+async fn register(on: bool, program: &Program) -> Result<(), String> {
     if let Some(fake) = std::env::var_os(FAKE) {
         let at = Path::new(&fake).join("registered");
         let done = match on {
@@ -70,18 +70,12 @@ async fn register(on: bool) -> Result<(), String> {
         };
         return done.map_err(|e| e.to_string());
     }
-    let env = Env::current().map_err(|e| e.to_string())?;
-    let plan = match on {
-        true => install::startup::register(&env)?,
-        false => install::startup::unregister(&env),
-    };
-    let done = install::apply::apply_quietly(&plan).await;
-    done.map_err(|e| e.to_string())
+    (program.at_sign_in)(on).await
 }
 
 /// `ether chat` in a terminal: registers the starter once, and again when
 /// the program is at another place.
-pub async fn at_first_use() {
+pub async fn at_first_use(program: &Program) {
     let Ok(file) = file() else { return };
     let (old, Ok(exe)) = (read(&file), exe()) else {
         return;
@@ -90,7 +84,7 @@ pub async fn at_first_use() {
     if old.as_ref().is_some_and(|s| !s.on || done(s)) {
         return;
     }
-    let problem = register(true).await.err();
+    let problem = register(true, program).await.err();
     match (&problem, &old) {
         (None, None) => println!(
             "After a restart of this computer your sessions go on by themselves. To turn that off: ether chat startup off"
@@ -104,9 +98,9 @@ pub async fn at_first_use() {
 }
 
 /// `ether chat startup on` and `off`.
-pub async fn turn(on: bool) -> Result<(), String> {
+pub async fn turn(on: bool, program: &Program) -> Result<(), String> {
     let file = file()?;
-    register(on).await?;
+    register(on, program).await?;
     write(&file, &State::new(on, exe()?, None))?;
     if on {
         chat_starter::ensure().await;

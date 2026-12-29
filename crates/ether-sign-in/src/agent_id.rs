@@ -4,7 +4,7 @@
 //! One **blueprint** per deployment (`ETHER_AGENT_ID_BLUEPRINT`, its client
 //! ID). Each team agent has an **agent identity** of that blueprint and an
 //! **agent user** tied to it, one to one; an owner sets both on the agent
-//! (see [`crate::types::AgentIdSetup`]). The Azure DevOps seat, the PR
+//! (see [`ether_data::types::AgentIdSetup`]). The Azure DevOps seat, the PR
 //! author and the audit are the agent user's.
 //!
 //! No secret anywhere. The credential root is the deployment, not a node:
@@ -38,7 +38,7 @@ use ether_bucket::entra as az;
 use ether_bucket::token::{BoxFut, CachedToken, Clock, Token};
 
 use crate::oidc::JWT_BEARER;
-use crate::types::AgentIdSetup;
+use ether_data::types::AgentIdSetup;
 
 /// The audience of a token that is a federated credential.
 pub const EXCHANGE_SCOPE: &str = "api://AzureADTokenExchange/.default";
@@ -117,7 +117,7 @@ impl AgentId {
     }
 
     /// The agent user's token for `scope` (for Azure DevOps
-    /// [`crate::ado::ado_scope`]).
+    /// `ado::ado_scope`).
     pub async fn user_token(&self, setup: &AgentIdSetup, scope: &str) -> Result<String, String> {
         check_setup(setup)?;
         let key = (

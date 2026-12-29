@@ -41,8 +41,9 @@ data-encoding = "2.11.1"
 ether-release = { path = "../ether-release", features = ["schema"] }
 ether-supervisor = { path = "../ether-supervisor" }
 flate2 = "1.1.11"
-ether-aca = { path = "../ether-aca" }
+ether-api = { path = "../ether-api" }
 ether-bucket = { path = "../ether-bucket" }
+ether-client = { path = "../ether-client" }
 ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-git = { path = "../ether-git" }
@@ -50,6 +51,7 @@ ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-os = { path = "../ether-os" }
 ether-sandbox = { path = "../ether-sandbox" }
+ether-sign-in = { path = "../ether-sign-in" }
 ether-speech = { path = "../ether-speech" }
 ether-store = { version = "0.1.0", path = "../ether-store" }
 ether-trust = { version = "0.1.0", path = "../ether-trust" }
@@ -58,10 +60,8 @@ getrandom = "0.3"
 httpdate = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 percent-encoding = "2"
-portable-pty = "0.9.0"
 regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
-rusqlite = "0.44.0"
 semver = "1"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -77,20 +77,22 @@ utoipa = { version = "6", features = ["axum_extras"] }
 utoipa-axum = "0.3.0"
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 aws-lc-rs = "1"
+ether-aca = { path = "../ether-aca" }
 ether-mesh = { path = "../ether-mesh" }
 ether-speech = { path = "../ether-speech", features = ["fake"] }
 ether-trust = { path = "../ether-trust" }
+hyper-util = { version = "0.1", features = ["tokio"] }
+portable-pty = "0.9.0"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 tokio-tungstenite = "0.29"
 vt100 = "0.18.1"

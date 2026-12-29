@@ -1,7 +1,7 @@
 //! What the Ether tools take and give, and what the node keeps of them.
 //!
 //! The input and output schemas of the registry come from these types and
-//! from the API's own types (see [`super::registry`]). The doc comment of a
+//! from the API's own types (see `ether::tools::registry`). The doc comment of a
 //! field is what the model reads about it.
 
 use serde::{Deserialize, Serialize};

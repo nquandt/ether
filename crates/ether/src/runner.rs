@@ -27,6 +27,7 @@ use crate::start_steps::{Start, StartState, StartWhat};
 use crate::throttle::Why as Limit;
 use crate::tools::registry::Who;
 use crate::types::*;
+use ether_api::tools::tool_title;
 
 mod waiting;
 
@@ -5558,36 +5559,6 @@ fn plan_of(text: &str) -> Vec<PlanItem> {
             Some(p)
         })
         .collect()
-}
-
-pub(crate) fn tool_title(name: &Value, args: &Value, done: bool) -> String {
-    if let Some(t) = crate::tools::title(name.as_str().unwrap_or_default(), args, done) {
-        return t;
-    }
-    let path = args["path"].as_str().unwrap_or_default();
-    match name.as_str().unwrap_or_default() {
-        "write" => format!("{} {path}", if done { "Wrote" } else { "Writing" }),
-        "edit" => format!("{} {path}", if done { "Edited" } else { "Editing" }),
-        "read" => format!("{} {path}", if done { "Read" } else { "Reading" }),
-        "keep_changes" => format!(
-            "{} the changes in the thread",
-            if done { "Will keep" } else { "Keeping" }
-        ),
-        "open_pr" => format!("{} the PR", if done { "Will open" } else { "Opening" }),
-        "bash" => {
-            let c = args["command"].as_str().unwrap_or_default();
-            let c: String = c.chars().take(80).collect();
-            format!("{} `{c}`", if done { "Ran" } else { "Running" })
-        }
-        "grep" | "find" | "ls" => format!(
-            "Searched {}",
-            args["pattern"]
-                .as_str()
-                .or(args["path"].as_str())
-                .unwrap_or("")
-        ),
-        other => other.to_string(),
-    }
 }
 
 #[cfg(test)]

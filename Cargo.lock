@@ -1022,7 +1022,9 @@ dependencies = [
  "clap",
  "data-encoding",
  "ether-aca",
+ "ether-api",
  "ether-bucket",
+ "ether-client",
  "ether-core",
  "ether-data",
  "ether-git",
@@ -1031,6 +1033,7 @@ dependencies = [
  "ether-os",
  "ether-release",
  "ether-sandbox",
+ "ether-sign-in",
  "ether-speech",
  "ether-store",
  "ether-supervisor",
@@ -1047,7 +1050,6 @@ dependencies = [
  "rcgen",
  "regex",
  "reqwest",
- "rusqlite",
  "rustls",
  "semver",
  "serde",
@@ -1083,6 +1085,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-api"
+version = "0.1.37"
+dependencies = [
+ "ether-bucket",
+ "ether-data",
+ "ether-mesh",
+ "regex",
+ "serde",
+ "serde_json",
+ "utoipa",
+]
+
+[[package]]
 name = "ether-bucket"
 version = "0.1.37"
 dependencies = [
@@ -1102,6 +1117,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-client"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "data-encoding",
+ "ether-api",
+ "ether-data",
+ "ether-mesh",
+ "ether-os",
+ "ether-sandbox",
+ "flate2",
+ "futures-util",
+ "percent-encoding",
+ "portable-pty",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "ether-core"
 version = "0.1.37"
 dependencies = [
@@ -1117,7 +1155,6 @@ dependencies = [
  "getrandom 0.3.4",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1127,6 +1164,7 @@ dependencies = [
 name = "ether-data"
 version = "0.1.37"
 dependencies = [
+ "data-encoding",
  "ether-store",
  "getrandom 0.3.4",
  "rusqlite",
@@ -1229,6 +1267,24 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "ether-sign-in"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "data-encoding",
+ "ether-bucket",
+ "ether-data",
+ "getrandom 0.3.4",
+ "jsonwebtoken",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]

@@ -64,7 +64,7 @@ flowchart LR
 
 **Versions.** An update of `ether` does not end a session. The window says the version of its protocol, and a holder with another one refuses it and says how to end the session and go on. `list` and `kill` work between all versions.
 
-The code: [chat_holder.rs](../../crates/ether/src/chat_holder.rs), [chat_window.rs](../../crates/ether/src/chat_window.rs), [chat_wire.rs](../../crates/ether/src/chat_wire.rs).
+The code: [chat_holder.rs](../../crates/ether-client/src/chat_holder.rs), [chat_window.rs](../../crates/ether-client/src/chat_window.rs), [chat_wire.rs](../../crates/ether-client/src/chat_wire.rs).
 
 Limits:
 
@@ -102,7 +102,7 @@ Built on 2026-12-26 (issue #265). A session that lost its process comes back on 
 
 `ether chat startup off` removes it. Then the sessions wait for the next `ether chat`. `ether uninstall` removes it too, and stops the starter. After an update of `ether`, the starter starts itself again as the new version.
 
-The code: [chat_starter.rs](../../crates/ether/src/chat_starter.rs), [chat_kept.rs](../../crates/ether/src/chat_kept.rs), [chat_startup.rs](../../crates/ether/src/chat_startup.rs), [install/startup.rs](../../crates/ether/src/install/startup.rs).
+The code: [chat_starter.rs](../../crates/ether-client/src/chat_starter.rs), [chat_kept.rs](../../crates/ether-client/src/chat_kept.rs), [chat_startup.rs](../../crates/ether-client/src/chat_startup.rs), [install/startup.rs](../../crates/ether/src/install/startup.rs).
 
 Limits:
 
@@ -226,7 +226,7 @@ A session that nobody ended goes on [by itself](#after-a-crash-or-a-restart), on
 - **On the same computer** Pi continues from the file on the disk.
 - **On another computer** it continues from the saved file, in the current folder. The CLI first says that the session comes from another computer and folder, and that files and tools may be missing. The agent gets the same note, so that it looks again before it trusts a path. Ether does not block this.
 - **While it is open somewhere else** the CLI asks whether to take it over. Each connection has a number that only goes up; a write with an older number is refused, and the older terminal says that it is no longer connected.
-- **Two different files.** Pi only adds entries, and each has an ID. The file that has all entries of the other one is the newer one, and the CLI uses it. If both have entries of their own, the CLI shows both times and asks which one to use; it keeps the other file on the disk with the end `.old`. A session that goes on by Pi's own list, and lacks entries that Ether has, does not replace the saved file; the terminal says so ([chat_session.rs](../../crates/ether/src/chat_session.rs)).
+- **Two different files.** Pi only adds entries, and each has an ID. The file that has all entries of the other one is the newer one, and the CLI uses it. If both have entries of their own, the CLI shows both times and asks which one to use; it keeps the other file on the disk with the end `.old`. A session that goes on by Pi's own list, and lacks entries that Ether has, does not replace the saved file; the terminal says so ([chat_session.rs](../../crates/ether-client/src/chat_session.rs)).
 
 Pi's own `/new`, `/fork` and `/resume` change the session. Each Pi session is one thread, so the CLI changes the thread with it.
 
@@ -297,7 +297,7 @@ sequenceDiagram
 - **When it does not start**, the web app shows the reason: not taken, folder not in the list, no Node.js and no mise, not signed in. If the computer says nothing after it took the start, the web app says so after 5 minutes.
 - **Versions.** With an older server the starter looks again once a minute and says nothing. An older `ether` on the computer does not show up, so the web app looks as before.
 
-The code: [computers.rs](../../crates/ether/src/computers.rs) on the server, [chat_web.rs](../../crates/ether/src/chat_web.rs) on the computer, [computers.ts](../../web/src/lib/computers.ts) in the web app.
+The code: [computers.rs](../../crates/ether/src/computers.rs) on the server, [chat_web.rs](../../crates/ether-client/src/chat_web.rs) on the computer, [computers.ts](../../web/src/lib/computers.ts) in the web app.
 
 Limits:
 

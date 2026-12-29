@@ -205,7 +205,7 @@ pub async fn discover(http: &reqwest::Client, issuer: &str) -> Result<Discovery,
 
 /// A PKCE code verifier and its S256 challenge.
 pub fn pkce() -> (String, String) {
-    let verifier = crate::app::random_hex(32);
+    let verifier = ether_data::util::random_hex(32);
     let challenge = challenge_of(&verifier);
     (verifier, challenge)
 }
@@ -328,7 +328,7 @@ pub async fn exchange(
 }
 
 /// `application/x-www-form-urlencoded` pairs.
-pub(crate) fn form_body(pairs: &[(&str, &str)]) -> String {
+pub fn form_body(pairs: &[(&str, &str)]) -> String {
     let mut u = reqwest::Url::parse("x:").expect("a URL");
     u.query_pairs_mut().extend_pairs(pairs);
     u.query().unwrap_or_default().to_string()
@@ -421,7 +421,7 @@ pub fn verify(
 
 /// The ID of the link object of a subject.
 pub fn link_id(issuer: &str, subject: &str) -> String {
-    crate::app::sha256_hex(&format!("{issuer}\n{subject}"))
+    ether_data::util::sha256_hex(&format!("{issuer}\n{subject}"))
 }
 
 #[cfg(test)]

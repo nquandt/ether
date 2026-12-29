@@ -6,30 +6,24 @@ pub use ether_data::log::{log_line, log_to_file};
 pub use ether_data::{failure, model, sandbox_settings, start_steps, types};
 
 // The spaces, the clients of the Git hosts and the sandbox drivers too.
+pub use ether_client::{
+    chat, chat_holder, chat_kept, chat_node, chat_session, chat_starter, chat_startup, chat_web,
+    chat_window, chat_wire, client,
+};
 pub use ether_core::spaces;
 pub use ether_git::{ado, device_flow, github, github_app, html_text};
 pub use ether_sandbox::{harness, sandbox};
+pub use ether_sign_in::{agent_id, entra_sign_in, oidc};
 
 pub mod ado_feeds;
-pub mod agent_id;
 pub mod api;
 pub mod app;
 pub mod audit;
 pub mod authors;
 pub mod azure_models;
 pub mod certs;
-pub mod chat;
-pub mod chat_holder;
-pub mod chat_kept;
-pub mod chat_node;
-pub mod chat_session;
-pub mod chat_starter;
-pub mod chat_startup;
-pub mod chat_web;
-pub mod chat_window;
-pub mod chat_wire;
 pub mod checkpoint_key;
-pub mod client;
+pub mod client_program;
 pub mod client_update;
 pub mod computers;
 pub mod config;
@@ -40,7 +34,6 @@ pub mod directory;
 pub mod dispatch;
 pub mod egress_ca;
 pub mod egress_gw;
-pub mod entra_sign_in;
 pub mod feeds;
 pub mod files;
 pub mod first_start;
@@ -65,7 +58,6 @@ pub mod node;
 pub mod node_group;
 pub mod notice;
 pub mod offboard;
-pub mod oidc;
 pub mod outbox;
 pub mod outside;
 pub mod pi_models;

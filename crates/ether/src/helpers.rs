@@ -15,7 +15,6 @@
 //! and its take gives a patch file. Its run never works on a node, so a wait
 //! ends after a time ([`wait_here`]).
 
-pub use ether_data::parts::WAIT;
 pub use ether_data::parts::{FOR_ITS_PARENT, MOST, most};
 use std::time::Duration;
 
@@ -35,14 +34,7 @@ use crate::tools::types::{ToolCall, ToolResult};
 use crate::tools::{No, Out, no};
 use crate::types::*;
 
-pub const START: &str = "ether_helper_start";
-pub const MESSAGE: &str = "ether_helper_message";
-pub const TAKE: &str = "ether_helper_take";
-pub const STOP: &str = "ether_helper_stop";
-
-pub fn is_tool(name: &str) -> bool {
-    matches!(name, START | WAIT | MESSAGE | TAKE | STOP)
-}
+pub use ether_api::helpers::*;
 
 /// The longest title and task, and the longest report in the answer of a
 /// wait (characters).
@@ -51,8 +43,6 @@ const TASK: usize = 50_000;
 const REPORT: usize = 12_000;
 /// The changed files of a helper that the answer of a wait names.
 const FILES: usize = 50;
-/// The largest patch that a local session takes.
-pub const MAX_PATCH: u64 = 20 << 20;
 
 /// Counts the starts of the helpers of one thread, so that two starts at the
 /// same moment do not both take the last place.
@@ -1051,17 +1041,6 @@ async fn take_of(app: &App, deployment: &str, run: &Run, args: &Value, can: bool
     })
 }
 
-/// The answer to a call of [`TAKE`] of a local session. The terminal keeps the
-/// patch as a file, and says so with [`patch_text`].
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct LocalTake {
-    /// For the agent.
-    pub text: String,
-    pub helper: String,
-    /// The patch, base64. None: there is no change.
-    pub patch: Option<String>,
-}
-
 /// What a local session takes from a helper. It reads only.
 pub async fn take_here(
     app: &App,
@@ -1106,15 +1085,6 @@ async fn patch_of(app: &App, deployment: &str, run: &Run, args: &Value) -> Out<L
         helper: t.id,
         patch: Some(BASE64.encode(&patch)),
     })
-}
-
-/// Where the patch of a [`LocalTake`] is, and what to do with it.
-pub fn patch_text(path: &str) -> String {
-    format!(
-        "\nThe patch is in a file outside the project: {path}\n\
-         Nothing changed in your files. Read the patch, then apply it in the top folder of the repository, for example with `git apply --3way \"{path}\"`. \
-         With --3way the commit above must be there (`git fetch` gets it), and the same files must have no changes that are not staged. The file goes when this session ends."
-    )
 }
 
 async fn stop(app: &App, c: &Caller, args: &Value) -> Out<String> {

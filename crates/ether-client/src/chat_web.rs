@@ -1,5 +1,5 @@
 //! `ether chat web`: whether the person can start a local session on this
-//! computer from the web app. The node's side is [`crate::computers`]. See
+//! computer from the web app. The node's side is [`ether_api::computers`]. See
 //! `docs/design/local-sessions.md`.
 //!
 //! - It is off until the person turns it on here, with a list of folders. The
@@ -21,17 +21,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::Instant;
 
-use crate::app::random_hex;
 use crate::chat::{self, NoStart};
 use crate::chat_holder::{FromWeb, ToHold, spawn_with};
 use crate::chat_kept as kept;
 use crate::chat_wire::{self as wire, Frame, What};
 use crate::client::{Api, ClientError, Login, host_name};
-use crate::computers::{
+use crate::program::Program;
+use crate::{chat_node, chat_starter, chat_startup};
+use ether_api::computers::{
     Below, ComputerHere, MAX_FOLDERS, MAX_FOUND, Waits, WebStartFailed, WebStartWhat, is_id,
 };
-use crate::local_session::{MAX_LABEL, VOID};
-use crate::{chat_node, chat_starter, chat_startup};
+use ether_api::local::{MAX_LABEL, VOID};
+use ether_data::util::random_hex;
 
 /// How often the starter looks whether the person changed the list.
 const LOOK: Duration = Duration::from_secs(1);
@@ -243,7 +244,12 @@ pub fn show() -> Result<(), String> {
 
 /// `ether chat web on <folder>... --below <folder>`: adds the folders to the
 /// lists.
-pub async fn on(login: &Login, folders: &[PathBuf], below: &[PathBuf]) -> Result<(), String> {
+pub async fn on(
+    login: &Login,
+    folders: &[PathBuf],
+    below: &[PathBuf],
+    program: &Program,
+) -> Result<(), String> {
     let dir = folder()?;
     // Now, and not when they are away from this computer.
     if let Some(data) = chat::folder() {
@@ -302,7 +308,7 @@ pub async fn on(login: &Login, folders: &[PathBuf], below: &[PathBuf]) -> Result
     w.path = std::env::var("PATH").ok();
     let text = serde_json::to_vec(&w).map_err(|e| e.to_string())?;
     ether_os::files::replace_private(&file(&dir), &text).map_err(|e| e.to_string())?;
-    chat_starter::at_first_use().await;
+    chat_starter::at_first_use(program).await;
     let up = async {
         while !chat_starter::runs() {
             tokio::time::sleep(Duration::from_millis(20)).await;

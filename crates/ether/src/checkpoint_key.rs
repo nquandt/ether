@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::BASE64;
-use ether_core::seal::hmac;
 pub use ether_core::seal::{Key, id_of};
+use ether_data::util::hmac;
 use ether_lease::{Cond, ObjectStore, StoreError};
 use ether_mesh::{AppHandler, Mesh};
 use ether_trust::{CertBody, Spaces};

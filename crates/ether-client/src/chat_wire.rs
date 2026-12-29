@@ -235,8 +235,8 @@ pub fn folder() -> Result<PathBuf, String> {
 
 /// A new address for a local socket in `dir`.
 pub fn new_address(dir: &Path) -> io::Result<String> {
-    let file = format!("{}.sock", crate::app::random_hex(4));
-    let pipe = format!("ether-chat-{}", crate::app::random_hex(16));
+    let file = format!("{}.sock", ether_data::util::random_hex(4));
+    let pipe = format!("ether-chat-{}", ether_data::util::random_hex(16));
     ether_os::socket::new_address(dir, &file, &pipe)
 }
 

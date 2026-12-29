@@ -11,7 +11,7 @@
 //! from the store: the run must be running with this sandbox as its
 //! current one ([`crate::runner_conn`]).
 
-use ether_core::seal::hmac;
+use ether_data::util::hmac;
 use serde::{Deserialize, Serialize};
 
 use crate::app::App;

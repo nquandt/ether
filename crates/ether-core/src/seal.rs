@@ -10,11 +10,11 @@ use std::sync::Arc;
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ether_bucket::Bucket;
+use ether_data::util::hmac;
 use ether_lease::{Cond, ObjectStore, StoreError};
 use ether_store::{OpenError, Sealer};
 use futures_util::StreamExt;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::spaces::Spaces;
 
@@ -34,25 +34,6 @@ const KEY_ID: usize = 16;
 const HEAD: usize = MAGIC.len() + KEY_ID + NONCE_LEN;
 /// Objects that are replaced at the same time.
 const AT_ONCE: usize = 8;
-
-/// HMAC-SHA256 (RFC 2104).
-pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
-    const BLOCK: usize = 64;
-    let mut k = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        k[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = Sha256::new();
-    inner.update(k.map(|b| b ^ 0x36));
-    inner.update(msg);
-    let inner = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(k.map(|b| b ^ 0x5c));
-    outer.update(inner);
-    outer.finalize().into()
-}
 
 pub fn id_of(key: &Key) -> String {
     data_encoding::HEXLOWER.encode(&hmac(key, ID_LABEL)[..16])
@@ -301,15 +282,6 @@ mod tests {
         // An older key still opens after the deployment seals with another.
         let two = StoreKeys::new("dep-1", vec![[8; 32], [7; 32]]).sealer("team");
         assert_eq!(open(&two, "spaces/team/x").unwrap(), b"SECRET");
-    }
-
-    #[test]
-    fn hmac_matches_rfc_4231_case_2() {
-        let mac = hmac(b"Jefe", b"what do ya want for nothing?");
-        assert_eq!(
-            data_encoding::HEXLOWER.encode(&mac),
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-        );
     }
 
     /// Seal and open of a large snapshot. Run by hand:
