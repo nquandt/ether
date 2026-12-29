@@ -324,6 +324,27 @@ async fn recv(ws: &mut Ws) -> Option<Value> {
     }
 }
 
+/// The runner of `run` (its last epoch is `epoch`) connects to the gateway of
+/// `node`, up to the welcome. As the real runner, it dials again at each
+/// `moved`: the node says so when the run has no slot there yet.
+async fn welcomed(node: &Node, token: &str, run: &str, epoch: u64) -> Ws {
+    let dials = async {
+        loop {
+            let mut ws = dial(node.gateway(), token)
+                .await
+                .expect("the node takes the token");
+            hello(&mut ws, run, epoch).await;
+            let f = recv(&mut ws).await.expect("an answer to the hello");
+            match f["type"].as_str() {
+                Some("welcome") => return ws,
+                Some("moved") => {}
+                _ => panic!("before the welcome: {f}"),
+            }
+        }
+    };
+    tokio::time::timeout(GUARD, dials).await.expect("a welcome")
+}
+
 /// Reads frames until one of type `kind`; every frame read is in `log`.
 async fn until_frame(ws: &mut Ws, kind: &str, log: &mut Vec<Value>) -> Value {
     loop {
@@ -830,12 +851,7 @@ async fn a_failed_model_call_stays_failed_on_the_next_gateway() {
     })
     .await;
     key_ready(&b).await;
-    let mut ws_b = dial(b.gateway(), &token_of(&spec))
-        .await
-        .expect("node B takes the same token");
-    hello(&mut ws_b, rid, 1).await;
-    let mut log = Vec::new();
-    until_frame(&mut ws_b, "welcome", &mut log).await;
+    let mut ws_b = welcomed(&b, &token_of(&spec), rid, 1).await;
     send(
         &mut ws_b,
         &Up::Settled {
