@@ -67,7 +67,7 @@ jobs:
   # change needs of it. After the merge all of it, on every OS.
   rust:
     needs: changes
-    if: needs.changes.outputs.tests != ''
+    if: needs.changes.outputs.tests != '' || needs.changes.outputs.wiring != ''
     strategy:
       # One failure does not hide the result of another OS.
       fail-fast: false
@@ -97,7 +97,7 @@ jobs:
       # so it can break `ether` just where the two connect: the second step
       # tests that. ether-e2e is there for its features: without them Cargo
       # compiles again what the cache has. `targets` leaves its tests out.
-      - if: needs.changes.outputs.wiring != ''
+      - if: needs.changes.outputs.wiring != '' && needs.changes.outputs.tests != ''
         run: cargo test --locked ${{ needs.changes.outputs.tests }} -p ether-e2e ${{ needs.changes.outputs.targets }}
       - if: needs.changes.outputs.wiring != ''
         run: cargo test --locked -p ether -p ether-e2e --test it -- ${{ needs.changes.outputs.wiring }}

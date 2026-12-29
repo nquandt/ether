@@ -30,6 +30,10 @@ targets_of() {
     | if .kind == ["lib"] then "--lib" else "--\(.kind[0]) \(.name)" end' <<< "$metadata"
 }
 
+# The test that compares web/openapi.json with the code.
+api_file_test=api::the_api_file_of_the_web_app_is_current
+grep -q "^fn ${api_file_test#api::}()" crates/ether/tests/api.rs || fail "crates/ether/tests/api.rs: no test $api_file_test"
+
 # check <name> <files> <diff> <what must be there>...
 # `+ether` and `-ether`: the crate is, or is not, in the selection. The full
 # lists are not here, so that a new crate needs no change. `+owner::` and
@@ -66,7 +70,7 @@ check() {
   if grep -q '^wiring=.' <<< "$out"; then part=yes; fi
   if has_crate "$out" ether || grep -qxF crates=--workspace <<< "$out"; then
     [ "$all_of_it" != "$part" ] || fail "$name: all of ether: $all_of_it, only the wiring: $part"
-  elif [ "$all_of_it$part" != nono ]; then
+  elif [ "$all_of_it$part" != nono ] && ! grep -qxF "wiring=$api_file_test" <<< "$out"; then
     fail "$name: ether is tested, and nothing needs it"
   fi
 }
@@ -140,7 +144,15 @@ check "a slice and a different end-to-end test" $'crates/ether-dictation/src/api
 check "the Cargo.toml of a slice, with the same Cargo.lock" crates/ether-dictation/Cargo.toml "" "$slice_tests" "$wiring"
 check "a slice with a new dependency" $'crates/ether-dictation/Cargo.toml\nCargo.lock' \
   "$(diff_of Cargo.lock '+ "bzip2",')" "${all[@]}"
-check "a slice with a new API" $'crates/ether-dictation/src/api.rs\nweb/openapi.json' "" "${all[@]}"
+# The wiring tests have the test of the API file: it is in the module `api`.
+check "a slice with a new API" $'crates/ether-dictation/src/api.rs\nweb/openapi.json' "" \
+  +ether-dictation +ether -ether-http "$slice_tests" "$wiring" e2e=dictation:: web=true
+check "the API file" web/openapi.json "" rust=false crates= tests= "wiring=$api_file_test" e2e= end_to_end=false web=true
+check "the API file and a test of a crate" $'web/openapi.json\ncrates/ether-http/tests/gate.rs' "" \
+  crates="-p ether-http" "tests=-p ether-http" "wiring=$api_file_test" web=true
+check "the node with a new API" $'crates/ether/src/api.rs\nweb/openapi.json' "" "tests=-p ether" wiring= "e2e=$every_group" web=true
+check "a base crate with a new API" $'crates/ether-api/src/lib.rs\nweb/openapi.json' "" +ether-api +ether wiring= "e2e=$every_group" web=true
+check "the API file and the toolchain" $'web/openapi.json\nrust-toolchain.toml' "" "${all[@]}" web=true
 check "a slice and the node" $'crates/ether-dictation/src/api.rs\ncrates/ether/src/node.rs' "" +ether wiring=
 check "a slice and a base crate" $'crates/ether-dictation/src/api.rs\ncrates/ether-http/src/lib.rs' "" +ether wiring=
 check "a slice and an adapter" $'crates/ether-dictation/src/api.rs\ncrates/ether-speech/src/lib.rs' "" +ether wiring=
@@ -169,7 +181,7 @@ check "a release with a dependency" "$release" \
 check "the version of Cargo.toml alone" Cargo.toml "$(diff_of Cargo.toml "${version[@]}")" "${all[@]}"
 check "the version of Cargo.lock alone" Cargo.lock "$(diff_of Cargo.lock "${version[@]}")" "${all[@]}"
 check "the version of the API alone" web/openapi.json \
-  "$(diff_of web/openapi.json "${api_version[@]}")" "${all[@]}"
+  "$(diff_of web/openapi.json "${api_version[@]}")" rust=false "wiring=$api_file_test" e2e= web=true
 check "a version in a crate's Cargo.toml" crates/ether-git/Cargo.toml \
   "$(diff_of crates/ether-git/Cargo.toml "${version[@]}")" +ether-git +ether -ether-core
 check "the toolchain" rust-toolchain.toml "" "${all[@]}"
@@ -177,7 +189,6 @@ check "the rules of Clippy" clippy.toml "" "${all[@]}" web=false
 check "the settings of Cargo" .cargo/config.toml "" "${all[@]}"
 check "a workflow" .github/workflows/ci.yml "" "${all[@]}" web=true
 check "a script" scripts/clean-env.sh "" "${all[@]}"
-check "a hidden input of the web app" web/openapi.json "" "${all[@]}" web=true
 check "a hidden input of deploy" deploy/server/Dockerfile "" "${all[@]}"
 check "the runner" runner/test/fake-pi.ts "" "${all[@]}"
 check "a new folder" new-folder/file.txt "" "${all[@]}" web=true

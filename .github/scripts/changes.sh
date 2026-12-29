@@ -11,7 +11,8 @@
 #                          without ether-e2e, which `end-to-end` runs there
 #   wiring=...             the tests of `ether` that are enough, as filters for
 #                          its program `it`: `gate:: api::`. Empty when `tests`
-#                          has `ether`, or when nothing needs it
+#                          has `ether`, or when nothing needs it. `tests` is
+#                          empty when this is all
 #   targets=...            with `wiring`: the test programs of `tests`, such as
 #                          `--lib --test it`, so that no other one runs
 #   e2e=...                the groups of end-to-end tests, as filters for the
@@ -40,6 +41,9 @@
 #   crates/ether-e2e/groups.txt gives it, and for a change of its own file or of
 #   a file that it uses. The root of these tests (e2e.rs) runs every group. Every
 #   group runs after the merge.
+# - The API file (web/openapi.json) selects no crate, only the one test of
+#   `ether` that compares it with the code. New routes are in the crates that
+#   the same change has.
 # - Docs, the web app, deploy files and some scripts of the sandbox select no
 #   crate. The new version of a release neither: the same one in the root
 #   Cargo.toml, Cargo.lock and web/openapi.json, with no other change in them.
@@ -81,8 +85,11 @@ services/runc            ether-sandbox
 services/src/*           ether-sandbox
 services/proof/engine.sh ether-e2e
 deploy/server/Dockerfile ether-sandbox
-web/openapi.json         ether
 '
+
+# The only Rust code that reads web/openapi.json: a test of `ether` that
+# compares it with the routes.
+api_file_test=api::the_api_file_of_the_web_app_is_current
 
 # A test of this crate reads the Rust files of all crates: the server image
 # must copy each folder that one of them embeds.
@@ -182,11 +189,13 @@ os_crates=false
 in_crates=""
 own_groups=""
 every_group=false
+api_file=false
 while IFS= read -r file; do
   [ -n "$file" ] || continue
   case $file in web/* | .github/*) web=true ;; esac
   case $file in crates/ether-os/* | crates/ether-supervisor/* | crates/ether-release/*) os_crates=true ;; esac
   if grep -qxF -- "$file" <<< "$release_files"; then continue; fi
+  if [ "$file" = web/openapi.json ]; then api_file=true; fi
   if is_hidden "$file"; then
     everything=true
     continue
@@ -276,9 +285,12 @@ wiring=""
 if $only_wiring && [ -n "$wiring_tests" ]; then
   wiring=$wiring_tests
   tests=$(sed 's/-p ether\( \|$\)//; s/ *$//' <<< "$tests")
-else
-  targets=""
 fi
+# All tests of `ether`, and its module `api`, have this one.
+if $api_file && [[ " $tests $wiring " != *" --workspace "* && " $tests $wiring " != *" -p ether "* && " $wiring " != *" api:: "* ]]; then
+  wiring="${wiring:+$wiring }$api_file_test"
+fi
+if [ -z "$wiring" ]; then targets=""; fi
 if $every_group; then changed="everything"; fi
 e2e=$(groups_for "$changed" "$own_groups")
 # The job also tests the bucket against real servers.
