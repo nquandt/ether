@@ -23,30 +23,39 @@ const DAY: u64 = 1_700_000_000_000;
 
 /// A node, Ana who owns the deployment, and her project House with Ben. Rook is
 /// an agent.
-struct World {
-    node: Node,
-    ana: Client,
+pub struct World {
+    /// The key that lets more nodes into the deployment.
+    pub owner: OwnerKey,
+    pub node: Node,
+    pub ana: Client,
     ben: Client,
+    /// The cookie of Ana's session.
+    pub session: String,
     /// What `ether import` of Ana asks with.
     api: Api,
     team: String,
-    house: String,
+    pub house: String,
 }
 
-async fn world(tmp: &TempDir) -> World {
+pub async fn world(tmp: &TempDir) -> World {
     world_with(tmp, None).await
 }
 
-/// `seal` as in the config.
-async fn world_with(tmp: &TempDir, seal: Option<bool>) -> World {
-    let dir = tmp.path().join("node-1");
-    let member = membership(&OwnerKey::generate(), &dir, "dep-1", "node-1");
+/// A node of the deployment of `owner`; `seal` as in the config.
+pub async fn start(tmp: &TempDir, name: &str, owner: &OwnerKey, seal: Option<bool>) -> Node {
+    let dir = tmp.path().join(name);
+    let member = membership(owner, &dir, "dep-1", name);
     let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.seal_store = seal;
-    let node = Node::start(&dir, &cfg, Some(member), ManualWall::new(1_800_000_000))
+    Node::start(&dir, &cfg, Some(member), ManualWall::new(1_800_000_000))
         .await
-        .expect("node starts");
+        .expect("node starts")
+}
+
+pub async fn world_with(tmp: &TempDir, seal: Option<bool>) -> World {
+    let owner = OwnerKey::generate();
+    let node = start(tmp, "node-1", &owner, seal).await;
     let base = format!("http://{}", node.http());
     let client = || Client::new(&format!("{base}/api/v1"));
     let (mut ana, mut ben) = (client(), client());
@@ -54,8 +63,9 @@ async fn world_with(tmp: &TempDir, seal: Option<bool>) -> World {
     let claim = json!({"code": code, "name": "Ana"});
     ana.ok("POST", "/claim", Some(claim)).await;
     let session = ana.header("set-cookie").unwrap();
-    let session = session.split([';', '=']).nth(1).unwrap().to_string();
-    let api = Api::new(&base, "test", Some(session)).unwrap();
+    let session = session.split(';').next().unwrap().to_string();
+    let token = session.split_once('=').unwrap().1;
+    let api = Api::new(&base, "test", Some(token.into())).unwrap();
     let inv = ana.ok("POST", "/invites", None).await;
     let claim = json!({"code": inv["code"], "name": "Ben"});
     let b = ben.ok("POST", "/claim", Some(claim)).await;
@@ -73,16 +83,18 @@ async fn world_with(tmp: &TempDir, seal: Option<bool>) -> World {
     let path = format!("/projects/{}", s(&house["id"]));
     ana.ok("PATCH", &path, Some(add)).await;
     World {
+        owner,
         node,
         ana,
         ben,
+        session,
         api,
         team: s(&house["space"]),
         house: s(&house["id"]),
     }
 }
 
-fn s(v: &Value) -> String {
+pub fn s(v: &Value) -> String {
     v.as_str().unwrap_or_else(|| panic!("no text: {v}")).into()
 }
 

@@ -2491,6 +2491,11 @@ pub struct Watermark {
 }
 obj!(Watermark, "watermark", sort: at);
 
+/// The ID of the watermark of a repository of a project.
+pub fn watermark_id(project: &str, host: GitHost, name: &str) -> String {
+    format!("wm_{project}_{}", RunRepo::new(host, name, None).key())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

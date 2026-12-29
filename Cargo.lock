@@ -1030,6 +1030,7 @@ dependencies = [
  "ether-data",
  "ether-dictation",
  "ether-feeds",
+ "ether-files",
  "ether-git",
  "ether-http",
  "ether-identity",
@@ -1046,6 +1047,7 @@ dependencies = [
  "ether-os",
  "ether-people",
  "ether-problems",
+ "ether-recall",
  "ether-release",
  "ether-runner-protocol",
  "ether-runs",
@@ -1368,6 +1370,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-files"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "data-encoding",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "ether-lease",
+ "ether-testkit",
+ "futures-util",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tower",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
 name = "ether-git"
 version = "0.1.37"
 dependencies = [
@@ -1683,6 +1708,21 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "ether-recall"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "utoipa",
 ]
 
 [[package]]

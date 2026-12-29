@@ -21,8 +21,9 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::gateway;
 use crate::helpers;
-use crate::tools::No;
-use crate::tools::registry::{self, Who};
+use crate::tools::registry;
+use ether_data::tool_types::Who;
+use ether_recall::No;
 
 /// The sessions of the node of `app`, with the Ether tools of the Assistant in a
 /// sandbox.

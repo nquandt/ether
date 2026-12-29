@@ -1657,32 +1657,32 @@ async fn ether_tool(app: &Core, route: &Route, op: &str, body: &[u8]) -> Respons
     };
     let out = match op {
         "recall" => {
-            let filter = (|| -> Result<crate::recall::Filter, String> {
-                Ok(crate::recall::Filter {
+            let filter = (|| -> Result<ether_recall::Filter, String> {
+                Ok(ether_recall::Filter {
                     q: text("q").unwrap_or_default(),
                     from: text("from")
-                        .map(|v| crate::recall::parse_time(&v, false))
+                        .map(|v| ether_recall::parse_time(&v, false))
                         .transpose()?,
                     to: text("to")
-                        .map(|v| crate::recall::parse_time(&v, true))
+                        .map(|v| ether_recall::parse_time(&v, true))
                         .transpose()?,
                     // The tool's parameter is `project` on the runner path
                     // (the stdio path's recall.ts sends it as `space`).
                     space: text("space").or_else(|| text("project")),
-                    kinds: crate::recall::parse_kinds(&text("kind").unwrap_or_default())?,
+                    kinds: ether_recall::parse_kinds(&text("kind").unwrap_or_default())?,
                     limit: args["limit"].as_u64().map(|n| n as usize),
                 })
             })();
             match filter {
-                Ok(f) => crate::recall::search(app, &person, &f)
+                Ok(f) => ether_recall::search(app, &person, &f)
                     .await
-                    .map(|r| crate::recall::as_text(&r))
+                    .map(|r| ether_recall::as_text(&r))
                     .map_err(|e| e.to_string()),
                 Err(e) => Err(e),
             }
         }
         "thread" => {
-            crate::recall::read_thread(
+            ether_recall::read_thread(
                 app,
                 &person,
                 &text("space").unwrap_or_default(),

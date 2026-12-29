@@ -24,6 +24,7 @@ use ether_data::model::Query;
 use ether_data::types::{Person, Project};
 
 use ether_data::recall::*;
+use ether_http::{Fail, bad, forbidden};
 
 // ---- The search across spaces ----
 
@@ -90,6 +91,16 @@ pub enum RecallError {
     Forbidden(String),
     #[error(transparent)]
     Space(#[from] SpaceError),
+}
+
+impl From<RecallError> for Fail {
+    fn from(e: RecallError) -> Self {
+        match e {
+            RecallError::Bad(w) => bad(w),
+            RecallError::Forbidden(w) => forbidden(w),
+            RecallError::Space(e) => e.into(),
+        }
+    }
 }
 
 /// The most hits that one search returns.
