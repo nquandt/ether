@@ -16,7 +16,7 @@ pub(super) async fn aca_node(w: &World) -> Node {
         .start_with("node-a", Roles::BOTH, |c| {
             let group = "/subscriptions/s/resourceGroups/g/providers/Microsoft.App/sandboxGroups/x";
             c.sandbox = SandboxKind::Aca;
-            c.egress.github = ether_config::github_public::PublicGithub::Off;
+            c.egress.github = ether_egress::settings::github::PublicGithub::Off;
             c.aca = Some(
                 serde_json::from_value(json!({
                     "group": group, "region": "centralus", "vnet_connection": "v",

@@ -22,17 +22,17 @@ all            ether ether-e2e ether-nodekit ether-config ether-core ether-data 
 none           ether-audit ether-speech ether-supervisor
 
 # The run path.
-run_tokens     ether-sandbox ether-run-tokens ether-model-gateway
-runner         ether-sandbox ether-run-tokens ether-model-gateway
-runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit ether-run-tokens ether-model-gateway ether-outbox ether-checkpoints
+run_tokens     ether-sandbox ether-run-tokens ether-model-gateway ether-egress
+runner         ether-sandbox ether-run-tokens ether-model-gateway ether-egress
+runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit ether-run-tokens ether-model-gateway ether-outbox ether-egress ether-checkpoints
 owner          ether-sandbox ether-keys ether-checkpoints
 # ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
 # models, people and ado_feeds. A connection of ether-connections carries a
 # whole run in githost; the rest is in its own tests.
-githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-model-hosts ether-testkit ether-outbox
+githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-model-hosts ether-testkit ether-outbox ether-egress
 reconcile      ether-sandbox ether-git ether-identity ether-outbox
-services       ether-sandbox ether-run-tokens
-egress         ether-sandbox ether-git ether-identity ether-run-tokens
+services       ether-sandbox ether-run-tokens ether-egress
+egress         ether-sandbox ether-git ether-identity ether-run-tokens ether-egress
 stop           ether-sandbox ether-git
 
 # Failover and restore.
@@ -83,8 +83,8 @@ automation     ether-automation ether-work ether-threads ether-identity ether-gi
 
 # Private feeds through the egress gateway, with the identity of a run, the Inbox
 # and the real npm and dotnet. The rest is in the tests of ether-feeds.
-ado_feeds      ether-feeds ether-sandbox ether-git ether-sign-in ether-testkit ether-run-tokens
-private_feeds  ether-feeds ether-problems ether-sandbox ether-git ether-run-tokens
+ado_feeds      ether-feeds ether-sandbox ether-git ether-sign-in ether-testkit ether-run-tokens ether-egress
+private_feeds  ether-feeds ether-problems ether-sandbox ether-git ether-run-tokens ether-egress
 
 # Problems in the Inbox: the features that hear a refusal and that give a new
 # credential, and the Inbox of the API. The rest is in the tests of

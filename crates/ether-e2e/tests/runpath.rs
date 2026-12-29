@@ -442,7 +442,7 @@ fn git_host(gh: GhS, root: PathBuf) -> Router {
             {
                 return (StatusCode::FORBIDDEN, "read only").into_response();
             }
-            ether::git_route::serve_bare(&root, req, true).await
+            ether_egress::testing::serve_bare(&root, req, true).await
         }
     })
 }
@@ -619,7 +619,7 @@ fn ado_git_host(s: AdoS, root: PathBuf) -> Router {
                 );
                 a.leaked.get_or_insert_with(Vec::new).extend(found);
             }
-            ether::git_route::serve_bare(&root, req, true).await
+            ether_egress::testing::serve_bare(&root, req, true).await
         }
     })
 }

@@ -37,6 +37,8 @@ pub struct App {
     pub web_dir: Option<PathBuf>,
     /// Who acts on a Git host or a cloud, and with which credential.
     pub credentials: Arc<ether_identity::Credentials>,
+    /// The Git route of the runs.
+    pub git_gateway: Arc<ether_egress::GitGateway>,
     /// The ways to connect a Git host.
     pub connections: Arc<ether_connections::Connections>,
     /// The models: their routes, GitHub Copilot and Azure OpenAI.

@@ -1,5 +1,5 @@
 //! Public GitHub for every sandbox, to read: what a call may be, and how
-//! the egress gateway answers it ([`crate::egress_gw`]).
+//! the egress gateway answers it ([`crate::gateway`]).
 //!
 //! **What.** Clone and fetch (`git-upload-pack`), the files of releases, raw
 //! files and archives on `github.com`, `raw.githubusercontent.com` and
@@ -33,9 +33,9 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use reqwest::Url;
 
-use ether_config::github_public::{FILE_HOSTS, PublicGithub, is_name};
+use crate::settings::github::{FILE_HOSTS, PublicGithub, is_name};
 
-use crate::egress_gw::hop_by_hop;
+use crate::gateway::hop_by_hop;
 use crate::git_route::Target;
 use ether_git::hosts::{GITHUB, GITHUB_API, GitHosts};
 
@@ -383,7 +383,7 @@ pub(crate) async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ether_config::github_public::{CODELOAD, RAW};
+    use crate::settings::github::{CODELOAD, RAW};
 
     fn on(host: &str, method: Method, path: &str) -> Result<PublicRead, String> {
         let (p, q) = match path.split_once('?') {

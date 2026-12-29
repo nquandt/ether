@@ -258,7 +258,7 @@ fn fake_ado_git(s: AdoS, root: PathBuf) -> Router {
             if let Err(r) = bearer(&s, req.headers()) {
                 return r;
             }
-            ether::git_route::serve_bare(&root, req, true).await
+            ether_egress::testing::serve_bare(&root, req, true).await
         }
     })
 }

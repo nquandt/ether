@@ -841,7 +841,7 @@ async fn each_run_has_its_own_egress_key_and_an_idle_sandbox_none_that_works() {
             let group = "/subscriptions/s/resourceGroups/g/providers/Microsoft.App/sandboxGroups/x";
             c.sandbox = SandboxKind::Aca;
             // Only the run's own rights count here, and no call leaves.
-            c.egress.github = ether_config::github_public::PublicGithub::Off;
+            c.egress.github = ether_egress::settings::github::PublicGithub::Off;
             c.aca = Some(
                 serde_json::from_value(json!({
                     "group": group, "region": "centralus", "vnet_connection": "v",

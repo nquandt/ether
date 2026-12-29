@@ -91,9 +91,9 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_ACA_IMAGE` | none: the sandbox image of runs (an OCI image with `ether-runner`, pinned by digest) |
 /// | `ETHER_ACA_NODE_URL` | none: the gateway's stable name as a sandbox reaches it: `https://<gateway app FQDN>` (or `http://<address>:<port>`) |
 /// | `ETHER_ROLES` | `control,gateway`: `control` (web and API), `gateway` (owns runs), or both |
-/// | `ETHER_EGRESS_FEEDS` | none: the package hosts that sandboxes may read: presets and hosts, comma-separated (see [`crate::feeds`]) |
+/// | `ETHER_EGRESS_FEEDS` | none: the package hosts that sandboxes may read: presets and hosts, comma-separated (see [`ether_egress::settings::feeds`]) |
 /// | `ETHER_EGRESS_ADO_FEEDS` | none: the private Azure Artifacts feeds that sandboxes may read as their run's identity: `<org>/<project>/<feed>`, `<org>/<feed>` or `<org>`, comma-separated (see [`ether_git::ado_feeds`]) |
-/// | `ETHER_EGRESS_GITHUB` | `on`: the public GitHub repositories that sandboxes may read: `on`, `off`, or owners and repositories, comma-separated (see [`crate::github_public`]) |
+/// | `ETHER_EGRESS_GITHUB` | `on`: the public GitHub repositories that sandboxes may read: `on`, `off`, or owners and repositories, comma-separated (see [`ether_egress::settings::github`]) |
 /// | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key, else the Key Vault secret `ether-checkpoint-key`, else the key of another node; with none, secret files (`.env` and such) are not in the checkpoints. Base64 of 32 random bytes (see `ether_keys::checkpoint_key`) |
 /// | `ETHER_SEAL_STORE` | `on` with a key from a setting or Key Vault: the store in the bucket is encrypted. `off` keeps a clear store clear (see `ether_keys::store_key`) |
 /// | `ETHER_ENTRA_*` | none: enterprise sign-in with Microsoft Entra ID (see [`ether_sign_in::entra_sign_in::EntraConfig::from_env`]) |
@@ -166,15 +166,15 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     cfg.aca = aca_from_env(env)?;
     cfg.egress.packages = "none".into();
     if let Some(f) = get(env, "ETHER_EGRESS_FEEDS") {
-        cfg.egress.feeds =
-            crate::feeds::parse(&f).map_err(|e| format!("ETHER_EGRESS_FEEDS: {e}"))?;
+        cfg.egress.feeds = ether_egress::settings::feeds::parse(&f)
+            .map_err(|e| format!("ETHER_EGRESS_FEEDS: {e}"))?;
     }
     if let Some(f) = get(env, "ETHER_EGRESS_ADO_FEEDS") {
         cfg.egress.ado_feeds =
             ether_git::ado_feeds::parse(&f).map_err(|e| format!("ETHER_EGRESS_ADO_FEEDS: {e}"))?;
     }
     if let Some(g) = get(env, "ETHER_EGRESS_GITHUB") {
-        cfg.egress.github = crate::github_public::PublicGithub::parse(&g)
+        cfg.egress.github = ether_egress::settings::github::PublicGithub::parse(&g)
             .map_err(|e| format!("ETHER_EGRESS_GITHUB: {e}"))?;
     }
     cfg.entra = ether_sign_in::entra_sign_in::EntraConfig::from_env(env)?;
@@ -627,11 +627,11 @@ mod tests {
         };
         // An image upgrade opens no host: with no setting there is no feed.
         let c = config_from_env(&env_of(&[("ETHER_REFEREE", REFEREE)])).unwrap();
-        assert_eq!(c.egress, crate::config::EgressConfig::default());
+        assert_eq!(c.egress, ether_egress::settings::EgressConfig::default());
         assert!(with("none").unwrap().egress.feeds.is_empty());
 
         let c = with("node, npm, packages.example.com").unwrap();
-        let ruled = crate::ruled::ruled_hosts(&c.egress);
+        let ruled = ether_egress::settings::ruled::ruled_hosts(&c.egress);
         for h in ["nodejs.org", "registry.npmjs.org", "packages.example.com"] {
             assert!(ruled.iter().any(|r| r == h), "{h}: {ruled:?}");
         }
@@ -667,7 +667,7 @@ mod tests {
     #[test]
     fn the_settings_file_keeps_its_form_for_private_feeds() {
         let text = r#"{"intercept":true,"bypass":[],"feeds":[],"packages":"none","ado_feeds":["acme/web app/packages","acme/shared","other"],"github":"on","resolve":{"packages.example.com":"10.1.2.3:443"}}"#;
-        let cfg: crate::config::EgressConfig = serde_json::from_str(text).unwrap();
+        let cfg: ether_egress::settings::EgressConfig = serde_json::from_str(text).unwrap();
         assert_eq!(cfg.ado_feeds[1].feed.as_deref(), Some("shared"));
         assert_eq!(serde_json::to_string(&cfg).unwrap(), text);
     }
@@ -679,9 +679,9 @@ mod tests {
             e.extend_from_slice(v);
             let c = config_from_env(&env_of(&e))?;
             Ok::<_, String>((
-                crate::ruled::ruled_hosts(&c.egress)
+                ether_egress::settings::ruled::ruled_hosts(&c.egress)
                     .iter()
-                    .any(|h| h == crate::github_public::RAW),
+                    .any(|h| h == ether_egress::settings::github::RAW),
                 c.egress.github.to_string(),
             ))
         };

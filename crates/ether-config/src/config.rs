@@ -1,6 +1,7 @@
 //! The node config, kept in `config.json` in the data folder.
 
 use ether_data::parts::GitLimits;
+use ether_egress::settings::EgressConfig;
 use ether_git::hosts::GitHosts;
 use ether_model_hosts::copilot::CopilotHosts;
 use ether_operations::updates::ServiceKind;
@@ -301,110 +302,6 @@ fn is_true(b: &bool) -> bool {
     *b
 }
 
-/// The egress layer of the local sandbox groups (see `crate::egress_gw`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EgressConfig {
-    /// Terminate TLS for the ruled hosts with the deployment's egress CA and
-    /// send their calls through the egress gateway. On by default; off, the
-    /// sandbox reaches its Git host only on the `/git/<run token>/` route.
-    #[serde(default = "yes")]
-    pub intercept: bool,
-    /// Ruled hosts that pass through undecrypted all the same (clients that
-    /// pin a certificate or use mTLS), as `host` or `*.suffix`.
-    #[serde(default)]
-    pub bypass: Vec<String>,
-    /// Package feeds: ruled hosts whose reads (GET and HEAD) the gateway
-    /// forwards (to `upstream` if set, else `https://<host>`), with no
-    /// credential. A container sets them with `ETHER_EGRESS_FEEDS`
-    /// (`crate::feeds`).
-    #[serde(default)]
-    pub feeds: Vec<FeedHost>,
-    /// The public package hosts that a sandbox may read, besides `feeds`:
-    /// preset names and hosts, `all` or `none` (`crate::feeds::parse`). A
-    /// local node has `all`, also with a file from before this setting: its
-    /// sandboxes had open internet access until 0.1.20. In a container
-    /// `ETHER_EGRESS_FEEDS` alone decides, so this is `none`.
-    #[serde(default = "all_packages")]
-    pub packages: String,
-    /// The private Azure Artifacts feeds that a sandbox may read (NuGet and
-    /// npm), with its run's own Azure DevOps identity: `<org>/<project>/<feed>`,
-    /// `<org>/<feed>` or `<org>`. None by default. A container sets them with
-    /// `ETHER_EGRESS_ADO_FEEDS`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ado_feeds: Vec<ether_git::ado_feeds::AdoFeed>,
-    /// The public GitHub repositories that a sandbox may read, besides its
-    /// run's own: `on` (the default), `off`, or a list of owners and
-    /// repositories. A container sets it with `ETHER_EGRESS_GITHUB`.
-    #[serde(default)]
-    pub github: crate::github_public::PublicGithub,
-    /// Addresses for the names of private feeds (`ether-feeds`) and
-    /// of the hosts that they redirect to, in place of DNS:
-    /// `"packages.example.com": "10.1.2.3:443"`. For a name that the DNS of
-    /// the node does not know.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub resolve: std::collections::BTreeMap<String, std::net::SocketAddr>,
-}
-
-fn yes() -> bool {
-    true
-}
-
-fn all_packages() -> String {
-    "all".into()
-}
-
-/// Nothing is open but the Git hosts. A node has [`EgressConfig::local`].
-impl Default for EgressConfig {
-    fn default() -> Self {
-        EgressConfig {
-            intercept: true,
-            bypass: Vec::new(),
-            feeds: Vec::new(),
-            packages: "none".into(),
-            ado_feeds: Vec::new(),
-            github: Default::default(),
-            resolve: Default::default(),
-        }
-    }
-}
-
-impl EgressConfig {
-    /// The settings of a new local node: its sandboxes can get packages.
-    pub fn local() -> Self {
-        EgressConfig {
-            packages: all_packages(),
-            ..Default::default()
-        }
-    }
-
-    /// `feeds` and the hosts of `packages`. A host of `feeds` stays as it is
-    /// set there.
-    pub fn all_feeds(&self) -> Result<Vec<FeedHost>, String> {
-        let mut out = self.feeds.clone();
-        for f in crate::feeds::parse(&self.packages)? {
-            if !out.iter().any(|o| o.host.eq_ignore_ascii_case(&f.host)) {
-                out.push(f);
-            }
-        }
-        Ok(out)
-    }
-}
-
-/// A package feed host of the egress layer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FeedHost {
-    /// The host the sandbox calls, for example `pkgs.dev.azure.com`.
-    pub host: String,
-    /// Only paths that start with this (`/bucket/`), for a host that many
-    /// share. None: every path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    /// Where the gateway sends its calls, in place of `https://<host>` (a
-    /// mirror, a test).
-    #[serde(default)]
-    pub upstream: Option<String>,
-}
-
 /// How long the runs get to hand over at a stop, by default
 /// (`stop_runs_ms`).
 pub const STOP_RUNS: Duration = Duration::from_secs(10);
@@ -620,6 +517,7 @@ pub fn url_of_config(cfg: &NodeConfig) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_egress::settings::feeds;
     use ether_sandbox::harness::SandboxKind;
 
     fn cfg() -> NodeConfig {
@@ -700,5 +598,60 @@ mod tests {
         assert_eq!(c.gateway_addrs(), vec!["127.0.0.1:0"]);
         c.gateway_http = Some(vec!["127.0.0.1:5000".into(), "10.0.0.1:0".into()]);
         assert_eq!(c.gateway_addrs(), vec!["127.0.0.1:5000", "10.0.0.1:0"]);
+    }
+
+    #[test]
+    fn a_local_node_opens_the_package_hosts_also_with_an_older_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |egress: &str| {
+            let new = NodeConfig::new(dir.path().to_path_buf(), vec![], NetworkKind::Direct);
+            let mut v = serde_json::to_value(new).unwrap();
+            v["egress"] = serde_json::from_str(egress).unwrap();
+            std::fs::write(dir.path().join("config.json"), v.to_string()).unwrap();
+            NodeConfig::load(dir.path())
+        };
+        let all = feeds::parse("all").unwrap();
+        for p in feeds::PRESETS {
+            for f in feeds::parse(p.name).unwrap() {
+                assert!(all.contains(&f), "{f:?}");
+            }
+        }
+        // The file of an earlier version has an empty list and no `packages`.
+        let old = load(r#"{"intercept": true, "bypass": [], "feeds": []}"#).unwrap();
+        assert_eq!(old.egress, EgressConfig::local());
+        assert_eq!(old.egress.all_feeds().unwrap(), all);
+        // Closed by the owner; one preset; a host with its own setting.
+        let none = load(r#"{"packages": "none"}"#).unwrap();
+        assert!(none.egress.all_feeds().unwrap().is_empty());
+        let own = r#"{"packages": "npm", "feeds": [{"host": "registry.npmjs.org", "upstream": "https://mirror.example.com"}]}"#;
+        let own = load(own).unwrap().egress.all_feeds().unwrap();
+        let hosts: Vec<_> = own.iter().map(|f| f.host.as_str()).collect();
+        assert_eq!(hosts, ["registry.npmjs.org", "registry.yarnpkg.com"]);
+        assert!(own[0].upstream.is_some());
+        let err = load(r#"{"packages": "nmp"}"#).unwrap_err().to_string();
+        assert!(
+            err.contains("egress.packages") && err.contains("npm"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_egress_settings_of_a_file_stay_byte_equal() {
+        for text in [
+            // A new local node.
+            r#"{"intercept":true,"bypass":[],"feeds":[],"packages":"all","github":"on"}"#,
+            // Every field.
+            r#"{"intercept":false,"bypass":["*.example.com"],"feeds":[{"host":"packages.example.com","path":"/npm/","upstream":"https://mirror.example.com"},{"host":"*.feeds.example.com","upstream":null}],"packages":"npm,rust","ado_feeds":["acme/web app/packages","other"],"github":"rust-lang,acme/app","resolve":{"packages.example.com":"10.1.2.3:443"}}"#,
+        ] {
+            let c: EgressConfig = serde_json::from_str(text).unwrap();
+            assert_eq!(serde_json::to_string(&c).unwrap(), text);
+            // In the file of a node, where other settings are around it.
+            let mut node = cfg();
+            node.egress = c.clone();
+            let file = serde_json::to_string(&node).unwrap();
+            assert!(file.contains(&format!("\"egress\":{text}")), "{file}");
+            let back: NodeConfig = serde_json::from_str(&file).unwrap();
+            assert_eq!(back.egress, c);
+        }
     }
 }

@@ -1,5 +1,5 @@
 //! Which public GitHub repositories the sandboxes may read, and the hosts of
-//! their files. How a read passes: `ether::github_public`.
+//! their files. How a read passes: `crate::github_public`.
 
 use serde::{Deserialize, Serialize};
 

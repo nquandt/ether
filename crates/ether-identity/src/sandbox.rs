@@ -96,7 +96,7 @@ pub fn label(acts_as: &ActsAs) -> String {
 /// The Git host connection of the identity that `sandbox` acts as, its
 /// token (cached until five minutes before it expires), and the adapter.
 /// The one lookup for every call that leaves for a host on a sandbox's
-/// behalf: the Git route and the egress layer (`ether::egress_gw`). Only
+/// behalf: the Git route and the egress layer (`ether_egress`). Only
 /// a node with the gateway role hands out a sandbox's credential.
 pub async fn token_for_sandbox(
     creds: &Credentials,
@@ -114,7 +114,7 @@ pub async fn token_for_sandbox(
 }
 
 /// The `Authorization` value for `sandbox`'s reads of private Azure Artifacts
-/// feeds of the organization `org` (`ether_feeds::AdoIdentity`): the Azure DevOps
+/// feeds of the organization `org` (`ether_egress::AdoIdentity`): the Azure DevOps
 /// token of the identity that it acts as, whatever Git host its run is on.
 /// From its connection to that organization; with none, from Microsoft Entra
 /// (an agent with an Agent ID, or a person with a Microsoft account).

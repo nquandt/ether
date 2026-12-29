@@ -150,7 +150,7 @@ pub async fn installation_token(
 }
 
 /// A token for the reads of public repositories
-/// (`ether::github_public`): of `auth`'s installation, but only for `repo`
+/// (`ether_egress`): of `auth`'s installation, but only for `repo`
 /// (the run's own) and only `metadata: read`. It opens no other private
 /// repository; what it gives is the app's rate limit.
 pub async fn public_token(

@@ -151,8 +151,8 @@ pub struct Runner {
     /// The image and the node's address for runs on the ACA sandbox group,
     /// from the node setting `aca`; none: no runs on it.
     pub aca_runs: Option<ether_sandbox::sandbox::aca::AcaRuns>,
-    /// The node's egress gateway (see [`crate::egress_gw`]).
-    pub egress: Option<Arc<crate::egress_gw::NodeEgress>>,
+    /// The node's egress gateway (see [`ether_egress`]).
+    pub egress: Option<Arc<ether_egress::NodeEgress>>,
     /// The local group's egress proxy sends the ruled hosts' calls to the
     /// egress gateway.
     pub egress_local: bool,
@@ -2869,7 +2869,7 @@ impl Job {
         let mut failed = None;
         let mut key = None;
         if idle.layer.ruled() {
-            let k = ether_sandbox::sandbox::Secret::new(crate::egress_gw::new_key());
+            let k = ether_sandbox::sandbox::Secret::new(ether_egress::new_key());
             match idle
                 .group
                 .set_egress(&idle.sb, &idle.layer.policy(Some(&k)))
@@ -2937,7 +2937,7 @@ impl Job {
             .hosts(self.run.project.as_deref())
             .await
             .map_err(|e| format!("the private feeds: {e}"))?;
-        for h in ether_config::ruled::ruled_hosts(cfg) {
+        for h in ether_egress::settings::ruled::ruled_hosts(cfg) {
             if !ruled.contains(&h) {
                 ruled.push(h);
             }
@@ -2946,7 +2946,7 @@ impl Job {
             ruled,
             bypass: cfg.bypass.clone(),
             github: cfg.github.to_string(),
-            key: ether_sandbox::sandbox::Secret::new(crate::egress_gw::new_key()),
+            key: ether_sandbox::sandbox::Secret::new(ether_egress::new_key()),
             trust,
             rewrite_to,
         }))
@@ -4983,7 +4983,7 @@ mod tests {
             ruled: vec!["github.com".into()],
             bypass: Vec::new(),
             github: "on".into(),
-            key: ether_sandbox::sandbox::Secret::new(crate::egress_gw::new_key()),
+            key: ether_sandbox::sandbox::Secret::new(ether_egress::new_key()),
             trust: crate::remote::Trust::Pem("ca".into()),
             rewrite_to: None,
         };

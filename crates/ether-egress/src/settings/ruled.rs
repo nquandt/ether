@@ -3,8 +3,8 @@
 use ether_git::hosts::{ADO, ADO_OLD, GITHUB, GITHUB_API};
 use ether_sandbox::sandbox::egress::host_matches;
 
-use crate::config::{EgressConfig, FeedHost};
-use crate::github_public::{FILE_HOSTS, SIGNING_HOSTS};
+use super::github::{FILE_HOSTS, SIGNING_HOSTS};
+use super::{EgressConfig, FeedHost};
 
 /// The ruled hosts: the Git hosts, GitHub's file hosts when public
 /// repositories may be read, and the configured feeds.

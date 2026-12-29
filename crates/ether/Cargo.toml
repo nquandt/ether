@@ -46,6 +46,7 @@ ether-outbox = { path = "../ether-outbox" }
 ether-projects = { path = "../ether-projects" }
 ether-tools = { path = "../ether-tools" }
 ether-automation = { path = "../ether-automation" }
+ether-egress = { path = "../ether-egress" }
 ether-files = { path = "../ether-files" }
 ether-import = { path = "../ether-import" }
 ether-bucket = { path = "../ether-bucket" }
@@ -99,14 +100,13 @@ tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["fs", "cors"] }
 utoipa = { version = "6", features = ["axum_extras"] }
 utoipa-axum = "0.3.0"
-rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 aws-lc-rs = "1"
+ether-egress = { path = "../ether-egress", features = ["testing"] }
 ether-mesh = { path = "../ether-mesh" }
 ether-model-gateway = { path = "../ether-model-gateway", features = ["testing"] }
 ether-nodekit = { path = "../ether-nodekit" }

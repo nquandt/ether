@@ -7,24 +7,27 @@
 //!   app, with a credential that Ether keeps, and says which projects read it.
 //!
 //! The public package hosts are not here. They have no credential, and the
-//! settings of a node name them (`ether_config::feeds`).
+//! settings of a node name them (`ether_egress::settings::feeds`).
 //!
-//! The egress gateway of `ether` gets each call of a sandbox, and knows its
+//! The egress gateway (`ether-egress`) gets each call of a sandbox, and knows its
 //! run. It asks this crate which feed serves the call, and passes the call on.
-//! What this crate needs of the run is in a trait, which `ether` implements:
-//! [`AdoIdentity`].
+//! `ether-egress` says as a trait what it asks ([`PrivatePackages`]), and
+//! [`SandboxFeeds`] is the answer of this crate.
+//!
+//! [`PrivatePackages`]: ether_egress::PrivatePackages
 
 mod ado;
 mod api;
 mod private;
+mod sandbox;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod wire;
 
-pub use ado::{AdoFeeds, AdoIdentity};
+pub use ado::AdoFeeds;
 pub use api::{FeedCheck, FeedCheckResult, NewPrivateFeed, PrivateFeedPatch, routes};
-pub use private::{Found, Open, PrivateFeeds, Reader, closed};
-pub use wire::refuse;
+pub use private::{Found, Open, PrivateFeeds};
+pub use sandbox::SandboxFeeds;
 
 use ether_http::{Rule, Runs};
 
