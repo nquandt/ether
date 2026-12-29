@@ -7,12 +7,19 @@
 # the crates of the line `all`, which runs every group. After a merge to main
 # every group runs. .github/scripts/changes.sh reads this file, and
 # changes.test.sh checks it: every group and crate here is a real one, and every
-# file of tests/ is here.
+# file of tests/ and every crate of the workspace is here.
 #
 # Which crates: the ones that this group proves together, and that their own
-# tests cannot prove alone.
+# tests cannot prove alone. A crate that no group proves is in the line `none`,
+# with the reason.
 
 all            ether ether-e2e ether-nodekit ether-config ether-core ether-data ether-api ether-bucket ether-store ether-lease ether-trust ether-mesh ether-os ether-http
+
+# - ether-speech: no group uses the voice engine. The tests of `ether` do.
+# - ether-release, ether-supervisor: no group updates a node. The program
+#   `supervised_update` of `ether` does, and it runs for both crates.
+# - ether-testkit: only for tests that start no node.
+none           ether-speech ether-release ether-supervisor ether-testkit
 
 # The run path.
 runner         ether-sandbox

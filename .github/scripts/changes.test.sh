@@ -60,7 +60,7 @@ api_version=('-    "version": "0.1.1"' '+    "version": "0.1.2"')
 release=$'Cargo.toml\nCargo.lock\nweb/openapi.json'
 root_and_lock=$(diff_of Cargo.toml "${version[@]}"; diff_of Cargo.lock "${version[@]}")
 groups=crates/ether-e2e/groups.txt
-every_group=$(awk '!/^ *(#|$)/ && $1 != "all" { printf "%s%s::", s, $1; s = " " }' "$groups")
+every_group=$(awk '!/^ *(#|$)/ && $1 !~ /^(all|none)$/ { printf "%s%s::", s, $1; s = " " }' "$groups")
 all=(rust=true crates=--workspace end_to_end=true "e2e=$every_group")
 none=(rust=false crates= tests= e2e= end_to_end=false)
 
@@ -134,7 +134,7 @@ done < <(jq -r '(.workspace_root + "/") as $r | .packages[]
 crate_names=$(jq -r '.packages[].name' <<< "$metadata")
 while read -r group crates; do
   case $group in
-    all) ;;
+    all | none) ;;
     local_session) grep -qx "mod $group;" crates/ether/tests/it.rs || fail "$groups: no group $group" ;;
     *) grep -qx "mod $group;" crates/ether-e2e/tests/e2e.rs || fail "$groups: no group $group" ;;
   esac
@@ -142,6 +142,17 @@ while read -r group crates; do
     grep -qxF -- "$crate" <<< "$crate_names" || fail "$groups: no crate $crate"
   done
 done < <(grep -vE '^ *(#|$)' "$groups")
+# A new crate has to say which groups it needs, or that it needs none.
+while read -r crate; do
+  in_lines=$(awk -v c="$crate" '
+    /^ *(#|$)/ { next }
+    { for (i = 2; i <= NF; i++) if ($i == c) print ($1 == "none" ? "none" : "group") }
+  ' "$groups" | sort -u | tr '\n' ' ')
+  case $in_lines in
+    "") fail "$groups: without the crate $crate: add it to 'all', to the groups that prove it, or to 'none'" ;;
+    "group none ") fail "$groups: $crate is in 'none' and also in a group" ;;
+  esac
+done <<< "$crate_names"
 while read -r group; do
   grep -qE "^$group( |\$)" "$groups" || fail "$groups: without the group $group"
 done < <(sed -n 's/^mod \(.*\);/\1/p' crates/ether-e2e/tests/e2e.rs)
