@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use utoipa::ToSchema;
 
 use crate::app::App;
+use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{Cmd, DEPLOYMENT, Query};
 use ether_data::types::*;
@@ -48,7 +49,7 @@ pub struct AuditPage {
 
 /// Asks the leader of `space`. A leader of an earlier version does not know
 /// the query, so it gets none.
-async fn ask(app: &App, space: &str, q: Query) -> Res<Found> {
+async fn ask(app: &Core, space: &str, q: Query) -> Res<Found> {
     let leader = app.spaces.leader_or_observed(space).await;
     if !app.spaces.leads(space)
         && let Some(id) = leader.and_then(|l| l.parse().ok())
@@ -79,7 +80,7 @@ pub struct Names {
 }
 
 impl Names {
-    pub async fn read(app: &App, team: &str) -> Res<Names> {
+    pub async fn read(app: &Core, team: &str) -> Res<Names> {
         let sp = &app.spaces;
         Ok(Names {
             people: (sp.every::<Person>(DEPLOYMENT, None).await?.into_iter())
@@ -106,7 +107,7 @@ impl Names {
 
 /// A full page of `team` after `cursor`, unless the records end before it.
 pub async fn page(
-    app: &App,
+    app: &Core,
     team: &str,
     names: &Names,
     filter: &AuditFilter,
@@ -205,7 +206,7 @@ fn csv_line(e: &AuditEntry) -> String {
 /// All that `filter` takes, in parts, as they are read. An error ends the
 /// stream as broken, so that a file that is not whole does not look whole.
 pub fn export(
-    app: Arc<App>,
+    app: Arc<Core>,
     team: String,
     names: Names,
     filter: AuditFilter,
@@ -258,7 +259,7 @@ pub fn export(
 /// Deletes the records from before `cutoff` in each space that this node
 /// leads. The records of a run that works stay: its limits and its count of
 /// tokens go on from them.
-pub async fn prune(app: &App, cutoff: u64) -> Res<usize> {
+pub async fn prune(app: &Core, cutoff: u64) -> Res<usize> {
     let mut gone = 0;
     for space in app.spaces.leading() {
         let mut cursor = None;

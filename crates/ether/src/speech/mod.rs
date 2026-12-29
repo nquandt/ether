@@ -36,6 +36,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::{Extension, Json};
 use axum_extra::extract::CookieJar;
+use ether_core::facts::Core;
 use ether_os::Os;
 use ether_speech::wire::{Event, Kind, MAX_FRAME};
 use ether_speech::{RATE, sherpa};
@@ -249,7 +250,7 @@ impl Speech {
     }
 
     /// Starts the engine if it does not run.
-    fn start(self: &Arc<Self>, app: &Arc<App>, i: &mut Inner) -> Result<(), Fail> {
+    fn start(self: &Arc<Self>, app: &Arc<Core>, i: &mut Inner) -> Result<(), Fail> {
         if i.engine.is_some() {
             return Ok(());
         }
@@ -368,7 +369,7 @@ impl Speech {
         }
     }
 
-    fn open(self: &Arc<Self>, app: &Arc<App>, p: &Person) -> Result<String, Fail> {
+    fn open(self: &Arc<Self>, app: &Arc<Core>, p: &Person) -> Result<String, Fail> {
         if !self.installed() {
             return Err(failed("The speech engine is not ready yet."));
         }
@@ -420,7 +421,7 @@ impl Speech {
     }
 
     /// The dictation `id` of `p`, which is in use now.
-    fn of(&self, app: &App, p: &Person, id: &str) -> Result<Arc<Dictation>, Fail> {
+    fn of(&self, app: &Core, p: &Person, id: &str) -> Result<Arc<Dictation>, Fail> {
         let mut i = lock(&self.inner);
         let d = i
             .dictations
@@ -532,13 +533,13 @@ fn too_many(why: &str) -> Fail {
 // ---- Where the engine is ----
 
 /// The node of the engine, from the settings.
-async fn chosen(app: &App) -> Result<Option<String>, Fail> {
+async fn chosen(app: &Core) -> Result<Option<String>, Fail> {
     Ok(app.deployment().await?.and_then(|d| d.speech_node))
 }
 
 /// The other node that serves the request at `path` (under `/api/v1`): the
 /// one with the engine takes every dictation.
-pub async fn elsewhere(app: &App, path: &str) -> Option<String> {
+pub async fn elsewhere(app: &Core, path: &str) -> Option<String> {
     if !path.starts_with(DICTATIONS) {
         return None;
     }
@@ -654,7 +655,7 @@ pub struct Dictated {
     pub ended: bool,
 }
 
-fn info(app: &App, state: SpeechState, node: Option<String>) -> SpeechInfo {
+fn info(app: &Core, state: SpeechState, node: Option<String>) -> SpeechInfo {
     let node_name = node.as_ref().and_then(|n| name_of(app, n));
     SpeechInfo {
         state,
@@ -666,7 +667,7 @@ fn info(app: &App, state: SpeechState, node: Option<String>) -> SpeechInfo {
     }
 }
 
-fn name_of(app: &App, node: &str) -> Option<String> {
+fn name_of(app: &Core, node: &str) -> Option<String> {
     if node == app.node_id {
         return Some(app.node_name.clone());
     }
@@ -831,7 +832,7 @@ async fn mine(app: &App) -> Result<&Arc<Speech>, Fail> {
 #[utoipa::path(post, path = "/speech/dictations", tag = "speech",
     responses((status = 200, body = NewDictation), (status = 429, body = ApiError), (status = 503, body = ApiError)))]
 async fn open(State(app): S, Me(p): Me) -> R<NewDictation> {
-    let id = mine(&app).await?.open(&app, &p)?;
+    let id = mine(&app).await?.open(&app.core, &p)?;
     Ok(Json(NewDictation { id }))
 }
 

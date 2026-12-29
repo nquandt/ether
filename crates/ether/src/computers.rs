@@ -33,6 +33,7 @@ use crate::api::{Fail, Me, R, S, bad, not_found};
 use crate::app::App;
 use crate::local_session::{AWAY, BEAT, MAX_TEXT, label, own_space, stream, thread_of};
 use ether_api::local::{MAX_LABEL, VOID};
+use ether_core::facts::Core;
 use ether_data::types::Thread;
 
 use ether_api::computers::*;
@@ -269,7 +270,7 @@ async fn look_at_start(
 
 /// The start as its thread shows it.
 async fn started(
-    app: &App,
+    app: &Core,
     person: &str,
     space: &str,
     start: &str,

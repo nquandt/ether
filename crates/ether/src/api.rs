@@ -3745,7 +3745,13 @@ async fn audit_export(
             "attachment; filename=\"ether-audit.json\"",
         ),
     };
-    let body = audit::export(app, t, names, f, file.format.unwrap_or_default());
+    let body = audit::export(
+        app.core.clone(),
+        t,
+        names,
+        f,
+        file.format.unwrap_or_default(),
+    );
     Ok((
         [("content-type", kind), ("content-disposition", name)],
         axum::body::Body::from_stream(body),

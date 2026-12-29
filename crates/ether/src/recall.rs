@@ -19,6 +19,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::app::App;
+use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::model::Query;
 use ether_data::types::{Person, Project};
@@ -145,7 +146,7 @@ pub struct Reach {
 
 impl Reach {
     /// All that `person` reads now, archived projects included.
-    pub async fn of(app: &App, person: &Person) -> Result<Reach, SpaceError> {
+    pub async fn of(app: &Core, person: &Person) -> Result<Reach, SpaceError> {
         let projects = match app.deployment().await? {
             Some(d) => app
                 .spaces
@@ -354,7 +355,7 @@ pub fn as_text(r: &SearchResult) -> String {
 /// decisions and messages. The same rule as [`search`]: the person's own
 /// space, or a thread of a project that they are a member of now.
 pub async fn read_thread(
-    app: &App,
+    app: &Core,
     person: &Person,
     space: &str,
     id: &str,
@@ -365,7 +366,7 @@ pub async fn read_thread(
 
 /// [`read_thread`] within `reach`, and nothing else.
 pub async fn read_thread_in(
-    app: &App,
+    app: &Core,
     reach: &Reach,
     space: &str,
     id: &str,

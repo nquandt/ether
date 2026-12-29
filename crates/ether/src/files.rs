@@ -34,6 +34,7 @@ use crate::tools::access::Caller;
 use crate::tools::{No, Out, done, input, no};
 use ether_api::file_names::clean_name;
 use ether_api::setup::ApiError;
+use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::Obj;
 use ether_data::tool_types::ToolResult;
@@ -380,7 +381,7 @@ async fn remove(app: &App, space: &str, f: &SavedFile) -> Res<()> {
 
 /// Removes the records of all files of a thread, when the thread is deleted.
 /// [`step_files::forget`] removes their bytes.
-pub async fn forget(app: &App, space: &str, thread: &str) -> Res<()> {
+pub async fn forget(app: &Core, space: &str, thread: &str) -> Res<()> {
     for f in app.spaces.every::<SavedFile>(space, Some(thread)).await? {
         app.spaces.delete::<SavedFile>(space, &f.file.id).await?;
     }
