@@ -75,7 +75,7 @@ reads_embeds=crates/ether-sandbox/
 # groups_for <changed crates>, or `everything`
 groups_for() {
   awk -v changed=" $1 " '
-    /^ *(#|$)/ { next }
+    /^ *(#|$)/ || $1 == "none" { next }
     { hit = (changed == " everything ") }
     { for (i = 2; i <= NF; i++) if (index(changed, " " $i " ")) hit = 1 }
     $1 == "all" { all = hit; next }

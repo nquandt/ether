@@ -60,7 +60,7 @@ api_version=('-    "version": "0.1.1"' '+    "version": "0.1.2"')
 release=$'Cargo.toml\nCargo.lock\nweb/openapi.json'
 root_and_lock=$(diff_of Cargo.toml "${version[@]}"; diff_of Cargo.lock "${version[@]}")
 groups=crates/ether-e2e/groups.txt
-every_group=$(awk '!/^ *(#|$)/ && $1 != "all" { printf "%s%s::", s, $1; s = " " }' "$groups")
+every_group=$(awk '!/^ *(#|$)/ && $1 !~ /^(all|none)$/ { printf "%s%s::", s, $1; s = " " }' "$groups")
 all=(rust=true crates=--workspace end_to_end=true "e2e=$every_group")
 none=(rust=false crates= tests= e2e= end_to_end=false)
 
@@ -74,7 +74,7 @@ check "the node" crates/ether/src/node.rs "" +ether -ether-git end_to_end=true "
 check "an end-to-end test" crates/ether-e2e/tests/owner.rs "" \
   rust=true crates="-p ether-e2e" tests= "e2e=$every_group" end_to_end=true
 check "two crates, one with groups" $'crates/ether-speech/src/lib.rs\ncrates/ether-client/src/lib.rs' "" \
-  +local_session:: -cluster::
+  +local_session:: +get:: -cluster:: -updates::
 check "a crate for one OS" crates/ether-release/src/lib.rs "" \
   +ether-release +ether-supervisor +ether -ether-git os_crates=true
 check "a crate and docs" $'docs/guide/README.md\ncrates/ether-git/src/hosts.rs' "" \
@@ -134,20 +134,30 @@ done < <(jq -r '(.workspace_root + "/") as $r | .packages[]
 crate_names=$(jq -r '.packages[].name' <<< "$metadata")
 while read -r group crates; do
   case $group in
-    all) ;;
-    local_session) grep -qx "mod $group;" crates/ether/tests/it.rs || fail "$groups: no group $group" ;;
+    all | none) ;;
     *) grep -qx "mod $group;" crates/ether-e2e/tests/e2e.rs || fail "$groups: no group $group" ;;
   esac
   for crate in $crates; do
     grep -qxF -- "$crate" <<< "$crate_names" || fail "$groups: no crate $crate"
   done
 done < <(grep -vE '^ *(#|$)' "$groups")
+# A new crate has to say which groups it needs, or that it needs none.
+while read -r crate; do
+  in_lines=$(awk -v c="$crate" '
+    /^ *(#|$)/ { next }
+    { for (i = 2; i <= NF; i++) if ($i == c) print ($1 == "none" ? "none" : "group") }
+  ' "$groups" | sort -u | tr '\n' ' ')
+  case $in_lines in
+    "") fail "$groups: without the crate $crate: add it to 'all', to the groups that prove it, or to 'none'" ;;
+    "group none ") fail "$groups: $crate is in 'none' and also in a group" ;;
+  esac
+done <<< "$crate_names"
 while read -r group; do
   grep -qE "^$group( |\$)" "$groups" || fail "$groups: without the group $group"
 done < <(sed -n 's/^mod \(.*\);/\1/p' crates/ether-e2e/tests/e2e.rs)
 ci=.github/workflows/ci.yml
 skipped=$(grep -oE -- '--skip [a-z_]+::' "$ci" | cut -d' ' -f2 | sort)
-own_step=$(grep -oE 'cargo test --locked \$(E2E|IT) [a-z_]+::' "$ci" | awk '{ print $NF }' | sort)
+own_step=$(grep -oE 'cargo test --locked \$E2E [a-z_]+::' "$ci" | awk '{ print $NF }' | sort)
 [ -n "$skipped" ] && [ "$skipped" = "$own_step" ] ||
   fail "$ci: the groups with a step of their own are not the ones that the first step skips"
 
