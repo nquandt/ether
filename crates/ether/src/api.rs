@@ -28,7 +28,7 @@ use utoipa_axum::routes;
 use crate::app::*;
 use crate::audit::{self, AuditFormat, AuditPage};
 use crate::progress::{self, ListedAgent, ListedItem, Progress};
-use ether_core::people::SESSION_LIFE_MS;
+use ether_core::people::{SESSION_COOKIE as COOKIE, SESSION_LIFE_MS};
 use ether_core::spaces::SpaceError;
 use ether_data::audit::AuditFilter;
 use ether_data::model::{DEPLOYMENT, Obj, Query};
@@ -36,7 +36,6 @@ use ether_data::types::*;
 use ether_data::util::{new_id, new_pair_code, now_ms, random_hex, sha256_hex};
 
 pub(crate) type S = State<Arc<App>>;
-use ether_core::people::SESSION_COOKIE as COOKIE;
 
 use ether_api::setup::*;
 
@@ -270,6 +269,20 @@ impl FromRequestParts<Arc<App>> for Me {
 /// follower forwards with a whole request (see `crate::forward`).
 pub(crate) fn session_token(jar: &CookieJar) -> Option<String> {
     jar.get(COOKIE).map(|c| c.value().to_string())
+}
+
+/// The ID of the session that asks: of the proof of a forwarded request, else
+/// of the cookie. For a stream that ends with its session, see
+/// [`session_over`].
+pub(crate) fn session_id(
+    jar: &CookieJar,
+    forwarded: Option<&crate::forward::ForwardedFor>,
+) -> String {
+    let token = match forwarded {
+        Some(f) => Some(f.proof.clone()),
+        None => session_token(jar),
+    };
+    sha256_hex(&token.unwrap_or_default())
 }
 
 /// The person of the session cookie, if it is valid.
@@ -5839,7 +5852,7 @@ async fn events(
     Me(p): Me,
     jar: CookieJar,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let session = sha256_hex(&session_token(&jar).unwrap_or_default());
+    let session = session_id(&jar, None);
     let spaces = app.spaces_of(&p).await.unwrap_or_default();
     let mut rx = app.spaces.subscribe();
     let mut restart = app.updater.restart_requested();
@@ -5937,6 +5950,28 @@ async fn session_ended(app: &App, session: &str, person: &str) -> bool {
         app.spaces.get::<Person>(DEPLOYMENT, person).await,
         Ok(None | Some(Person { removed: true, .. }))
     )
+}
+
+/// Waits until the session of an open stream is over. It looks when the
+/// event stream does: after a change of the deployment space.
+pub(crate) async fn session_over(app: &App, session: &str, person: &str) {
+    let mut rx = app.spaces.subscribe();
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut seen = None;
+    loop {
+        if let Ok(seq) = app.spaces.seq(DEPLOYMENT).await
+            && seen != Some(seq)
+        {
+            seen = Some(seq);
+            if session_ended(app, session, person).await {
+                return;
+            }
+        }
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = rx.recv() => {}
+        }
+    }
 }
 
 /// A small stream from a task that sends into a channel.
