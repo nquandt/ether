@@ -1,29 +1,19 @@
 //! The app state that the HTTP API and the runner share, and small helpers.
 
+pub use ether_core::facts::{Clock, Core, refused, wall_clock};
 pub use ether_data::util::{
     key_id, new_code, new_id, new_pair_code, now_ms, random_hex, sha256_hex,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde_json::json;
-
 use crate::model::DEPLOYMENT;
-use crate::spaces::{Res, SpaceError, Spaces};
+use crate::spaces::{Res, SpaceError};
 use crate::types::*;
 
 pub struct App {
-    pub spaces: Arc<Spaces>,
-    pub node_id: String,
-    pub node_name: String,
-    pub data_dir: PathBuf,
-    /// The address that people open, for links (for example
-    /// `http://127.0.0.1:4747`).
-    pub base_url: String,
-    /// The base URL came from the config (`--base-url`). Without it the
-    /// links use this node's own address, which a port forward, a tunnel or
-    /// a proxy does not show.
-    pub base_url_set: bool,
+    /// The facts of this node and its spaces; the features take this part.
+    pub core: Core,
     /// See [`crate::NodeConfig::audit_days`].
     pub audit_days: u32,
     /// Sandbox slots on this node.
@@ -35,7 +25,6 @@ pub struct App {
     pub running: std::sync::atomic::AtomicUsize,
     /// The folder of the built web client, if any.
     pub web_dir: Option<PathBuf>,
-    pub version: &'static str,
     /// Where the Git hosts are.
     pub git_hosts: crate::config::GitHosts,
     /// GitHub Copilot logins: sign-ins in progress and Copilot tokens.
@@ -48,12 +37,6 @@ pub struct App {
     pub throttle: crate::throttle::Throttle,
     /// The limits of the model calls of one run.
     pub gateway_limits: crate::gateway::GatewayLimits,
-    /// The clock of sessions, pairing requests and run leases (ms since
-    /// 1970). Tests set it with [`App::set_clock`].
-    pub clock: std::sync::Mutex<Clock>,
-    /// True once the node stops. Long-lived answers (the event stream) end
-    /// on it, so the HTTP server can drain.
-    pub stopped: tokio::sync::watch::Receiver<bool>,
     /// Self-update of this node.
     pub updater: crate::update::Updater,
     /// The release that this node gives to computers (see [`crate::get`]).
@@ -81,8 +64,6 @@ pub struct App {
     pub entra: Option<Arc<crate::entra_sign_in::Entra>>,
     /// The keys that seal the secret files of checkpoints.
     pub checkpoint_keys: Arc<crate::checkpoint_key::Keys>,
-    /// The deployment's ID (from the node's membership).
-    pub deployment_id: String,
     /// What this node does: control (web app, API), gateway (runs and the
     /// sandbox routes), or both.
     pub roles: crate::config::Roles,
@@ -103,13 +84,6 @@ pub struct App {
     pub push: crate::push::Push,
 }
 
-pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
-
-/// The wall clock, for [`App::clock`].
-pub fn wall_clock() -> std::sync::Mutex<Clock> {
-    std::sync::Mutex::new(Arc::new(now_ms))
-}
-
 pub const CLAIM_LIFE_MS: u64 = 10 * 60 * 1000;
 /// A session expires this long after its last use.
 pub const SESSION_LIFE_MS: u64 = 30 * 24 * 3600 * 1000;
@@ -120,47 +94,14 @@ pub const PAIR_LIFE_MS: u64 = 10 * 60 * 1000;
 /// At most this many pairing requests wait at one time in a deployment.
 pub const PAIR_OPEN_MAX: usize = 20;
 
+impl std::ops::Deref for App {
+    type Target = Core;
+    fn deref(&self) -> &Core {
+        &self.core
+    }
+}
+
 impl App {
-    /// Now, in ms, on the app clock.
-    pub fn now(&self) -> u64 {
-        let f = self.clock.lock().expect("the clock lock").clone();
-        f()
-    }
-
-    /// Sets the clock of sessions, pairing requests and run leases. For
-    /// tests.
-    pub fn set_clock(&self, f: impl Fn() -> u64 + Send + Sync + 'static) {
-        *self.clock.lock().expect("the clock lock") = Arc::new(f);
-    }
-
-    /// Whether this is a company's deployment: people sign in with Microsoft
-    /// Entra ID. Such a deployment shows its services to owners, and no
-    /// nodes and no join ticket to anyone.
-    pub fn company(&self) -> bool {
-        self.entra.is_some()
-    }
-
-    /// The words for a personal deployment, or for a company's.
-    pub fn words(&self, personal: &'static str, company: &'static str) -> &'static str {
-        if self.company() { company } else { personal }
-    }
-
-    /// The settings of the deployment. With Entra sign-in it is a company's
-    /// deployment: it is for a team until an owner chooses otherwise, so the
-    /// first person is not asked who it is for.
-    pub async fn deployment(&self) -> Res<Option<Deployment>> {
-        let mut d = self
-            .spaces
-            .get::<Deployment>(DEPLOYMENT, "deployment")
-            .await?;
-        if self.entra.is_some()
-            && let Some(d) = &mut d
-        {
-            d.mode.get_or_insert(crate::types::Mode::Team);
-        }
-        Ok(d)
-    }
-
     /// Makes a one-time code: an owner code (from the machine) or an invite.
     /// Before anyone claimed the deployment the link opens the claim page;
     /// after, the sign-in page.
@@ -185,147 +126,6 @@ impl App {
         let link = format!("{}/{page}?code={code}", self.base_url);
         Ok((code, link))
     }
-
-    pub async fn secret(&self, id: &str) -> Res<Option<String>> {
-        Ok(self
-            .spaces
-            .get::<Secret>(DEPLOYMENT, id)
-            .await?
-            .map(|s| s.value))
-    }
-
-    pub async fn set_secret(&self, id: &str, value: &str) -> Res<()> {
-        let s = Secret {
-            id: id.into(),
-            value: value.into(),
-            created: now_ms(),
-        };
-        self.spaces.put(DEPLOYMENT, &s).await
-    }
-
-    /// The spaces that a person sees: the team space and their own space.
-    pub async fn spaces_of(&self, person: &Person) -> Res<Vec<String>> {
-        let mut out = vec![person.space.clone()];
-        if let Some(d) = self.deployment().await? {
-            out.insert(0, d.team_space);
-        }
-        Ok(out)
-    }
-
-    pub fn can_see(&self, person: &Person, space: &str, team: &str) -> bool {
-        space == team || space == person.space
-    }
-
-    /// Adds an Inbox item and returns its ID. An item whose ID exists (see
-    /// [`key_id`]) is there from an earlier run of the same step: it stays
-    /// as it is.
-    pub async fn inbox(&self, item: InboxItem) -> Res<String> {
-        let id = item.id.clone();
-        match self.spaces.insert(&item.space.clone(), &item).await {
-            Ok(()) => Ok(id),
-            Err(SpaceError::Refused(why)) => {
-                if self
-                    .spaces
-                    .get::<InboxItem>(&item.space, &id)
-                    .await?
-                    .is_some()
-                {
-                    Ok(id)
-                } else {
-                    Err(SpaceError::Refused(why))
-                }
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    /// Adds a message from Ether with the ID `id` (see [`key_id`]), once: if
-    /// it exists, nothing changes.
-    pub async fn system_message_once(
-        &self,
-        space: &str,
-        thread: &str,
-        id: &str,
-        body: &str,
-    ) -> Res<()> {
-        if self.spaces.get::<Message>(space, id).await?.is_some() {
-            return Ok(());
-        }
-        let m = Message {
-            id: id.into(),
-            thread: thread.into(),
-            author: AuthorKind::System,
-            author_id: "ether".into(),
-            author_name: "Ether".into(),
-            body: body.into(),
-            from: None,
-            client_id: None,
-            created: now_ms(),
-            tools: Vec::new(),
-        };
-        match self.spaces.insert(space, &m).await {
-            Ok(()) => {}
-            // Made by a run of the same step on another node just now.
-            Err(SpaceError::Refused(_))
-                if self.spaces.get::<Message>(space, id).await?.is_some() =>
-            {
-                return Ok(());
-            }
-            Err(e) => return Err(e),
-        }
-        self.spaces
-            .patch::<Thread>(space, thread, json!({"updated": m.created}))
-            .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn add_message(
-        &self,
-        space: &str,
-        thread: &str,
-        author: AuthorKind,
-        author_id: &str,
-        author_name: &str,
-        body: &str,
-        from: Option<String>,
-    ) -> Res<Message> {
-        let m = Message {
-            id: new_id("msg"),
-            thread: thread.into(),
-            author,
-            author_id: author_id.into(),
-            author_name: author_name.into(),
-            body: body.into(),
-            from,
-            client_id: None,
-            created: now_ms(),
-            tools: Vec::new(),
-        };
-        self.put_message(space, &m).await?;
-        Ok(m)
-    }
-
-    /// Saves a message and marks its thread as updated. A quick chat closes
-    /// 24 h after its last message (see [`crate::quick`]).
-    pub async fn put_message(&self, space: &str, m: &Message) -> Res<()> {
-        self.spaces.put(space, m).await?;
-        self.spaces
-            .patch::<Thread>(space, &m.thread, json!({"updated": m.created}))
-            .await?;
-        if let Some(t) = self.spaces.get::<Thread>(space, &m.thread).await?
-            && t.quick
-        {
-            let expires = crate::quick::expires_after(self.now());
-            self.spaces
-                .patch::<Thread>(space, &m.thread, json!({"expires": expires}))
-                .await?;
-        }
-        Ok(())
-    }
-}
-
-pub fn refused(why: impl Into<String>) -> SpaceError {
-    SpaceError::Refused(why.into())
 }
 
 /// A short name of a device from its user agent: "Chrome on Windows",
