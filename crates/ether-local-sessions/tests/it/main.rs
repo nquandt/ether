@@ -193,34 +193,46 @@ struct Lines {
     rest: Vec<u8>,
 }
 
+/// A stream sends an empty line every few seconds, so each wait has one limit
+/// for all the parts that it reads.
+async fn in_time<T>(what: &str, f: impl Future<Output = T>) -> T {
+    let end = tokio::time::timeout(GUARD, f).await;
+    end.unwrap_or_else(|_| panic!("in time: {what}"))
+}
+
 impl Lines {
     /// The next part, also an empty line. None: the stream ended.
     async fn part(&mut self) -> Option<Vec<u8>> {
-        let next = tokio::time::timeout(GUARD, self.parts.next()).await;
-        let part = next.expect("a part in time")?;
+        let part = in_time("a part", self.parts.next()).await?;
         Some(part.expect("a whole answer").to_vec())
     }
 
     /// The next line that says something.
     async fn line(&mut self) -> Value {
-        loop {
-            if let Some(end) = self.rest.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = self.rest.drain(..=end).collect();
-                if line.len() > 1 {
-                    return serde_json::from_slice(&line).expect("a line of JSON");
+        in_time("a line", async {
+            loop {
+                if let Some(end) = self.rest.iter().position(|b| *b == b'\n') {
+                    let line: Vec<u8> = self.rest.drain(..=end).collect();
+                    if line.len() > 1 {
+                        return serde_json::from_slice(&line).expect("a line of JSON");
+                    }
+                    continue;
                 }
-                continue;
+                let part = self.part().await.expect("one more line");
+                self.rest.extend(part);
             }
-            let part = self.part().await.expect("one more line");
-            self.rest.extend(part);
-        }
+        })
+        .await
     }
 
     /// Reads to the end: what comes after the lines before.
     async fn end(mut self) -> String {
-        while let Some(part) = self.part().await {
-            self.rest.extend(part);
-        }
+        in_time("the end", async {
+            while let Some(part) = self.part().await {
+                self.rest.extend(part);
+            }
+        })
+        .await;
         String::from_utf8(self.rest).expect("text")
     }
 }
