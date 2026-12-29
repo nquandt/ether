@@ -24,7 +24,7 @@ use serde_json::json;
 
 use crate::app::App;
 use crate::problems::Ear;
-use ether_core::facts::refused;
+use ether_core::facts::{Core, refused};
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::*;
@@ -55,7 +55,7 @@ impl Scope {
     }
 }
 
-async fn scope(app: &App, host: GitHost, acts_as: &ActsAs) -> Res<Scope> {
+async fn scope(app: &Core, host: GitHost, acts_as: &ActsAs) -> Res<Scope> {
     let (key, owner) = match acts_as {
         ActsAs::Agent { .. } => (String::new(), true),
         ActsAs::Owner { person } => (
@@ -256,7 +256,7 @@ async fn with_owners(app: &App, c: &GitConn) -> Res<GitConn> {
 }
 
 /// Saves the owners of `c`.
-pub(crate) async fn keep_owners(app: &App, c: &GitConn, owners: Vec<GitOwner>) -> Res<GitConn> {
+pub(crate) async fn keep_owners(app: &Core, c: &GitConn, owners: Vec<GitOwner>) -> Res<GitConn> {
     let mut c = c.clone();
     let owners = Some(owners);
     if c.owners == owners {
@@ -383,14 +383,14 @@ fn in_org<'a>(s: &'a Scope, org: &str) -> Option<&'a GitConn> {
 }
 
 /// The connection to the organization `org` that `acts_as` may use.
-pub(crate) async fn of_org(app: &App, acts_as: &ActsAs, org: &str) -> Res<Option<GitConn>> {
+pub(crate) async fn of_org(app: &Core, acts_as: &ActsAs, org: &str) -> Res<Option<GitConn>> {
     let s = scope(app, GitHost::AzureDevops, acts_as).await?;
     Ok(in_org(&s, org).cloned())
 }
 
 /// The organization of a name with none (`project/repo`): the kept one, else
 /// that of the first connection, the person's own ones first.
-async fn short_org(app: &App, s: &Scope) -> Res<Option<String>> {
+async fn short_org(app: &Core, s: &Scope) -> Res<Option<String>> {
     let kept = app
         .deployment()
         .await?
@@ -418,7 +418,7 @@ async fn short_org(app: &App, s: &Scope) -> Res<Option<String>> {
 /// organization that comes, or None for a removal. So a project from the time
 /// with one organization stays in it, also when its connection is removed and
 /// made again. With one organization before and after, nothing is kept.
-pub(crate) async fn keep_short(app: &App, person: Option<&str>, new: Option<&str>) -> Res<()> {
+pub(crate) async fn keep_short(app: &Core, person: Option<&str>, new: Option<&str>) -> Res<()> {
     let acts_as = match person {
         Some(p) => ActsAs::Owner { person: p.into() },
         None => ActsAs::Agent {
@@ -449,7 +449,7 @@ pub(crate) async fn keep_short(app: &App, person: Option<&str>, new: Option<&str
 
 /// The deployment has connections to more than one Azure DevOps organization:
 /// a list then names the organization of each repository.
-pub(crate) async fn several_orgs(app: &App) -> Res<bool> {
+pub(crate) async fn several_orgs(app: &Core) -> Res<bool> {
     let mut orgs: Vec<String> = app
         .spaces
         .list::<GitConn>(DEPLOYMENT, None)

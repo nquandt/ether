@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 
 use crate::api::Me;
 use crate::app::App;
+use ether_core::facts::Core;
 use ether_data::model::{Cmd, DEPLOYMENT, Obj, Query, put_cmd};
 use ether_data::tool_types::{ToolCall, ToolCard, WorkComment};
 use ether_data::types::*;
@@ -151,7 +152,7 @@ fn gate(p: &Person) -> Result<(), Fail> {
     Ok(())
 }
 
-async fn resolve(app: &App, p: &Person, space: &str) -> Result<String, Fail> {
+async fn resolve(app: &Core, p: &Person, space: &str) -> Result<String, Fail> {
     Ok(match space {
         "team" => {
             app.deployment()
@@ -194,7 +195,7 @@ fn typed<T: Obj + serde::de::DeserializeOwned>(data: Value) -> Result<(String, C
 /// through the public API and now fills in what that API cannot set, such as
 /// the thread of a work item).
 fn put_of(
-    app: &App,
+    app: &Core,
     space: &str,
     kind: &str,
     marked: bool,
@@ -269,7 +270,7 @@ fn mark_id(space: &str, kind: &str, id: &str) -> String {
     format!("{PREFIX}mark:{space}:{kind}:{id}")
 }
 
-async fn is_marked(app: &App, space: &str, kind: &str, id: &str) -> Result<bool, Fail> {
+async fn is_marked(app: &Core, space: &str, kind: &str, id: &str) -> Result<bool, Fail> {
     let v = app
         .spaces
         .query(
@@ -286,7 +287,7 @@ async fn is_marked(app: &App, space: &str, kind: &str, id: &str) -> Result<bool,
 
 /// Writes the commands, many at a time: each write waits until it is in the
 /// bucket, and writes at the same time ship together.
-async fn write_all(app: &App, cmds: Vec<(String, Cmd)>) -> Result<(), Fail> {
+async fn write_all(app: &Core, cmds: Vec<(String, Cmd)>) -> Result<(), Fail> {
     let mut cmds = cmds.into_iter().peekable();
     while cmds.peek().is_some() {
         let chunk: Vec<_> = cmds.by_ref().take(64).collect();
@@ -380,7 +381,7 @@ pub async fn put(
     Ok(Json(SeedDone { written, marked }))
 }
 
-async fn children(app: &App, space: &str, kind: &str, parent: &str) -> Result<Vec<String>, Fail> {
+async fn children(app: &Core, space: &str, kind: &str, parent: &str) -> Result<Vec<String>, Fail> {
     let list = app
         .spaces
         .query(

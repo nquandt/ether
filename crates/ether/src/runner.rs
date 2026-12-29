@@ -20,7 +20,7 @@ use crate::runner_protocol::{CheckpointRepo, StageSetup};
 use crate::throttle::Why as Limit;
 use crate::tools::registry::Who;
 use ether_api::tools::tool_title;
-use ether_core::facts::refused;
+use ether_core::facts::{Core, refused};
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::failure::{FailedTry, Failure};
 use ether_data::model::{Cmd, DEPLOYMENT, Query, merge};
@@ -39,7 +39,7 @@ pub fn running_count(app: &App) -> usize {
 }
 
 /// What a queued run says until a node takes it.
-fn waiting_text(app: &App) -> &'static str {
+fn waiting_text(app: &Core) -> &'static str {
     app.words("Waiting for a free node", "Waiting for a free sandbox")
 }
 
@@ -100,7 +100,7 @@ const NO_PERSON: &str = "only a project that acts as an agent starts work with n
 /// project itself starts it (a schedule, a trigger, a fix of its PR): only a
 /// project that acts as an agent can.
 pub(crate) async fn actor(
-    app: &App,
+    app: &Core,
     starter: Option<&Person>,
     space: &str,
     thread: &Thread,
@@ -226,7 +226,7 @@ pub(crate) async fn actor(
 
 /// Queues a run for a thread. A node with a free slot takes it.
 pub async fn start_run(
-    app: &App,
+    app: &Core,
     starter: &Person,
     space: &str,
     thread_id: &str,
@@ -251,7 +251,7 @@ pub async fn start_run(
 /// again finds the run of its first run, and starts no second one. With no
 /// `starter`, the project starts it as its agent.
 pub async fn start_run_once(
-    app: &App,
+    app: &Core,
     starter: Option<&Person>,
     space: &str,
     thread_id: &str,
@@ -264,7 +264,7 @@ pub async fn start_run_once(
 /// Starts the run after `run`, which ended, for a message that it did not
 /// read. Everyone who finds such a message gets the same run. None: the
 /// thread has a later run already, which looks for itself.
-pub async fn start_next(app: &App, person: &Person, run: &Run) -> Res<Option<Run>> {
+pub async fn start_next(app: &Core, person: &Person, run: &Run) -> Res<Option<Run>> {
     let thread = app.spaces.get::<Thread>(&run.space, &run.thread).await?;
     if thread.is_none_or(|t| t.run.as_ref() != Some(&run.id)) {
         return Ok(None);
@@ -285,7 +285,7 @@ pub async fn start_next(app: &App, person: &Person, run: &Run) -> Res<Option<Run
 /// A message can come after the last look of a run at its thread and before
 /// its end is in the store. No run would read it: the next one starts here.
 /// It reads only the store, so it can run at any time and again.
-pub async fn read_late(app: &App, space: &str, run: &str) -> Res<Option<Run>> {
+pub async fn read_late(app: &Core, space: &str, run: &str) -> Res<Option<Run>> {
     let Some(run) = app.spaces.get::<Run>(space, run).await? else {
         return Ok(None);
     };
@@ -314,7 +314,7 @@ const LATE: u64 = 60 * 60 * 1000;
 
 /// [`read_late`] for the runs that ended in the last hour, in the spaces that
 /// this node leads: the node of a run can stop just after the run's end.
-pub async fn late_tick(app: &App, spaces: &[String]) -> Res<()> {
+pub async fn late_tick(app: &Core, spaces: &[String]) -> Res<()> {
     let since = now_ms().saturating_sub(LATE);
     for space in spaces.iter().filter(|s| app.spaces.leads(s)) {
         let q = Query::List {
@@ -341,7 +341,7 @@ pub async fn late_tick(app: &App, spaces: &[String]) -> Res<()> {
 /// Opens the PR (or updates the open one) with the changes that the thread
 /// keeps: a run that takes the thread's sandbox, or a new one from the
 /// checkpoint, and ships with no turn of the model.
-pub async fn open_pr(app: &App, starter: &Person, space: &str, thread_id: &str) -> Res<Run> {
+pub async fn open_pr(app: &Core, starter: &Person, space: &str, thread_id: &str) -> Res<Run> {
     let thread = app
         .spaces
         .get::<Thread>(space, thread_id)
@@ -381,7 +381,7 @@ pub async fn open_pr(app: &App, starter: &Person, space: &str, thread_id: &str) 
 const NOTHING_KEPT: &str = "this thread has no changes that wait for a PR";
 
 /// Whether `person` may start the next run of `thread` now.
-pub(crate) async fn may_start(app: &App, person: &Person, thread: &Thread) -> Res<()> {
+pub(crate) async fn may_start(app: &Core, person: &Person, thread: &Thread) -> Res<()> {
     actor(app, Some(person), &thread.space, thread, None, None)
         .await
         .map(drop)
@@ -402,7 +402,7 @@ enum Why {
 
 #[allow(clippy::too_many_arguments)]
 async fn start_run_as(
-    app: &App,
+    app: &Core,
     starter: Option<&Person>,
     space: &str,
     thread_id: &str,
@@ -654,7 +654,7 @@ fn diff_cmd(run: &str, repos: &[Value]) -> Cmd {
     }
 }
 
-pub async fn answer(app: &App, space: &str, run: &str, text: &str) -> Res<()> {
+pub async fn answer(app: &Core, space: &str, run: &str, text: &str) -> Res<()> {
     // No node runs a seeded run: the answer ends its question at once.
     if crate::seed::is_seed(run)
         && let Some(r) = app.spaces.get::<Run>(space, run).await?
@@ -722,7 +722,7 @@ pub async fn stop_parked(app: &App, space: &str, run: &str) -> Res<()> {
 
 /// `person` starts a failed run again: with the same checks as a new run.
 /// `more`: in a sandbox with more of what ran out.
-pub async fn retry(app: &App, person: &Person, space: &str, run: &str, more: bool) -> Res<()> {
+pub async fn retry(app: &Core, person: &Person, space: &str, run: &str, more: bool) -> Res<()> {
     let r = app
         .spaces
         .get::<Run>(space, run)
@@ -1754,7 +1754,7 @@ fn item_state(prs: &[PrRef], next: &PrRef) -> ItemState {
 
 /// The spaces with runs that this node may serve: the team space and each
 /// person's space.
-pub(crate) async fn spaces_of(app: &App) -> Res<Vec<String>> {
+pub(crate) async fn spaces_of(app: &Core) -> Res<Vec<String>> {
     let Some(d) = app.deployment().await? else {
         return Ok(Vec::new());
     };
@@ -5469,7 +5469,7 @@ fn print_egress(e: &crate::remote::SandboxEgress) -> Value {
 }
 
 /// Returns once the person asked run `id` to stop.
-async fn stop_wanted(app: &App, space: &str, id: &str) {
+async fn stop_wanted(app: &Core, space: &str, id: &str) {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         if let Ok(Some(r)) = app.spaces.get::<Run>(space, id).await
@@ -5480,7 +5480,7 @@ async fn stop_wanted(app: &App, space: &str, id: &str) {
     }
 }
 
-async fn title_of_run(app: &App, space: &str, thread: &str) -> String {
+async fn title_of_run(app: &Core, space: &str, thread: &str) -> String {
     app.spaces
         .get::<Thread>(space, thread)
         .await

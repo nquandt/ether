@@ -26,6 +26,7 @@ use utoipa_axum::routes;
 use crate::api::{Fail, Me, R, S, bad, not_found, save_edit, team};
 use crate::app::App;
 use ether_api::setup::ApiError;
+use ether_core::facts::Core;
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, InboxItem, InboxKind, Person, Project};
@@ -237,7 +238,7 @@ fn blank(id: String, space: &str, project: &str, now: u64) -> InboxItem {
 /// dismissed request is declined. The caller checked that the member may
 /// change the project, and closes the item after this.
 pub(crate) async fn answered(
-    app: &App,
+    app: &Core,
     item: &InboxItem,
     answer: Option<&str>,
 ) -> Result<(), Fail> {
@@ -301,7 +302,7 @@ pub(crate) async fn answered(
 /// Closes the open request of a person who is a member now, or who was
 /// removed from this Ether.
 pub(crate) async fn close(
-    app: &App,
+    app: &Core,
     team: &str,
     project: &str,
     person: &str,

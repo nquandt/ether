@@ -52,6 +52,7 @@ use crate::api::{Fail, R, S, bad, me_and_session, shows};
 use crate::app::App;
 use crate::notice::{About, Fate, Notice, look};
 use ether_api::setup::ApiError;
+use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{Cmd, DEPLOYMENT, Obj, Query};
 use ether_data::tool_types::{CardState, ToolCard};
@@ -203,7 +204,7 @@ fn encrypt(
 
 /// The key pair that signs the messages of this deployment. The browser ties
 /// an address to its public key, so it never changes.
-async fn signer(app: &App) -> Res<EcdsaKeyPair> {
+async fn signer(app: &Core) -> Res<EcdsaKeyPair> {
     let broken = |_| SpaceError::Refused("the key for notifications is damaged".into());
     let saved = match app.spaces.get::<Secret>(DEPLOYMENT, KEY).await? {
         Some(s) => s,
@@ -472,7 +473,7 @@ impl What {
         }
     }
 
-    async fn mark(&self, app: &App, space: &str, now: u64) -> Res<()> {
+    async fn mark(&self, app: &Core, space: &str, now: u64) -> Res<()> {
         let kind = match self {
             What::Item(_) => InboxItem::KIND,
             What::Card(_) => ToolCard::KIND,
@@ -490,7 +491,7 @@ struct Reader {
 }
 
 /// The people with a device that takes notifications.
-async fn readers(app: &App, now: u64) -> Res<Vec<Reader>> {
+async fn readers(app: &Core, now: u64) -> Res<Vec<Reader>> {
     let mut by: HashMap<String, Vec<(String, PushTo)>> = HashMap::new();
     for s in app.spaces.every::<Session>(DEPLOYMENT, None).await? {
         if let Some(to) = s.push
@@ -513,7 +514,7 @@ async fn readers(app: &App, now: u64) -> Res<Vec<Reader>> {
 
 /// How many open items the Inbox of the person shows. Like the Inbox, it
 /// leaves out a personal space that no node holds now.
-async fn open_items(app: &App, p: &Person, projects: &[Project], now: u64) -> Option<usize> {
+async fn open_items(app: &Core, p: &Person, projects: &[Project], now: u64) -> Option<usize> {
     let mut n = 0;
     for space in app.spaces_of(p).await.ok()? {
         let list = match newest(app, &space).await {
@@ -537,7 +538,7 @@ async fn open_items(app: &App, p: &Person, projects: &[Project], now: u64) -> Op
 }
 
 /// The items that the Inbox shows of a space.
-pub(crate) async fn newest(app: &App, space: &str) -> Res<Vec<InboxItem>> {
+pub(crate) async fn newest(app: &Core, space: &str) -> Res<Vec<InboxItem>> {
     let q = Query::List {
         kind: "inbox".into(),
         parent: None,
@@ -549,7 +550,7 @@ pub(crate) async fn newest(app: &App, space: &str) -> Res<Vec<InboxItem>> {
 }
 
 /// Changes an object, if it is still there.
-async fn patch(app: &App, space: &str, kind: &str, id: &str, patch: Value) -> Res<()> {
+async fn patch(app: &Core, space: &str, kind: &str, id: &str, patch: Value) -> Res<()> {
     let cmd = Cmd::Patch {
         kind: kind.into(),
         id: id.into(),
@@ -562,7 +563,7 @@ async fn patch(app: &App, space: &str, kind: &str, id: &str, patch: Value) -> Re
 }
 
 /// The device takes no notifications any more.
-async fn forget(app: &App, session: &str) -> Res<()> {
+async fn forget(app: &Core, session: &str) -> Res<()> {
     let off = json!({ "push": null });
     patch(app, DEPLOYMENT, Session::KIND, session, off).await
 }
@@ -637,7 +638,7 @@ async fn tick_space(app: &Arc<App>, space: &str, seen: &mut Seen, now: u64) -> R
 
 /// The notices that are still news, with their text. The others go, unless
 /// their time comes later.
-async fn news(app: &App, space: &str, notices: Vec<Notice>, now: u64) -> Res<Vec<(u64, What)>> {
+async fn news(app: &Core, space: &str, notices: Vec<Notice>, now: u64) -> Res<Vec<(u64, What)>> {
     let readers = readers(app, now).await?;
     let Some(team) = app.deployment().await?.map(|d| d.team_space) else {
         return Ok(Vec::new());

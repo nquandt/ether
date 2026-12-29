@@ -28,6 +28,7 @@ use utoipa_axum::routes;
 use crate::app::*;
 use crate::audit::{self, AuditFormat, AuditPage};
 use crate::progress::{self, ListedAgent, ListedItem, Progress};
+use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::audit::AuditFilter;
 use ether_data::model::{DEPLOYMENT, Obj, Query};
@@ -106,7 +107,7 @@ fn changed_fields<T: Serialize>(before: &T, after: &T) -> Value {
 /// object that changed since is not saved: 409 `changed` with the current
 /// object. Without one (an older client) the last write wins.
 pub(crate) async fn save_edit<T: ether_data::model::Obj>(
-    app: &App,
+    app: &Core,
     space: &str,
     before: &T,
     after: &T,
@@ -174,7 +175,7 @@ pub(crate) fn writable(pr: &Project) -> Result<(), Fail> {
 }
 
 /// Refuses a write in a thread of an archived project.
-async fn writable_thread(app: &App, project: Option<&str>) -> Result<(), Fail> {
+async fn writable_thread(app: &Core, project: Option<&str>) -> Result<(), Fail> {
     let Some(id) = project else {
         return Ok(());
     };
@@ -400,7 +401,7 @@ async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> 
 /// Makes a session for a person and puts its cookie into the jar. `label`
 /// names the device: see [`device_label`].
 async fn new_session(
-    app: &App,
+    app: &Core,
     person: &str,
     label: String,
     jar: CookieJar,
@@ -623,7 +624,7 @@ async fn claim_check(State(app): S, Json(b): Json<ClaimCheckBody>) -> R<ClaimChe
 /// owner in again (a new browser), or makes the first owner and the
 /// deployment; an invite makes a member.
 async fn admit(
-    app: &App,
+    app: &Core,
     owner_code: bool,
     name: &str,
     email: Option<String>,
@@ -644,7 +645,7 @@ async fn admit(
 
 /// Makes a person; the first one also makes the deployment.
 async fn new_person(
-    app: &App,
+    app: &Core,
     owner: bool,
     name: &str,
     email: Option<String>,
@@ -809,7 +810,7 @@ async fn patch_me(State(app): S, Me(mut p): Me, Json(b): Json<MePatch>) -> R<Per
 /// The nodes that the person opted in to hold their personal space, as a
 /// list: none yet (a person from before the opt-in) counts as the node that
 /// leads the space now.
-async fn space_nodes_of(app: &App, p: &Person) -> Vec<String> {
+async fn space_nodes_of(app: &Core, p: &Person) -> Vec<String> {
     match &p.space_nodes {
         Some(list) => list.clone(),
         None => app
@@ -1063,7 +1064,7 @@ pub struct Device {
 }
 
 /// The person's own sessions that have not expired. Expired ones go.
-async fn my_sessions(app: &App, person: &str) -> Result<Vec<Session>, Fail> {
+async fn my_sessions(app: &Core, person: &str) -> Result<Vec<Session>, Fail> {
     let now = app.now();
     let mut out = Vec::new();
     for s in app.spaces.list::<Session>(DEPLOYMENT, Some(person)).await? {
@@ -1076,7 +1077,7 @@ async fn my_sessions(app: &App, person: &str) -> Result<Vec<Session>, Fail> {
     Ok(out)
 }
 
-async fn delete_session(app: &App, id: &str) -> Result<(), Fail> {
+async fn delete_session(app: &Core, id: &str) -> Result<(), Fail> {
     app.spaces
         .write(
             DEPLOYMENT,
@@ -1162,7 +1163,7 @@ async fn name_device(
 
 /// A session of the person; another person's is "not found", as if it did
 /// not exist.
-async fn own_session(app: &App, p: &Person, id: &str) -> Result<Session, Fail> {
+async fn own_session(app: &Core, p: &Person, id: &str) -> Result<Session, Fail> {
     app.spaces
         .get::<Session>(DEPLOYMENT, id)
         .await?
@@ -1264,7 +1265,7 @@ fn remove_pair_cookie(jar: CookieJar) -> CookieJar {
     jar.remove(Cookie::build(PAIR_COOKIE).path(PAIR_PATH))
 }
 
-async fn delete_pairing(app: &App, id: &str) -> Result<(), Fail> {
+async fn delete_pairing(app: &Core, id: &str) -> Result<(), Fail> {
     app.spaces
         .write(
             DEPLOYMENT,
@@ -1567,7 +1568,7 @@ pub struct OidcInfo {
     pub credential: Option<String>,
 }
 
-fn oidc_redirect_url(app: &App) -> String {
+fn oidc_redirect_url(app: &Core) -> String {
     format!(
         "{}/api/v1/oidc/callback",
         app.base_url.trim_end_matches('/')
@@ -1598,7 +1599,7 @@ async fn oidc_info(State(app): S) -> R<OidcInfo> {
     Ok(Json(oidc_view(&app, p.as_ref())))
 }
 
-fn oidc_view(app: &App, p: Option<&OidcProvider>) -> OidcInfo {
+fn oidc_view(app: &Core, p: Option<&OidcProvider>) -> OidcInfo {
     OidcInfo {
         configured: p.is_some(),
         has_secret: p.is_some_and(|p| p.has_secret),
@@ -1613,7 +1614,7 @@ fn oidc_view(app: &App, p: Option<&OidcProvider>) -> OidcInfo {
 }
 
 /// The current OIDC settings as `GET /oidc` gives them, for a 409.
-fn oidc_value(app: &App, p: &OidcProvider) -> Value {
+fn oidc_value(app: &Core, p: &OidcProvider) -> Value {
     serde_json::to_value(oidc_view(app, Some(p))).expect("views serialize")
 }
 
@@ -1776,7 +1777,7 @@ async fn client_auth(
 }
 
 /// A redirect to the web client: home, or the sign-in page with a reason.
-fn to_web(app: &App, error: Option<&str>) -> Response {
+fn to_web(app: &Core, error: Option<&str>) -> Response {
     let mut u = reqwest::Url::parse(&app.base_url)
         .and_then(|u| u.join("/"))
         .expect("the base URL is a URL");
@@ -1790,7 +1791,7 @@ fn see_other(to: &str) -> Response {
     (StatusCode::SEE_OTHER, [(axum::http::header::LOCATION, to)]).into_response()
 }
 
-fn oidc_cookie(app: &App, state: String) -> Cookie<'static> {
+fn oidc_cookie(app: &Core, state: String) -> Cookie<'static> {
     Cookie::build((OIDC_COOKIE, state))
         .path("/api/v1/oidc")
         .http_only(true)
@@ -1824,7 +1825,7 @@ async fn oidc_start(State(app): S, jar: CookieJar, Q(q): Q<OidcStart>) -> (Cooki
 }
 
 /// Removes sign-ins that nobody finished in time: anyone can start one.
-async fn drop_expired_logins(app: &App) -> Result<(), SpaceError> {
+async fn drop_expired_logins(app: &Core) -> Result<(), SpaceError> {
     let now = now_ms();
     let cmds: Vec<_> = app
         .spaces
@@ -2082,7 +2083,7 @@ const TOO_MANY_GROUPS: &str = "your account is in more groups than the sign-in t
 /// or a member, or refuse them.
 /// A new account in a group gets a new person, with no invite.
 async fn entra_login(
-    app: &App,
+    app: &Core,
     entra: &ether_sign_in::entra_sign_in::Entra,
     d: &ether_sign_in::oidc::Discovery,
     claims: &ether_sign_in::oidc::IdClaims,
@@ -2187,7 +2188,7 @@ async fn entra_login(
 
 /// Makes a person an owner or a member, as their Entra groups say.
 async fn set_role(
-    app: &App,
+    app: &Core,
     person: &Person,
     role: ether_sign_in::entra_sign_in::Role,
 ) -> Result<(), SpaceError> {
@@ -2233,7 +2234,7 @@ const RECHECK_RETRY_MS: u64 = 15 * 60 * 1000;
 const RECHECK_OUTAGE_MS: u64 = 60 * 1000;
 
 /// Records that Entra said now which groups the person is in.
-async fn checked_now(app: &App, link: &str, person: &str) -> Result<(), SpaceError> {
+async fn checked_now(app: &Core, link: &str, person: &str) -> Result<(), SpaceError> {
     app.spaces
         .write(
             DEPLOYMENT,
@@ -2278,7 +2279,7 @@ pub async fn may_start(app: &App, person: &str) -> MayStart {
 
 /// The person's link to their Entra account.
 async fn entra_link(
-    app: &App,
+    app: &Core,
     entra: &ether_sign_in::entra_sign_in::Entra,
     person: &str,
 ) -> Result<Option<OidcLink>, SpaceError> {
@@ -2292,7 +2293,7 @@ async fn entra_link(
 
 /// The last answer of Entra about the person still counts. A link from
 /// before the record of it counts from when it was made.
-fn in_grace(app: &App, l: &OidcLink) -> bool {
+fn in_grace(app: &Core, l: &OidcLink) -> bool {
     app.now().saturating_sub(l.checked.max(l.created)) <= ether_sign_in::entra_sign_in::GRACE_MS
 }
 
@@ -2415,7 +2416,7 @@ async fn entra_recheck(
 /// Links a subject to a person. A person has one subject: an older link of
 /// the person goes, so an owner code also moves the owner to a new account.
 async fn link_subject(
-    app: &App,
+    app: &Core,
     person: &str,
     issuer: &str,
     subject: &str,
@@ -2657,7 +2658,7 @@ async fn delete_backend(
 }
 
 /// Deletes a backend and its secret.
-async fn remove_backend(app: &App, id: &str) -> Result<(), Fail> {
+async fn remove_backend(app: &Core, id: &str) -> Result<(), Fail> {
     for kind in ["backend", "secret"] {
         app.spaces
             .write(
@@ -3220,7 +3221,7 @@ async fn git_repos(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<Vec<R
 
 // ---- Projects and agents ----
 
-pub(crate) async fn team(app: &App) -> Result<String, Fail> {
+pub(crate) async fn team(app: &Core) -> Result<String, Fail> {
     Ok(app
         .deployment()
         .await?
@@ -3234,7 +3235,7 @@ pub(crate) const NOT_A_MEMBER: &str = "you are not a member of this project";
 /// A project that `p` may read and change: as a member, or as the owner of
 /// the deployment. 404 if it does not exist, 403 if `p` may not.
 pub(crate) async fn readable_project(
-    app: &App,
+    app: &Core,
     p: &Person,
     id: &str,
 ) -> Result<(String, Project), Fail> {
@@ -3251,7 +3252,7 @@ pub(crate) async fn readable_project(
 }
 
 /// The IDs of the projects that `p` may read (all of them for the owner).
-async fn readable_ids(app: &App, p: &Person) -> Result<HashSet<String>, Fail> {
+async fn readable_ids(app: &Core, p: &Person) -> Result<HashSet<String>, Fail> {
     let t = team(app).await?;
     Ok(app
         .spaces
@@ -3264,7 +3265,7 @@ async fn readable_ids(app: &App, p: &Person) -> Result<HashSet<String>, Fail> {
 }
 
 /// 403 unless `p` may read the project `project` (no project: allowed).
-pub(crate) async fn may_read(app: &App, p: &Person, project: Option<&str>) -> Result<(), Fail> {
+pub(crate) async fn may_read(app: &Core, p: &Person, project: Option<&str>) -> Result<(), Fail> {
     if let Some(id) = project
         && !p.owner
     {
@@ -3296,7 +3297,7 @@ async fn projects(State(app): S, Me(p): Me) -> R<Vec<Project>> {
 
 /// Adds `project` to the agent's projects, if it is not there: the owner of
 /// the deployment assigns the agent when they set it on a project.
-async fn assign(app: &App, t: &str, agent: &mut Agent, project: &str) -> Result<(), Fail> {
+async fn assign(app: &Core, t: &str, agent: &mut Agent, project: &str) -> Result<(), Fail> {
     if !agent.projects.iter().any(|x| x == project) {
         agent.projects.push(project.to_string());
         app.spaces.put(t, &*agent).await?;
@@ -3367,7 +3368,7 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
 /// Makes the project with the ID `id`, once: a step that runs again finds
 /// the project of its first run.
 pub(crate) async fn make_project(
-    app: &App,
+    app: &Core,
     p: &Person,
     b: NewProject,
     id: String,
@@ -3697,7 +3698,7 @@ pub struct AuditFile {
 
 /// The team space, if `p` may read the audit: an owner all of it, the person
 /// who made a project that project.
-async fn may_audit(app: &App, p: &Person, f: &AuditFilter) -> Result<String, Fail> {
+async fn may_audit(app: &Core, p: &Person, f: &AuditFilter) -> Result<String, Fail> {
     let t = team(app).await?;
     if p.owner {
         return Ok(t);
@@ -3759,7 +3760,13 @@ async fn audit_export(
             "attachment; filename=\"ether-audit.json\"",
         ),
     };
-    let body = audit::export(app, t, names, f, file.format.unwrap_or_default());
+    let body = audit::export(
+        app.core.clone(),
+        t,
+        names,
+        f,
+        file.format.unwrap_or_default(),
+    );
     Ok((
         [("content-type", kind), ("content-disposition", name)],
         axum::body::Body::from_stream(body),
@@ -3782,7 +3789,7 @@ async fn archive_project(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<
     Ok(Json(archive(&app, &p, &id).await?))
 }
 
-pub(crate) async fn archive(app: &App, p: &Person, id: &str) -> Result<Project, Fail> {
+pub(crate) async fn archive(app: &Core, p: &Person, id: &str) -> Result<Project, Fail> {
     let t = team(app).await?;
     let mut pr = app
         .spaces
@@ -4101,7 +4108,7 @@ async fn agent_runs(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Vec<R
 /// A project that the signed-in person may change (a member, or the owner),
 /// and that is not archived.
 pub(crate) async fn member_project(
-    app: &App,
+    app: &Core,
     p: &Person,
     id: &str,
 ) -> Result<(String, Project), Fail> {
@@ -4145,7 +4152,7 @@ async fn add_schedule(
 
 /// Makes the schedule with the ID `sid`, once.
 pub(crate) async fn make_schedule(
-    app: &App,
+    app: &Core,
     p: &Person,
     id: &str,
     b: NewSchedule,
@@ -4236,7 +4243,7 @@ async fn add_trigger(
 
 /// Makes the trigger with the ID `tid`, once.
 pub(crate) async fn make_trigger(
-    app: &App,
+    app: &Core,
     p: &Person,
     id: &str,
     b: NewTrigger,
@@ -4525,7 +4532,7 @@ pub struct ThreadView {
 /// personal thread its repositories. An error if `p` may not start one
 /// there.
 pub(crate) async fn place_of(
-    app: &App,
+    app: &Core,
     p: &Person,
     project: Option<&str>,
     agent: Option<&str>,
@@ -4627,7 +4634,7 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
 /// A thread that `p` may read: in the team space or their own, and of a
 /// project that they are a member of.
 pub(crate) async fn readable_thread(
-    app: &App,
+    app: &Core,
     p: &Person,
     space: &str,
     id: &str,
@@ -4646,7 +4653,7 @@ pub(crate) async fn readable_thread(
 }
 
 pub(crate) async fn thread_view(
-    app: &App,
+    app: &Core,
     p: &Person,
     space: &str,
     id: &str,
@@ -5248,7 +5255,7 @@ pub(crate) struct ItemText {
 /// Makes the work item with the ID `id` in the project, once. The number
 /// and the item go in one write.
 pub(crate) async fn make_item(
-    app: &App,
+    app: &Core,
     t: &str,
     pr: Project,
     new: ItemText,
@@ -5295,7 +5302,7 @@ pub(crate) async fn make_item(
 /// Starts a thread and a run for a work item. Returns the item and the ID of
 /// the new thread (in the team space).
 async fn start_item(
-    app: &App,
+    app: &Core,
     p: &Person,
     t: &str,
     mut item: WorkItem,
@@ -5721,7 +5728,7 @@ async fn patch_update_settings(
 
 /// In a company's deployment only an owner sees its services (see
 /// [`crate::system`]).
-fn may_see_services(app: &App, p: &Person) -> Result<(), Fail> {
+fn may_see_services(app: &Core, p: &Person) -> Result<(), Fail> {
     if app.company() && !p.owner {
         return Err(forbidden("only an owner can see the system"));
     }
@@ -6009,7 +6016,7 @@ async fn events(
 
 /// Whether the session of an open stream is gone, or an owner removed its
 /// person. No answer of the store now is no reason to end the stream.
-async fn session_ended(app: &App, session: &str, person: &str) -> bool {
+async fn session_ended(app: &Core, session: &str, person: &str) -> bool {
     matches!(
         app.spaces.get::<Session>(DEPLOYMENT, session).await,
         Ok(None)

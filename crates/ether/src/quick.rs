@@ -11,7 +11,7 @@
 
 use serde_json::json;
 
-use crate::app::App;
+use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{Cmd, DEPLOYMENT, Query};
 use ether_data::tool_types::{ToolCall, ToolCard};
@@ -57,7 +57,7 @@ pub fn rules(t: &Thread) -> Option<String> {
 }
 
 /// The open quick chats in `space` at `now`, newest first.
-pub async fn open_in(app: &App, space: &str, now: u64) -> Res<Vec<Thread>> {
+pub async fn open_in(app: &Core, space: &str, now: u64) -> Res<Vec<Thread>> {
     let mut out: Vec<Thread> = app
         .spaces
         .list::<Thread>(space, Some(QUICK_PARENT))
@@ -81,7 +81,7 @@ fn busy(r: &Run) -> bool {
 /// that this node leads: deletes each with its messages, runs, steps and
 /// Inbox items. A chat whose run still works stays until the run ends.
 /// Returns the IDs of the closed chats.
-pub async fn sweep(app: &App, now: u64) -> Res<Vec<String>> {
+pub async fn sweep(app: &Core, now: u64) -> Res<Vec<String>> {
     let mut closed = Vec::new();
     let people = match app.spaces.list::<Person>(DEPLOYMENT, None).await {
         Ok(p) => p,
@@ -126,7 +126,7 @@ fn newest_runs() -> Query {
     }
 }
 
-async fn delete(app: &App, space: &str, kind: &str, id: &str) -> Res<()> {
+async fn delete(app: &Core, space: &str, kind: &str, id: &str) -> Res<()> {
     app.spaces
         .write(
             space,
@@ -139,7 +139,7 @@ async fn delete(app: &App, space: &str, kind: &str, id: &str) -> Res<()> {
         .map(|_| ())
 }
 
-async fn close(app: &App, space: &str, t: &Thread, runs: &[&Run]) -> Res<()> {
+async fn close(app: &Core, space: &str, t: &Thread, runs: &[&Run]) -> Res<()> {
     for m in app.spaces.list::<Message>(space, Some(&t.id)).await? {
         delete(app, space, "message", &m.id).await?;
     }
@@ -170,7 +170,7 @@ async fn close(app: &App, space: &str, t: &Thread, runs: &[&Run]) -> Res<()> {
 
 /// Keeps a quick chat as a thread: clears the flag and the expiry, so it is
 /// in the thread lists and never closes by itself.
-pub async fn keep(app: &App, space: &str, id: &str) -> Res<()> {
+pub async fn keep(app: &Core, space: &str, id: &str) -> Res<()> {
     app.spaces
         .write(
             space,

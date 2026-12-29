@@ -16,6 +16,7 @@ use super::{No, act, cards};
 use crate::api::*;
 use crate::app::App;
 use ether_api::setup::ApiError;
+use ether_core::facts::Core;
 use ether_data::tool_types::*;
 use ether_data::types::{Run, Thread, WorkItem};
 use ether_data::util::new_id;
@@ -106,7 +107,7 @@ async fn hand_over_chat(
 }
 
 pub(crate) async fn readable_item(
-    app: &App,
+    app: &Core,
     p: &ether_data::types::Person,
     id: &str,
 ) -> Result<(String, WorkItem), Fail> {

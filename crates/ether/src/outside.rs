@@ -6,6 +6,7 @@
 use crate::app::*;
 use crate::authors::as_data;
 use crate::triggers::{Fired, PAUSE_LIMIT_MS, event_line, fire, repo_of, thread_id};
+use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::Cmd;
 use ether_data::types::*;
@@ -45,7 +46,7 @@ pub fn event_of(item: &OutsideItem) -> HostEvent {
 /// joins them. With [`MAX_OPEN`] newer ones waiting, an old event is left
 /// out.
 pub async fn hold(
-    app: &App,
+    app: &Core,
     p: &Project,
     held: &mut Vec<OutsideItem>,
     ev: &HostEvent,
@@ -87,7 +88,7 @@ pub async fn hold(
 }
 
 /// Forgets what is too much or too old.
-pub async fn prune(app: &App, p: &Project, held: &mut Vec<OutsideItem>, now: u64) -> Res<()> {
+pub async fn prune(app: &Core, p: &Project, held: &mut Vec<OutsideItem>, now: u64) -> Res<()> {
     held.sort_by_key(|i| std::cmp::Reverse(i.at));
     let mut waiting = 0;
     let mut keep = Vec::new();
@@ -112,7 +113,7 @@ pub async fn prune(app: &App, p: &Project, held: &mut Vec<OutsideItem>, now: u64
 /// The one Inbox line of the project: how many items wait. It has no text
 /// from outside. It goes when none waits, and comes back after a person
 /// dismissed it only for a newer item.
-pub async fn sync_line(app: &App, p: &Project, held: &[OutsideItem], now: u64) -> Res<()> {
+pub async fn sync_line(app: &Core, p: &Project, held: &[OutsideItem], now: u64) -> Res<()> {
     if held.is_empty() {
         return Ok(());
     }

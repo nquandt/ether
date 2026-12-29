@@ -34,6 +34,7 @@ use crate::app::App;
 use crate::remote::Keepalive;
 use crate::runner_conn::{self, Expect, RunnerConn};
 use crate::runner_protocol::Down;
+use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{CHANGED, Cmd, DEPLOYMENT, Obj};
 use ether_data::types::{Agent, KeptSandbox, Person, Project, Run, RunState, Thread};
@@ -85,7 +86,7 @@ fn active(run: &Run) -> bool {
 
 /// Deletes the record, if it is still as `rec` says: false if another change
 /// won. An error: the store does not answer, try later.
-pub async fn delete(app: &App, rec: &KeptSandbox) -> Result<bool, SpaceError> {
+pub async fn delete(app: &Core, rec: &KeptSandbox) -> Result<bool, SpaceError> {
     let cmd = Cmd::Batch {
         cmds: vec![
             edit(rec, json!({})),
@@ -119,14 +120,14 @@ pub fn edited(v: &Value) -> Option<KeptSandbox> {
     serde_json::from_value(v.clone()).ok()
 }
 
-async fn change(app: &App, rec: &KeptSandbox, patch: Value) -> Res<KeptSandbox> {
+async fn change(app: &Core, rec: &KeptSandbox, patch: Value) -> Res<KeptSandbox> {
     let v = app.spaces.write(&rec.space, edit(rec, patch)).await?;
     edited(&v).ok_or_else(|| SpaceError::Unavailable("a bad kept record".into()))
 }
 
 /// What the sweep must know of a sandbox: its run, or the kept record.
 /// `run` is the one of its label, the run that made it.
-pub async fn view(app: &App, space: &str, run: &str, sandbox: &str) -> RunView {
+pub async fn view(app: &Core, space: &str, run: &str, sandbox: &str) -> RunView {
     // The run first: "done" and the kept record are one write, so a run that
     // is done here has its record in the next read.
     let origin = match app.spaces.get::<Run>(space, run).await {
@@ -431,7 +432,7 @@ impl Keeper {
 
     /// Whether the idle sandbox may still be used: its thread, its project
     /// and who it acts for are there. None: not known now.
-    async fn allowed(&self, app: &App, rec: &KeptSandbox) -> Option<bool> {
+    async fn allowed(&self, app: &Core, rec: &KeptSandbox) -> Option<bool> {
         let ok = async {
             // One that waits has no thread yet.
             if !rec.waits() {
@@ -485,7 +486,7 @@ impl Keeper {
     }
 
     /// Takes over an idle sandbox with no holder.
-    async fn take_over(&self, app: &App, rec: &KeptSandbox) -> Option<Arc<Item>> {
+    async fn take_over(&self, app: &Core, rec: &KeptSandbox) -> Option<Arc<Item>> {
         let p = self.group()?;
         let rec = change(app, rec, json!({"node": app.node_id})).await.ok()?;
         ether_data::log::log_line(&format!("[{}] this node keeps the idle sandbox", rec.id));
@@ -597,7 +598,7 @@ impl Keeper {
 
     /// Deletes the record, then the sandbox. False if the record changed
     /// since, or the store does not answer.
-    pub async fn drop_rec(&self, app: &App, rec: &KeptSandbox, why: &str) -> bool {
+    pub async fn drop_rec(&self, app: &Core, rec: &KeptSandbox, why: &str) -> bool {
         if !matches!(delete(app, rec).await, Ok(true)) {
             return false;
         }
@@ -620,7 +621,7 @@ impl Keeper {
 
     /// Gives up an idle sandbox. False if it is still there (the store does
     /// not answer), or if this node had it no more.
-    async fn give_up(&self, app: &App, item: &Item, why: &str) -> bool {
+    async fn give_up(&self, app: &Core, item: &Item, why: &str) -> bool {
         let mut held = item.held.lock().await;
         let Some(mut h) = held.take() else {
             return false;
@@ -642,7 +643,7 @@ impl Keeper {
     }
 
     /// Gives up the idle sandbox `id` of this node.
-    pub async fn discard(&self, app: &App, id: &str, why: &str) {
+    pub async fn discard(&self, app: &Core, id: &str, why: &str) {
         if let Some(i) = self.item(id) {
             self.give_up(app, &i, why).await;
         }
@@ -931,7 +932,7 @@ impl Keeper {
 
     /// The group is full: gives up a sandbox that waits for a message, or
     /// the one that is idle longest. False if there is none.
-    pub async fn give_oldest(&self, app: &App) -> bool {
+    pub async fn give_oldest(&self, app: &Core) -> bool {
         loop {
             let Some(old) = self
                 .items()
@@ -1024,7 +1025,7 @@ impl Keeper {
     /// The node stops. In a shared group another gateway takes the idle
     /// sandboxes over; a machine's own are deleted, and so are the ones that
     /// wait for a first message.
-    pub async fn drain(&self, app: &App) {
+    pub async fn drain(&self, app: &Core) {
         self.closing.store(true, Ordering::SeqCst);
         let shared = self.group().is_some_and(|p| p.shared);
         let work = self.items().into_iter().map(|i| async move {
@@ -1078,7 +1079,7 @@ fn live(app: &App, node: &str) -> bool {
 
 /// The place of an idle sandbox for a runner that dials: it has no rights,
 /// as no run token, no step files and no egress key go with it.
-pub(crate) fn no_rights(app: &App, rec: &KeptSandbox) -> RunnerConn {
+pub(crate) fn no_rights(app: &Core, rec: &KeptSandbox) -> RunnerConn {
     runner_conn::expect(Expect {
         run: rec.id.clone(),
         epoch: 1,
@@ -1094,7 +1095,7 @@ pub(crate) fn no_rights(app: &App, rec: &KeptSandbox) -> RunnerConn {
 }
 
 /// The newest idle sandbox of `thread`.
-pub async fn idle_of(app: &App, space: &str, thread: &str) -> Option<KeptSandbox> {
+pub async fn idle_of(app: &Core, space: &str, thread: &str) -> Option<KeptSandbox> {
     let now = app.now();
     app.spaces
         .list::<KeptSandbox>(space, Some(thread))
@@ -1107,7 +1108,7 @@ pub async fn idle_of(app: &App, space: &str, thread: &str) -> Option<KeptSandbox
 
 /// The node where the next run of `thread` is best: it holds an idle sandbox
 /// of the thread, or the one that waits for the message of `person`.
-pub async fn holder(app: &App, space: &str, thread: &str, person: &str) -> Option<String> {
+pub async fn holder(app: &Core, space: &str, thread: &str, person: &str) -> Option<String> {
     if let Some(r) = idle_of(app, space, thread).await {
         return Some(r.node);
     }
@@ -1119,7 +1120,7 @@ pub async fn holder(app: &App, space: &str, thread: &str, person: &str) -> Optio
 }
 
 /// The sandboxes in `space` that wait for the first message of `person`.
-pub async fn waiting_for(app: &App, space: &str, person: &str) -> Vec<KeptSandbox> {
+pub async fn waiting_for(app: &Core, space: &str, person: &str) -> Vec<KeptSandbox> {
     let all = app.spaces.list::<KeptSandbox>(space, Some("")).await;
     let mut v = all.unwrap_or_default();
     v.retain(|r| r.person == person && r.run.is_none());

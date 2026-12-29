@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
 
-use crate::app::App;
+use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{CHANGED, Cmd, Obj, Query, insert_cmd, put_cmd};
 use ether_data::types::*;
@@ -56,7 +56,7 @@ fn newest(parent: Option<&str>, limit: i64) -> Query {
 /// Stores a new run with its number. With `once`, a run that is stored
 /// already is refused. `more` goes into the same write.
 pub(crate) async fn save_new_run(
-    app: &App,
+    app: &Core,
     space: &str,
     run: &mut Run,
     once: bool,
@@ -153,7 +153,7 @@ impl Progress {
 }
 
 /// The progress of each thread in `threads`, by the ID of its newest run.
-pub async fn of_threads(app: &App, threads: &[Thread]) -> Res<HashMap<String, Progress>> {
+pub async fn of_threads(app: &Core, threads: &[Thread]) -> Res<HashMap<String, Progress>> {
     let mut out = HashMap::new();
     let spaces: BTreeSet<&str> = threads.iter().map(|t| t.space.as_str()).collect();
     for space in spaces {
@@ -191,7 +191,7 @@ pub struct ListedItem {
 
 /// `items` of the team space with their runs. An item from before the
 /// assignees shows the agent that works on it.
-pub async fn of_items(app: &App, team: &str, items: Vec<WorkItem>) -> Res<Vec<ListedItem>> {
+pub async fn of_items(app: &Core, team: &str, items: Vec<WorkItem>) -> Res<Vec<ListedItem>> {
     let projects: BTreeSet<&str> = items
         .iter()
         .filter(|i| i.thread.is_some())
@@ -257,7 +257,7 @@ pub struct AgentWork {
 /// `agents` with what they do. `readable`: the projects that the person who
 /// asks may read.
 pub async fn of_agents(
-    app: &App,
+    app: &Core,
     team: &str,
     agents: Vec<Agent>,
     readable: &HashSet<String>,
@@ -322,7 +322,7 @@ fn listed_agent(
 }
 
 /// Whether `agent` may work in `project`: an owner gave it the project.
-pub async fn agent_of(app: &App, team: &str, agent: &str, project: &Project) -> Res<Agent> {
+pub async fn agent_of(app: &Core, team: &str, agent: &str, project: &Project) -> Res<Agent> {
     let refused = |why: String| SpaceError::Refused(why);
     let a = app
         .spaces
@@ -340,7 +340,7 @@ pub async fn agent_of(app: &App, team: &str, agent: &str, project: &Project) -> 
 
 /// Checks who a work item of `project` goes to: an agent that may work in
 /// the project, or a person who may read it.
-pub async fn check_assignee(app: &App, team: &str, project: &Project, who: &Assignee) -> Res<()> {
+pub async fn check_assignee(app: &Core, team: &str, project: &Project, who: &Assignee) -> Res<()> {
     match who {
         Assignee::Agent { agent } => agent_of(app, team, agent, project).await.map(|_| ()),
         Assignee::Person { person } => {

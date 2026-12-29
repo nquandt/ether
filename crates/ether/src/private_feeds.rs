@@ -40,6 +40,7 @@ use crate::api::{Fail, Me, R, S, bad, forbidden, not_found};
 use crate::app::App;
 use crate::problems::Ear;
 use ether_api::setup::ApiError;
+use ether_core::facts::Core;
 use ether_core::spaces::Res;
 use ether_data::model::{Cmd, DEPLOYMENT};
 use ether_data::types::{FeedAuth, Person, PrivateFeed, Project, Run};
@@ -101,7 +102,7 @@ impl PrivateFeeds {
         *self.known.lock().expect("lock") = None;
     }
 
-    async fn all(&self, app: &App) -> Res<Arc<Vec<Open>>> {
+    async fn all(&self, app: &Core) -> Res<Arc<Vec<Open>>> {
         if let Some((at, l)) = &*self.known.lock().expect("lock")
             && at.elapsed() < KNOWN_FOR
         {
@@ -122,7 +123,7 @@ impl PrivateFeeds {
     }
 
     /// The project of the run that `token` belongs to.
-    async fn project_of(&self, app: &App, token: &str) -> Res<Option<String>> {
+    async fn project_of(&self, app: &Core, token: &str) -> Res<Option<String>> {
         if let Some((at, p)) = self.projects.lock().expect("lock").get(token)
             && at.elapsed() < KNOWN_FOR
         {
@@ -143,7 +144,7 @@ impl PrivateFeeds {
     }
 
     /// The hosts of the feeds that a run of `project` may read.
-    pub async fn hosts(&self, app: &App, project: Option<&str>) -> Res<Vec<String>> {
+    pub async fn hosts(&self, app: &Core, project: Option<&str>) -> Res<Vec<String>> {
         let mut out: Vec<String> = Vec::new();
         for o in self.all(app).await?.iter() {
             if may_read(&o.feed, project) && !out.contains(&o.feed.host) {
@@ -154,7 +155,7 @@ impl PrivateFeeds {
     }
 
     /// The feed for a call of the run with the live token `token`.
-    pub(crate) async fn find(&self, app: &App, token: &str, host: &str, path: &str) -> Res<Found> {
+    pub(crate) async fn find(&self, app: &Core, token: &str, host: &str, path: &str) -> Res<Found> {
         let all = self.all(app).await?;
         let on: Vec<&Open> = all.iter().filter(|o| same_host(&o.feed, host)).collect();
         if on.is_empty() {
@@ -168,7 +169,7 @@ impl PrivateFeeds {
     }
 
     /// Whether a run may read `url` through one of the feeds.
-    async fn reads(&self, app: &App, token: &str, url: &Url) -> bool {
+    async fn reads(&self, app: &Core, token: &str, url: &Url) -> bool {
         let host = url.host_str().unwrap_or_default();
         matches!(
             self.find(app, token, host, url.path()).await,
@@ -584,7 +585,7 @@ fn checked_name(name: &str) -> Result<String, String> {
 
 /// The projects of the choice that exist.
 async fn checked_projects(
-    app: &App,
+    app: &Core,
     everywhere: bool,
     projects: &[String],
 ) -> Result<Vec<String>, Fail> {
@@ -734,7 +735,7 @@ fn checked_ca(app: &App, ca: &str) -> Result<Option<String>, String> {
     Ok(Some(ca.into()))
 }
 
-async fn one(app: &App, id: &str) -> Result<PrivateFeed, Fail> {
+async fn one(app: &Core, id: &str) -> Result<PrivateFeed, Fail> {
     app.spaces
         .get::<PrivateFeed>(DEPLOYMENT, id)
         .await?
