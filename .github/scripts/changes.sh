@@ -9,6 +9,9 @@
 #                          `-p ether-git -p ether`, or `--workspace` for all
 #   tests=...              the same for the job `rust`. On a pull request it is
 #                          without ether-e2e, which `end-to-end` runs there
+#   wiring=...             the tests of `ether` that are enough, as filters for
+#                          its program `it`: `gate:: api::`. Empty when `tests`
+#                          has `ether`, or when nothing needs it
 #   e2e=...                the groups of end-to-end tests, as filters for the
 #                          test program: `owner:: runpath::`
 #   end_to_end=true|false  the job `end-to-end` is needed
@@ -22,6 +25,10 @@
 # - A file in the folder of a crate selects this crate and each crate that
 #   depends on it, also through other crates and for tests only. Cargo gives the
 #   folders and the dependencies, so no list here needs care.
+# - A change of only slices (the line `slice` in crate-boundary.sh) selects
+#   `ether` too, but only its tests in crates/ether/tests/wiring.txt: a slice
+#   cannot reach the other features. A change of any other crate that `ether`
+#   depends on selects all tests of `ether`.
 # - A group of end-to-end tests runs only for the crates that
 #   crates/ether-e2e/groups.txt gives it. Every group runs after the merge.
 # - Docs, the web app, deploy files and some scripts of the sandbox select no
@@ -83,8 +90,12 @@ groups_for() {
   ' crates/ether-e2e/groups.txt
 }
 
+# The feature crates, and the tests of `ether` that prove how it connects them.
+slices=$(sed -n 's/^slice  *//p' .github/scripts/crate-boundary.sh)
+wiring_tests=$(awk '!/^ *(#|$)/ { printf "%s%s::", space, $1; space = " " }' crates/ether/tests/wiring.txt)
+
 if [ -z "$base" ] && [ -z "${CHANGES_FILES+x}" ]; then
-  printf 'rust=true\ncrates=--workspace\ntests=--workspace\ne2e=%s\n' "$(groups_for everything)"
+  printf 'rust=true\ncrates=--workspace\ntests=--workspace\nwiring=\ne2e=%s\n' "$(groups_for everything)"
   printf 'end_to_end=true\nweb=true\nos_crates=false\nos=%s\n' "$all"
   exit 0
 fi
@@ -156,6 +167,7 @@ done <<< "$files"
 
 crates=""
 changed=""
+only_wiring=false
 if $everything; then
   crates=--workspace
   changed=everything
@@ -163,8 +175,8 @@ elif [ -n "$in_crates" ]; then
   # --no-deps reads only the Cargo.toml files of the workspace: no network. The
   # dependencies between its crates are in them, with their `path`.
   # The first line has the changed crates, the second one these and all that
-  # depend on them.
-  selected=$(cargo metadata --locked --no-deps --format-version 1 | jq -r --arg files "$in_crates" '
+  # depend on them, the third one if `ether` is there only because of slices.
+  selected=$(cargo metadata --locked --no-deps --format-version 1 | jq -r --arg files "$in_crates" --arg slices "$slices" '
     (.workspace_root + "/") as $root
     | [.packages[] | {
         name,
@@ -175,17 +187,19 @@ elif [ -n "$in_crates" ]; then
         | [$all[] | select(.folder as $f | $file | startswith($f)) | .name]
         | if length == 1 then .[0] else null end] as $changed
     # A folder with no crate, such as a crate that is gone.
-    | if any($changed[]; . == null) then "everything", "--workspace" else
-        ($changed | unique | join(" ")),
+    | if any($changed[]; . == null) then "everything", "--workspace", false else
         ({found: ($changed | unique), before: []}
         | until(.found == .before;
             .before = .found
             | .before as $b
             | .found = ($b + [$all[] | select(any(.needs[]; IN($b[]))) | .name] | unique))
-        | .found | map("-p " + .) | join(" "))
+        | .found) as $found
+        | ($changed | unique | join(" ")),
+        ($found | map("-p " + .) | join(" ")),
+        (all($changed[]; . != "ether")
+          and $found - ($slices | split(" ")) - ["ether-e2e"] == ["ether"])
       end')
-  changed=${selected%%$'\n'*}
-  crates=${selected#*$'\n'}
+  { read -r changed; read -r crates; read -r only_wiring; } <<< "$selected"
 fi
 
 rust=false
@@ -194,6 +208,11 @@ case $crates in
   --workspace) tests="--workspace --exclude ether-e2e" ;;
   *) tests=$(sed 's/-p ether-e2e\b *//; s/ *$//' <<< "$crates") ;;
 esac
+wiring=""
+if $only_wiring && [ -n "$wiring_tests" ]; then
+  wiring=$wiring_tests
+  tests=$(sed 's/-p ether\( \|$\)//; s/ *$//' <<< "$tests")
+fi
 e2e=$(groups_for "$changed")
 # The job also tests the bucket against real servers.
 end_to_end=false
@@ -203,6 +222,7 @@ case " $crates " in *" ether-bucket "*) end_to_end=true ;; esac
 echo "rust=$rust"
 echo "crates=$crates"
 echo "tests=$tests"
+echo "wiring=$wiring"
 echo "e2e=$e2e"
 echo "end_to_end=$end_to_end"
 echo "web=$web"

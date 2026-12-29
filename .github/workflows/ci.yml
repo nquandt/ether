@@ -41,6 +41,7 @@ jobs:
       rust: ${{ steps.c.outputs.rust }}
       crates: ${{ steps.c.outputs.crates }}
       tests: ${{ steps.c.outputs.tests }}
+      wiring: ${{ steps.c.outputs.wiring }}
       e2e: ${{ steps.c.outputs.e2e }}
       end_to_end: ${{ steps.c.outputs.end_to_end }}
       os: ${{ steps.c.outputs.os }}
@@ -89,7 +90,16 @@ jobs:
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       # `tests` is `--workspace` or a list of `-p <crate>`. It is not an
       # environment variable: PowerShell on Windows does not split one.
-      - run: cargo test --locked ${{ needs.changes.outputs.tests }}
+      - if: needs.changes.outputs.wiring == ''
+        run: cargo test --locked ${{ needs.changes.outputs.tests }}
+      # Only slices (feature crates) changed. A slice reaches no other feature,
+      # so it can break `ether` just where the two connect: the second step
+      # tests that. ether-e2e has no such programs. It is there for its
+      # features: without them Cargo compiles again what the cache has.
+      - if: needs.changes.outputs.wiring != ''
+        run: cargo test --locked ${{ needs.changes.outputs.tests }} -p ether-e2e --lib --test it
+      - if: needs.changes.outputs.wiring != ''
+        run: cargo test --locked -p ether -p ether-e2e --test it -- ${{ needs.changes.outputs.wiring }}
 
   # Beside the tests, not before them.
   lint:

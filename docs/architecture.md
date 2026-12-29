@@ -841,7 +841,7 @@ A crate depends only on crates of its own layer or of an earlier one. So a chang
 
 ### How to add or change a slice
 
-A slice is one feature in one crate: its routes, its state, its background work, its types and its tests. The example is [ether-dictation](../crates/ether-dictation/src/lib.rs) (voice to text). A pull request that changes only a slice tests the slice, and `ether` with it.
+A slice is one feature in one crate: its routes, its state, its background work, its types and its tests. The example is [ether-dictation](../crates/ether-dictation/src/lib.rs) (voice to text). A pull request that changes only a slice tests the slice, and how `ether` connects it ([what runs](#what-a-pull-request-tests)).
 
 **What the crate has**
 
@@ -850,7 +850,7 @@ A slice is one feature in one crate: its routes, its state, its background work,
 3. **The routes.** `routes()` gives an `OpenApiRouter<Arc<Dictations>>`, with its limit of a body. It takes no state, because the API document is made with no node. Its type says which state it needs. If the feature has loops, one more function starts them. Voice to text has none: its engine starts with the first dictation. It has no setting in the config of a node either.
 4. **What it needs from other parts.** The crate declares a small trait, here [`Nodes`](../crates/ether-dictation/src/nodes.rs), and its comment says what each implementation promises. First look if the base has it already: the answers of the other nodes come from `Core`, so they need no trait.
 5. **The proof of the trait.** One function checks each promise, here `nodes_contract` in [testing.rs](../crates/ether-dictation/src/testing.rs). It is behind the feature `testing`, because the tests of two crates call it and a folder `tests` cannot be shared. It runs for the fake in the tests of the slice, and for the real implementation where that has what it needs: here with real nodes, in `ether-e2e`.
-6. **The tests.** They are one program, `tests/it/main.rs`. It makes a `Core`, people and a `Client::direct` with `ether-testkit`, and a gate with `Gate::new`. Only a test that needs real nodes goes to `ether-e2e`.
+6. **The tests.** They are one program, `tests/it/main.rs`. It makes a `Core`, people and a `Client::direct` with `ether-testkit`, and a gate with `Gate::new`. Only a test that needs real nodes goes to `ether-e2e`. The crate has no other test program and no test in a doc comment: CI does not run them for a change of only slices.
 
 **What `ether` gets**
 
@@ -865,9 +865,10 @@ A slice is one feature in one crate: its routes, its state, its background work,
 1. **[crate-boundary.sh](../.github/scripts/crate-boundary.sh):** the name in the line `slice`.
 2. **[groups.txt](../crates/ether-e2e/groups.txt):** the end-to-end tests that a change of the slice needs.
 3. **[tests/gate.rs](../crates/ether/tests/gate.rs):** one route in `a_gateway_that_leads_has_the_routes_of_each_feature`, and one in `each_router_keeps_its_limit_of_a_body`. The test of each operation with no session needs no change. If it fails, the router is in the wrong place.
-4. This page (the layers and the code map) and [decisions.md](decisions.md#the-crates-owner-2026-12-28).
+4. **[wiring.txt](../crates/ether/tests/wiring.txt):** nothing. But a test of the feature that is still in `crates/ether/tests` moves to the slice: changes.test.sh fails when a test there uses the slice and is not in this list.
+5. This page (the layers and the code map) and [decisions.md](decisions.md#the-crates-owner-2026-12-28).
 
-**When you change a slice,** run `cargo test -p ether-dictation`: it compiles neither `ether` nor a different slice. If you change a promise of a trait, change its comment, its check and both implementations. When you move a type into a slice, keep its name: the name is in the API document, and `web/openapi.json` must stay the same.
+**When you change a slice,** run `cargo test -p ether-dictation`: it compiles neither `ether` nor a different slice. Then run the modules of wiring.txt: `cargo test -p ether --test it -- gate:: api:: cli::`. If you change a promise of a trait, change its comment, its check and both implementations. When you move a type into a slice, keep its name: the name is in the API document, and `web/openapi.json` must stay the same.
 
 ### Code for one OS
 
@@ -901,12 +902,14 @@ The CI job `changes` looks at the changed files ([changes.sh](../.github/scripts
 | Changed | Crates that CI checks |
 | --- | --- |
 | A file in the folder of a crate | This crate and all crates that depend on it |
+| Only slices (the line `slice` in crate-boundary.sh) | The slices, and of `ether` only the tests that prove its wiring |
 | Only docs, the web app, deploy files or the version of a release (the same one in `Cargo.toml`, `Cargo.lock` and `web/openapi.json`) | None |
 | A dependency in `Cargo.lock`, the root `Cargo.toml`, the Rust version, CI, scripts, the runner, or a file that is not known | All |
 
 - **Files outside the crates.** Some crates embed or read files from other folders, such as `runner/src/` or `web/openapi.json`. Each of these files selects all crates. The list is `hidden` in changes.sh, and its test ([changes.test.sh](../.github/scripts/changes.test.sh)) fails when an embedded file is missing there. The test covers `include_str!`, `include_bytes!`, `include!` and `#[path]`, and it fails when the path of an `include` is not plain text. It does not find a file that Rust code reads while it runs: add such a file by hand.
+- **Only slices.** `ether` depends on every slice, so by its dependencies all its tests would run. But a slice cannot reach a different one (crate-boundary.sh checks that), so it can break `ether` only where the two connect: the routes, the sign-in in front of them, the limits, the API document, the start of a node. The modules of the program `it` that prove this are in [wiring.txt](../crates/ether/tests/wiring.txt): `gate`, `api` and `cli`. CI runs only these, the tests of the slices and their end-to-end groups. Clippy still checks all of `ether`. changes.test.sh fails when wiring.txt names a module that does not exist, and when a different test of `ether` uses a slice or has its name. If the change also has a crate that is no slice, `Cargo.lock` (a new dependency) or `web/openapi.json` (a new API), the other rows of the table count, and all tests of `ether` run.
 - **End to end.** `ether-e2e` depends on every crate, so by its dependencies it would run each time. In place of that, [groups.txt](../crates/ether-e2e/groups.txt) gives each group of its tests the crates that it needs a run for. A change of one of those crates runs the group; a change of `ether`, of the tests themselves or of a base crate runs all groups; so does a file that selects all crates. On a pull request the job `end-to-end` runs them, and the job `rust` leaves them out. Each crate of the workspace is in the list: a crate that no group proves is in the line `none`, with the reason. changes.test.sh fails for a crate or a test file that is missing there, and for a name that does not exist.
-- **What a pull request can miss.** A change of a crate that is not in the line of a group can still break that group. The run on `main` finds it, so look at that run after a merge.
+- **What a pull request can miss.** A change of a crate that is not in the line of a group can still break that group. A change of only slices can break a test of `ether` that is not in wiring.txt: one that uses the feature only through HTTP, or one that feels a feature of a shared dependency that the slice turned on in its `Cargo.toml` with the same `Cargo.lock`. No script can prove that there is none. The run on `main` finds it, so look at that run after a merge.
 - **After the merge.** On `main`, for a release and for a run by hand, all crates are tested on every OS, with every end-to-end group. Each night the groups that depend on time run many times ([repeat.sh](../.github/scripts/repeat.sh)).
 
 ## Keep this page current
