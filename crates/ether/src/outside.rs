@@ -23,26 +23,21 @@ pub fn item_id(project: &str, event: &str) -> String {
     key_id("out", &[project, event])
 }
 
-impl OutsideItem {
-    pub fn event(&self) -> HostEvent {
-        HostEvent {
-            id: self.event.clone(),
-            kind: self.on,
-            number: self.number,
-            title: self.title.clone(),
-            body: self.body.clone(),
-            url: self.url.clone(),
-            created: self.at,
-            author: Author {
-                login: self.author.clone(),
-                id: self.author_id.clone(),
-                bot: false,
-            },
-        }
-    }
-
-    fn waits(&self) -> bool {
-        self.resolved.is_none() && !self.unchecked
+/// The event that `item` keeps.
+pub fn event_of(item: &OutsideItem) -> HostEvent {
+    HostEvent {
+        id: item.event.clone(),
+        kind: item.on,
+        number: item.number,
+        title: item.title.clone(),
+        body: item.body.clone(),
+        url: item.url.clone(),
+        created: item.at,
+        author: Author {
+            login: item.author.clone(),
+            id: item.author_id.clone(),
+            bot: false,
+        },
     }
 }
 
@@ -190,7 +185,7 @@ pub async fn start(
     triggers: &[Trigger],
     person: &Person,
 ) -> Res<Vec<String>> {
-    let ev = item.event();
+    let ev = event_of(item);
     let Some(repo) = repo_of(p, &ev.id) else {
         return Err(SpaceError::Refused(
             "the repository of this is not in the project any more".into(),

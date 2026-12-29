@@ -1,6 +1,9 @@
 //! The Ether node as a library: the node config, the running node, and the
 //! local socket that the CLI uses to talk to a running node.
 
+// The data has its own crate; its modules keep their names here.
+pub use ether_data::{failure, model, sandbox_settings, start_steps, types};
+
 pub mod ado;
 pub mod ado_feeds;
 pub mod agent_id;
@@ -34,7 +37,6 @@ pub mod dispatch;
 pub mod egress_ca;
 pub mod egress_gw;
 pub mod entra_sign_in;
-pub mod failure;
 pub mod feeds;
 pub mod files;
 pub mod first_start;
@@ -59,7 +61,6 @@ pub mod kept;
 pub mod local;
 pub mod local_session;
 pub mod logo;
-pub mod model;
 pub mod node;
 pub mod notice;
 pub mod offboard;
@@ -82,13 +83,11 @@ pub mod runner_protocol;
 pub mod runner_token;
 pub mod sandbox;
 pub mod sandbox_image;
-pub mod sandbox_settings;
 pub mod seed;
 pub mod service;
 pub mod services;
 pub mod spaces;
 pub mod speech;
-pub mod start_steps;
 pub mod step_files;
 pub mod storage;
 pub mod store_key;
@@ -97,7 +96,6 @@ pub mod system;
 pub mod throttle;
 pub mod tools;
 pub mod triggers;
-pub mod types;
 pub mod typing;
 pub mod update;
 pub mod usage;

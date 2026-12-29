@@ -1,0 +1,130 @@
+//! Small helpers that every part uses: the time, IDs, codes and hashes.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
+
+/// Milliseconds since 1970. App objects use it for times.
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn random_hex(bytes: usize) -> String {
+    let mut b = vec![0u8; bytes];
+    getrandom::fill(&mut b).expect("the OS random source works");
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A new object ID: a prefix, the time and a random part, so IDs sort by
+/// time.
+pub fn new_id(prefix: &str) -> String {
+    format!("{prefix}_{:011x}{}", now_ms(), random_hex(5))
+}
+
+/// The ID of an object that one step makes once: the same `parts` give the
+/// same ID, so a step that runs again (after a restart, a retry or a new
+/// leader) finds the object of its first run instead of making a second.
+pub fn key_id(prefix: &str, parts: &[&str]) -> String {
+    format!("{prefix}_k{}", &sha256_hex(&parts.join("\u{1f}"))[..20])
+}
+
+pub fn sha256_hex(s: &str) -> String {
+    let d = Sha256::digest(s.as_bytes());
+    d.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A one-time code that is easy to type: 8 characters from an alphabet
+/// without 0, O, 1 and I.
+pub fn new_code() -> String {
+    const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).expect("the OS random source works");
+    let s: String = b
+        .iter()
+        .map(|x| A[(*x as usize) % A.len()] as char)
+        .collect();
+    format!("{}-{}", &s[..4], &s[4..])
+}
+
+/// A short code to compare on two screens: 6 characters from the same
+/// alphabet, `K7F-29Q`. It is not a secret.
+pub fn new_pair_code() -> String {
+    const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut b = [0u8; 6];
+    getrandom::fill(&mut b).expect("the OS random source works");
+    let s: String = b
+        .iter()
+        .map(|x| A[(*x as usize) % A.len()] as char)
+        .collect();
+    format!("{}-{}", &s[..3], &s[3..])
+}
+
+/// A time in ms as RFC 3339 in UTC, for example `2026-12-20T10:00:00Z`.
+pub fn iso_of(ms: u64) -> String {
+    let secs = ms / 1000;
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// Parses an RFC 3339 time (`Z` or an offset, any fraction) into ms.
+pub fn ms_of_iso(s: &str) -> Option<u64> {
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    let mut rest = &s[19..];
+    let mut ms = 0i64;
+    if let Some(frac) = rest.strip_prefix('.') {
+        let n = frac.bytes().take_while(u8::is_ascii_digit).count();
+        let digits = &frac[..n];
+        let first3: String = digits.chars().chain("000".chars()).take(3).collect();
+        ms = first3.parse().ok()?;
+        rest = &frac[n..];
+    }
+    let offset = match rest {
+        "Z" | "z" => 0,
+        o if o.len() == 6 => {
+            let sign = match &o[..1] {
+                "+" => 1,
+                "-" => -1,
+                _ => return None,
+            };
+            sign * (o[1..3].parse::<i64>().ok()? * 60 + o[4..6].parse::<i64>().ok()?)
+        }
+        _ => return None,
+    };
+    let t =
+        ((days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + sec) - offset * 60) * 1000 + ms;
+    u64::try_from(t).ok()
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}

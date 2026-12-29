@@ -12,9 +12,10 @@ use utoipa::ToSchema;
 
 use crate::model::Obj;
 
+#[macro_export]
 macro_rules! obj {
     ($t:ty, $kind:literal, parent: $p:ident, sort: $s:ident) => {
-        impl Obj for $t {
+        impl $crate::model::Obj for $t {
             const KIND: &'static str = $kind;
             fn id(&self) -> &str {
                 &self.id
@@ -28,7 +29,7 @@ macro_rules! obj {
         }
     };
     ($t:ty, $kind:literal, opt_parent: $p:ident, sort: $s:ident) => {
-        impl Obj for $t {
+        impl $crate::model::Obj for $t {
             const KIND: &'static str = $kind;
             fn id(&self) -> &str {
                 &self.id
@@ -42,7 +43,7 @@ macro_rules! obj {
         }
     };
     ($t:ty, $kind:literal, sort: $s:ident) => {
-        impl Obj for $t {
+        impl $crate::model::Obj for $t {
             const KIND: &'static str = $kind;
             fn id(&self) -> &str {
                 &self.id
@@ -53,7 +54,7 @@ macro_rules! obj {
         }
     };
 }
-pub(crate) use obj;
+pub use crate::obj;
 
 /// A type whose stored objects of an older version are brought to the new
 /// form when they are read (see [`upgrade`]). It derives serde with
@@ -118,7 +119,7 @@ pub struct Person {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared: Option<u64>,
     /// The Assistant may start helpers in the person's own space (see
-    /// [`crate::helpers`]).
+    /// `ether::helpers`).
     #[serde(default)]
     pub helpers: bool,
     /// Goes up by one with each save from an edit form. Send it back as
@@ -171,7 +172,7 @@ pub struct Session {
     /// A name that the person gave the device.
     #[serde(default)]
     pub name: Option<String>,
-    /// Where this device takes notifications (see [`crate::push`]); none
+    /// Where this device takes notifications (see `ether::push`); none
     /// when they are off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<PushTo>,
@@ -339,9 +340,9 @@ pub struct Deployment {
     pub sandbox_limits: crate::sandbox_settings::SandboxLimits,
     /// The most helpers that one thread may have at work at the same time;
     /// 0: no agent starts one.
-    #[serde(default = "crate::helpers::most")]
+    #[serde(default = "crate::parts::most")]
     pub helpers_max: u32,
-    /// The node that runs the speech engine (see [`crate::speech`]). None:
+    /// The node that runs the speech engine (see `ether::speech`). None:
     /// voice to text is off.
     #[serde(default)]
     pub speech_node: Option<String>,
@@ -386,7 +387,7 @@ impl BackendKind {
 
 /// How an `azure_openai` backend reaches its models. The connection decides
 /// the resource of the token and the hosts that the endpoint may have (see
-/// [`crate::azure_models`]).
+/// `ether::azure_models`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AzureMode {
@@ -471,7 +472,7 @@ pub enum GitAuth {
     /// A personal access token.
     Pat,
     /// A person who signed in to GitHub with the deployment's GitHub App
-    /// ([`crate::github_user`]): always personal. It reaches what both the
+    /// (`ether::github_user`): always personal. It reaches what both the
     /// person and the app may reach.
     User,
     /// Azure DevOps with Microsoft Entra: no stored secret. Each call uses
@@ -543,7 +544,7 @@ pub enum FeedAuth {
     Basic,
 }
 
-/// A private package feed (see [`crate::private_feeds`]). The credential is
+/// A private package feed (see `ether::private_feeds`). The credential is
 /// a separate secret.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct PrivateFeed {
@@ -577,7 +578,7 @@ pub struct GithubSignIn {
     pub id: String,
     /// This try. A new one replaces it.
     pub attempt: String,
-    pub state: crate::device_flow::SignInState,
+    pub state: crate::parts::SignInState,
     /// The code that the person enters on GitHub.
     pub user_code: String,
     /// Where the person enters the code.
@@ -604,7 +605,7 @@ pub enum GithubAppStepKind {
 }
 
 /// An owner is on GitHub, to make or to install this Ether's GitHub App
-/// ([`crate::github_manifest`]). The ID is the SHA-256 of the `state` value.
+/// (`ether::github_manifest`). The ID is the SHA-256 of the `state` value.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GithubAppStep {
     pub id: String,
@@ -709,13 +710,13 @@ pub struct Project {
     pub git: Option<ProjectGit>,
     /// What the project's runs need of a node (kind, image, labels).
     #[serde(default)]
-    pub needs: crate::dispatch::Needs,
+    pub needs: crate::parts::Needs,
     /// The preferred machine for the project's runs (a node ID).
     #[serde(default)]
     pub prefer_node: Option<String>,
     /// Accounts on the Git host that may start and steer agents, besides the
     /// people who can write to the repository and the people of the project:
-    /// GitHub logins, or Azure DevOps sign-in names (see [`crate::authors`]).
+    /// GitHub logins, or Azure DevOps sign-in names (see `ether::authors`).
     #[serde(default)]
     pub trusted_authors: Vec<String>,
     /// What happens with the changes at the end of a message.
@@ -728,11 +729,11 @@ pub struct Project {
     #[serde(default)]
     pub description: String,
     /// Only its members, and the owners of the deployment, find it in the
-    /// directory (see [`crate::directory`]).
+    /// directory (see `ether::directory`).
     #[serde(default)]
     pub hidden: bool,
     /// Where its work items come from, besides the ones that people add in
-    /// Ether (see [`crate::work_source`]).
+    /// Ether (see `ether::work_source`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_source: Option<WorkSource>,
     /// Whether its agents may start helpers, and how many.
@@ -742,7 +743,7 @@ pub struct Project {
 obj!(Project, "project", sort: created);
 upgraded!(Project);
 
-/// The setting of a project for helpers (see [`crate::helpers`]).
+/// The setting of a project for helpers (see `ether::helpers`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ProjectHelpers {
     /// An agent may start helpers: second agents, each with one task and its
@@ -751,7 +752,7 @@ pub struct ProjectHelpers {
     pub on: bool,
     /// How many of them may work at the same time for one thread, 1 to 3.
     /// The deployment's maximum can make it less.
-    #[serde(default = "crate::helpers::most")]
+    #[serde(default = "crate::parts::most")]
     pub at_once: u32,
 }
 
@@ -759,7 +760,7 @@ impl Default for ProjectHelpers {
     fn default() -> Self {
         Self {
             on: false,
-            at_once: crate::helpers::MOST,
+            at_once: crate::parts::MOST,
         }
     }
 }
@@ -873,12 +874,12 @@ pub fn check_repos<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), S
 }
 
 /// What a project narrows on the Git route of its runs (see
-/// [`crate::git_route`]). Nothing here can widen the deployment's policy.
+/// `ether::git_route`). Nothing here can widen the deployment's policy.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ProjectGit {
     /// Lower caps than the node's `git_limits`; a higher value has no effect.
     #[serde(default)]
-    pub limits: Option<crate::config::GitLimits>,
+    pub limits: Option<crate::parts::GitLimits>,
     /// More branches that a run may never push, besides the default branch
     /// and the host's protected branches.
     #[serde(default)]
@@ -966,7 +967,7 @@ pub struct AgentIdSetup {
 /// Who a sandbox acts as: bound when a run makes its sandbox, kept by the
 /// deployment (never in the sandbox), so that any node can look up the
 /// identity of sandbox S and mint its token from the deployment's identity
-/// (see [`crate::identity`]). The ID is the sandbox name.
+/// (see `ether::identity`). The ID is the sandbox name.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SandboxIdentity {
     pub id: String,
@@ -1048,16 +1049,16 @@ pub struct Thread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// The thread came from another tool: it is history that nobody writes
-    /// in (see [`crate::import`]).
+    /// in (see `ether::import`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<Imported>,
     /// The agent works in a terminal on the person's own computer, not in a
-    /// sandbox (see [`crate::local_session`]).
+    /// sandbox (see `ether::local_session`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalSession>,
     /// The thread of a helper: another agent started it, with one task. It
     /// is not in the lists; the thread of that agent shows it (see
-    /// [`crate::helpers`]).
+    /// `ether::helpers`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper: Option<HelperOf>,
 }
@@ -1108,7 +1109,7 @@ pub struct LocalSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<LocalQuestion>,
     /// The last question and the last end of a turn that Ether made a
-    /// [`crate::notice::Notice`] for: a request that comes again makes no
+    /// `ether::notice::Notice` for: a request that comes again makes no
     /// second one. Internal: not in the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(ignore)]
@@ -1145,8 +1146,8 @@ impl Thread {
     /// Why nobody can write in the thread from Ether, if that is so.
     pub fn read_only(&self) -> Option<&'static str> {
         match &self.helper {
-            Some(_) => Some(crate::helpers::FOR_ITS_PARENT),
-            None => self.imported.as_ref().map(|_| crate::import::READ_ONLY),
+            Some(_) => Some(crate::parts::FOR_ITS_PARENT),
+            None => self.imported.as_ref().map(|_| crate::parts::READ_ONLY),
         }
     }
 
@@ -1160,7 +1161,7 @@ impl Thread {
 }
 
 /// The parent of every quick chat, so that one list finds them (see
-/// [`crate::quick`]). The parent of a helper is the thread that it works for.
+/// `ether::quick`). The parent of a helper is the thread that it works for.
 /// Other threads have no parent.
 pub const QUICK_PARENT: &str = "quick";
 
@@ -1242,7 +1243,7 @@ pub struct Message {
     pub created: u64,
     /// In an imported thread: what the agent did after this text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<crate::import::ToolLine>,
+    pub tools: Vec<crate::parts::ToolLine>,
 }
 obj!(Message, "message", parent: thread, sort: created);
 
@@ -1425,7 +1426,7 @@ pub struct FileChange {
 }
 
 /// A sandbox that outlives its run, for the next message of its thread (see
-/// [`crate::kept`]). Its ID is the sandbox's name. Internal: no API has it.
+/// `ether::kept`). Its ID is the sandbox's name. Internal: no API has it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeptSandbox {
     pub id: String,
@@ -1443,7 +1444,7 @@ pub struct KeptSandbox {
     pub origin: String,
     pub since: u64,
     pub born: u64,
-    /// What it was made with ([`crate::kept::print`]): a run reuses it only
+    /// What it was made with (`ether::kept::print`): a run reuses it only
     /// if its own is equal.
     pub print: String,
     /// The node that holds it while it is idle; empty: any gateway takes it.
@@ -1497,10 +1498,10 @@ pub struct Run {
     pub spent_cents: i64,
     pub tokens: u64,
     /// How much of the gateway's own count of its model calls is in `tokens`
-    /// and `spent_cents` (see [`crate::usage`]). Internal: not in the API.
+    /// and `spent_cents` (see `ether::usage`). Internal: not in the API.
     #[serde(default)]
     #[schema(ignore)]
-    pub counted: crate::usage::Counted,
+    pub counted: crate::parts::Counted,
     /// What the run waits for, in `needs_input`.
     pub question: Option<Question>,
     pub error: Option<String>,
@@ -1528,7 +1529,7 @@ pub struct Run {
     pub fix_runs: u32,
     /// What the run needs of the node that takes it (from its project).
     #[serde(default)]
-    pub needs: crate::dispatch::Needs,
+    pub needs: crate::parts::Needs,
     /// The preferred machine (a node ID, from its project): other nodes
     /// wait 5 s before they take the run while it has a free slot.
     #[serde(default)]
@@ -1573,7 +1574,7 @@ pub struct Run {
     #[serde(default)]
     pub ship_only: bool,
     /// Its number in the project or the personal space: 1, 2, 3. None: a
-    /// node of an older version started it (see [`crate::progress`]).
+    /// node of an older version started it (see `ether::progress`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<u64>,
     /// What its newest sandbox did before the agent began.
@@ -1593,7 +1594,7 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<QuietCommand>,
     /// The run of a helper: the thread that it works for. It pushes nothing
-    /// and tells nobody but its parent (see [`crate::helpers`]).
+    /// and tells nobody but its parent (see `ether::helpers`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper: Option<String>,
     /// In `needs_input` with no question: the run waits for its helpers.
@@ -1610,7 +1611,7 @@ pub struct Run {
     #[schema(ignore)]
     pub heard_quiet: Option<HeardQuiet>,
     /// The person whose own message started it: they can get a notification
-    /// at its end (see [`crate::notice`]). None for a schedule, a trigger, a
+    /// at its end (see `ether::notice`). None for a schedule, a trigger, a
     /// helper, and a run that Ether starts. Internal: not in the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(ignore)]
@@ -2061,7 +2062,7 @@ pub struct Step {
 obj!(Step, "step", parent: run, sort: seq);
 
 /// The audit record of one call on the model gateway (see
-/// [`crate::gateway`]). Never a header or a body: only what was called, how
+/// `ether::gateway`). Never a header or a body: only what was called, how
 /// big the request was, and how it ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct GatewayCall {
@@ -2087,7 +2088,7 @@ pub struct GatewayCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The usage as the provider's answer told it, once the answer ended
-    /// (see [`crate::usage`]). None: it told none, the call failed, or the
+    /// (see `ether::usage`). None: it told none, the call failed, or the
     /// record is of an older version. New input, without the cached part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
@@ -2122,7 +2123,7 @@ impl GatewayCall {
 }
 
 /// The audit record of one call on the Git route (see
-/// [`crate::git_route`]). Never a header or a body: the service, the ref
+/// `ether::git_route`). Never a header or a body: the service, the ref
 /// updates of a push, the bytes each way and how it ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct GitCall {
@@ -2159,7 +2160,7 @@ pub struct GitCall {
 obj!(GitCall, "gitcall", parent: run, sort: seq);
 
 /// The audit record of one sandbox connection through the egress layer
-/// (see [`crate::egress_gw`]): the target, how it went and the bytes each
+/// (see `ether::egress_gw`): the target, how it went and the bytes each
 /// way. Never a header or a body. A call on a ruled host's Git path also
 /// leaves its [`GitCall`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -2267,19 +2268,19 @@ pub enum InboxKind {
     /// Schedules and events while Ether was paused.
     Paused,
     /// A node certificate ends soon. It closes by itself when the node has
-    /// a new one (see [`crate::certs`]).
+    /// a new one (see `ether::certs`).
     Certificate,
     /// An outside effect (a PR, a comment) failed on every try. Retry
     /// tries it again. Or, with `about`, something that the person must
     /// correct (see [`ProblemAbout`]).
     Problem,
     /// A person asks to join a project, or the answer to that (see
-    /// [`crate::directory`]).
+    /// `ether::directory`).
     Join,
 }
 
 /// What is wrong, for an item that closes by itself (see
-/// [`crate::problems`]).
+/// `ether::problems`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProblemCause {
@@ -2333,7 +2334,7 @@ pub struct InboxItem {
     /// For a request to join a project: the person who asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asker: Option<String>,
-    /// When it went out as a notification (see [`crate::push`]).
+    /// When it went out as a notification (see `ether::push`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pushed: Option<u64>,
 }
@@ -2452,6 +2453,13 @@ pub struct OutsideItem {
     #[serde(default)]
     pub threads: Vec<String>,
 }
+impl OutsideItem {
+    /// Whether it waits for a person.
+    pub fn waits(&self) -> bool {
+        self.resolved.is_none() && !self.unchecked
+    }
+}
+
 obj!(OutsideItem, "outside", parent: project, sort: created);
 
 /// The time up to which Ether has all events of a repository of a project

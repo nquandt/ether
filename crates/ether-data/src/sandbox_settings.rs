@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::harness::SandboxKind;
+use crate::sandbox::SandboxKind;
 use crate::sandbox::{DISK_GB, Size};
 
 /// The longest setup command.
@@ -33,7 +33,7 @@ pub struct ProjectSandbox {
     #[serde(default)]
     pub disk_gb: Option<u32>,
     /// Whether the agent can use Docker; with none, it can. The engine has a
-    /// VM of its own, which starts at the first use ([`crate::services`]).
+    /// VM of its own, which starts at the first use (`ether::services`).
     #[serde(default)]
     pub docker: Option<bool>,
     /// The CPUs of that VM; 2 with none.

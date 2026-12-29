@@ -6,6 +6,7 @@
 //! - The `ask_person` tool (an extension) turns a question into an RPC dialog,
 //!   which the runner sends to the Inbox.
 
+pub use ether_data::sandbox::SandboxKind;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -29,35 +30,6 @@ pub const RECALL_EXTENSION: &str = include_str!("../../../sandbox/recall.ts");
 /// The sandbox image recipe (`sandbox/Dockerfile`). CI builds it and pushes
 /// it to [`crate::sandbox_image::reference`].
 pub const DOCKERFILE: &str = include_str!("../../../sandbox/Dockerfile");
-
-/// How a run's harness runs.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    serde::Serialize,
-    serde::Deserialize,
-    utoipa::ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum SandboxKind {
-    /// A microsandbox microVM per run (the default): `msb run --stream`.
-    /// Also what an older config or record means with "docker".
-    #[serde(alias = "docker")]
-    Microsandbox,
-    /// Pi as a plain process on the node, with no sandbox. Only for tests;
-    /// the agent can read the node's files. Ether never picks it by itself.
-    Host,
-    /// A sandbox in an Azure Container Apps sandbox group: only through the
-    /// sandbox group (`sandbox::aca`) and the runner. The stdio path of
-    /// [`Pi`] does not run on it.
-    Aca,
-}
 
 pub struct Spec {
     pub run: String,

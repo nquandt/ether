@@ -2658,7 +2658,7 @@ export interface components {
         /**
          * @description How an `azure_openai` backend reaches its models. The connection decides
          *     the resource of the token and the hosts that the endpoint may have (see
-         *     [`crate::azure_models`]).
+         *     `ether::azure_models`).
          * @enum {string}
          */
         AzureMode: "foundry" | "ai_gateway";
@@ -2945,7 +2945,7 @@ export interface components {
             /** @description The most that a project may set for its sandboxes. */
             sandbox_limits?: components["schemas"]["SandboxLimits"];
             /**
-             * @description The node that runs the speech engine (see [`crate::speech`]). None:
+             * @description The node that runs the speech engine (see `ether::speech`). None:
              *     voice to text is off.
              */
             speech_node?: string | null;
@@ -3165,7 +3165,7 @@ export interface components {
         FileKind: "image" | "svg" | "html" | "markdown" | "json" | "text" | "pdf" | "other";
         /**
          * @description The audit record of one call on the model gateway (see
-         *     [`crate::gateway`]). Never a header or a body: only what was called, how
+         *     `ether::gateway`). Never a header or a body: only what was called, how
          *     big the request was, and how it ended.
          */
         GatewayCall: {
@@ -3190,7 +3190,7 @@ export interface components {
             /**
              * Format: int64
              * @description The usage as the provider's answer told it, once the answer ended
-             *     (see [`crate::usage`]). None: it told none, the call failed, or the
+             *     (see `ether::usage`). None: it told none, the call failed, or the
              *     record is of an older version. New input, without the cached part.
              */
             input_tokens?: number | null;
@@ -3251,7 +3251,7 @@ export interface components {
         GitAuth: "app" | "pat" | "user" | "entra";
         /**
          * @description The audit record of one call on the Git route (see
-         *     [`crate::git_route`]). Never a header or a body: the service, the ref
+         *     `ether::git_route`). Never a header or a body: the service, the ref
          *     updates of a push, the bytes each way and how it ended.
          */
         GitCall: {
@@ -3603,7 +3603,7 @@ export interface components {
             project?: string | null;
             /**
              * Format: int64
-             * @description When it went out as a notification (see [`crate::push`]).
+             * @description When it went out as a notification (see `ether::push`).
              */
             pushed?: number | null;
             /** Format: int64 */
@@ -4481,7 +4481,7 @@ export interface components {
             email?: string | null;
             /**
              * @description The Assistant may start helpers in the person's own space (see
-             *     [`crate::helpers`]).
+             *     `ether::helpers`).
              */
             helpers?: boolean;
             id: string;
@@ -4596,7 +4596,7 @@ export interface components {
             url: string;
         };
         /**
-         * @description A private package feed (see [`crate::private_feeds`]). The credential is
+         * @description A private package feed (see `ether::private_feeds`). The credential is
          *     a separate secret.
          */
         PrivateFeed: {
@@ -4642,7 +4642,7 @@ export interface components {
         };
         /**
          * @description What is wrong, for an item that closes by itself (see
-         *     [`crate::problems`]).
+         *     `ether::problems`).
          * @enum {string}
          */
         ProblemCause: "git_connection" | "model_sign_in" | "agent_stopped" | "budget_used" | "package_feed";
@@ -4689,7 +4689,7 @@ export interface components {
             helpers?: components["schemas"]["ProjectHelpers"];
             /**
              * @description Only its members, and the owners of the deployment, find it in the
-             *     directory (see [`crate::directory`]).
+             *     directory (see `ether::directory`).
              */
             hidden?: boolean;
             id: string;
@@ -4714,7 +4714,7 @@ export interface components {
             /**
              * @description Accounts on the Git host that may start and steer agents, besides the
              *     people who can write to the repository and the people of the project:
-             *     GitHub logins, or Azure DevOps sign-in names (see [`crate::authors`]).
+             *     GitHub logins, or Azure DevOps sign-in names (see `ether::authors`).
              */
             trusted_authors?: string[];
             /**
@@ -4730,7 +4730,7 @@ export interface components {
         };
         /**
          * @description What a project narrows on the Git route of its runs (see
-         *     [`crate::git_route`]). Nothing here can widen the deployment's policy.
+         *     `ether::git_route`). Nothing here can widen the deployment's policy.
          */
         ProjectGit: {
             limits?: components["schemas"]["GitLimits"] | null;
@@ -4740,7 +4740,7 @@ export interface components {
              */
             protected?: string[];
         };
-        /** @description The setting of a project for helpers (see [`crate::helpers`]). */
+        /** @description The setting of a project for helpers (see `ether::helpers`). */
         ProjectHelpers: {
             /**
              * Format: int32
@@ -4825,7 +4825,7 @@ export interface components {
             disk_gb?: number | null;
             /**
              * @description Whether the agent can use Docker; with none, it can. The engine has a
-             *     VM of its own, which starts at the first use ([`crate::services`]).
+             *     VM of its own, which starts at the first use (`ether::services`).
              */
             docker?: boolean | null;
             /**
@@ -4969,7 +4969,7 @@ export interface components {
             fix_runs?: number;
             /**
              * @description The run of a helper: the thread that it works for. It pushes nothing
-             *     and tells nobody but its parent (see [`crate::helpers`]).
+             *     and tells nobody but its parent (see `ether::helpers`).
              */
             helper?: string | null;
             /** @description The node that runs it now, and the session lease. */
@@ -4988,7 +4988,7 @@ export interface components {
             /**
              * Format: int64
              * @description Its number in the project or the personal space: 1, 2, 3. None: a
-             *     node of an older version started it (see [`crate::progress`]).
+             *     node of an older version started it (see `ether::progress`).
              */
             number?: number | null;
             /**
@@ -5539,7 +5539,7 @@ export interface components {
             person: string;
             /**
              * Format: int64
-             * @description When it went out as a notification (see [`crate::push`]).
+             * @description When it went out as a notification (see `ether::push`).
              */
             pushed?: number | null;
             /** @description What was done, or why it did not work. */

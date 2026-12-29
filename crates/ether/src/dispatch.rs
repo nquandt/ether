@@ -13,14 +13,11 @@
 //! that no node can place stays queued with its reason, which the leader of
 //! its space writes into the run.
 
+pub use ether_data::parts::Needs;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
-
-use crate::harness::SandboxKind;
 use crate::sandbox::Capacity;
 
 /// How often a node writes its record (with its capacity).
@@ -31,41 +28,6 @@ pub const OFFLINE_AFTER_MS: u64 = 30_000;
 
 /// How long a node that is not the better one waits before it claims a run.
 pub const HOLD_MS: u64 = 5_000;
-
-/// What a run needs of the node that takes it. Empty: any node.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct Needs {
-    /// A sandbox kind.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<SandboxKind>,
-    /// An image (the node's pinned one when none).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<String>,
-    /// Labels that the node must have, every one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub labels: Vec<String>,
-}
-
-impl Needs {
-    pub fn is_empty(&self) -> bool {
-        self.kind.is_none() && self.image.is_none() && self.labels.is_empty()
-    }
-
-    /// The needs in words, for example `kind microsandbox, label gpu`.
-    pub fn words(&self) -> String {
-        let mut out = Vec::new();
-        if let Some(k) = self.kind {
-            out.push(format!("kind {}", crate::sandbox::kind_name(k)));
-        }
-        if let Some(i) = &self.image {
-            out.push(format!("image {i}"));
-        }
-        for l in &self.labels {
-            out.push(format!("label {l}"));
-        }
-        out.join(", ")
-    }
-}
 
 /// The free slots of a node with `running` runs: none while it lacks its
 /// sandbox image.
@@ -221,6 +183,7 @@ pub fn live(c: &Capacity, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_data::sandbox::SandboxKind;
 
     fn cap(free: u32, kinds: &[SandboxKind], labels: &[&str], at: u64) -> Capacity {
         Capacity {

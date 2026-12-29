@@ -14,6 +14,7 @@
 //! the row, in the same write as what follows from it (the PR of the run,
 //! the Inbox item).
 
+pub use ether_data::model::ALREADY_DONE;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -484,9 +485,6 @@ pub async fn record<I: SpaceIo>(
     }
     Ok(())
 }
-
-/// The refusal of an `OutboxDone` for an effect that is done.
-pub const ALREADY_DONE: &str = "is done already";
 
 type Opened = (Vec<Cmd>, Vec<NewEffect>, Option<(String, String, Value)>);
 

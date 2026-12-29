@@ -6962,7 +6962,7 @@
       },
       "AzureMode": {
         "type": "string",
-        "description": "How an `azure_openai` backend reaches its models. The connection decides\nthe resource of the token and the hosts that the endpoint may have (see\n[`crate::azure_models`]).",
+        "description": "How an `azure_openai` backend reaches its models. The connection decides\nthe resource of the token and the hosts that the endpoint may have (see\n`ether::azure_models`).",
         "enum": [
           "foundry",
           "ai_gateway"
@@ -7757,7 +7757,7 @@
               "string",
               "null"
             ],
-            "description": "The node that runs the speech engine (see [`crate::speech`]). None:\nvoice to text is off."
+            "description": "The node that runs the speech engine (see `ether::speech`). None:\nvoice to text is off."
           },
           "team_space": {
             "type": "string",
@@ -8272,7 +8272,7 @@
       },
       "GatewayCall": {
         "type": "object",
-        "description": "The audit record of one call on the model gateway (see\n[`crate::gateway`]). Never a header or a body: only what was called, how\nbig the request was, and how it ended.",
+        "description": "The audit record of one call on the model gateway (see\n`ether::gateway`). Never a header or a body: only what was called, how\nbig the request was, and how it ended.",
         "required": [
           "id",
           "run",
@@ -8326,7 +8326,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "The usage as the provider's answer told it, once the answer ended\n(see [`crate::usage`]). None: it told none, the call failed, or the\nrecord is of an older version. New input, without the cached part.",
+            "description": "The usage as the provider's answer told it, once the answer ended\n(see `ether::usage`). None: it told none, the call failed, or the\nrecord is of an older version. New input, without the cached part.",
             "minimum": 0
           },
           "kind": {
@@ -8434,7 +8434,7 @@
       },
       "GitCall": {
         "type": "object",
-        "description": "The audit record of one call on the Git route (see\n[`crate::git_route`]). Never a header or a body: the service, the ref\nupdates of a push, the bytes each way and how it ended.",
+        "description": "The audit record of one call on the Git route (see\n`ether::git_route`). Never a header or a body: the service, the ref\nupdates of a push, the bytes each way and how it ended.",
         "required": [
           "id",
           "run",
@@ -9279,7 +9279,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "When it went out as a notification (see [`crate::push`]).",
+            "description": "When it went out as a notification (see `ether::push`).",
             "minimum": 0
           },
           "resolved": {
@@ -11656,7 +11656,7 @@
           },
           "helpers": {
             "type": "boolean",
-            "description": "The Assistant may start helpers in the person's own space (see\n[`crate::helpers`])."
+            "description": "The Assistant may start helpers in the person's own space (see\n`ether::helpers`)."
           },
           "id": {
             "type": "string"
@@ -11912,7 +11912,7 @@
       },
       "PrivateFeed": {
         "type": "object",
-        "description": "A private package feed (see [`crate::private_feeds`]). The credential is\na separate secret.",
+        "description": "A private package feed (see `ether::private_feeds`). The credential is\na separate secret.",
         "required": [
           "id",
           "name",
@@ -12046,7 +12046,7 @@
       },
       "ProblemCause": {
         "type": "string",
-        "description": "What is wrong, for an item that closes by itself (see\n[`crate::problems`]).",
+        "description": "What is wrong, for an item that closes by itself (see\n`ether::problems`).",
         "enum": [
           "git_connection",
           "model_sign_in",
@@ -12156,7 +12156,7 @@
           },
           "hidden": {
             "type": "boolean",
-            "description": "Only its members, and the owners of the deployment, find it in the\ndirectory (see [`crate::directory`])."
+            "description": "Only its members, and the owners of the deployment, find it in the\ndirectory (see `ether::directory`)."
           },
           "id": {
             "type": "string"
@@ -12209,7 +12209,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Accounts on the Git host that may start and steer agents, besides the\npeople who can write to the repository and the people of the project:\nGitHub logins, or Azure DevOps sign-in names (see [`crate::authors`])."
+            "description": "Accounts on the Git host that may start and steer agents, besides the\npeople who can write to the repository and the people of the project:\nGitHub logins, or Azure DevOps sign-in names (see `ether::authors`)."
           },
           "version": {
             "type": "integer",
@@ -12225,7 +12225,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/WorkSource",
-                "description": "Where its work items come from, besides the ones that people add in\nEther (see [`crate::work_source`])."
+                "description": "Where its work items come from, besides the ones that people add in\nEther (see `ether::work_source`)."
               },
               {
                 "type": "null"
@@ -12236,7 +12236,7 @@
       },
       "ProjectGit": {
         "type": "object",
-        "description": "What a project narrows on the Git route of its runs (see\n[`crate::git_route`]). Nothing here can widen the deployment's policy.",
+        "description": "What a project narrows on the Git route of its runs (see\n`ether::git_route`). Nothing here can widen the deployment's policy.",
         "properties": {
           "limits": {
             "oneOf": [
@@ -12260,7 +12260,7 @@
       },
       "ProjectHelpers": {
         "type": "object",
-        "description": "The setting of a project for helpers (see [`crate::helpers`]).",
+        "description": "The setting of a project for helpers (see `ether::helpers`).",
         "properties": {
           "at_once": {
             "type": "integer",
@@ -12460,7 +12460,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether the agent can use Docker; with none, it can. The engine has a\nVM of its own, which starts at the first use ([`crate::services`])."
+            "description": "Whether the agent can use Docker; with none, it can. The engine has a\nVM of its own, which starts at the first use (`ether::services`)."
           },
           "docker_cpus": {
             "type": [
@@ -12833,7 +12833,7 @@
               "string",
               "null"
             ],
-            "description": "The run of a helper: the thread that it works for. It pushes nothing\nand tells nobody but its parent (see [`crate::helpers`])."
+            "description": "The run of a helper: the thread that it works for. It pushes nothing\nand tells nobody but its parent (see `ether::helpers`)."
           },
           "holder": {
             "type": "string",
@@ -12890,7 +12890,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Its number in the project or the personal space: 1, 2, 3. None: a\nnode of an older version started it (see [`crate::progress`]).",
+            "description": "Its number in the project or the personal space: 1, 2, 3. None: a\nnode of an older version started it (see `ether::progress`).",
             "minimum": 0
           },
           "parked": {
@@ -13955,7 +13955,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/HelperOf",
-                "description": "The thread of a helper: another agent started it, with one task. It\nis not in the lists; the thread of that agent shows it (see\n[`crate::helpers`])."
+                "description": "The thread of a helper: another agent started it, with one task. It\nis not in the lists; the thread of that agent shows it (see\n`ether::helpers`)."
               },
               {
                 "type": "null"
@@ -13969,7 +13969,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Imported",
-                "description": "The thread came from another tool: it is history that nobody writes\nin (see [`crate::import`])."
+                "description": "The thread came from another tool: it is history that nobody writes\nin (see `ether::import`)."
               },
               {
                 "type": "null"
@@ -13980,7 +13980,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/LocalSession",
-                "description": "The agent works in a terminal on the person's own computer, not in a\nsandbox (see [`crate::local_session`])."
+                "description": "The agent works in a terminal on the person's own computer, not in a\nsandbox (see `ether::local_session`)."
               },
               {
                 "type": "null"
@@ -14369,7 +14369,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "When it went out as a notification (see [`crate::push`]).",
+            "description": "When it went out as a notification (see `ether::push`).",
             "minimum": 0
           },
           "result": {
