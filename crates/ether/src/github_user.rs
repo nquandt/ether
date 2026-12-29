@@ -1,7 +1,7 @@
 //! A person's sign-in to GitHub with the deployment's GitHub App.
 //!
 //! The GitHub App that the agents use can also sign people in, with the
-//! device flow ([`crate::device_flow`]): no other app, no client secret and
+//! device flow ([`ether_git::device_flow`]): no other app, no client secret and
 //! no callback address. An owner of the app turns on "Enable Device Flow" in
 //! its settings on GitHub. The person's token reaches only what both the
 //! person and the app may reach, and what it does shows as the person.
@@ -27,14 +27,16 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::app::{App, new_id, now_ms, refused, sha256_hex};
+use crate::app::App;
 use crate::connections::repo_owners;
-use crate::device_flow::{CALL_LIMIT, DeviceFlow, Poll, SignInState};
-use crate::github::Github;
-use crate::github_app::AppKey;
-use crate::model::{Cmd, DEPLOYMENT, put_cmd};
-use crate::spaces::{Res, SpaceError, Spaces};
-use crate::types::{GitAuth, GitConn, GitHost, GithubSignIn, Secret, TokenRenewal};
+use ether_core::facts::refused;
+use ether_core::spaces::{Res, SpaceError, Spaces};
+use ether_data::model::{Cmd, DEPLOYMENT, put_cmd};
+use ether_data::types::{GitAuth, GitConn, GitHost, GithubSignIn, Secret, TokenRenewal};
+use ether_data::util::{new_id, now_ms, sha256_hex};
+use ether_git::device_flow::{CALL_LIMIT, DeviceFlow, Poll, SignInState};
+use ether_git::github::Github;
+use ether_git::github_app::AppKey;
 
 /// An access token is renewed when less than this is left.
 const MARGIN_MS: u64 = 10 * 60 * 1000;
@@ -200,7 +202,7 @@ async fn follow(
     if current(&app, &s).await.unwrap_or(false)
         && let Err(e) = app.spaces.put(DEPLOYMENT, &s).await
     {
-        crate::log_line(&format!("git: the state of a GitHub sign-in: {e}"));
+        ether_data::log::log_line(&format!("git: the state of a GitHub sign-in: {e}"));
     }
 }
 
@@ -424,7 +426,7 @@ impl Renew {
         };
         let Some(new) = Tokens::from_answer(&self.t.client_id, &v, self.now) else {
             let why = v["error"].as_str().unwrap_or("no token");
-            crate::log_line(&format!(
+            ether_data::log::log_line(&format!(
                 "git: GitHub did not renew the sign-in of {}: {why}",
                 self.conn.login
             ));

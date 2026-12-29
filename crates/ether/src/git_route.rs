@@ -46,9 +46,9 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use crate::app::App;
-pub use crate::config::GitLimits;
 use crate::gateway::Record;
-use crate::types::{GitCall, GitHost};
+use ether_data::parts::GitLimits;
+use ether_data::types::{GitCall, GitHost};
 
 /// The most bytes of a push read before its ref-update commands end.
 pub const MAX_COMMANDS: usize = 64 * 1024;
@@ -576,7 +576,7 @@ impl Drop for Call {
             status,
             result,
             ms: self.started.elapsed().as_millis() as u64,
-            created: crate::app::now_ms(),
+            created: ether_data::util::now_ms(),
         }));
     }
 }
@@ -888,7 +888,7 @@ async fn guard(app: &App, st: &GitState) -> Result<Guard, String> {
                             .await
                             .map_err(|e| e.to_string())?;
                     match h {
-                        crate::runner::Host::Github(gh) => Guard {
+                        ether_git::hosts::Host::Github(gh) => Guard {
                             default_branch: gh
                                 .default_branch(repo)
                                 .await
@@ -898,7 +898,7 @@ async fn guard(app: &App, st: &GitState) -> Result<Guard, String> {
                                 .await
                                 .map_err(|e| e.to_string())?,
                         },
-                        crate::runner::Host::Ado(a) => {
+                        ether_git::hosts::Host::Ado(a) => {
                             let (default_branch, protected) =
                                 a.branch_policy(repo).await.map_err(|e| e.to_string())?;
                             Guard {
@@ -1000,7 +1000,7 @@ async fn forward(
         } = &call.st.route.cred
         && let Ok((conn, _, _)) =
             crate::identity::token_for_sandbox(app, sandbox, *host, Some(repo)).await
-        && conn.auth != crate::types::GitAuth::Entra
+        && conn.auth != ether_data::types::GitAuth::Entra
     {
         crate::problems::Ear::new(app, &conn.id).status(status);
     }

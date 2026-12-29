@@ -17,8 +17,8 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use super::{UpdatePolicy, UpdateSettings, UpdateSource};
-use crate::release::{self, Channel, Manifest, PublicKey};
+use ether_config::updates::{UpdatePolicy, UpdateSettings, UpdateSource};
+use ether_release::{Channel, Manifest, PublicKey};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Upstream {
@@ -110,10 +110,10 @@ pub async fn offer(
     keys: &[PublicKey],
     folder: &str,
 ) -> Result<Offer, String> {
-    let bytes = fetch(client, &join(folder, release::MANIFEST)).await?;
-    let sig = fetch(client, &join(folder, release::SIGNATURE)).await?;
+    let bytes = fetch(client, &join(folder, ether_release::MANIFEST)).await?;
+    let sig = fetch(client, &join(folder, ether_release::SIGNATURE)).await?;
     let sig = String::from_utf8(sig).map_err(|_| "the signature is not text".to_string())?;
-    let manifest = release::verified(keys, &bytes, &sig)
+    let manifest = ether_release::verified(keys, &bytes, &sig)
         .map_err(|e| format!("the release in {folder}: {e}"))?;
     Ok(Offer {
         manifest,

@@ -33,18 +33,20 @@ use axum::extract::{Json, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use ether::GitHosts;
-use ether::ado::Ado;
-use ether::agent_id::{AgentId, DeploymentAssertion};
-use ether::gateway::{self, GatewayLimits, Route, RunAudit};
-use ether::git_route::{GitCred, GitLimits, GitRoute};
-use ether::model::DEPLOYMENT;
-use ether::types::{
+use ether::Node;
+use ether::gateway::{self, Route, RunAudit};
+use ether::git_route::{GitCred, GitRoute};
+use ether_bucket::token::{BoxFut, Clock};
+use ether_config::config::{GatewayLimits, NetworkKind, NodeConfig};
+use ether_data::model::DEPLOYMENT;
+use ether_data::parts::GitLimits;
+use ether_data::types::{
     ActsAs, Agent, AgentIdSetup, BackendKind, GitAuth, GitCall, GitHost, MsAccount,
 };
-use ether::{NetworkKind, Node, NodeConfig};
-use ether_bucket::token::{BoxFut, Clock};
+use ether_git::ado::Ado;
+use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
+use ether_sign_in::agent_id::{AgentId, DeploymentAssertion};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use fake_entra::{ADMIN, Browser, MI_ASSERTION, USERS, ado_who};
 use serde_json::{Value, json};
@@ -104,7 +106,7 @@ async fn an_agent_user_token_follows_the_chain_and_is_kept_until_five_minutes_be
         identity_client_id: FIXER_ID.into(),
         user: FIXER_USER.into(),
     };
-    let scope = ether::ado::ado_scope();
+    let scope = ether_git::ado::ado_scope();
 
     let t = id.user_token(&fixer, &scope).await.unwrap();
     assert_eq!(

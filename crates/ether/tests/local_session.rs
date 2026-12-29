@@ -34,12 +34,14 @@ use std::time::{Duration, Instant};
 
 use axum::http::header;
 use axum::response::IntoResponse;
-use ether::chat::{Chat, Options, Place, listen};
-use ether::chat_session;
-use ether::client::{Api, ClientFile, Login};
-use ether::model::DEPLOYMENT;
-use ether::types::Backend;
-use ether::{GitHosts, NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_client::chat::{Chat, Options, Place, listen};
+use ether_client::chat_session;
+use ether_client::client::{Api, ClientFile, Login};
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::Backend;
+use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -496,8 +498,7 @@ async fn the_tools_are_the_ones_of_the_assistant_in_a_sandbox() {
     use ether::tools::registry::{Who, core};
     let mut w = world().await;
     let t = Terminal::open(&w.ben, "s-1").await;
-    let names =
-        |t: &[ether::runner_protocol::Tool]| t.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    let names = |t: &[ether_api::tools::Tool]| t.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&t.chat.setup.tools), names(&core(Who::Assistant)));
 
     t.says("user", "Make a project for the label tool").await;

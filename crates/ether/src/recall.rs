@@ -19,11 +19,11 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::app::App;
-use crate::model::Query;
-use crate::spaces::SpaceError;
-use crate::types::{Person, Project};
+use ether_core::spaces::SpaceError;
+use ether_data::model::Query;
+use ether_data::types::{Person, Project};
 
-pub use ether_data::recall::*;
+use ether_data::recall::*;
 
 // ---- The search across spaces ----
 
@@ -285,7 +285,11 @@ pub async fn search_in(app: &App, reach: &Reach, f: &Filter) -> Result<SearchRes
         let Some(t) = &h.thread else { continue };
         let at = (h.space.clone(), t.clone());
         if !parents.contains_key(&at) {
-            let of = match app.spaces.get::<crate::types::Thread>(&at.0, &at.1).await {
+            let of = match app
+                .spaces
+                .get::<ether_data::types::Thread>(&at.0, &at.1)
+                .await
+            {
                 Ok(Some(t)) => crate::helpers::parent(app, &t).await.ok().flatten(),
                 _ => None,
             };
@@ -366,7 +370,7 @@ pub async fn read_thread_in(
     space: &str,
     id: &str,
 ) -> Result<String, String> {
-    use crate::types::{Message, Run, Step, StepKind, Thread};
+    use ether_data::types::{Message, Run, Step, StepKind, Thread};
     let team = app
         .deployment()
         .await

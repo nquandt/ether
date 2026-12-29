@@ -10,7 +10,7 @@
 //!   (`egress-ca`, the same store and protection as the other deployment
 //!   secrets: the deployment space, never returned by the API). A node on
 //!   Azure that runs a local group reads it from Key Vault first
-//!   (`ether-egress-ca`, the node's [`crate::container::SecretStore`]); the
+//!   (`ether-egress-ca`, the node's [`ether_sign_in::key_vault::SecretStore`]); the
 //!   ACA group needs no Ether CA (the platform's egress proxy terminates TLS
 //!   with its own CA).
 //! - **Only the public certificate goes into a sandbox** ([`DeploymentCa::cert_pem`]).
@@ -214,7 +214,7 @@ fn pem_der(pem: &str) -> Option<Vec<u8>> {
 pub async fn load(
     app: &crate::app::App,
     deployment: &str,
-    vault: Option<&dyn crate::container::SecretStore>,
+    vault: Option<&dyn ether_sign_in::key_vault::SecretStore>,
 ) -> Result<DeploymentCa, String> {
     if let Some(v) = vault
         && let Some(text) = v.secret(KEY_VAULT_SECRET).await?
@@ -241,7 +241,7 @@ pub async fn load(
         .map_err(|e| e.to_string())?
         .ok_or("the egress CA was not stored")?;
     let s: StoredCa = serde_json::from_str(&text).map_err(|e| format!("{SECRET_ID}: {e}"))?;
-    crate::log_line("egress: made the deployment's egress CA");
+    ether_data::log::log_line("egress: made the deployment's egress CA");
     DeploymentCa::from_stored(deployment, &s)
 }
 

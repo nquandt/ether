@@ -8,7 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use super::linux::systemd_quote;
-use super::{Env, Os, Plan, Step, cmd};
+use super::{Env, Plan, Step, cmd};
+use ether_os::Os;
 
 const LABEL: &str = "ether.chat";
 const UNIT: &str = "ether-chat.service";

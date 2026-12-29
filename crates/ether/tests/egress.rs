@@ -27,19 +27,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Request, State};
-use ether::config::{EgressConfig, FeedHost};
+use ether::Node;
 use ether::egress_gw::{self, NodeEgress};
 use ether::egress_gw::{Credential, CredentialSource, Purpose, RuledSandbox};
-use ether::gateway::{self, GatewayLimits, Route as GwRoute, RunAudit};
-use ether::git_route::{GitCred, GitLimits, GitRoute, Guard};
-use ether::github_public::PublicGithub;
-use ether::sandbox::Secret;
-use ether::sandbox::egress::{
+use ether::gateway::{self, Route as GwRoute, RunAudit};
+use ether::git_route::{GitCred, GitRoute, Guard};
+use ether_config::config::{EgressConfig, FeedHost, GatewayLimits, NetworkKind, NodeConfig};
+use ether_config::github_public::PublicGithub;
+use ether_data::parts::GitLimits;
+use ether_data::types::{BackendKind, EgressCall, GitCall, GitHost};
+use ether_git::hosts::GitHosts;
+use ether_mesh::node_id;
+use ether_sandbox::sandbox::Secret;
+use ether_sandbox::sandbox::egress::{
     EgressHooks, EgressPolicy, EgressProxy, EgressRecord, Route, RuledCall,
 };
-use ether::types::{BackendKind, EgressCall, GitCall, GitHost};
-use ether::{GitHosts, NetworkKind, Node, NodeConfig};
-use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -418,7 +420,7 @@ async fn a_sandbox_reaches_github_with_no_token_and_the_node_adds_it() {
         let _ = got_tx.send(b);
     });
     let policy = EgressPolicy::only(Route::https("127.0.0.1", plain_port)).with_ruled(
-        egress_gw::ruled_hosts(&cfg),
+        ether_config::ruled::ruled_hosts(&cfg),
         vec![],
         Secret::new(key.clone()),
     );
@@ -612,8 +614,14 @@ async fn a_call_that_the_aca_egress_proxy_rewrote_gets_the_credential_at_the_nod
     let sb = tmp.path().join("sandbox");
     std::fs::create_dir_all(&sb).unwrap();
     let extra = vec![
-        format!("http.extraHeader={}: {key}", egress_gw::KEY_HEADER),
-        format!("http.extraHeader={}: github.com", egress_gw::HOST_HEADER),
+        format!(
+            "http.extraHeader={}: {key}",
+            ether_sandbox::names::KEY_HEADER
+        ),
+        format!(
+            "http.extraHeader={}: github.com",
+            ether_sandbox::names::HOST_HEADER
+        ),
     ];
     let url = format!("http://{gw}/acme/app.git");
     ok(&sb, &extra, &["clone", "-q", &url, "work"]).await;
@@ -628,8 +636,8 @@ async fn a_call_that_the_aca_egress_proxy_rewrote_gets_the_credential_at_the_nod
         .get(format!(
             "http://{gw}/acme/app.git/info/refs?service=git-upload-pack"
         ))
-        .header(egress_gw::KEY_HEADER, "egk_forged")
-        .header(egress_gw::HOST_HEADER, "github.com")
+        .header(ether_sandbox::names::KEY_HEADER, "egk_forged")
+        .header(ether_sandbox::names::HOST_HEADER, "github.com")
         .send()
         .await
         .unwrap();
@@ -639,8 +647,8 @@ async fn a_call_that_the_aca_egress_proxy_rewrote_gets_the_credential_at_the_nod
         .get(format!(
             "http://{gw}/acme/app.git/info/refs?service=git-upload-pack"
         ))
-        .header(egress_gw::KEY_HEADER, &key)
-        .header(egress_gw::HOST_HEADER, "github.com")
+        .header(ether_sandbox::names::KEY_HEADER, &key)
+        .header(ether_sandbox::names::HOST_HEADER, "github.com")
         .header("authorization", "token ether-managed")
         .send()
         .await
@@ -1264,8 +1272,11 @@ async fn git_clones_another_public_repository_and_cannot_push_to_it() {
     let egress = NodeEgress::new(node.app().clone(), "dep-1", cfg.clone());
     let proxy = EgressProxy::new();
     assert!(proxy.set_hooks(egress.clone()));
-    let policy =
-        EgressPolicy::deny_all().with_ruled(egress_gw::ruled_hosts(&cfg), vec![], Secret::new(key));
+    let policy = EgressPolicy::deny_all().with_ruled(
+        ether_config::ruled::ruled_hosts(&cfg),
+        vec![],
+        Secret::new(key),
+    );
     let addr = proxy
         .open(sandbox, policy, [127, 0, 0, 1].into())
         .await
@@ -1357,11 +1368,14 @@ impl CredentialSource for ProofToken {
 async fn a_command_reaches_the_package_hosts_through_the_presets() {
     let command = std::env::var("ETHER_FEEDS_PROOF").expect("ETHER_FEEDS_PROOF is set");
     let list = std::env::var("ETHER_FEEDS_PROOF_LIST").unwrap_or_else(|_| {
-        let names: Vec<_> = ether::feeds::PRESETS.iter().map(|p| p.name).collect();
+        let names: Vec<_> = ether_config::feeds::PRESETS
+            .iter()
+            .map(|p| p.name)
+            .collect();
         names.join(",")
     });
     let cfg = EgressConfig {
-        feeds: ether::feeds::parse(&list).unwrap(),
+        feeds: ether_config::feeds::parse(&list).unwrap(),
         ..Default::default()
     };
     let tmp = TempDir::new().unwrap();
@@ -1393,8 +1407,11 @@ async fn a_command_reaches_the_package_hosts_through_the_presets() {
         inner: egress.clone(),
         tx,
     })));
-    let policy =
-        EgressPolicy::deny_all().with_ruled(egress_gw::ruled_hosts(&cfg), vec![], Secret::new(key));
+    let policy = EgressPolicy::deny_all().with_ruled(
+        ether_config::ruled::ruled_hosts(&cfg),
+        vec![],
+        Secret::new(key),
+    );
     let addr = proxy
         .open(sandbox, policy, [127, 0, 0, 1].into())
         .await

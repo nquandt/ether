@@ -19,7 +19,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-pub use ether_os::Os;
+use ether_os::Os;
 use serde_json::Value;
 
 pub mod apply;
@@ -182,7 +182,7 @@ pub struct Options {
     pub purge: bool,
     /// `--update-source` and `--update-policy`: the update settings the
     /// node writes if the deployment has none.
-    pub update_seed: Option<crate::update::UpdateSeed>,
+    pub update_seed: Option<ether_config::updates::UpdateSeed>,
     /// `--update-key`: a release key for the supervisor to trust, besides
     /// the pinned ones. Only this is done.
     pub update_key: Option<String>,
@@ -711,7 +711,7 @@ fn supervised_program_steps(plan: &mut Plan, env: &Env, layout: &Layout) -> Resu
 
 /// The plan of `ether install --update-key`: only the key.
 fn update_key_plan(layout: &Layout, key: &str) -> Result<Plan, String> {
-    let k: crate::release::PublicKey = key
+    let k: ether_release::PublicKey = key
         .trim()
         .parse()
         .map_err(|e| format!("--update-key: {e}"))?;
@@ -1013,9 +1013,11 @@ pub(crate) mod tests {
     #[test]
     fn the_update_flags_go_into_the_config_as_a_seed() {
         let mut o = Options::new(Scope::System);
-        o.update_seed = Some(crate::update::UpdateSeed {
-            source: Some(crate::update::parse_source("mirror:https://m.example/ether").unwrap()),
-            policy: Some(crate::update::parse_policy("auto:02:00-04:00").unwrap()),
+        o.update_seed = Some(ether_config::updates::UpdateSeed {
+            source: Some(
+                ether_config::updates::parse_source("mirror:https://m.example/ether").unwrap(),
+            ),
+            policy: Some(ether_config::updates::parse_policy("auto:02:00-04:00").unwrap()),
         });
         let plan = install_plan(&env(Os::Linux), &o).unwrap();
         let edit = plan

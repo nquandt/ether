@@ -1,7 +1,7 @@
 //! The node under the Windows service manager (`ether run --service`).
 //!
 //! `ether install --scope system` creates the service (see
-//! [`crate::install::windows`]); this module is what the service runs.
+//! [`ether_install::install::windows`]); this module is what the service runs.
 //! [`ether_os::service`] talks to the service manager.
 
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::time::Duration;
 use ether_os::service::Service;
 
 use crate::Error;
-use crate::update::Supervisor;
+use ether_install::update::Supervisor;
 
 /// Past the node's own stop bound: if the stop is still not done then,
 /// the process reports Stopped and exits.
@@ -44,34 +44,34 @@ fn log(data: &Path, line: &str) {
 
 /// Runs the node until the service stops, and gives the exit code.
 fn serve(service: &mut Service, data: &Path, sup: Supervisor) -> Result<u32, Error> {
-    crate::update::mark_process_start();
+    ether_install::update::mark_process_start();
     let began = std::time::Instant::now();
     // The timing lines of the start, the stop and an update.
-    crate::log_to_file(data.join("ether.log"));
+    ether_data::log::log_to_file(data.join("ether.log"));
     let rt = tokio::runtime::Runtime::new()?;
     // After a stop for an update: the config and when the stop began,
     // for the restart note that the new version logs.
-    let mut note: Option<(crate::NodeConfig, u64)> = None;
+    let mut note: Option<(ether_config::config::NodeConfig, u64)> = None;
     let res = rt.block_on(async {
-        let mut cfg = crate::NodeConfig::load(data)?;
+        let mut cfg = ether_config::config::NodeConfig::load(data)?;
         // The earlier version is back in place: stop with an error so
         // that the recovery actions start it.
-        if crate::update::startup(&cfg, sup) {
+        if ether_install::update::startup(&cfg, sup) {
             return Ok(true);
         }
         let checked = std::time::Instant::now();
         if let Some(note) = crate::node_group::check_slots(&mut cfg).await {
             log(data, &note);
         }
-        crate::log_line(&format!(
+        ether_data::log::log_line(&format!(
             "start: the sandbox check took {} ms",
             checked.elapsed().as_millis()
         ));
         // Under the Ether supervisor (an app slot): its session first.
-        let sup_stop = crate::supervised::open_session(sup)?;
+        let sup_stop = ether_install::supervised::open_session(sup)?;
         let node = crate::Node::start(data, &cfg, None, ether_trust::SystemWall).await?;
         service.running()?;
-        crate::log_line(&format!(
+        ether_data::log::log_line(&format!(
             "serving {} ms after the process started",
             began.elapsed().as_millis()
         ));
@@ -80,12 +80,12 @@ fn serve(service: &mut Service, data: &Path, sup: Supervisor) -> Result<u32, Err
         let restart = tokio::select! {
             _ = service.stop_asked() => false,
             _ = node.restart_requested() => true,
-            _ = crate::supervised::stopped(sup_stop) => false,
+            _ = ether_install::supervised::stopped(sup_stop) => false,
         };
 
         // The node's stop is bounded; the hard bound past it holds even
         // if the runtime is stuck.
-        let stop_began = crate::app::now_ms();
+        let stop_began = ether_data::util::now_ms();
         service
             .stop_within(cfg.stop_bound() + HARD_MARGIN, node.stop())
             .await;
@@ -98,14 +98,14 @@ fn serve(service: &mut Service, data: &Path, sup: Supervisor) -> Result<u32, Err
     // connection that the HTTP server let go) must not hold the process.
     let left = std::time::Instant::now();
     rt.shutdown_timeout(Duration::from_secs(1));
-    crate::log_line(&format!(
+    ether_data::log::log_line(&format!(
         "stop: the runtime ended in {} ms",
         left.elapsed().as_millis()
     ));
     if let Some((cfg, stop_began)) = &note
         && sup != Supervisor::Ether
     {
-        crate::update::write_restart_note(cfg, *stop_began);
+        ether_install::update::write_restart_note(cfg, *stop_began);
     }
     // A non-zero code is a failure to the service manager, and its
     // recovery actions (`sc failure`, `sc failureflag 1`) start the

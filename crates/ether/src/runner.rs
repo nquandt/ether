@@ -4,7 +4,7 @@
 //! A run has a session lease with an epoch (`RunTake`). Every commit carries
 //! the epoch, so the leader refuses a commit from a node that lost the run.
 
-pub use ether_git::hosts::Host;
+use ether_git::hosts::Host;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -14,20 +14,22 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::app::*;
-use crate::failure::{FailedTry, Failure};
 use crate::gateway;
-use crate::harness::{Pi, SandboxKind, Spec};
-use crate::model::{Cmd, DEPLOYMENT, Query, merge};
 use crate::remote::Remote;
 use crate::runner_protocol::{CheckpointRepo, StageSetup};
-use crate::sandbox::Size;
-use crate::sandbox_settings::{MoreRoom, SandboxLimits};
-use crate::spaces::{Res, SpaceError};
-use crate::start_steps::{Start, StartState, StartWhat};
 use crate::throttle::Why as Limit;
 use crate::tools::registry::Who;
-use crate::types::*;
 use ether_api::tools::tool_title;
+use ether_core::facts::refused;
+use ether_core::spaces::{Res, SpaceError};
+use ether_data::failure::{FailedTry, Failure};
+use ether_data::model::{Cmd, DEPLOYMENT, Query, merge};
+use ether_data::sandbox_settings::{MoreRoom, SandboxLimits};
+use ether_data::start_steps::{Start, StartState, StartWhat};
+use ether_data::types::*;
+use ether_data::util::{key_id, new_id, now_ms, random_hex};
+use ether_sandbox::harness::{Pi, SandboxKind, Spec};
+use ether_sandbox::sandbox::Size;
 
 mod waiting;
 
@@ -109,7 +111,7 @@ pub(crate) async fn actor(
         return Err(refused(INACTIVE));
     }
     let deployment = app.deployment().await?;
-    let is_team = deployment.as_ref().and_then(|d| d.mode) == Some(crate::types::Mode::Team);
+    let is_team = deployment.as_ref().and_then(|d| d.mode) == Some(ether_data::types::Mode::Team);
     let team = deployment.map(|d| d.team_space).unwrap_or_default();
     let project = match &thread.project {
         Some(p) => app.spaces.get::<Project>(&team, p).await?,
@@ -291,7 +293,7 @@ pub async fn read_late(app: &App, space: &str, run: &str) -> Res<Option<Run>> {
         return Ok(None);
     }
     let q = Query::List {
-        kind: <Message as crate::model::Obj>::KIND.into(),
+        kind: <Message as ether_data::model::Obj>::KIND.into(),
         parent: Some(run.thread.clone()),
         after: Some(run.seen_message as i64),
         limit: Some(50),
@@ -316,7 +318,7 @@ pub async fn late_tick(app: &App, spaces: &[String]) -> Res<()> {
     let since = now_ms().saturating_sub(LATE);
     for space in spaces.iter().filter(|s| app.spaces.leads(s)) {
         let q = Query::List {
-            kind: <Run as crate::model::Obj>::KIND.into(),
+            kind: <Run as ether_data::model::Obj>::KIND.into(),
             parent: None,
             after: None,
             limit: Some(200),
@@ -420,13 +422,13 @@ async fn start_run_as(
         .await?
         .ok_or_else(|| refused("no such thread"))?;
     if thread.imported.is_some() {
-        return Err(refused(crate::import::READ_ONLY));
+        return Err(refused(ether_data::parts::READ_ONLY));
     }
     if thread.local.is_some() {
         return Err(refused(crate::local_session::IN_THE_TERMINAL));
     }
     if thread.helper.is_some() {
-        return Err(refused(crate::helpers::FOR_ITS_PARENT));
+        return Err(refused(ether_data::parts::FOR_ITS_PARENT));
     }
     if let Some(id) = &key
         && let Some(r) = app.spaces.get::<Run>(space, id).await?
@@ -490,7 +492,7 @@ async fn start_run_as(
     };
     // All in one write: a run that is in the store has its session and the
     // thread's changes, and its thread shows it.
-    let mut more = vec![crate::model::patch_cmd::<Thread>(
+    let mut more = vec![ether_data::model::patch_cmd::<Thread>(
         &thread.id,
         json!({"run": run.id, "state": ThreadState::Running, "worker": worker, "updated": now}),
     )];
@@ -741,7 +743,7 @@ pub async fn retry(app: &App, person: &Person, space: &str, run: &str, more: boo
         return Err(refused(crate::api::ARCHIVED));
     }
     if r.helper.is_some() {
-        return Err(refused(crate::helpers::FOR_ITS_PARENT));
+        return Err(refused(ether_data::parts::FOR_ITS_PARENT));
     }
     if r.state != RunState::Failed {
         return Err(refused("only a failed run starts again"));
@@ -843,9 +845,9 @@ pub struct Runner {
     /// The microsandbox home of the node (`msb_home` in the config).
     pub msb_home: Option<std::path::PathBuf>,
     /// The limits of a run on the model gateway.
-    pub gateway_limits: crate::gateway::GatewayLimits,
+    pub gateway_limits: ether_config::config::GatewayLimits,
     /// The limits of a run on the Git route.
-    pub git_limits: crate::git_route::GitLimits,
+    pub git_limits: ether_data::parts::GitLimits,
     /// The folder of the Git mirror cache, if it is on.
     pub git_mirror: Option<PathBuf>,
     /// How long a run that waits on a question keeps its sandbox
@@ -857,7 +859,7 @@ pub struct Runner {
     /// The sandbox group of this machine. A run whose kind can run
     /// `ether-runner` goes through it (see [`runner_command`]); none: every
     /// run takes the stdio path.
-    pub group: Option<Arc<dyn crate::sandbox::SandboxGroup>>,
+    pub group: Option<Arc<dyn ether_sandbox::sandbox::SandboxGroup>>,
     /// The deployment and this node, for sandbox names and labels.
     pub deployment: String,
     pub node_id: String,
@@ -865,7 +867,7 @@ pub struct Runner {
     pub listener: std::net::SocketAddr,
     /// The image and the node's address for runs on the ACA sandbox group,
     /// from the node setting `aca`; none: no runs on it.
-    pub aca_runs: Option<crate::sandbox::aca::AcaRuns>,
+    pub aca_runs: Option<ether_sandbox::sandbox::aca::AcaRuns>,
     /// The node's egress gateway (see [`crate::egress_gw`]).
     pub egress: Option<Arc<crate::egress_gw::NodeEgress>>,
     /// The local group's egress proxy sends the ruled hosts' calls to the
@@ -1312,26 +1314,29 @@ impl Runner {
             return None;
         }
         let group = self.group.as_ref()?;
-        let sb = crate::sandbox::SandboxRef {
+        let sb = ether_sandbox::sandbox::SandboxRef {
             name: r.runner_sandbox.clone(),
             kind: self.sandbox,
         };
         let info = group.inspect(&sb).await.ok().flatten()?;
-        if info.state != crate::sandbox::SandboxState::Running {
+        if info.state != ether_sandbox::sandbox::SandboxState::Running {
             return None;
         }
         let shared = self.app.group_shared.load(Ordering::SeqCst);
         if !shared
-            && !info.label(crate::sandbox::LABEL_NODE).is_some_and(|l| {
-                l == self.app.node_id || l == crate::sandbox::label_value(&self.app.node_id)
-            })
+            && !info
+                .label(ether_sandbox::sandbox::LABEL_NODE)
+                .is_some_and(|l| {
+                    l == self.app.node_id
+                        || l == ether_sandbox::sandbox::label_value(&self.app.node_id)
+                })
         {
             return None;
         }
         // A sandbox that an earlier run of the thread made: the kept record
         // says whether this run has it for sure.
-        let made = info.label(crate::sandbox::LABEL_RUN)?;
-        let origin = if made == r.id || made == crate::sandbox::label_value(&r.id) {
+        let made = info.label(ether_sandbox::sandbox::LABEL_RUN)?;
+        let origin = if made == r.id || made == ether_sandbox::sandbox::label_value(&r.id) {
             None
         } else {
             let k = self
@@ -1360,8 +1365,8 @@ impl Runner {
         &self,
         space: &str,
         r: &Run,
-        mine: Option<&crate::sandbox::Capacity>,
-        others: &[(String, crate::sandbox::Capacity)],
+        mine: Option<&ether_sandbox::sandbox::Capacity>,
+        others: &[(String, ether_sandbox::sandbox::Capacity)],
     ) {
         let mut all = others.to_vec();
         if let Some(m) = mine {
@@ -1625,7 +1630,7 @@ impl Runner {
         if let Some(at) = &pull.merged_at {
             next.merged_at = pr
                 .merged_at
-                .or_else(|| crate::triggers::ms_of_iso(at))
+                .or_else(|| ether_data::util::ms_of_iso(at))
                 .or_else(|| Some(now_ms()));
         }
         let fresh = judged.fresh;
@@ -1706,7 +1711,7 @@ impl Runner {
                 checks
                     .failed
                     .iter()
-                    .map(|n| crate::authors::one_line(n))
+                    .map(|n| ether_git::events::one_line(n))
                     .collect::<Vec<_>>()
                     .join(", "),
                 crate::authors::as_data(&checks.details)
@@ -1851,7 +1856,7 @@ impl GitCtx {
     /// The Git route of a run on `repo` and `branch`: the sandbox names the
     /// repository `<host>/<repo>` (on Azure DevOps
     /// `<org URL without the scheme>/<project>/<repo>`, see
-    /// [`crate::ado::Ado::route_name`]), and the node adds the run's
+    /// [`ether_git::ado::Ado::route_name`]), and the node adds the run's
     /// credential at each call. A project's policy narrows the node's limits.
     fn route(
         &self,
@@ -1859,7 +1864,7 @@ impl GitCtx {
         sandbox: &str,
         repo: &RunRepo,
         project: Option<&Project>,
-        limits: crate::git_route::GitLimits,
+        limits: ether_data::parts::GitLimits,
         mirror: Option<PathBuf>,
     ) -> crate::git_route::GitRoute {
         let branch = repo.branch.clone().unwrap_or_default();
@@ -2101,7 +2106,7 @@ impl Job {
         step: Option<(StepKind, String, Option<String>)>,
         patch: Value,
         state: Option<Value>,
-        effects: Vec<crate::model::NewEffect>,
+        effects: Vec<ether_data::model::NewEffect>,
     ) -> Result<(), String> {
         self.commit_and(step, patch, state, effects, Vec::new())
             .await
@@ -2115,7 +2120,7 @@ impl Job {
         step: Option<(StepKind, String, Option<String>)>,
         patch: Value,
         state: Option<Value>,
-        effects: Vec<crate::model::NewEffect>,
+        effects: Vec<ether_data::model::NewEffect>,
         more: Vec<Cmd>,
     ) -> Result<Vec<Value>, String> {
         let now = now_ms();
@@ -2196,7 +2201,7 @@ impl Job {
         }
         // Keep the local copy in step with what was committed.
         let mut v = serde_json::to_value(&self.run).expect("runs serialize");
-        crate::model::merge_obj("run", &mut v, &patch);
+        ether_data::model::merge_obj("run", &mut v, &patch);
         if let Ok(r) = serde_json::from_value(v) {
             self.run = r;
         }
@@ -2346,7 +2351,7 @@ impl Job {
             .map_err(|e| e.to_string())?;
         let session = st["session"]
             .as_str()
-            .and_then(|s| crate::harness::with_answer(s, &answer));
+            .and_then(|s| ether_sandbox::harness::with_answer(s, &answer));
         if session.is_none() {
             // No open question in the session: give the answer as a message.
             self.note = Some(match &wait {
@@ -2379,7 +2384,7 @@ impl Job {
         if let (Some(w), Some(call)) = (wait, &run.ui_request) {
             let done = crate::helpers::heard(&self.r.app, &self.space, call, &w.told).await;
             if let Err(e) = done {
-                crate::log_line(&format!("[{}] the wait has no mark: {e}", run.id));
+                ether_data::log::log_line(&format!("[{}] the wait has no mark: {e}", run.id));
             }
         }
     }
@@ -2562,7 +2567,7 @@ impl Job {
         let sandbox = match (&adopt, &reuse) {
             (Some(a), _) => a.sandbox.clone(),
             (_, Some((_, h))) => h.rec.id.clone(),
-            _ => crate::sandbox::sandbox_name(&self.r.deployment, &self.run.id, self.epoch),
+            _ => ether_sandbox::sandbox::sandbox_name(&self.r.deployment, &self.run.id, self.epoch),
         };
         if reuse.is_none() {
             crate::identity::bind(&app, &sandbox, &self.space, &self.run.id, &self.run.acts_as)
@@ -2715,7 +2720,9 @@ impl Job {
                         .ok_or("a bad kept record")?;
                 }
                 Err(e) => {
-                    crate::log_line(&format!("[{sandbox}] the kept sandbox was not taken: {e}"));
+                    ether_data::log::log_line(&format!(
+                        "[{sandbox}] the kept sandbox was not taken: {e}"
+                    ));
                     self.again = true;
                     return Err(e);
                 }
@@ -2761,7 +2768,7 @@ impl Job {
         // the run was made.
         if let ActsAs::Owner { person } = &self.run.acts_as {
             let team = app.deployment().await.map_err(|e| e.to_string())?;
-            let team = team.and_then(|d| d.mode) == Some(crate::types::Mode::Team);
+            let team = team.and_then(|d| d.mode) == Some(ether_data::types::Mode::Team);
             if !backend.is_personal() && !backend.serves_person(person, team) {
                 return Err(OWN_MODEL.into());
             }
@@ -2783,7 +2790,7 @@ impl Job {
         // seq of its last audit record.
         let earlier = app
             .spaces
-            .every::<crate::types::GatewayCall>(&self.space, Some(&self.run.id))
+            .every::<ether_data::types::GatewayCall>(&self.space, Some(&self.run.id))
             .await
             .unwrap_or_default();
         let calls = earlier.last().map_or(0, |c| c.seq);
@@ -3251,7 +3258,7 @@ impl Job {
             .trim()
             .is_empty()
         {
-            return Err(crate::failure::empty_repo(&g.repo.name));
+            return Err(ether_data::failure::empty_repo(&g.repo.name));
         }
         git(&dir, &["checkout", "-q", &base]).await?;
         git(&dir, &["checkout", "-q", "-B", &branch]).await?;
@@ -3486,7 +3493,7 @@ impl Job {
 
     /// The sandbox of a finished run does not stay after all.
     async fn end_idle(&mut self, idle: crate::remote::Idle, why: &str) {
-        crate::log_line(&format!(
+        ether_data::log::log_line(&format!(
             "[{}] the sandbox is not kept: {why}",
             idle.sb.name
         ));
@@ -3546,7 +3553,7 @@ impl Job {
                 json!({"node": rec.node, "run": null, "ready": false, "acked": acked,
                        "warm_until": warm_until, "until": until, "idle": now}),
             ),
-            None => crate::model::insert_cmd(&rec),
+            None => ether_data::model::insert_cmd(&rec),
         };
         // Before the write: the next run of the thread may come at once.
         let place = app.keeper.reserve(&rec);
@@ -3571,7 +3578,7 @@ impl Job {
         let mut failed = None;
         let mut key = None;
         if idle.layer.ruled() {
-            let k = crate::sandbox::Secret::new(crate::egress_gw::new_key());
+            let k = ether_sandbox::sandbox::Secret::new(crate::egress_gw::new_key());
             match idle
                 .group
                 .set_egress(&idle.sb, &idle.layer.policy(Some(&k)))
@@ -3639,7 +3646,7 @@ impl Job {
             .hosts(&self.r.app, self.run.project.as_deref())
             .await
             .map_err(|e| format!("the private feeds: {e}"))?;
-        for h in crate::egress_gw::ruled_hosts(cfg) {
+        for h in ether_config::ruled::ruled_hosts(cfg) {
             if !ruled.contains(&h) {
                 ruled.push(h);
             }
@@ -3648,7 +3655,7 @@ impl Job {
             ruled,
             bypass: cfg.bypass.clone(),
             github: cfg.github.to_string(),
-            key: crate::sandbox::Secret::new(crate::egress_gw::new_key()),
+            key: ether_sandbox::sandbox::Secret::new(crate::egress_gw::new_key()),
             trust,
             rewrite_to,
         }))
@@ -3662,7 +3669,7 @@ impl Job {
     fn remote_kind(
         &self,
     ) -> Option<(
-        Arc<dyn crate::sandbox::SandboxGroup>,
+        Arc<dyn ether_sandbox::sandbox::SandboxGroup>,
         SandboxKind,
         Vec<String>,
     )> {
@@ -3691,7 +3698,7 @@ impl Job {
         let p = self
             .app()
             .spaces
-            .get::<Person>(crate::model::DEPLOYMENT, person)
+            .get::<Person>(ether_data::model::DEPLOYMENT, person)
             .await
             .ok()
             .flatten()?;
@@ -3946,7 +3953,7 @@ impl Job {
             && let Some(person) = self.who_waits().await?
         {
             let n = crate::notice::Notice::of_quiet(&self.run, person, id, now);
-            more.push(crate::model::put_cmd(&n));
+            more.push(ether_data::model::put_cmd(&n));
         }
         self.commit_and(None, json!({"quiet": quiet}), None, Vec::new(), more)
             .await?;
@@ -3978,13 +3985,13 @@ impl Job {
                 .as_str()
                 .map(|s| s.chars().take(n).collect::<String>())
         };
-        if ev["what"] == crate::start_steps::READY {
+        if ev["what"] == ether_data::start_steps::READY {
             let mut patch = self.start_ready().unwrap_or_else(|| json!({}));
             patch["activity"] = json!("Thinking");
             return self.commit(None, patch, None).await;
         }
         let title = cut("title", 200).unwrap_or_default();
-        let what = crate::start_steps::what_of(ev["what"].as_str());
+        let what = ether_data::start_steps::what_of(ev["what"].as_str());
         let state = match ev["state"].as_str() {
             Some("running") => StartState::Running,
             Some("failed") => StartState::Failed,
@@ -4278,7 +4285,7 @@ impl Job {
     async fn on_tool(&mut self, ev: &Value, pi: &Harness, ws: &Path) -> Result<(), String> {
         let name = ev["toolName"].as_str().unwrap_or("tool");
         // Their steps come with the answer.
-        if name == "ask_person" || name == crate::helpers::WAIT && ev["isError"] != true {
+        if name == "ask_person" || name == ether_api::helpers::WAIT && ev["isError"] != true {
             return Ok(());
         }
         let title = tool_title(&ev["toolName"], &ev["args"], true);
@@ -4306,7 +4313,7 @@ impl Job {
         {
             patch["end_choice"] = json!(c);
         }
-        if matches!(name, "write" | "edit" | "bash" | crate::helpers::TAKE)
+        if matches!(name, "write" | "edit" | "bash" | ether_api::helpers::TAKE)
             && !self.run.repos.is_empty()
         {
             let now = match pi {
@@ -4314,7 +4321,7 @@ impl Job {
                 Harness::Remote(r) => r.changes(),
             };
             let saved = self.save_changes(&now).await?;
-            crate::model::merge(&mut patch, &saved);
+            ether_data::model::merge(&mut patch, &saved);
         }
         let kind = if ev["isError"] == true {
             StepKind::Error
@@ -4339,7 +4346,7 @@ impl Job {
             ev["name"].as_str().unwrap_or_default().to_string(),
         );
         let mut take = None;
-        let answer = if name == crate::helpers::WAIT {
+        let answer = if name == ether_api::helpers::WAIT {
             let waits = match self.waits_now() {
                 true => Err(ONE_WAIT.to_string()),
                 false => crate::helpers::wait(&app, &self.run, &call, &ev["args"]).await,
@@ -4348,7 +4355,7 @@ impl Job {
                 Ok(w) => return self.wait_for_helpers(call, w).await,
                 Err(e) => Err(e),
             }
-        } else if name == crate::helpers::TAKE {
+        } else if name == ether_api::helpers::TAKE {
             let can = matches!(&*pi, Harness::Remote(r) if r.can(crate::runner_protocol::TAKE));
             let to = &self.r.deployment;
             match crate::helpers::take(&app, to, &self.run, &call, &ev["args"], can).await {
@@ -4670,7 +4677,7 @@ impl Job {
     /// commit with `effects`.
     async fn settle(
         &mut self,
-        effects: Vec<crate::model::NewEffect>,
+        effects: Vec<ether_data::model::NewEffect>,
         stay: &[String],
     ) -> Result<(), String> {
         let kept = || self.run.repos.iter().filter(|r| r.kept);
@@ -5033,9 +5040,9 @@ impl Job {
             Err(e) => {
                 eprintln!("run {}: {e}", self.run.id);
                 // The same words, whoever found it; and no try can end it.
-                let empty = crate::failure::is_empty_repo(&e);
+                let empty = ether_data::failure::is_empty_repo(&e);
                 let e = match self.run.repos.as_slice() {
-                    [r] if empty => crate::failure::empty_repo(&r.name),
+                    [r] if empty => ether_data::failure::empty_repo(&r.name),
                     _ => e,
                 };
                 let failure = self.failure(&e);
@@ -5148,10 +5155,10 @@ impl Job {
             && t.run.as_ref() == Some(&self.run.id)
         {
             let done = json!({"state": ThreadState::Done, "updated": now_ms()});
-            cmds.push(crate::model::patch_cmd::<Thread>(id, done));
+            cmds.push(ether_data::model::patch_cmd::<Thread>(id, done));
         }
         let n = crate::notice::Notice::of_run(&self.run, now_ms());
-        cmds.extend(n.as_ref().map(crate::model::put_cmd));
+        cmds.extend(n.as_ref().map(ether_data::model::put_cmd));
         cmds
     }
 
@@ -5228,7 +5235,7 @@ impl Job {
         let Some(s) = self.run.start.as_mut().filter(|s| s.ready.is_none()) else {
             return json!({});
         };
-        let first = |s: &&mut crate::start_steps::StartStep| {
+        let first = |s: &&mut ether_data::start_steps::StartStep| {
             matches!(
                 s.what,
                 StartWhat::Create | StartWhat::Connect | StartWhat::Wake
@@ -5745,7 +5752,7 @@ mod tests {
             |p| p.repos[0].default_branch = "dev".into(),
             |p| p.repos.push(p.repos[0].clone()),
             |p| {
-                p.git = Some(crate::types::ProjectGit {
+                p.git = Some(ether_data::types::ProjectGit {
                     limits: None,
                     protected: vec!["release".into()],
                 })
@@ -5768,7 +5775,7 @@ mod tests {
             ruled: vec!["github.com".into()],
             bypass: Vec::new(),
             github: "on".into(),
-            key: crate::sandbox::Secret::new(crate::egress_gw::new_key()),
+            key: ether_sandbox::sandbox::Secret::new(crate::egress_gw::new_key()),
             trust: crate::remote::Trust::Pem("ca".into()),
             rewrite_to: None,
         };
@@ -5833,7 +5840,7 @@ mod tests {
     /// wants its slot for a queued run.
     #[tokio::test(start_paused = true)]
     async fn a_waiting_run_parks_after_the_idle_window() {
-        let window = Duration::from_millis(crate::config::default_sandbox_idle_ms());
+        let window = Duration::from_millis(ether_config::config::default_sandbox_idle_ms());
         assert_eq!(window, Duration::from_secs(600));
         let idle = Idle::default();
         idle.start("run-a");
@@ -5926,7 +5933,7 @@ mod tests {
     /// the agent hears the same on both.
     #[test]
     fn the_tools_for_the_end_of_a_message_are_the_same_on_both_paths() {
-        let ts = crate::harness::END_EXTENSION;
+        let ts = ether_sandbox::harness::END_EXTENSION;
         for t in crate::remote::end_tools() {
             assert!(ts.contains(&format!("name: \"{}\"", t.name)), "{}", t.name);
             assert!(ts.contains(&t.description), "{}", t.description);

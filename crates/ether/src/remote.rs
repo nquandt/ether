@@ -54,14 +54,17 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::harness::SandboxKind;
 use crate::runner_conn::{self, Expect, Incoming, Pins, RunnerConn};
 use crate::runner_protocol::{
     Checkpoint, CheckpointRepo, Down, Hello, REPOS, SETUP_COMMAND, SavedDiff, SavedSession,
-    SetupState, ShippedRepo, Stage, Tool, Up,
+    SetupState, ShippedRepo, Stage, Up,
 };
-use crate::sandbox::egress::{EgressPolicy, Route, Secret};
-use crate::sandbox::{self, GroupError, SandboxGroup, SandboxRef, SandboxSpec, SandboxState, Size};
+use ether_api::tools::Tool;
+use ether_sandbox::harness::SandboxKind;
+use ether_sandbox::sandbox::egress::{EgressPolicy, Route, Secret};
+use ether_sandbox::sandbox::{
+    self, GroupError, SandboxGroup, SandboxRef, SandboxSpec, SandboxState, Size,
+};
 
 /// How long the node waits for a runner to come back after its connection
 /// broke.
@@ -100,7 +103,7 @@ pub struct RemoteSpec {
     pub listener: Listener,
     /// The runner token goes in the runner's environment, for a group whose
     /// egress cannot add a header to the WebSocket upgrade
-    /// ([`crate::sandbox::Capabilities::transform_on_upgrade`] false). The
+    /// ([`ether_sandbox::sandbox::Capabilities::transform_on_upgrade`] false). The
     /// runner removes it from its environment before it starts the harness.
     pub token_in_env: bool,
     /// The run's gateway token: model and Git calls on the connection use it.
@@ -133,7 +136,7 @@ pub struct SandboxEgress {
     pub ruled: Vec<String>,
     pub bypass: Vec<String>,
     /// The public GitHub repositories that the sandbox may read
-    /// ([`crate::github_public::PublicGithub`]), for what the runner tells
+    /// ([`ether_config::github_public::PublicGithub`]), for what the runner tells
     /// the agent.
     pub github: String,
     /// The sandbox's egress key (never in the sandbox).
@@ -405,7 +408,7 @@ pub fn folders(kind: SandboxKind) -> (&'static str, &'static str) {
 pub fn image_of(kind: SandboxKind) -> String {
     match kind {
         SandboxKind::Host | SandboxKind::Aca => String::new(),
-        SandboxKind::Microsandbox => crate::sandbox_image::reference().to_string(),
+        SandboxKind::Microsandbox => ether_sandbox::sandbox_image::reference().to_string(),
     }
 }
 
@@ -424,7 +427,7 @@ async fn look_inside(group: Arc<dyn SandboxGroup>, sb: SandboxRef, secret: Strin
     let seen = seen
         .await
         .unwrap_or_else(|_| format!("no answer within {} s", LOOK_INSIDE.as_secs()));
-    crate::log_line(&format!("[{}] its runner never connected: {seen}", sb.name));
+    ether_data::log::log_line(&format!("[{}] its runner never connected: {seen}", sb.name));
 }
 
 async fn inside(group: &dyn SandboxGroup, sb: &SandboxRef, secret: &str) -> String {
@@ -474,7 +477,7 @@ async fn create_patiently(
         match group.create(spec).await {
             Err(GroupError::RateLimited { retry_after }) if tries < CREATE_TRIES => {
                 let wait = retry_after.min(CREATE_MAX_WAIT);
-                crate::log_line(&format!(
+                ether_data::log::log_line(&format!(
                     "[{}] the sandbox group is busy; the create goes again in {} s",
                     spec.name,
                     wait.as_secs()
@@ -704,7 +707,7 @@ impl Remote {
         {
             Ok(gone) => {
                 for name in gone {
-                    crate::log_line(&format!(
+                    ether_data::log::log_line(&format!(
                         "[{}] removed the sandbox {name} of an older epoch",
                         sspec.name
                     ));
@@ -719,7 +722,7 @@ impl Remote {
         let sb = create_patiently(spec.app.as_ref(), spec.group.as_ref(), &sspec)
             .await
             .map_err(|e| format!("the sandbox did not start: {e}"))?;
-        crate::log_line(&format!(
+        ether_data::log::log_line(&format!(
             "[{}] the create took {} ms",
             sspec.name,
             start.elapsed().as_millis()
@@ -855,7 +858,7 @@ impl Remote {
             )
         })?;
         r.fits()?;
-        crate::log_line(&format!(
+        ether_data::log::log_line(&format!(
             "[{}] the kept sandbox's runner connected in {} ms ({}; {})",
             r.sb.name,
             start.elapsed().as_millis(),
@@ -1069,7 +1072,7 @@ impl Remote {
                 }));
             }
             let dials = self.conn.hello().and_then(|h| h.dials);
-            crate::log_line(&format!(
+            ether_data::log::log_line(&format!(
                 "[{}] the runner connected {} ms after the create{}",
                 self.sb.name,
                 since.elapsed().as_millis(),
@@ -1228,7 +1231,7 @@ impl Remote {
             }
             Up::ToolCall {
                 call, name, args, ..
-            } if crate::helpers::is_tool(&name) => {
+            } if ether_api::helpers::is_tool(&name) => {
                 json!({"type": "ether_tool_call", "id": call, "name": name, "args": args})
             }
             Up::ToolCall { call, name, .. } => {
@@ -1407,7 +1410,7 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sandbox::fake::FakeGroup;
+    use ether_sandbox::sandbox::fake::FakeGroup;
 
     const IDLE: Duration = Duration::from_secs(60);
 
@@ -1431,7 +1434,7 @@ mod tests {
             },
             token_in_env: false,
             gateway_token: "gw".into(),
-            runner_token: crate::app::random_hex(24),
+            runner_token: ether_data::util::random_hex(24),
             adopt: None,
             acks: Arc::new(Acks::default()),
             files: None,
@@ -1491,7 +1494,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_busy_group_gets_the_create_again_after_its_wait() {
-        use crate::sandbox::conformance::Faults;
+        use ether_sandbox::sandbox::conformance::Faults;
         let busy = || GroupError::RateLimited {
             retry_after: Duration::from_secs(7),
         };

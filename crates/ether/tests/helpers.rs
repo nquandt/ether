@@ -23,18 +23,24 @@ fn task(calls: &[String]) -> String {
 }
 
 fn start(title: &str, calls: &[String]) -> String {
-    then(helpers::START, json!({"title": title, "task": task(calls)}))
+    then(
+        ether_api::helpers::START,
+        json!({"title": title, "task": task(calls)}),
+    )
 }
 
 /// A helper that writes one file and then never ends its turn, as long as
 /// its sandbox lives.
 fn endless(title: &str) -> String {
     let task = "Write the notes, keep the state";
-    then(helpers::START, json!({"title": title, "task": task}))
+    then(
+        ether_api::helpers::START,
+        json!({"title": title, "task": task}),
+    )
 }
 
 fn wait() -> String {
-    then(helpers::WAIT, json!({}))
+    then(ether_api::helpers::WAIT, json!({}))
 }
 
 fn write(path: &str, content: &str) -> String {
@@ -42,7 +48,7 @@ fn write(path: &str, content: &str) -> String {
 }
 
 fn take(helper: &str) -> String {
-    then(helpers::TAKE, json!({"helper": helper}))
+    then(ether_api::helpers::TAKE, json!({"helper": helper}))
 }
 
 fn read(path: &str) -> String {
@@ -218,7 +224,7 @@ async fn a_parent_and_its_helpers_share_one_slot() {
         .thread(&task(&[
             start("First", &[read("app/README.md")]),
             start("Second", &[read("app/none.txt")]),
-            then(helpers::WAIT, json!({"all": true})),
+            then(ether_api::helpers::WAIT, json!({"all": true})),
         ]))
         .await;
     let v = w.ends(&path).await;
@@ -247,15 +253,15 @@ async fn a_helper_asks_its_parent_and_a_third_one_has_no_place() {
             start("Third", &[read("app/README.md")]),
             wait(),
             then(
-                helpers::MESSAGE,
+                ether_api::helpers::MESSAGE,
                 json!({"helper": "$2", "message": "Faster"}),
             ),
             then(
-                helpers::MESSAGE,
+                ether_api::helpers::MESSAGE,
                 json!({"helper": "$1", "message": "The main one"}),
             ),
-            then(helpers::WAIT, json!({"helpers": ["$1"]})),
-            then(helpers::STOP, json!({"helper": "$2"})),
+            then(ether_api::helpers::WAIT, json!({"helpers": ["$1"]})),
+            then(ether_api::helpers::STOP, json!({"helper": "$2"})),
         ]))
         .await;
     let v = w.ends(&path).await;
@@ -295,7 +301,10 @@ async fn a_finished_helper_takes_more_work() {
                 )],
             ),
             wait(),
-            then(helpers::MESSAGE, json!({"helper": "$1", "message": more})),
+            then(
+                ether_api::helpers::MESSAGE,
+                json!({"helper": "$1", "message": more}),
+            ),
             wait(),
         ]))
         .await;
@@ -355,8 +364,17 @@ async fn starts_at_the_same_moment_keep_the_limit() {
     let app = w.node.app();
     let run = app.spaces.get::<Run>(&w.space, id).await.unwrap().unwrap();
     let args = json!({"title": "Two", "task": "Read"});
-    let call =
-        |id: &'static str| helpers::on_call(app, "dep-1", &run, id, helpers::START, &args, None);
+    let call = |id: &'static str| {
+        helpers::on_call(
+            app,
+            "dep-1",
+            &run,
+            id,
+            ether_api::helpers::START,
+            &args,
+            None,
+        )
+    };
     let (a, b, c) = tokio::join!(call("call-a"), call("call-b"), call("call-c"));
     let all = [("call-a", a), ("call-b", b), ("call-c", c)];
     let mut good = all.iter().filter(|(_, r)| r.is_ok());
@@ -522,7 +540,7 @@ async fn a_parent_takes_the_change_of_its_helper() {
                 ],
             ),
             start("Reader", &[read("app/plan.txt")]),
-            then(helpers::WAIT, json!({"all": true})),
+            then(ether_api::helpers::WAIT, json!({"all": true})),
             read("app/new.txt"),
             take("$1"),
             read("app/new.txt"),
@@ -610,7 +628,10 @@ async fn a_change_that_does_not_fit_changes_nothing() {
             take("$1"),
             read("app/fits.txt"),
             read("app/plan.txt"),
-            then(helpers::MESSAGE, json!({"helper": "$1", "message": fits})),
+            then(
+                ether_api::helpers::MESSAGE,
+                json!({"helper": "$1", "message": fits}),
+            ),
             wait(),
             take("$1"),
         ]))
@@ -645,7 +666,7 @@ async fn a_change_outlives_the_node_of_the_helper() {
             write("app/plan.txt", "the plan"),
             start("Writer", &[write("app/new.txt", "one\ntwo\n")]),
             endless("Works on"),
-            then(helpers::WAIT, json!({"all": true})),
+            then(ether_api::helpers::WAIT, json!({"all": true})),
             take("$1"),
             read("app/new.txt"),
         ]))
@@ -698,7 +719,7 @@ async fn a_helper_with_no_parent_at_work_is_found_and_stops() {
         "helper": {"parent": "th-gone", "parent_run": "run-gone", "spent_before": 0}
     }))
     .unwrap();
-    let by = ether::types::ActsAs::Owner {
+    let by = ether_data::types::ActsAs::Owner {
         person: w.ana.0.clone(),
     };
     let mut run = Run::queued(
@@ -717,7 +738,7 @@ async fn a_helper_with_no_parent_at_work_is_found_and_stops() {
     for _ in 0..2 {
         helpers::tick(app, &[space.to_string()]).await.unwrap();
         let r = app.spaces.get::<Run>(space, "run-left").await.unwrap();
-        assert_eq!(r.unwrap().state, ether::types::RunState::Stopped);
+        assert_eq!(r.unwrap().state, ether_data::types::RunState::Stopped);
     }
     w.node.stop().await;
 }
@@ -784,7 +805,7 @@ async fn a_command_with_no_output_of_a_helper_ends_the_wait() {
     let helper = w.helper(&v, 0);
     let h = w.c.ok("GET", &helper, Value::Null).await;
     let id = h["run"]["id"].as_str().unwrap();
-    let since = ether::app::now_ms() - 600_000;
+    let since = ether_data::util::now_ms() - 600_000;
     let quiet = json!({"quiet": {"call": "c1", "command": "npm run dev", "since": since}});
     let spaces = w.node.app().spaces.clone();
     spaces.patch::<Run>(&w.space, id, quiet).await.unwrap();
@@ -873,8 +894,8 @@ async fn a_helper_of_the_assistant_is_only_for_its_person() {
 /// file outside the project, which `git apply` takes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_local_session_takes_the_change_of_its_helper() {
-    use ether::chat::{Chat, Options, Place, listen};
-    use ether::client::{Api, Login};
+    use ether_client::chat::{Chat, Options, Place, listen};
+    use ether_client::client::{Api, Login};
     if !enabled() {
         return;
     }
@@ -965,15 +986,15 @@ async fn a_local_session_takes_the_change_of_its_helper() {
         read("app/own.txt"),
     ]);
     let args = json!({"title": "Writer", "task": does, "repository": "team/app"});
-    let said = tool(helpers::START, args).await;
+    let said = tool(ether_api::helpers::START, args).await;
     let id = said.split_once("Its ID is ").unwrap().1;
     let id = id.split_once('.').unwrap().0;
-    let said = tool(helpers::WAIT, json!({})).await;
+    let said = tool(ether_api::helpers::WAIT, json!({})).await;
     assert!(said.contains("finished. It changed 2 files"), "{said}");
     // It does not see the computer.
     assert!(said.contains("app/own.txt: no such file"), "{said}");
 
-    let said = tool(helpers::TAKE, json!({"helper": id})).await;
+    let said = tool(ether_api::helpers::TAKE, json!({"helper": id})).await;
     let start = git(&w.bare, &["rev-parse", "main"]);
     assert!(said.contains(&start), "{said}");
     assert!(said.contains("README.md +1 -1"), "{said}");
@@ -992,7 +1013,10 @@ async fn a_local_session_takes_the_change_of_its_helper() {
     assert_eq!(now("new/note.txt"), "new\n");
     assert_eq!(now("own.txt"), "own");
     // The same again gives the same.
-    assert_eq!(tool(helpers::TAKE, json!({"helper": id})).await, said);
+    assert_eq!(
+        tool(ether_api::helpers::TAKE, json!({"helper": id})).await,
+        said
+    );
 
     // Nothing of it is on the Git host.
     assert_eq!(w.branches(), ["main"]);

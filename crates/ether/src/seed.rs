@@ -30,10 +30,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::Me;
-use crate::app::{App, now_ms};
-use crate::model::{Cmd, DEPLOYMENT, Obj, Query, put_cmd};
-use crate::tools::types::{ToolCall, ToolCard, WorkComment};
-use crate::types::*;
+use crate::app::App;
+use ether_data::model::{Cmd, DEPLOYMENT, Obj, Query, put_cmd};
+use ether_data::tool_types::{ToolCall, ToolCard, WorkComment};
+use ether_data::types::*;
+use ether_data::util::now_ms;
 
 /// The ID prefix of seeded objects.
 pub const PREFIX: &str = "seed-";
@@ -129,10 +130,10 @@ fn bad(msg: impl Into<String>) -> Fail {
     fail(StatusCode::BAD_REQUEST, msg)
 }
 
-fn space_err(e: crate::spaces::SpaceError) -> Fail {
+fn space_err(e: ether_core::spaces::SpaceError) -> Fail {
     match e {
-        crate::spaces::SpaceError::Refused(w) => bad(w),
-        crate::spaces::SpaceError::Unavailable(w) => fail(StatusCode::SERVICE_UNAVAILABLE, w),
+        ether_core::spaces::SpaceError::Refused(w) => bad(w),
+        ether_core::spaces::SpaceError::Unavailable(w) => fail(StatusCode::SERVICE_UNAVAILABLE, w),
     }
 }
 

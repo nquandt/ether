@@ -5,9 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use ether::client::Api;
-use ether::client_update;
-use ether::release::{self, PublicKey, SigningKey, pack};
+use ether_client::client::Api;
+use ether_install::client_update;
+use ether_release::{PublicKey, SigningKey, pack};
 use reqwest::StatusCode;
 use serde_json::json;
 use tempfile::TempDir;
@@ -18,20 +18,21 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const EXE: &str = env!("CARGO_BIN_EXE_ether");
 
 fn target() -> &'static str {
-    release::own_target().expect("the tests run on a computer that releases are for")
+    ether_release::own_target().expect("the tests run on a computer that releases are for")
 }
 
 /// A signed release of `version` for this computer in `<mirror>/v<version>`.
 fn publish(mirror: &Path, key: &SigningKey, version: &str, program: &[u8]) -> PathBuf {
     let dir = mirror.join(format!("v{version}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let exe = ether::update::exe_name();
+    let exe = ether_install::update::exe_name();
     let files: [(&str, &[u8]); 2] = [(exe, program), ("web/dist/index.html", b"web")];
     pack::archive(&dir, version, target(), &files).unwrap();
-    let m = release::build_manifest(&dir, version, "2027-01-15T10:00:00Z", "https://e.test/n");
+    let m =
+        ether_release::build_manifest(&dir, version, "2027-01-15T10:00:00Z", "https://e.test/n");
     let bytes = m.unwrap().to_bytes();
-    std::fs::write(dir.join(release::MANIFEST), &bytes).unwrap();
-    std::fs::write(dir.join(release::SIGNATURE), key.sign(&bytes)).unwrap();
+    std::fs::write(dir.join(ether_release::MANIFEST), &bytes).unwrap();
+    std::fs::write(dir.join(ether_release::SIGNATURE), key.sign(&bytes)).unwrap();
     dir
 }
 
@@ -108,7 +109,7 @@ async fn a_computer_installs_ether_from_its_own_ether() {
     let (ok, said) = install(&base, &home, &dir).await;
     assert!(ok, "{said}");
     assert!(said.contains(&format!("ether login {base}")), "{said}");
-    let exe = dir.join(ether::update::exe_name());
+    let exe = dir.join(ether_install::update::exe_name());
     let out = Command::new(&exe).arg("--version").output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains(VERSION));
 
@@ -121,11 +122,11 @@ async fn a_computer_installs_ether_from_its_own_ether() {
     assert_eq!(names, [exe.file_name().unwrap()]);
 
     // Only the files of this version, and no page of the web app.
-    let archive = release::archive_name(VERSION, target());
+    let archive = ether_release::archive_name(VERSION, target());
     for path in [
         "get".to_string(),
         "get/what".into(),
-        format!("get/v0.0.1/{}", release::MANIFEST),
+        format!("get/v0.0.1/{}", ether_release::MANIFEST),
         format!("get/v{VERSION}/config.json"),
         format!("get/v{VERSION}/..%2F..%2Fconfig.json"),
         format!("get/{VERSION}/{archive}"),
@@ -153,9 +154,13 @@ async fn a_computer_installs_ether_from_its_own_ether() {
     });
     std::fs::create_dir_all(&data).unwrap();
     let referee = data.join("referee");
-    ether::NodeConfig::new(referee, vec!["default".into()], ether::NetworkKind::Direct)
-        .save(&data)
-        .unwrap();
+    ether_config::config::NodeConfig::new(
+        referee,
+        vec!["default".into()],
+        ether_config::config::NetworkKind::Direct,
+    )
+    .save(&data)
+    .unwrap();
     let (ok, said) = install(&base, &home, &dir).await;
     assert!(!ok && said.contains("is a node"), "{said}");
 }
@@ -166,7 +171,7 @@ async fn a_wrong_file_is_never_installed() {
     let mirror = tmp.path().join("mirror");
     let (key, _) = SigningKey::generate();
     let release = publish(&mirror, &key, VERSION, b"one");
-    let archive = release.join(release::archive_name(VERSION, target()));
+    let archive = release.join(ether_release::archive_name(VERSION, target()));
     std::fs::write(&archive, b"another").unwrap();
     let (node, base) = node(&tmp, &mirror, key.public()).await;
     let (home, dir) = (tmp.path().join("home"), tmp.path().join("bin"));
@@ -174,7 +179,7 @@ async fn a_wrong_file_is_never_installed() {
     // The node checks it, and says no reason to the outside.
     let url = format!(
         "{base}/get/v{VERSION}/{}",
-        release::archive_name(VERSION, target())
+        ether_release::archive_name(VERSION, target())
     );
     let (s, said) = text(&url).await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);

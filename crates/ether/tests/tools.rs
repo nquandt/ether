@@ -4,10 +4,11 @@
 //! tell a model to call anything, so each test acts as a model that does.
 //! The node has no run slots, so no run starts: it needs no Docker, no Pi.
 
-use ether::gateway::{self, GatewayLimits, Route, RunAudit};
-use ether::tools::types::{CardState, ToolCall, ToolCard, ToolResult};
-use ether::types::{BackendKind, Message, Person, Project, Run, Thread, WorkItem};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether::gateway::{self, Route, RunAudit};
+use ether_config::config::{GatewayLimits, NetworkKind, NodeConfig};
+use ether_data::tool_types::{CardState, ToolCall, ToolCard, ToolResult};
+use ether_data::types::{BackendKind, Message, Person, Project, Run, Thread, WorkItem};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -449,7 +450,7 @@ async fn an_agent_stays_in_its_project() {
     // The agent is stopped, or loses the project: the next call is refused.
     let sp = &w.node.app().spaces;
     let mut agent = sp
-        .list::<ether::types::Agent>(&w.team, None)
+        .list::<ether_data::types::Agent>(&w.team, None)
         .await
         .unwrap()
         .remove(0);
@@ -822,7 +823,7 @@ async fn an_approval_that_stopped_half_way_ends_once() {
     w.ana_run.ok("ether_handover", hand).await;
     let id = s(&w.ana.ok("GET", "/cards", None).await[0]["id"]);
     let mut agent = sp
-        .list::<ether::types::Agent>(&w.team, None)
+        .list::<ether_data::types::Agent>(&w.team, None)
         .await
         .unwrap()
         .remove(0);

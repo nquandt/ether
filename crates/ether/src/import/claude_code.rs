@@ -15,10 +15,10 @@ use serde_json::{Value, json};
 
 use super::clean::{self, Finding, Paths};
 use super::{
-    Bundle, BundleThread, Done, FORMAT, Head, ImportMessage, Note, ProjectInfo, ThreadHead,
-    ToolLine, at, cut,
+    Bundle, BundleThread, Done, FORMAT, Head, ImportMessage, Note, ProjectInfo, ThreadHead, at, cut,
 };
-use crate::types::{AuthorKind, GitHost};
+use ether_data::parts::ToolLine;
+use ether_data::types::{AuthorKind, GitHost};
 
 /// The name of the source, and of who wrote the agent messages.
 pub const SOURCE: &str = "Claude Code";

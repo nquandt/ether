@@ -45,11 +45,13 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{self, ApiError, Fail, Me, R};
-use crate::app::{App, new_id};
+use crate::api::{self, Fail, Me, R};
+use crate::app::App;
 use crate::forward::ForwardedFor;
-use crate::model::DEPLOYMENT;
-use crate::types::{Deployment, Person};
+use ether_api::setup::ApiError;
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::{Deployment, Person};
+use ether_data::util::new_id;
 
 /// A node that can run the speech engine, and takes these requests.
 pub const CAP_SPEECH: &str = "speech/1";

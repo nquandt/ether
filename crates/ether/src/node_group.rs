@@ -8,7 +8,7 @@ use ether_sandbox::sandbox::*;
 
 /// What a node offers runs, from its config alone (before its group's
 /// probe answers), or none for a node with no slots.
-pub fn configured_capacity(cfg: &crate::NodeConfig) -> Option<Capacity> {
+pub fn configured_capacity(cfg: &ether_config::config::NodeConfig) -> Option<Capacity> {
     (cfg.slots > 0).then(|| Capacity {
         slots: cfg.slots as u32,
         free: cfg.slots as u32,
@@ -28,7 +28,7 @@ pub fn configured_capacity(cfg: &crate::NodeConfig) -> Option<Capacity> {
 /// none for a node with no slots.
 /// `proxy` is the egress proxy of the local backend.
 pub fn local_group(
-    cfg: &crate::NodeConfig,
+    cfg: &ether_config::config::NodeConfig,
     data_dir: &std::path::Path,
     proxy: Arc<egress::EgressProxy>,
 ) -> Option<Arc<LocalGroup>> {
@@ -43,7 +43,7 @@ pub fn local_group(
         match aca::AcaGroup::from_config(a) {
             Ok(g) => backends.push((
                 SandboxKind::Aca,
-                Arc::new(g.delete_after(crate::kept::delete_after(cfg.sandbox_keep_ms))),
+                Arc::new(g.delete_after(ether_sandbox::names::delete_after(cfg.sandbox_keep_ms))),
             )),
             Err(e) => eprintln!("the ACA sandbox group: {e}"),
         }
@@ -57,7 +57,7 @@ pub fn local_group(
 /// The backend of the config's own kind (none for `aca`, which comes from
 /// the config's `aca`).
 fn local_backend(
-    cfg: &crate::NodeConfig,
+    cfg: &ether_config::config::NodeConfig,
     data_dir: &std::path::Path,
     proxy: Arc<egress::EgressProxy>,
 ) -> Option<Arc<dyn SandboxGroup>> {
@@ -80,7 +80,7 @@ fn local_backend(
 
 /// Probes the sandbox driver of `cfg` and sets its slots for this start (see
 /// [`start_slots`]). Returns what to tell the person.
-pub async fn check_slots(cfg: &mut crate::NodeConfig) -> Option<String> {
+pub async fn check_slots(cfg: &mut ether_config::config::NodeConfig) -> Option<String> {
     if cfg.slots == 0 {
         return None;
     }

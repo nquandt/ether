@@ -10,7 +10,7 @@
 //! books ([`Counted`]). Only the difference is booked, so a call counts once
 //! over retries, a resume and a change of node.
 
-pub use ether_data::parts::Counted;
+use ether_data::parts::Counted;
 use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use crate::gateway::Record;
-use crate::types::{Backend, BackendKind, GatewayCall};
+use ether_data::types::{Backend, BackendKind, GatewayCall};
 
 /// The tokens of one call. No token is in two of the first four counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

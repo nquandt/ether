@@ -3,7 +3,7 @@
 //! --container` or `ETHER_CONTAINER=1`.
 //!
 //! - **The image is the version.** The node never updates itself
-//!   (`ether::update::Supervisor::Image`); the Updates page says that a
+//!   (`ether_install::update::Supervisor::Image`); the Updates page says that a
 //!   redeploy with a newer image tag updates it.
 //! - **No service install.** The platform starts and restarts the node.
 //! - **Settings from the environment.** `config.json` is written from the
@@ -13,7 +13,7 @@
 //!   disk: SQLite never runs on a network share.
 //! - **The node key from a secret store.** With `ETHER_KEYVAULT_URL` the
 //!   node reads its key (and its membership) from Azure Key Vault with its
-//!   managed identity before it starts ([`KeyVault`], [`load_node_secrets`]).
+//!   managed identity before it starts ([`ether_sign_in::key_vault::KeyVault`], [`load_node_secrets`]).
 //! - **Logs** go to stdout and stderr only, which the platform collects.
 
 use std::fs;
@@ -22,9 +22,7 @@ use std::path::{Path, PathBuf};
 
 use ether_bucket::Location;
 
-pub use ether_sign_in::key_vault::{
-    Env, KEY_VAULT_API, KeyVault, SecretStore, check_secret_name, check_vault_url, get,
-};
+use ether_sign_in::key_vault::{Env, SecretStore, check_secret_name, check_vault_url, get};
 
 use crate::checkpoint::CheckpointKey;
 use crate::config::{NetworkKind, NodeConfig};
@@ -376,6 +374,7 @@ pub fn install_node_key(dir: &Path, key: &[u8; 32]) -> io::Result<KeyWrite> {
 mod tests {
     use super::*;
     use ether_bucket::token::BoxFut;
+    use ether_sign_in::key_vault::{KEY_VAULT_API, KeyVault};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 

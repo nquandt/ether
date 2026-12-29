@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex};
 use axum::extract::State;
 use axum::http::{HeaderMap, Uri};
 use axum::response::IntoResponse;
-use ether::gateway::{self, GatewayLimits, Route, RunAudit};
-use ether::types::{BackendKind, GatewayCall};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether::gateway::{self, Route, RunAudit};
+use ether_config::config::{GatewayLimits, NetworkKind, NodeConfig};
+use ether_data::types::{BackendKind, GatewayCall};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -235,7 +236,7 @@ async fn the_gateway_counts_tokens_and_cost_of_each_answer() {
     let node = start(&tmp).await;
     let base = usage_upstream().await;
     let sp = &node.app().spaces;
-    let backend = |kind: &str| -> ether::types::Backend {
+    let backend = |kind: &str| -> ether_data::types::Backend {
         serde_json::from_value(json!({
             "id": "be-test", "name": "M", "kind": kind, "models": ["m"], "default_model": "m",
             "base_url": null, "provider": null, "person": null, "has_secret": true, "created": 1,
@@ -279,7 +280,7 @@ async fn the_gateway_counts_tokens_and_cost_of_each_answer() {
         };
         gateway::open_run(&token, route, GatewayLimits::default(), audit);
         let meter = gateway::meter(&token);
-        let none = ether::usage::Counted::default();
+        let none = ether_data::parts::Counted::default();
         let prices = || ether::usage::Prices::of(&backend(name));
         meter.start(prices(), none, &[]);
         let r = reqwest::Client::new()

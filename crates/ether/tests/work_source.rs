@@ -11,9 +11,12 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ether::triggers::{GitHosts as AppHosts, iso_of};
+use ether::Node;
+use ether::triggers::GitHosts as AppHosts;
 use ether::work_source::{EVERY_MS, tick_with};
-use ether::{GitHosts, NetworkKind, Node, NodeConfig};
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_data::util::iso_of;
+use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::{Value, json};
@@ -276,7 +279,7 @@ impl World {
             node,
             fake,
             c,
-            now: ether::app::now_ms() + EVERY_MS,
+            now: ether_data::util::now_ms() + EVERY_MS,
         }
     }
 

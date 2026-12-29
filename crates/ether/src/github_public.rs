@@ -12,7 +12,7 @@
 //! rule is about the credential: Git and files go out with none. A REST read
 //! goes out with none too, or, when the run's own connection is a GitHub App,
 //! with an installation token of that app made for the run's own repository
-//! and only `metadata: read` ([`crate::github_app::public_token`]): it opens
+//! and only `metadata: read` ([`ether_git::github_app::public_token`]): it opens
 //! no other private repository, and it raises GitHub's limit from 60 calls
 //! an hour for each address to the app's own (5,000 or more). A person's
 //! token, or the token that the run's own repository gets, is never used here.
@@ -33,13 +33,11 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use reqwest::Url;
 
-pub use ether_config::github_public::{
-    CODELOAD, FILE_HOSTS, PublicGithub, RAW, SIGNING_HOSTS, is_name,
-};
+use ether_config::github_public::{FILE_HOSTS, PublicGithub, is_name};
 
-use crate::config::GitHosts;
-use crate::egress_gw::{GITHUB, GITHUB_API, hop_by_hop};
+use crate::egress_gw::hop_by_hop;
 use crate::git_route::Target;
+use ether_git::hosts::{GITHUB, GITHUB_API, GitHosts};
 
 /// Where GitHub redirects to for the files of a release. Never open to a
 /// sandbox: only the node goes there, after a redirect from GitHub.
@@ -287,7 +285,7 @@ pub(crate) async fn read(
     token: Option<String>,
 ) -> Response {
     let bad = |why: String| {
-        crate::log_line(&format!("egress: {host}: {why}"));
+        ether_data::log::log_line(&format!("egress: {host}: {why}"));
         (StatusCode::BAD_GATEWAY, format!("egress: {why}\n")).into_response()
     };
     let api = call.kind == Kind::Rest;
@@ -367,7 +365,7 @@ pub(crate) async fn read(
         h.append(k.clone(), v);
     }
     if over {
-        crate::log_line(&format!("egress: {host}: GitHub's limit is used up"));
+        ether_data::log::log_line(&format!("egress: {host}: GitHub's limit is used up"));
         h.remove(header::CONTENT_TYPE);
         h.remove(header::CONTENT_ENCODING);
         let why = "GitHub's rate limit for public reads of this Ether node is used up (60 REST calls an hour without a GitHub App). Clone, fetch, release files and raw files do not count: use them, or wait for x-ratelimit-reset.";
@@ -385,6 +383,7 @@ pub(crate) async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_config::github_public::{CODELOAD, RAW};
 
     fn on(host: &str, method: Method, path: &str) -> Result<PublicRead, String> {
         let (p, q) = match path.split_once('?') {

@@ -4,7 +4,7 @@
 //!   browser does), and `ether status`, `ether storage` and `ether ticket`
 //!   go over the HTTP API with that person's rights. Without a login they
 //!   use the local socket of the node when this user can read its token (a
-//!   user-scope install, or an admin). See [`ether::client`].
+//!   user-scope install, or an admin). See [`ether_client::client`].
 //! - The node (the daemon): `ether node setup|run|install|uninstall|doctor|
 //!   claim|join|remove|id|up|sandbox-image|status` works on the node of this
 //!   computer through its data folder and local socket. The earlier names
@@ -18,15 +18,14 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use ether::client::{self, Api, ClientError, ClientFile, Login, Target};
-use ether::client_program::PROGRAM;
-use ether::install::{self as inst, Account, Env, Options, Scope};
 use ether::local::call;
-use ether::update::Supervisor;
-use ether::{
-    LocalRequest, LocalResponse, NetworkKind, Node, NodeConfig, default_data_dir, secure_dir,
-};
+use ether::{LocalRequest, LocalResponse, Node};
 use ether_bucket::Location;
+use ether_client::client::{self, Api, ClientError, ClientFile, Login, Target};
+use ether_config::config::{NetworkKind, NodeConfig, default_data_dir, secure_dir};
+use ether_install::client_program::PROGRAM;
+use ether_install::install::{self as inst, Account, Env, Options, Scope};
+use ether_install::update::Supervisor;
 use ether_mesh::{EndpointId, node_id};
 use ether_trust::{
     CertBody, Membership, OwnerKey, Recovery, Removals, Spaces, SystemWall, TrustRoot, Wall,
@@ -757,7 +756,7 @@ fn main() {
 async fn run_cli(cli: Cli) -> Res {
     let data_arg = cli
         .data
-        .or_else(|| ether::container::data_dir(&ether::container::process_env));
+        .or_else(|| ether_config::container::data_dir(&ether_config::container::process_env));
     let data_flag = data_arg.as_deref().map(std::path::absolute).transpose()?;
     let data = std::path::absolute(data_arg.unwrap_or_else(default_data_dir))?;
     let url = cli
@@ -771,7 +770,7 @@ async fn run_cli(cli: Cli) -> Res {
         Cmd::Login { url: arg } => {
             let target = arg
                 .or(url.clone())
-                .map(|u| client::normalize_url(&u))
+                .map(|u| ether_data::util::normalize_url(&u))
                 .unwrap_or_else(|| default_url(&data));
             login(&target).await
         }
@@ -781,7 +780,7 @@ async fn run_cli(cli: Cli) -> Res {
         Cmd::Update {
             into: Some(dir),
             from,
-        } => Ok(ether::client_update::into(&dir, &from.unwrap_or_default()).await?),
+        } => Ok(ether_install::client_update::into(&dir, &from.unwrap_or_default()).await?),
         Cmd::Update { .. } => {
             let url = match url {
                 Some(u) => u,
@@ -792,31 +791,31 @@ async fn run_cli(cli: Cli) -> Res {
             };
             let api = Api::new(&url, &client::host_name(), None)?;
             let api = api.with_access(client::access_from_env());
-            Ok(ether::client_update::run(&api).await?)
+            Ok(ether_install::client_update::run(&api).await?)
         }
         Cmd::Chat { cmd: Some(cmd), .. } => Ok(match cmd {
-            ChatCmd::List => ether::chat_window::list().await,
-            ChatCmd::Attach { id } => ether::chat_window::attach_to(id.as_deref()).await,
-            ChatCmd::Kill { id } => ether::chat_window::kill(&id).await,
-            ChatCmd::Startup { set: None } => ether::chat_startup::show(),
+            ChatCmd::List => ether_client::chat_window::list().await,
+            ChatCmd::Attach { id } => ether_client::chat_window::attach_to(id.as_deref()).await,
+            ChatCmd::Kill { id } => ether_client::chat_window::kill(&id).await,
+            ChatCmd::Startup { set: None } => ether_client::chat_startup::show(),
             ChatCmd::Startup { set: Some(set) } => {
-                ether::chat_startup::turn(matches!(set, OnOff::On), &PROGRAM).await
+                ether_client::chat_startup::turn(matches!(set, OnOff::On), &PROGRAM).await
             }
-            ChatCmd::Web { cmd: None } => ether::chat_web::show(),
+            ChatCmd::Web { cmd: None } => ether_client::chat_web::show(),
             ChatCmd::Web {
                 cmd: Some(WebCmd::Off),
-            } => ether::chat_web::off().await,
+            } => ether_client::chat_web::off().await,
             ChatCmd::Web {
                 cmd: Some(WebCmd::On { folders, below }),
             } => match way(&client_file()?)? {
                 Target::Http(login) => {
-                    ether::chat_web::on(&login, &folders, &below, &PROGRAM).await
+                    ether_client::chat_web::on(&login, &folders, &below, &PROGRAM).await
                 }
                 Target::Local(_) => Err("sign in with `ether login` first, then try again".into()),
             },
         }?),
-        Cmd::ChatHolder => Ok(ether::chat_holder::run().await?),
-        Cmd::ChatStarter => Ok(ether::chat_starter::run().await?),
+        Cmd::ChatHolder => Ok(ether_client::chat_holder::run().await?),
+        Cmd::ChatStarter => Ok(ether_client::chat_starter::run().await?),
         Cmd::Chat {
             cmd: None,
             message,
@@ -828,7 +827,7 @@ async fn run_cli(cli: Cli) -> Res {
             model,
         } => match way(&client_file()?)? {
             Target::Http(login) => {
-                let options = ether::chat::Options {
+                let options = ether_client::chat::Options {
                     resume,
                     go_on,
                     auto,
@@ -837,7 +836,7 @@ async fn run_cli(cli: Cli) -> Res {
                     model,
                     message,
                 };
-                Ok(ether::chat::run(login, client::host_name(), options, &PROGRAM).await?)
+                Ok(ether_client::chat::run(login, client::host_name(), options, &PROGRAM).await?)
             }
             Target::Local(_) => Err(
                 "a session belongs to a person: sign in with `ether login`, then try again".into(),
@@ -887,7 +886,7 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
     if matches!(
         cmd,
         NodeCmd::Install { .. } | NodeCmd::Uninstall { .. } | NodeCmd::Service { .. }
-    ) && ether::container::enabled(false, &ether::container::process_env)
+    ) && ether_config::container::enabled(false, &ether_config::container::process_env)
     {
         return Err(
             "this is a container (ETHER_CONTAINER): the platform starts the node; there is no service to install".into(),
@@ -914,8 +913,8 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             container,
         } => {
             ether::seed::allow(allow_seed);
-            if ether::container::enabled(container, &ether::container::process_env) {
-                ether::update::set_supervisor(Supervisor::Image);
+            if ether_config::container::enabled(container, &ether_config::container::process_env) {
+                ether_install::update::set_supervisor(Supervisor::Image);
                 return run_container(&data, member).await;
             }
             let sup = match supervisor {
@@ -924,7 +923,7 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             };
             if sup == Supervisor::Ether {
                 let channel = channel.ok_or("--supervisor ether needs --channel")?;
-                ether::supervised::set_channel(&channel);
+                ether_install::supervised::set_channel(&channel);
             }
             if service {
                 let sup = if sup == Supervisor::Ether {
@@ -932,11 +931,12 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
                 } else {
                     Supervisor::Scm
                 };
-                ether::update::set_supervisor(sup);
-                let name = service_name.unwrap_or_else(|| ether::install::SERVICE_NAME.into());
+                ether_install::update::set_supervisor(sup);
+                let name =
+                    service_name.unwrap_or_else(|| ether_install::install::SERVICE_NAME.into());
                 return ether::service::run_as_service(data, name, sup);
             }
-            ether::update::set_supervisor(sup);
+            ether_install::update::set_supervisor(sup);
             run(&data, member, sup, None).await
         }
         NodeCmd::Install {
@@ -955,14 +955,14 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             let mut o = Options::new(scope.into());
             o.update_key = update_key;
             if update_source.is_some() || update_policy.is_some() {
-                let seed = ether::update::UpdateSeed {
+                let seed = ether_config::updates::UpdateSeed {
                     source: update_source
                         .as_deref()
-                        .map(ether::update::parse_source)
+                        .map(ether_config::updates::parse_source)
                         .transpose()?,
                     policy: update_policy
                         .as_deref()
-                        .map(ether::update::parse_policy)
+                        .map(ether_config::updates::parse_policy)
                         .transpose()?,
                 };
                 seed.settings().check()?;
@@ -997,7 +997,7 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
                 print!("{plan}");
                 return Ok(());
             }
-            ether::chat_startup::uninstall().await;
+            ether_client::chat_startup::uninstall().await;
             inst::apply::apply(&plan).await?;
             println!("the node no longer starts in the {} scope", o.scope);
             Ok(())
@@ -1030,7 +1030,7 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
                         print!("{plan}");
                         return Ok(());
                     }
-                    ether::chat_startup::uninstall().await;
+                    ether_client::chat_startup::uninstall().await;
                     inst::apply::apply(&plan).await?;
                     Ok(())
                 }
@@ -1072,8 +1072,8 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             services,
         } => {
             let name = match services {
-                true => ether::services::image().to_string(),
-                false => ether::sandbox_image::reference().to_string(),
+                true => ether_sandbox::services_image::image().to_string(),
+                false => ether_sandbox::sandbox_image::reference().to_string(),
             };
             println!("{name}");
             Ok(())
@@ -1083,8 +1083,15 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             services: true,
         } => {
             let msb_home = NodeConfig::load(&data).ok().and_then(|c| c.msb_home);
-            ether::services::get_image(&data.join("services-build"), msb_home.as_deref()).await?;
-            println!("microsandbox has {}", ether::services::image());
+            ether_sandbox::services_image::get_image(
+                &data.join("services-build"),
+                msb_home.as_deref(),
+            )
+            .await?;
+            println!(
+                "microsandbox has {}",
+                ether_sandbox::services_image::image()
+            );
             Ok(())
         }
         NodeCmd::SandboxImage {
@@ -1093,13 +1100,14 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
         } => {
             let msb_home = NodeConfig::load(&data).ok().and_then(|c| c.msb_home);
             let msb_home = msb_home.as_deref();
-            ether::harness::build_image(&data.join("sandbox-build")).await?;
-            println!("built {}", ether::sandbox_image::reference());
-            if ether::harness::msb_state(msb_home).await.is_ok() {
-                ether::harness::load_image_into_msb(&data.join("sandbox-build"), msb_home).await?;
+            ether_sandbox::harness::build_image(&data.join("sandbox-build")).await?;
+            println!("built {}", ether_sandbox::sandbox_image::reference());
+            if ether_sandbox::harness::msb_state(msb_home).await.is_ok() {
+                ether_sandbox::harness::load_image_into_msb(&data.join("sandbox-build"), msb_home)
+                    .await?;
                 println!(
                     "loaded {} into microsandbox",
-                    ether::sandbox_image::reference()
+                    ether_sandbox::sandbox_image::reference()
                 );
             }
             Ok(())
@@ -1155,7 +1163,7 @@ fn answer(resp: LocalResponse) -> Res {
     Ok(())
 }
 
-fn print_test(r: ether::storage::CheckReport) -> Res {
+fn print_test(r: ether_api::storage::CheckReport) -> Res {
     println!("{} ({})", r.location, r.kind);
     for p in &r.passed {
         println!("  ok: {p}");
@@ -1172,7 +1180,7 @@ fn print_test(r: ether::storage::CheckReport) -> Res {
     }
 }
 
-fn print_storage(s: &ether::storage::StorageInfo) {
+fn print_storage(s: &ether_api::storage::StorageInfo) {
     println!("store: {} ({})", s.location, s.kind);
     if let Some(c) = &s.credential {
         println!("credential: {c}");
@@ -1230,8 +1238,8 @@ fn print_storage(s: &ether::storage::StorageInfo) {
 
 /// A location from the command line, with its credential from the
 /// environment.
-fn candidate(location: String) -> Res<ether::storage::Candidate> {
-    use ether::storage::{AzureAuthMode, Candidate, Credential};
+fn candidate(location: String) -> Res<ether_api::storage::Candidate> {
+    use ether_api::storage::{AzureAuthMode, Candidate, Credential};
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let loc: Location = location.parse()?;
     let credential = match loc {
@@ -1305,7 +1313,7 @@ fn default_url(data: &Path) -> String {
         .map(|env| inst::layout(&env, &Options::new(Scope::System)).data);
     for dir in std::iter::once(data.to_path_buf()).chain(system) {
         if let Ok(cfg) = NodeConfig::load(&dir) {
-            return ether::config::url_of_config(&cfg);
+            return ether_config::config::url_of_config(&cfg);
         }
     }
     client::DEFAULT_URL.to_string()
@@ -1314,7 +1322,7 @@ fn default_url(data: &Path) -> String {
 async fn login(url: &str) -> Res {
     let api = Api::new(url, &client::host_name(), None)?.with_access(client::access_from_env());
     let p = api.start_pairing().await?;
-    let mins = p.start.expires.saturating_sub(ether::app::now_ms()) / 60_000;
+    let mins = p.start.expires.saturating_sub(ether_data::util::now_ms()) / 60_000;
     println!("Sign in to {url} as {}.", p.start.label);
     println!("Approve it in a browser where you are signed in to Ether:");
     println!("  open {}", p.link(url));
@@ -1356,7 +1364,7 @@ async fn logout(url: Option<&str>) -> Res {
     let mut file = ClientFile::load(&path)?;
     let Some(login) = file.remove(url) else {
         return Err(match url {
-            Some(u) => format!("not signed in to {}", client::normalize_url(u)).into(),
+            Some(u) => format!("not signed in to {}", ether_data::util::normalize_url(u)).into(),
             None => "not signed in".into(),
         });
     };
@@ -1481,7 +1489,7 @@ fn import(cmd: ImportCmd) -> Res {
                 screenshots,
                 redact_all,
             };
-            let (bundle, found) = claude_code::convert(&folder, o, ether::app::now_ms())?;
+            let (bundle, found) = claude_code::convert(&folder, o, ether_data::util::now_ms())?;
             bundle.save(&out)?;
             review::begin(&out, found)?;
             println!("wrote the bundle {}", out.display());
@@ -1540,7 +1548,7 @@ enum StorageWay {
 }
 
 impl StorageWay {
-    async fn show(&self) -> Res<ether::storage::StorageInfo> {
+    async fn show(&self) -> Res<ether_api::storage::StorageInfo> {
         match self {
             StorageWay::Http(api) => Ok(api.storage_show().await?),
             StorageWay::Local(dir) => match call(dir, LocalRequest::StorageShow).await? {
@@ -1616,7 +1624,7 @@ async fn storage(way: Target, cmd: StorageCmd) -> Res {
 /// in `storage.key`, so the config holds no secret and the node finds it
 /// when a service manager starts it without that environment.
 fn keep_credential(data: &Path, referee: Location) -> Res<Location> {
-    let keys = ether::storage::Keys::from_env(&referee);
+    let keys = ether_api::storage::Keys::from_env(&referee);
     let bare: Location = keys.location.parse()?;
     if !keys.env.is_empty() {
         fs::create_dir_all(data)?;
@@ -1659,7 +1667,7 @@ async fn setup(
     if let Some(warning) = secure_dir(data)? {
         eprintln!("warning: {warning}");
     }
-    let name = ether::node::node_name(name, |k| std::env::var(k).ok());
+    let name = ether_install::folder::node_name(name, |k| std::env::var(k).ok());
     let network = match network {
         Net::Public => NetworkKind::Public,
         Net::Direct => NetworkKind::Direct,
@@ -1705,14 +1713,14 @@ async fn run(
     data: &Path,
     member: Option<String>,
     sup: Supervisor,
-    vault_key: Option<ether::step_files::CheckpointKey>,
+    vault_key: Option<ether_config::checkpoint::CheckpointKey>,
 ) -> Res {
-    ether::update::mark_process_start();
+    ether_install::update::mark_process_start();
     let began = std::time::Instant::now();
     let mut cfg = NodeConfig::load(data)?;
     cfg.vault_checkpoint_key = vault_key;
-    if ether::update::startup(&cfg, sup) {
-        ether::update::exit_for_restart(&cfg, sup, None);
+    if ether_install::update::startup(&cfg, sup) {
+        ether_install::update::exit_for_restart(&cfg, sup, None);
     }
     let checked = std::time::Instant::now();
     if let Some(note) = ether::node_group::check_slots(&mut cfg).await {
@@ -1725,7 +1733,7 @@ async fn run(
     let member = member.map(|m| m.parse::<Membership>()).transpose()?;
     // Under the Ether supervisor: the session first (it asks the app to
     // stop on it), then the node with the listeners the supervisor holds.
-    let sup_stop = ether::supervised::open_session(sup)?;
+    let sup_stop = ether_install::supervised::open_session(sup)?;
     let node = Node::start(data, &cfg, member, SystemWall).await?;
     let name = node.mesh().name().to_string();
     println!(
@@ -1743,13 +1751,13 @@ async fn run(
             false
         }
         _ = node.restart_requested() => true,
-        _ = ether::supervised::stopped(sup_stop) => false,
+        _ = ether_install::supervised::stopped(sup_stop) => false,
         _ = node.handover_asked(), if matches!(sup, Supervisor::Image) => {
             newer = true;
             false
         }
     };
-    let stop_began = ether::app::now_ms();
+    let stop_began = ether_data::util::now_ms();
     node.stop().await;
     if newer {
         println!("{name}: handed over, leases released; waits for the stop of the platform");
@@ -1757,7 +1765,7 @@ async fn run(
     }
     if restart {
         println!("{name}: stopped, leases released; restarting into the new version");
-        ether::update::exit_for_restart(&cfg, sup, Some(stop_began));
+        ether_install::update::exit_for_restart(&cfg, sup, Some(stop_began));
     }
     println!("{name}: stopped, leases released");
     Ok(())
@@ -1767,7 +1775,8 @@ async fn run(
 /// key (and membership) from Key Vault if set, then the node in the
 /// foreground with no self-update.
 async fn run_container(data: &Path, member: Option<String>) -> Res {
-    use ether::container::{self, KeyVault, KeyVaultSettings, KeyWrite, process_env};
+    use ether_config::container::{self, KeyVaultSettings, KeyWrite, process_env};
+    use ether_sign_in::key_vault::KeyVault;
     if let Some(warning) = secure_dir(data)? {
         eprintln!("warning: {warning}");
     }
@@ -1781,7 +1790,7 @@ async fn run_container(data: &Path, member: Option<String>) -> Res {
             let secrets = container::load_node_secrets(&vault, &kv).await?;
             match container::install_node_key(data, &secrets.key)? {
                 KeyWrite::New | KeyWrite::Same => {}
-                KeyWrite::Replaced => ether::log_line(
+                KeyWrite::Replaced => ether_data::log::log_line(
                     "container: the node key in Key Vault replaced a different key on the container's disk",
                 ),
             }
@@ -1789,7 +1798,7 @@ async fn run_container(data: &Path, member: Option<String>) -> Res {
                 member = secrets.membership;
             }
             vault_key = secrets.checkpoint_key;
-            ether::log_line(&format!(
+            ether_data::log::log_line(&format!(
                 "container: node key from Key Vault (secret {})",
                 kv.node_key
             ));
@@ -1807,7 +1816,7 @@ async fn run_container(data: &Path, member: Option<String>) -> Res {
 #[derive(Default)]
 struct UpFlags {
     http: Option<String>,
-    sandbox: Option<ether::harness::SandboxKind>,
+    sandbox: Option<ether_sandbox::harness::SandboxKind>,
     referee: Option<Location>,
     bucket: Option<Location>,
     base_url: Option<String>,
@@ -1877,8 +1886,8 @@ async fn up(data: &Path, o: UpOptions) -> Res {
     }
     let owner_dir = data.join("owner");
     let sandbox = sandbox.map(|s| match s {
-        Sandbox::Microsandbox => ether::harness::SandboxKind::Microsandbox,
-        Sandbox::Host => ether::harness::SandboxKind::Host,
+        Sandbox::Microsandbox => ether_sandbox::harness::SandboxKind::Microsandbox,
+        Sandbox::Host => ether_sandbox::harness::SandboxKind::Host,
     });
     let referee = referee.map(|r| keep_credential(data, r)).transpose()?;
     let flags = UpFlags {
@@ -1941,7 +1950,7 @@ async fn up(data: &Path, o: UpOptions) -> Res {
                 owner_dir.display()
             );
         }
-        let name = ether::node::node_name(name, |k| std::env::var(k).ok());
+        let name = ether_install::folder::node_name(name, |k| std::env::var(k).ok());
         Some(self_sign(&owner_dir, data, &name, Spaces::All)?)
     } else if let Some(name) = name {
         let current: Membership = serde_json::from_slice(&fs::read(&member_path)?)?;
@@ -1962,12 +1971,12 @@ async fn up(data: &Path, o: UpOptions) -> Res {
         None
     };
     match cfg.sandbox {
-        ether::harness::SandboxKind::Microsandbox => {
-            match ether::harness::msb_state(cfg.msb_home.as_deref()).await {
+        ether_sandbox::harness::SandboxKind::Microsandbox => {
+            match ether_sandbox::harness::msb_state(cfg.msb_home.as_deref()).await {
                 Ok(true) => {}
                 Ok(false) => {
                     println!("Loading the sandbox image into microsandbox (one time)...");
-                    if let Err(e) = ether::sandbox_image::get(
+                    if let Err(e) = ether_sandbox::sandbox_image::get(
                         cfg.sandbox,
                         &data.join("sandbox-build"),
                         cfg.msb_home.as_deref(),
@@ -1988,11 +1997,11 @@ async fn up(data: &Path, o: UpOptions) -> Res {
                 }
             }
         }
-        ether::harness::SandboxKind::Host => eprintln!(
+        ether_sandbox::harness::SandboxKind::Host => eprintln!(
             "warning: runs use no sandbox (--sandbox host). The agent can read and change this computer's files. Use this only for tests."
         ),
-        ether::harness::SandboxKind::Aca => {
-            if let Err(e) = ether::harness::aca_state(cfg.aca.as_ref()).await {
+        ether_sandbox::harness::SandboxKind::Aca => {
+            if let Err(e) = ether_sandbox::harness::aca_state(cfg.aca.as_ref()).await {
                 eprintln!(
                     "This node cannot run agents on the ACA sandbox group: {e}. It serves and leads, and runs no agents."
                 );
@@ -2132,7 +2141,8 @@ async fn owner_renew(dir: &Path, api: &Api, node: Option<&str>) -> Res {
 }
 
 fn release(cmd: ReleaseCmd) -> Res {
-    use ether::release::{self as rel, SigningKey};
+    use ether_install::release as rel;
+    use ether_release::SigningKey;
     match cmd {
         ReleaseCmd::Mirror { .. } => unreachable!("handled in run_cli"),
         ReleaseCmd::Keygen { out } => {
@@ -2159,13 +2169,13 @@ fn release(cmd: ReleaseCmd) -> Res {
             published,
             notes_url,
         } => {
-            let version = version.unwrap_or_else(|| rel::VERSION.to_string());
+            let version = version.unwrap_or_else(|| ether_release::VERSION.to_string());
             let published = published.unwrap_or_else(rel::now_rfc3339);
             let notes_url = notes_url.unwrap_or_else(|| {
                 format!("https://github.com/nquandt/ether/releases/tag/v{version}")
             });
-            let m = rel::build_manifest(&dir, &version, &published, &notes_url)?;
-            let path = dir.join(rel::MANIFEST);
+            let m = ether_release::build_manifest(&dir, &version, &published, &notes_url)?;
+            let path = dir.join(ether_release::MANIFEST);
             fs::write(&path, m.to_bytes())?;
             for a in &m.artifacts {
                 println!("{} {} {} bytes", a.target, a.sha256, a.size);
@@ -2186,7 +2196,7 @@ fn release(cmd: ReleaseCmd) -> Res {
             let key = SigningKey::from_text(&text)?;
             drop(text);
             let bytes = fs::read(&manifest)?;
-            ether::release::Manifest::parse(&bytes)?;
+            ether_release::Manifest::parse(&bytes)?;
             let sig_path = sig_path(&manifest);
             fs::write(&sig_path, format!("{}\n", key.sign(&bytes)))?;
             println!("signed with {}; wrote {}", key.public(), sig_path.display());
@@ -2201,15 +2211,15 @@ fn release(cmd: ReleaseCmd) -> Res {
             let mut keys = if no_upstream {
                 vec![]
             } else {
-                rel::upstream_keys()
+                ether_release::upstream_keys()
             };
             for k in key {
                 keys.push(k.parse()?);
             }
             let bytes = fs::read(&manifest)?;
             let sig = fs::read_to_string(sig.unwrap_or_else(|| sig_path(&manifest)))?;
-            let signer = rel::verify(&keys, &bytes, &sig)?;
-            let m = rel::Manifest::parse(&bytes)?;
+            let signer = ether_release::verify(&keys, &bytes, &sig)?;
+            let m = ether_release::Manifest::parse(&bytes)?;
             println!("ether {} ({}), signed by {signer}", m.version, m.channel);
             for a in &m.artifacts {
                 println!("{} {} {} bytes", a.target, a.url, a.size);
@@ -2226,12 +2236,12 @@ async fn release_mirror(
     sign_key: Option<PathBuf>,
     key: Vec<String>,
 ) -> Res {
-    let mut keys = ether::release::upstream_keys();
+    let mut keys = ether_release::upstream_keys();
     for k in key {
         keys.push(k.parse()?);
     }
     let sign_key = match sign_key {
-        Some(f) => Some(ether::release::SigningKey::from_text(&fs::read_to_string(
+        Some(f) => Some(ether_release::SigningKey::from_text(&fs::read_to_string(
             f,
         )?)?),
         None => None,
@@ -2240,7 +2250,7 @@ async fn release_mirror(
         .user_agent(concat!("ether/", env!("CARGO_PKG_VERSION")))
         .build()?;
     let from = from.map(|f| {
-        if ether::update::source::is_http(&f) {
+        if ether_install::update::source::is_http(&f) {
             f
         } else {
             std::path::absolute(&f)
@@ -2248,10 +2258,10 @@ async fn release_mirror(
                 .unwrap_or(f)
         }
     });
-    let m = ether::update::mirror::mirror(
+    let m = ether_install::update::mirror::mirror(
         &client,
         from.as_deref(),
-        &ether::update::source::Upstream::default(),
+        &ether_install::update::source::Upstream::default(),
         &version,
         &to,
         &keys,
@@ -2296,7 +2306,7 @@ fn owner_init(dir: &Path, keep: &Path, terminal: bool) -> Res {
     let text = Recovery::new(trust.clone(), &recovery).to_string();
     print!(
         "{}",
-        ether::node::show_recovery(&text, &trust.deployment, keep, terminal)?
+        ether_install::folder::show_recovery(&text, &trust.deployment, keep, terminal)?
     );
     Ok(())
 }
@@ -2331,7 +2341,7 @@ fn load_owner(dir: &Path) -> Res<(OwnerKey, TrustRoot)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ether::harness::SandboxKind;
+    use ether_sandbox::harness::SandboxKind;
 
     fn saved() -> NodeConfig {
         let mut cfg = NodeConfig::new(

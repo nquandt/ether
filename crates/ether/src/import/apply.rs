@@ -12,8 +12,8 @@ use super::server::{
     Counts, ImportDone, ImportFile, ImportItem, ImportThread, MAX_FILE, MAX_MESSAGES,
 };
 use super::{Bundle, BundleItem, BundleThread, Done, ImportMessage, ThreadHead};
-use crate::client::{Api, ClientError};
-use crate::types::{AuthorKind, Project};
+use ether_client::client::{Api, ClientError};
+use ether_data::types::{AuthorKind, Project};
 
 /// The most bytes of messages in one request, unless one message has more.
 const MAX_PART: usize = 1 << 20;

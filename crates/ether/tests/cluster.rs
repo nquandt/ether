@@ -6,7 +6,8 @@
 //! Local only: direct addresses, a folder referee in a temp folder, and a
 //! manual wall clock for certificates.
 
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{NetworkKind, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;

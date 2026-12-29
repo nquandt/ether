@@ -3,9 +3,10 @@
 //! (support/fake_azure.rs). The scheduled run of a project with the real Pi
 //! is in githost.rs.
 
-use ether::gateway::{self, GatewayLimits, Route, RunAudit};
-use ether::types::{ActsAs, Backend, GatewayCall};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether::gateway::{self, Route, RunAudit};
+use ether_config::config::{GatewayLimits, NetworkKind, NodeConfig};
+use ether_data::types::{ActsAs, Backend, GatewayCall};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;

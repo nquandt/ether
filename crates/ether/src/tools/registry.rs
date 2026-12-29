@@ -1,7 +1,7 @@
 //! The registry: each Ether tool is one row.
 //!
 //! A row says the name, the version, what the model reads, the schemas (from
-//! the Rust types in [`super::types`] and of the API), read or write, who may
+//! the Rust types in [`ether_data::tool_types`] and of the API), read or write, who may
 //! use it, whether a person confirms it, and the API route that it wraps. A
 //! tool adds no rights to that route. A new tool is a row here, its input
 //! type, and one arm in [`super::read`] or [`super::act`].
@@ -9,10 +9,8 @@
 use serde_json::{Value, json};
 use utoipa::PartialSchema;
 
-pub use ether_api::tools::{CALL, PROPOSE, SAVE, SEARCH};
-
-use super::types::*;
-use crate::runner_protocol::Tool;
+use ether_api::tools::Tool;
+use ether_data::tool_types::*;
 
 /// Who a run is, for its tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,7 +187,7 @@ pub const ROWS: &[Row] = &[
         "Call a tool that ether_tools_search found, by its name and version. The same rules apply as for a direct call."
     ),
     row!(
-        "ether_schedule_list", ProjectIn => Vec<crate::types::Schedule>, false, ALL, false, false, "GET /projects/{id}/schedules",
+        "ether_schedule_list", ProjectIn => Vec<ether_data::types::Schedule>, false, ALL, false, false, "GET /projects/{id}/schedules",
         "List the schedules of a project: what starts at which times."
     ),
     row!(
@@ -201,7 +199,7 @@ pub const ROWS: &[Row] = &[
         "Delete a schedule of a project. The person approves a card first."
     ),
     row!(
-        "ether_trigger_list", ProjectIn => Vec<crate::types::Trigger>, false, ALL, false, false, "GET /projects/{id}/triggers",
+        "ether_trigger_list", ProjectIn => Vec<ether_data::types::Trigger>, false, ALL, false, false, "GET /projects/{id}/triggers",
         "List the event triggers of a project: the tasks that start for a new issue or pull request."
     ),
     row!(
@@ -325,6 +323,7 @@ pub fn rules(who: Who) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_api::tools::{CALL, PROPOSE, SEARCH};
     use std::collections::HashSet;
 
     #[test]
@@ -401,7 +400,7 @@ mod tests {
             "open_pr",
             "keep_changes",
             "ether_file_save",
-            crate::helpers::START,
+            ether_api::helpers::START,
         ] {
             assert!(!helper.contains(&no.to_string()), "{no}");
         }

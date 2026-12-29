@@ -3,10 +3,10 @@
 //! owner.rs, which this is a part of. A wait is on observable state, and its
 //! time limit is only a guard.
 
-use ether::failure::{FailureKind, empty_repo};
 use ether::runner_protocol::SetupState;
-use ether::start_steps::{StartState, StartWhat};
-use ether::types::{InboxItem, InboxKind, Project};
+use ether_data::failure::{FailureKind, empty_repo};
+use ether_data::start_steps::{StartState, StartWhat};
+use ether_data::types::{InboxItem, InboxKind, Project};
 
 use super::*;
 
@@ -16,7 +16,7 @@ pub(super) async fn aca_node(w: &World) -> Node {
         .start_with("node-a", Roles::BOTH, |c| {
             let group = "/subscriptions/s/resourceGroups/g/providers/Microsoft.App/sandboxGroups/x";
             c.sandbox = SandboxKind::Aca;
-            c.egress.github = ether::github_public::PublicGithub::Off;
+            c.egress.github = ether_config::github_public::PublicGithub::Off;
             c.aca = Some(
                 serde_json::from_value(json!({
                     "group": group, "region": "centralus", "vnet_connection": "v",
@@ -142,7 +142,7 @@ type Row = (StartWhat, StartState, String);
 
 fn rows(r: &Run) -> Vec<Row> {
     let start = r.start.as_ref().expect("a start");
-    let of = |s: &ether::start_steps::StartStep| (s.what, s.state, s.title.clone());
+    let of = |s: &ether_data::start_steps::StartStep| (s.what, s.state, s.title.clone());
     start.steps.iter().map(of).collect()
 }
 
@@ -324,7 +324,7 @@ async fn dies(w: &World, node: &Node, spec: &SandboxSpec, run: &str, epoch: u64)
             .is_some_and(|a| a.contains("npm test"))
     })
     .await;
-    let stopped = ether::sandbox::SandboxState::Stopped;
+    let stopped = ether_sandbox::sandbox::SandboxState::Stopped;
     w.group.fake.insert(&spec.name, BTreeMap::new(), stopped);
 }
 

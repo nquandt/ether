@@ -31,13 +31,13 @@
 //! Without its variable a test passes at once and says it skipped: the
 //! normal CI does not depend on microsandbox.
 
-use ether::sandbox::conformance::{self, Env, Report};
-use ether::sandbox::egress::EgressProxy;
-use ether::sandbox::fake::FakeGroup;
+use ether_sandbox::sandbox::conformance::{self, Env, Report};
+use ether_sandbox::sandbox::egress::EgressProxy;
+use ether_sandbox::sandbox::fake::FakeGroup;
 use std::collections::BTreeMap;
 
-use ether::sandbox::aca::{AcaAuth, AcaConfig, AcaGroup};
-use ether::sandbox::{
+use ether_sandbox::sandbox::aca::{AcaAuth, AcaConfig, AcaGroup};
+use ether_sandbox::sandbox::{
     EgressPolicy, LABEL_DEPLOYMENT, LABEL_RUN, Route, SandboxGroup, SandboxKind, SandboxRef,
     SandboxSpec, Secret, Size, host, labels, msb, sandbox_name,
 };
@@ -52,7 +52,7 @@ fn image(default: &str) -> String {
 
 fn env(kind: SandboxKind, image: String, host_alias: Option<&str>) -> Env<'static> {
     Env {
-        deployment: format!("conf{}", ether::app::random_hex(6)),
+        deployment: format!("conf{}", ether_data::util::random_hex(6)),
         node: "node_conformance".into(),
         kind,
         image,
@@ -109,7 +109,7 @@ async fn the_microsandbox_group_conforms() {
         eprintln!("skipped: set ETHER_TEST_MSB_GROUP=1 to run");
         return;
     }
-    let img = image(ether::sandbox_image::reference());
+    let img = image(ether_sandbox::sandbox_image::reference());
     let home = std::env::var_os("ETHER_TEST_MSB_HOME").map(Into::into);
     let g = msb::MsbGroup::new(home, vec![img.clone()], EgressProxy::new(), 4);
     let e = env(
@@ -226,7 +226,7 @@ async fn aca_checks(g: &AcaGroup, e: &Env<'_>) -> Result<(), String> {
     eprintln!("aca: passed two creates of one name leave one sandbox");
 
     // Egress on the public side.
-    let token = format!("tok-{}", ether::app::random_hex(12));
+    let token = format!("tok-{}", ether_data::util::random_hex(12));
     let allowed = Route::http("example.com", 80);
     let policy = EgressPolicy::only(allowed.clone()).with_header(
         allowed,
@@ -309,7 +309,7 @@ async fn the_runner_in_an_aca_sandbox_reaches_the_node() {
     let caps = g.probe().await.expect("probe");
     assert_eq!(caps.images, vec![runs.image.clone()]);
 
-    let deployment = format!("acarun{}", ether::app::random_hex(6));
+    let deployment = format!("acarun{}", ether_data::util::random_hex(6));
     let run = "run_runner";
     let route = Route::http(runs.host.clone(), runs.port);
     let spec = SandboxSpec {

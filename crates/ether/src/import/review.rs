@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::clean::{self, Finding};
 use super::{Bundle, Done, content_hash, cut};
-use crate::types::AuthorKind;
+use ether_data::types::AuthorKind;
 
 pub const FILE: &str = "review.json";
 pub const PAGE: &str = "review.html";

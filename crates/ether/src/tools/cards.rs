@@ -11,13 +11,14 @@ use serde_json::{Value, json};
 
 use super::access::{Actor, Caller};
 use super::registry::{self, Row, Who};
-use super::types::*;
 use super::{No, Out, act, done, input, no};
 use crate::api::{Fail, bad, not_found};
-use crate::app::{App, key_id, now_ms, sha256_hex};
-use crate::model::{CHANGED, Cmd, Obj, insert_cmd};
-use crate::spaces::{Res, SpaceError};
-use crate::types::*;
+use crate::app::App;
+use ether_core::spaces::{Res, SpaceError};
+use ether_data::model::{CHANGED, Cmd, Obj, insert_cmd};
+use ether_data::tool_types::*;
+use ether_data::types::*;
+use ether_data::util::{key_id, now_ms, sha256_hex};
 
 /// The most buttons under an answer.
 pub const MAX_ACTIONS: usize = 3;
@@ -104,8 +105,13 @@ pub async fn propose(app: &App, c: &Caller, args: &Value) -> Out<Value> {
     let mut cards = Vec::new();
     for (n, a) in i.actions.iter().enumerate() {
         let row = registry::find(&a.tool, Who::Assistant).filter(|r| ACTIONS.contains(&r.name));
-        let row = row.ok_or_else(|| no(format!("{} cannot be a button", act::clean(&a.tool))))?;
-        let label = act::clean(&a.label).replace('\n', " ");
+        let row = row.ok_or_else(|| {
+            no(format!(
+                "{} cannot be a button",
+                ether_api::file_names::clean(&a.tool)
+            ))
+        })?;
+        let label = ether_api::file_names::clean(&a.label).replace('\n', " ");
         if label.is_empty() || label.chars().count() > 40 {
             return Err(no("a label has 1 to 40 characters"));
         }
@@ -204,7 +210,7 @@ fn brief_of(chat: &Thread, messages: &[Message]) -> Option<String> {
     let mut size = 0;
     let said = messages.iter().filter(|m| m.author != AuthorKind::System);
     for m in said.rev() {
-        let text = act::clean(&m.body);
+        let text = ether_api::file_names::clean(&m.body);
         let who = match m.author {
             AuthorKind::Person => m.author_name.as_str(),
             _ => "Assistant",

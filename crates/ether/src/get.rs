@@ -2,9 +2,9 @@
 //!
 //! - `/get/install.sh` and `/get/install.ps1`: the install commands. They
 //!   get the archive of the computer, check its SHA-256, and let the new
-//!   `ether` put itself in place ([`crate::client_update`]).
+//!   `ether` put itself in place ([`ether_install::client_update`]).
 //! - `/get/v<version>/<file>`: the release of this node's own version, in the
-//!   layout of a mirror ([`crate::update::mirror`]): the manifest, its
+//!   layout of a mirror ([`ether_install::update::mirror`]): the manifest, its
 //!   signature and the archives.
 //!
 //! No sign-in: a release is public, and a computer that installs has no
@@ -28,8 +28,9 @@ use tokio::sync::Mutex;
 use tower_http::services::ServeFile;
 
 use crate::app::App;
-use crate::release::{self, Artifact, Manifest};
-use crate::update::{UpdateSettings, source, stage};
+use ether_config::updates::UpdateSettings;
+use ether_install::update::{source, stage};
+use ether_release::{Artifact, Manifest};
 
 /// After a failure the node does not ask its source again for this time.
 const REST: Duration = Duration::from_secs(30);
@@ -137,7 +138,7 @@ fn note<T>(s: &mut Held, got: &Result<T, String>) {
 
 /// The name that every client uses, whatever the manifest calls the file.
 fn name(app: &App, a: &Artifact) -> String {
-    release::archive_name(app.version, &a.target)
+    ether_release::archive_name(app.version, &a.target)
 }
 
 async fn offer(app: &App, settings: &UpdateSettings) -> Result<source::Offer, String> {
@@ -152,14 +153,16 @@ async fn offer(app: &App, settings: &UpdateSettings) -> Result<source::Offer, St
     }
     // A mirror with a key of its own keeps the first signature. The programs
     // of the people know only that one.
-    let upstream = release::upstream_keys();
-    if release::verified(&upstream, &o.raw, &o.sig).is_err() {
+    let upstream = ether_release::upstream_keys();
+    if ether_release::verified(&upstream, &o.raw, &o.sig).is_err() {
         let get = async |name: &str| {
             source::fetch(client, &source::join(&from, &format!("{name}.upstream"))).await
         };
-        if let (Ok(raw), Ok(sig)) = (get(release::MANIFEST).await, get(release::SIGNATURE).await)
-            && let Ok(sig) = String::from_utf8(sig)
-            && let Ok(first) = release::verified(&upstream, &raw, &sig)
+        if let (Ok(raw), Ok(sig)) = (
+            get(ether_release::MANIFEST).await,
+            get(ether_release::SIGNATURE).await,
+        ) && let Ok(sig) = String::from_utf8(sig)
+            && let Ok(first) = ether_release::verified(&upstream, &raw, &sig)
             && same_files(&first, &o.manifest)
         {
             (o.raw, o.sig) = (raw, sig);
@@ -189,10 +192,10 @@ async fn file(
     if version.strip_prefix('v') != Some(app.version) {
         return nothing().await.into_response();
     }
-    let known = [release::MANIFEST, release::SIGNATURE].contains(&file.as_str())
-        || release::TARGETS
+    let known = [ether_release::MANIFEST, ether_release::SIGNATURE].contains(&file.as_str())
+        || ether_release::TARGETS
             .iter()
-            .any(|t| release::archive_name(app.version, t) == file);
+            .any(|t| ether_release::archive_name(app.version, t) == file);
     if !known {
         return nothing().await.into_response();
     }
@@ -203,10 +206,10 @@ async fn file(
         let head = [(CONTENT_TYPE, kind), (CACHE_CONTROL, "no-store")];
         (head, body).into_response()
     };
-    if file == release::MANIFEST {
+    if file == ether_release::MANIFEST {
         return text("application/json", offer.raw);
     }
-    if file == release::SIGNATURE {
+    if file == ether_release::SIGNATURE {
         return text("text/plain; charset=utf-8", offer.sig.into_bytes());
     }
     let mut all = offer.manifest.artifacts.iter();
@@ -243,7 +246,7 @@ fn sums(app: &App, m: &Manifest, line: impl Fn(&str, &str) -> String) -> String 
     let known = m
         .artifacts
         .iter()
-        .filter(|a| release::TARGETS.contains(&a.target.as_str()));
+        .filter(|a| ether_release::TARGETS.contains(&a.target.as_str()));
     known
         .map(|a| line(&name(app, a), &a.sha256.to_ascii_lowercase()))
         .collect()

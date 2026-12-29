@@ -1,7 +1,7 @@
 //! Local sessions: an agent in a terminal on a person's own computer
 //! (`ether chat`), without a sandbox. This is the node's side: the thread in
 //! the person's own space, its messages, and the model calls. The terminal's
-//! side is [`crate::chat`]. See `docs/design/local-sessions.md`.
+//! side is [`ether_client::chat`]. See `docs/design/local-sessions.md`.
 //!
 //! - Each request is one of the signed-in person, and serves only a session
 //!   that this person started in their own space.
@@ -40,18 +40,19 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::api::{Fail, Me, R, S, bad, forbidden, not_found};
-use crate::app::{App, key_id, now_ms, random_hex};
+use crate::app::App;
 use crate::gateway;
 use crate::helpers;
-use crate::model::{Cmd, DEPLOYMENT, Obj};
 use crate::notice::Notice;
 use crate::tools::registry::{self, Who};
-use crate::types::{
+use ether_data::model::{Cmd, DEPLOYMENT, Obj};
+use ether_data::types::{
     ActsAs, AuthorKind, Backend, GatewayCall, LocalQuestion, LocalSession, Message, Mode, Person,
     Run, RunState, Thread, ThreadState,
 };
+use ether_data::util::{key_id, now_ms, random_hex};
 
-pub use ether_api::local::*;
+use ether_api::local::*;
 
 /// The capability of a node that serves local sessions. A leader of an
 /// earlier version does not get these requests (see [`crate::forward`]).
@@ -68,7 +69,7 @@ const MAX_BODY: usize = 8 << 20;
 /// The most messages of one request.
 const MAX_MESSAGES: usize = 50;
 /// How often an answer that waits for the model sends something. The
-/// request can pass a node that waits [`crate::spaces::FORWARD_LIMIT`] for
+/// request can pass a node that waits [`ether_core::spaces::FORWARD_LIMIT`] for
 /// its start.
 pub(crate) const BEAT: Duration = Duration::from_secs(4);
 /// How long a wait for helpers stays open, before the agent hears that they
@@ -466,7 +467,7 @@ async fn events(
         id: id.clone(),
         patch,
     }];
-    cmds.extend(notices.iter().map(crate::model::put_cmd));
+    cmds.extend(notices.iter().map(ether_data::model::put_cmd));
     let effects = Vec::new();
     app.spaces
         .write(&space, Cmd::Batch { cmds, effects })
@@ -683,7 +684,7 @@ async fn saved(
     let (thread, local) = session(&app, &p, &space, &id).await?;
     let state = match &thread.run {
         Some(r) => {
-            let q = crate::model::Query::Get {
+            let q = ether_data::model::Query::Get {
                 kind: "runstate".into(),
                 id: r.clone(),
             };
@@ -915,7 +916,7 @@ async fn call(
 ) -> Result<Response, Fail> {
     let (thread, local) = mine(&app, &p, &space, &id, conn).await?;
     if let Some(name) = rest.strip_prefix("ether/")
-        && helpers::is_tool(name)
+        && ether_api::helpers::is_tool(name)
     {
         return helper_call(app, thread, local, name.to_string(), req).await;
     }
@@ -973,7 +974,7 @@ async fn call(
 }
 
 /// One call of a helper tool, answered as each other call. It changes nothing
-/// on the computer: a take gives a [`helpers::LocalTake`].
+/// on the computer: a take gives a [`ether_api::helpers::LocalTake`].
 async fn helper_call(
     app: Arc<App>,
     thread: Thread,
@@ -989,7 +990,12 @@ async fn helper_call(
     };
     let run = run.ok_or_else(|| not_found("run"))?;
     // A late call must not start work for a session that ended.
-    if !local.open && matches!(name.as_str(), helpers::START | helpers::MESSAGE) {
+    if !local.open
+        && matches!(
+            name.as_str(),
+            ether_api::helpers::START | ether_api::helpers::MESSAGE
+        )
+    {
         return Err(bad("this session is closed"));
     }
     let body = axum::body::to_bytes(req.into_body(), MAX_BODY)
@@ -1001,7 +1007,7 @@ async fn helper_call(
         let deployment = app.deployment_id.as_str();
         let work = async {
             match name.as_str() {
-                helpers::WAIT => {
+                ether_api::helpers::WAIT => {
                     let mut stopped = app.stopped.clone();
                     tokio::select! {
                         r = helpers::wait_here(&app, &run, &call, &args, WAIT) => Some(r),
@@ -1011,7 +1017,7 @@ async fn helper_call(
                         _ = stopped.wait_for(|s| *s) => None,
                     }
                 }
-                helpers::TAKE => Some(
+                ether_api::helpers::TAKE => Some(
                     helpers::take_here(&app, deployment, &run, &call, &args)
                         .await
                         .map(|t| json!(t).to_string()),

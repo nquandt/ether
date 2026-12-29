@@ -42,16 +42,18 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{ApiError, Fail, Me, R, S, bad, forbidden, not_found, session_of, session_token};
-use crate::app::{App, new_id, now_ms, random_hex, sha256_hex};
-use crate::config::GitHosts;
-use crate::github::Github;
-use crate::github_app::AppKey;
-use crate::model::{Cmd, DEPLOYMENT, put_cmd};
-use crate::spaces::SpaceError;
-use crate::types::{
+use crate::api::{Fail, Me, R, S, bad, forbidden, not_found, session_of, session_token};
+use crate::app::App;
+use ether_api::setup::ApiError;
+use ether_core::spaces::SpaceError;
+use ether_data::model::{Cmd, DEPLOYMENT, put_cmd};
+use ether_data::types::{
     Deployment, GitAuth, GitConn, GitHost, GithubAppStep, GithubAppStepKind, Secret,
 };
+use ether_data::util::{new_id, now_ms, random_hex, sha256_hex};
+use ether_git::github::Github;
+use ether_git::github_app::AppKey;
+use ether_git::hosts::GitHosts;
 
 /// How long a step may take. GitHub's limit for the whole flow is one hour.
 /// With less, an app could be made on GitHub whose key Ether then refuses.
@@ -128,7 +130,7 @@ impl Note {
 
 impl From<SpaceError> for Note {
     fn from(e: SpaceError) -> Self {
-        crate::log_line(&format!("git: the new GitHub App: {e}"));
+        ether_data::log::log_line(&format!("git: the new GitHub App: {e}"));
         Note::Store
     }
 }
@@ -518,11 +520,11 @@ struct NewApp {
 /// account yet, and gives the connection's ID and the app's page.
 async fn take_app(app: &App, code: &str) -> Result<(String, String), Note> {
     let made = convert(&app.git_hosts, code).await.map_err(|e| {
-        crate::log_line(&format!("git: GitHub gave no new GitHub App: {e}"));
+        ether_data::log::log_line(&format!("git: GitHub gave no new GitHub App: {e}"));
         Note::Github
     })?;
     let unusable = |what: &str| {
-        crate::log_line(&format!("git: the new GitHub App has {what}"));
+        ether_data::log::log_line(&format!("git: the new GitHub App has {what}"));
         Note::Github
     };
     let app_id = made.id.to_string();
@@ -669,7 +671,7 @@ async fn keep_installation(
         // Removed in the meantime.
         .ok_or(Note::Old)?;
     let said = |e: String| {
-        crate::log_line(&format!("git: the installation of {}: {e}", conn.login));
+        ether_data::log::log_line(&format!("git: the installation of {}: {e}", conn.login));
         Note::Github
     };
     // GitHub answers the app only for its own installations.

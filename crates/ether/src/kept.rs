@@ -20,7 +20,6 @@
 //!   stopped gateway left; [`Keeper::make_room`] and
 //!   [`Keeper::give_oldest`] give up the oldest one for a run.
 
-pub use ether_sandbox::names::delete_after;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -32,16 +31,16 @@ use tokio::sync::{OwnedMutexGuard, watch};
 use tokio::time::Instant;
 
 use crate::app::App;
-use crate::harness::SandboxKind;
-use crate::model::{CHANGED, Cmd, DEPLOYMENT, Obj};
 use crate::remote::Keepalive;
 use crate::runner_conn::{self, Expect, RunnerConn};
 use crate::runner_protocol::Down;
-use crate::sandbox::egress::Secret;
-use crate::sandbox::sweep::RunView;
-use crate::sandbox::{Capabilities, SandboxGroup, SandboxRef, SandboxState};
-use crate::spaces::{Res, SpaceError};
-use crate::types::{Agent, KeptSandbox, Person, Project, Run, RunState, Thread};
+use ether_core::spaces::{Res, SpaceError};
+use ether_data::model::{CHANGED, Cmd, DEPLOYMENT, Obj};
+use ether_data::types::{Agent, KeptSandbox, Person, Project, Run, RunState, Thread};
+use ether_sandbox::harness::SandboxKind;
+use ether_sandbox::sandbox::egress::Secret;
+use ether_sandbox::sandbox::sweep::RunView;
+use ether_sandbox::sandbox::{Capabilities, SandboxGroup, SandboxRef, SandboxState};
 
 /// How often the windows are looked at.
 const TICK: Duration = Duration::from_secs(1);
@@ -489,7 +488,7 @@ impl Keeper {
     async fn take_over(&self, app: &App, rec: &KeptSandbox) -> Option<Arc<Item>> {
         let p = self.group()?;
         let rec = change(app, rec, json!({"node": app.node_id})).await.ok()?;
-        crate::log_line(&format!("[{}] this node keeps the idle sandbox", rec.id));
+        ether_data::log::log_line(&format!("[{}] this node keeps the idle sandbox", rec.id));
         let warm = app.now() < rec.warm_until;
         let slot = self.add(&rec, if warm { At::Warm } else { At::Suspended }, false);
         let sb = SandboxRef {
@@ -608,7 +607,7 @@ impl Keeper {
 
     async fn destroy(&self, name: &str, why: &str) {
         let Some(p) = self.group() else { return };
-        crate::log_line(&format!("[{name}] the kept sandbox is deleted: {why}"));
+        ether_data::log::log_line(&format!("[{name}] the kept sandbox is deleted: {why}"));
         let sb = SandboxRef {
             name: name.into(),
             kind: p.kind,
@@ -694,7 +693,10 @@ impl Keeper {
             };
             match p.group.stop(&sb).await {
                 Ok(()) => {
-                    crate::log_line(&format!("[{}] the idle sandbox is suspended", item.id));
+                    ether_data::log::log_line(&format!(
+                        "[{}] the idle sandbox is suspended",
+                        item.id
+                    ));
                     h.conn = None;
                     None
                 }
@@ -870,7 +872,7 @@ impl Keeper {
         };
         h.conn = Some(no_rights(app, &h.rec));
         if let Err(e) = p.group.resume(&sb).await {
-            crate::log_line(&format!("[{}] it was not woken early: {e}", item.id));
+            ether_data::log::log_line(&format!("[{}] it was not woken early: {e}", item.id));
             let state = p.group.inspect(&sb).await.ok().flatten().map(|i| i.state);
             if matches!(state, Some(SandboxState::Suspended | SandboxState::Stopped)) {
                 h.conn = None;
@@ -1127,6 +1129,7 @@ pub async fn waiting_for(app: &App, space: &str, person: &str) -> Vec<KeptSandbo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_sandbox::names::delete_after;
 
     #[test]
     fn the_group_deletes_an_hour_after_the_node_would() {

@@ -3,7 +3,8 @@
 //! test of its own process, because `update::set_supervisor` is for the whole
 //! process.
 
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{NetworkKind, NodeConfig};
 use ether_lease::{Cond, FolderStore, LeaseRecord, ObjectStore};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -15,7 +16,7 @@ const LEASE: &str = "spaces/default/lease";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_copy_waits_for_the_old_one_with_a_released_lease() {
-    ether::update::set_supervisor(ether::update::Supervisor::Image);
+    ether_install::update::set_supervisor(ether_install::update::Supervisor::Image);
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("node-1");
     let owner = OwnerKey::generate();
