@@ -1,38 +1,32 @@
 //! Private Azure Artifacts feeds through the egress gateway: a sandbox reads
 //! NuGet and npm packages, and the credential of its run's identity is added
-//! outside the sandbox.
+//! outside the sandbox. What is open, and where the credential goes, is in the
+//! tests of `ether-feeds`, which has the fake of Azure too. Here is what needs a
+//! node:
 //!
-//! - **What is open:** the feeds of the setting, by names and by the IDs of
-//!   their own service index, on both hosts, for reads. Another feed, another
-//!   organization, another API and a write get no credential and no call.
-//! - **The credential:** the one of the run's identity, only to the feed. The
-//!   signed URL of a package file is read by the gateway, with none. What the
-//!   sandbox sent as a credential goes nowhere, and Azure's challenge and
-//!   cookies do not come back.
 //! - **The identity:** a run on a GitHub project whose agent has an Agent ID
 //!   reads as its agent user; one without it, or without a connection, gets
 //!   the reason.
 //! - **The clients:** the real `npm ci` and `dotnet restore`, with the
 //!   repository's normal `.npmrc` and `nuget.config`, the proxy and the CA.
-//!
-//! The fake feed answers as Azure Artifacts does: 401 with a challenge, a
-//! service index with IDs, and a 303 to a storage host that refuses a call
-//! with a credential.
 
-use std::io::Write;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{StatusCode, response::Parts};
-use axum::response::{IntoResponse, Response};
+use axum::http::response::Parts;
 use ether::Node;
-use ether::egress_gw::{self, Credential, CredentialSource, NodeEgress, Purpose, RuledSandbox};
+use ether::egress_gw::{
+    self, Credential, CredentialSource, GitConnections, NodeEgress, Purpose, RuledSandbox,
+};
 use ether::gateway::{self, Route as GwRoute, RunAudit};
 use ether_config::config::{EgressConfig, FeedHost, GatewayLimits};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, Agent, AgentIdSetup, BackendKind, GitAuth, GitConn, GitHost};
+use ether_feeds::AdoIdentity;
+use ether_feeds::testing::{FakeAzure, STORE, identity_contract, tgz};
+use ether_git::ado_feeds::PKGS;
 use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
 use ether_sandbox::sandbox::Secret;
@@ -45,188 +39,9 @@ use crate::fake_entra;
 use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
-const PKGS: &str = "pkgs.dev.azure.com";
-const OLD: &str = "acme.pkgs.visualstudio.com";
-const STORE: &str = "x1vsblobprod.vsblob.vsassets.io";
-const PROJECT_ID: &str = "0c6b4f63-5b0e-4f39-9d0e-2a3f6d1c7a11";
-const FEED_ID: &str = "7d1f0a52-90c4-4c0b-8a53-0b1a5d2e6f77";
-const SECRET_ID: &str = "11111111-2222-4333-8444-555555555555";
 const TOKEN: &str = "Bearer run-token-5e1f";
 const AGENT_ID: &str = "00000000-0000-0000-0000-00000000f001";
 const AGENT_USER: &str = "00000000-0000-0000-0000-00000000f0a1";
-
-// ---- The fake Azure Artifacts ----
-
-/// `<method> <host> <path>`, and every header that could be a credential.
-type Seen = Arc<Mutex<Vec<(String, String)>>>;
-
-struct FakeFeed {
-    base: String,
-    seen: Seen,
-}
-
-impl FakeFeed {
-    fn hosts(&self) -> GitHosts {
-        GitHosts {
-            ado_pkgs: Some(self.base.clone()),
-            ..Default::default()
-        }
-    }
-    /// The calls since the last `take`.
-    fn take(&self) -> Vec<(String, String)> {
-        std::mem::take(&mut self.seen.lock().unwrap())
-    }
-}
-
-pub(crate) fn nupkg() -> Vec<u8> {
-    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let o = zip::write::SimpleFileOptions::default();
-    z.start_file("Demo.Lib.nuspec", o).unwrap();
-    z.write_all(
-        br#"<?xml version="1.0" encoding="utf-8"?>
-<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd"><metadata>
-<id>Demo.Lib</id><version>1.0.0</version><authors>test</authors><description>A test.</description>
-</metadata></package>"#,
-    )
-    .unwrap();
-    z.start_file("content/readme.txt", o).unwrap();
-    z.write_all(b"demo").unwrap();
-    z.finish().unwrap().into_inner()
-}
-
-pub(crate) fn tgz() -> Vec<u8> {
-    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    let mut t = tar::Builder::new(gz);
-    for (name, text) in [
-        (
-            "package/package.json",
-            r#"{"name":"@acme/ui","version":"1.0.0"}"#,
-        ),
-        ("package/index.js", "module.exports = 'the ui';\n"),
-    ] {
-        let mut h = tar::Header::new_gnu();
-        h.set_size(text.len() as u64);
-        h.set_mode(0o644);
-        h.set_cksum();
-        t.append_data(&mut h, name, text.as_bytes()).unwrap();
-    }
-    t.into_inner().unwrap().finish().unwrap()
-}
-
-/// `takes` says whether the feed knows an `Authorization` header.
-async fn fake_feed(takes: fn(&str) -> bool) -> FakeFeed {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let seen = Seen::default();
-    let s = seen.clone();
-    let app = axum::Router::new().fallback(move |req: Request| {
-        let s = s.clone();
-        async move {
-            let creds: Vec<&str> = req
-                .headers()
-                .iter()
-                .filter(|(k, _)| {
-                    let k = k.as_str();
-                    ["authorization", "cookie", "private-token"].contains(&k)
-                        || k.starts_with("x-forged")
-                        || k.starts_with("x-nuget-apikey")
-                })
-                .map(|(_, v)| v.to_str().unwrap())
-                .collect();
-            let creds = creds.join("|");
-            let path = req.uri().path().to_string();
-            let (host, rest) = path[1..].split_once('/').unwrap();
-            s.lock()
-                .unwrap()
-                .push((format!("{} {host} /{rest}", req.method()), creds.clone()));
-            if host == STORE {
-                // As Azure Blob: a signed URL and a credential do not go
-                // together.
-                return if !creds.is_empty() || req.uri().query() != Some("sig=s1") {
-                    StatusCode::FORBIDDEN.into_response()
-                } else if rest == "nupkg" {
-                    nupkg().into_response()
-                } else {
-                    tgz().into_response()
-                };
-            }
-            if rest.starts_with("open/") {
-                return "public".into_response();
-            }
-            if !takes(&creds) {
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    [
-                        ("www-authenticate", "Bearer authorization_uri=https://login"),
-                        ("x-tfs-fedauthredirect", "https://signin.example.test"),
-                    ],
-                    "",
-                )
-                    .into_response();
-            }
-            let mut r = feed(host, rest);
-            r.headers_mut()
-                .insert("set-cookie", "session=azure".parse().unwrap());
-            r.headers_mut()
-                .insert("x-vss-userdata", "someone".parse().unwrap());
-            r
-        }
-    });
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    FakeFeed { base, seen }
-}
-
-/// The feed `packages` of the project `web` of `acme`, and `secret` next to
-/// it, by names and by IDs.
-fn feed(host: &str, rest: &str) -> Response {
-    let rest = &*rest.to_lowercase();
-    let to = |l: String| (StatusCode::SEE_OTHER, [("location", l)]).into_response();
-    // The old host has the organization in its name.
-    let (root, path) = match host {
-        OLD => (format!("https://{OLD}"), rest),
-        _ => match rest.split_once('/') {
-            Some(("acme", p)) => (format!("https://{PKGS}/acme"), p),
-            _ => return StatusCode::NOT_FOUND.into_response(),
-        },
-    };
-    let mut segs = path.splitn(4, '/');
-    let (project, feed) = (segs.next().unwrap(), segs.nth(1).unwrap_or_default());
-    let call = segs.next().unwrap_or_default();
-    let (feed_name, id) = match feed {
-        "packages" | FEED_ID => ("packages", FEED_ID),
-        "secret" | SECRET_ID => ("secret", SECRET_ID),
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
-    if project != "web" && project != PROJECT_ID {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let by_id = format!("{root}/{PROJECT_ID}/_packaging/{id}/nuget/v3");
-    let by_name = format!("{root}/web/_packaging/{feed_name}/npm/registry");
-    match call {
-        "nuget/v3/index.json" => axum::Json(json!({"version": "3.0.0", "resources": [
-            {"@id": format!("{by_id}/registrations2/"), "@type": "RegistrationsBaseUrl/3.6.0"},
-            {"@id": format!("{by_id}/flat2/"), "@type": "PackageBaseAddress/3.0.0"},
-        ]}))
-        .into_response(),
-        "nuget/v3/flat2/demo.lib/index.json" => {
-            axum::Json(json!({"versions": ["1.0.0"]})).into_response()
-        }
-        "nuget/v3/flat2/demo.lib/1.0.0/demo.lib.1.0.0.nupkg" => {
-            to(format!("https://{STORE}/nupkg?sig=s1"))
-        }
-        "npm/registry/@acme%2fui" | "npm/registry/@acme/ui" => axum::Json(json!({
-            "name": "@acme/ui", "dist-tags": {"latest": "1.0.0"},
-            "versions": {"1.0.0": {"name": "@acme/ui", "version": "1.0.0", "dist": {
-                "tarball": format!("{by_name}/@acme/ui/-/ui-1.0.0.tgz")}}},
-        }))
-        .into_response(),
-        "npm/registry/@acme/ui/-/ui-1.0.0.tgz" => to(format!("https://{STORE}/tgz?sig=s1")),
-        "npm/registry/expired" => to(format!("https://{STORE}/tgz?sig=old")),
-        "npm/registry/signin" => to("https://login.example.test/?token=t1".into()),
-        "npm/registry/moved" => to(format!("{root}/web/_packaging/secret/npm/registry/x")),
-        _ => StatusCode::NOT_FOUND.into_response(),
-    }
-}
 
 // ---- The node ----
 
@@ -254,7 +69,7 @@ async fn start(tmp: &TempDir, hosts: GitHosts, entra: Option<&fake_entra::F>) ->
 
 fn allow(list: &str) -> EgressConfig {
     EgressConfig {
-        ado_feeds: ether_config::ado_feeds::parse(list).unwrap(),
+        ado_feeds: ether_git::ado_feeds::parse(list).unwrap(),
         ..Default::default()
     }
 }
@@ -289,8 +104,16 @@ fn open_run(node: &Node, sandbox: &str) -> String {
     key
 }
 
-/// A run's identity with this `Authorization` value, or the reason why not.
-struct Fixed(Result<&'static str, &'static str>);
+/// The sandbox with this name has the `Authorization` value [`TOKEN`].
+struct Fixed(&'static str);
+
+#[async_trait::async_trait]
+impl AdoIdentity for Fixed {
+    async fn authorization(&self, sandbox: &str, org: &str) -> Result<String, String> {
+        assert_eq!((sandbox, org), (self.0, "acme"));
+        Ok(TOKEN.into())
+    }
+}
 
 #[async_trait::async_trait]
 impl CredentialSource for Fixed {
@@ -301,9 +124,6 @@ impl CredentialSource for Fixed {
         _: Purpose,
     ) -> Result<Option<Credential>, String> {
         Ok(None)
-    }
-    async fn ado_packages(&self, _: &str, _: &str) -> Result<String, String> {
-        self.0.map(String::from).map_err(String::from)
     }
 }
 
@@ -359,175 +179,37 @@ fn reason(head: &Parts, body: &[u8]) -> String {
     e
 }
 
+/// What the gateway adds to the reads of the crate `ether-feeds`: it finds the
+/// sandbox, and it knows the other hosts.
 #[tokio::test(flavor = "multi_thread")]
-async fn only_the_allowed_feed_is_read_with_the_runs_credential() {
+async fn the_gateway_reads_the_feeds_of_the_setting_as_the_sandbox() {
     let tmp = TempDir::new().unwrap();
-    let up = fake_feed(|a| a == TOKEN).await;
+    let up = FakeAzure::start(|a| a == TOKEN).await;
     let node = start(&tmp, up.hosts(), None).await;
-    let key = open_run(&node, "sb-1");
-    let egress = NodeEgress::with_source(
-        node.app().clone(),
-        "dep-1",
-        allow("acme/web/packages"),
-        Arc::new(Fixed(Ok(TOKEN))),
-    );
-    let call = async |method: &str, host: &str, path: &str| {
-        send(&egress, "sb-1", &key, method, host, path).await
+    let key = open_run(&node, "sb-ado-own");
+    let with = |cfg: EgressConfig| {
+        let source = Arc::new(Fixed("sb-ado-own"));
+        NodeEgress::with_source(node.app().clone(), "dep-1", cfg, source)
     };
-    let own = |calls: Vec<(String, String)>| {
-        for (what, creds) in &calls {
-            let want = if what.contains(STORE) { "" } else { TOKEN };
-            assert_eq!(creds, want, "{what}");
-        }
-        calls.into_iter().map(|c| c.0).collect::<Vec<_>>()
-    };
-
-    // By name, on both hosts, in any case and with a view.
     let index = "/acme/web/_packaging/packages/nuget/v3/index.json";
-    for (host, path) in [
-        (PKGS, index),
-        (PKGS, "/Acme/Web/_packaging/Packages/nuget/v3/index.json"),
-        (OLD, "/web/_packaging/packages/nuget/v3/index.json"),
-        (
-            PKGS,
-            "/acme/web/_packaging/packages/npm/registry/@acme%2fui",
-        ),
-    ] {
-        let (h, body) = call("GET", host, path).await;
-        assert_eq!(h.status, 200, "{path}: {}", String::from_utf8_lossy(&body));
-        assert_eq!(h.headers["content-type"], "application/json");
-        assert_eq!(own(up.take()).len(), 1);
-    }
-
-    // By ID: one lookup in the allowed feed's own index, then none.
-    let flat = format!("/acme/{PROJECT_ID}/_packaging/{FEED_ID}/nuget/v3/flat2/demo.lib");
-    let (h, _) = call("GET", PKGS, &format!("{flat}/index.json")).await;
-    assert_eq!(h.status, 200);
-    assert_eq!(
-        own(up.take()),
-        [
-            format!("GET {PKGS} {index}"),
-            format!("GET {PKGS} {flat}/index.json"),
-        ]
-    );
-
-    // A package file: the gateway follows the redirect to the storage, with
-    // no credential, and the sandbox gets the file.
-    let file = format!("{flat}/1.0.0/demo.lib.1.0.0.nupkg");
-    let (h, body) = call("GET", PKGS, &file).await;
-    assert_eq!((h.status.as_u16(), body), (200, nupkg()));
-    assert_eq!(
-        own(up.take()),
-        [format!("GET {PKGS} {file}"), format!("GET {STORE} /nupkg")]
-    );
-    // The IDs hold on the older host too.
-    let (h, _) = call(
-        "GET",
-        OLD,
-        &format!("/{PROJECT_ID}/_packaging/{FEED_ID}/nuget/v3/flat2/demo.lib/index.json"),
-    )
-    .await;
-    assert_eq!(h.status, 200);
-    assert_eq!(own(up.take()).len(), 1);
-
-    // What no setting opens: refused with the reason, and nothing goes out.
-    for (host, path) in [
-        (PKGS, "/acme/web/_packaging/secret/nuget/v3/index.json"),
-        (PKGS, "/acme/_packaging/packages/nuget/v3/index.json"),
-        (PKGS, "/other/web/_packaging/packages/nuget/v3/index.json"),
-        (
-            PKGS,
-            "/acme/web/_packaging/packages/nuget/%2e%2e/%2e%2e/secret/nuget/v3/index.json",
-        ),
-        (PKGS, "/acme/_apis/packaging/feeds"),
-        (
-            "other.pkgs.visualstudio.com",
-            "/web/_packaging/packages/nuget/v3/index.json",
-        ),
-    ] {
-        let (h, body) = call("GET", host, path).await;
-        assert_eq!(h.status, 403, "{host}{path}");
-        reason(&h, &body);
-        assert_eq!(up.take(), vec![], "{host}{path}");
-    }
-    // An ID of another feed: the lookup finds that it is not the allowed
-    // one. The feed itself gets no call.
-    let other = format!("/acme/{PROJECT_ID}/_packaging/{SECRET_ID}/nuget/v3/index.json");
-    let (h, body) = call("GET", PKGS, &other).await;
-    assert_eq!(h.status, 403);
-    assert!(reason(&h, &body).contains("acme/web/packages"));
-    assert_eq!(own(up.take()), [format!("GET {PKGS} {index}")]);
-
-    // Writes.
-    for m in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
-        let (h, body) = call(m, PKGS, "/acme/web/_packaging/packages/npm/registry/x").await;
-        assert_eq!(
-            (h.status.as_u16(), &h.headers["allow"]),
-            (405, &"GET, HEAD".parse().unwrap())
-        );
-        assert!(reason(&h, &body).contains("read only"));
-        assert_eq!(up.take(), vec![], "{m}");
-    }
-
-    // Redirects: only the storage is followed; one to another feed goes back
-    // to the sandbox, where the rules refuse it; a sign-in page is neither.
-    let npm = "/acme/web/_packaging/packages/npm/registry";
-    let (h, _) = call("GET", PKGS, &format!("{npm}/moved")).await;
-    assert_eq!(h.status, 303);
-    let to = h.headers["location"].to_str().unwrap().to_string();
-    let (h, _) = call(
-        "GET",
-        PKGS,
-        to.strip_prefix(&format!("https://{PKGS}")).unwrap(),
-    )
-    .await;
-    assert_eq!(h.status, 403);
-    for p in ["signin", "expired"] {
-        let (h, body) = call("GET", PKGS, &format!("{npm}/{p}")).await;
-        assert_eq!(h.status, 502, "{p}");
-        reason(&h, &body);
-    }
-    own(up.take());
-    // What the feed does not have is the feed's own answer.
-    let (h, _) = call("GET", PKGS, &format!("{npm}/none")).await;
-    assert_eq!(h.status, 404);
-    node.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_that_may_not_read_the_feed_gets_the_reason() {
-    let tmp = TempDir::new().unwrap();
-    let up = fake_feed(|a| a == TOKEN).await;
-    let node = start(&tmp, up.hosts(), None).await;
-    let key = open_run(&node, "sb-1");
-    let with = |cfg: EgressConfig, who| {
-        NodeEgress::with_source(node.app().clone(), "dep-1", cfg, Arc::new(Fixed(who)))
-    };
     let path = "/acme/web/_packaging/packages/npm/registry/x";
-    let by_id =
-        format!("/acme/{PROJECT_ID}/_packaging/{FEED_ID}/nuget/v3/flat2/demo.lib/index.json");
 
-    // Azure does not take the token: no challenge for the client, which
-    // would ask for a password, but the role that is missing.
-    let e = with(allow("acme/web/packages"), Ok("Bearer other"));
-    for p in [path, by_id.as_str()] {
-        let (h, body) = send(&e, "sb-1", &key, "GET", PKGS, p).await;
-        assert_eq!(h.status, 403);
-        let why = reason(&h, &body);
-        assert!(
-            why.contains("401") && why.contains("acme/web/packages"),
-            "{why}"
-        );
-    }
-    up.take();
-    // No identity: no call.
-    let e = with(allow("acme/web/packages"), Err("set up the agent"));
-    let (h, body) = send(&e, "sb-1", &key, "GET", PKGS, path).await;
+    let e = with(allow("acme/web/packages"));
+    let (h, _) = send(&e, "sb-ado-own", &key, "GET", PKGS, index).await;
+    assert_eq!(h.status, 200);
+    assert_eq!(
+        up.take(),
+        [(format!("GET {PKGS} {index}"), TOKEN.to_string())]
+    );
+    let secret = "/acme/web/_packaging/secret/nuget/v3/index.json";
+    let (h, body) = send(&e, "sb-ado-own", &key, "GET", PKGS, secret).await;
     assert_eq!(h.status, 403);
-    assert!(reason(&h, &body).contains("set up the agent"));
+    assert!(reason(&h, &body).contains("is not open to runs"));
+    let (h, _) = send(&e, "sb-ado-own", &key, "PUT", PKGS, path).await;
+    assert_eq!(h.status, 405);
     // No setting: the host is not open at all.
-    let e = with(EgressConfig::default(), Ok(TOKEN));
-    let (h, _) = send(&e, "sb-1", &key, "GET", PKGS, path).await;
+    let e = with(EgressConfig::default());
+    let (h, _) = send(&e, "sb-ado-own", &key, "GET", PKGS, path).await;
     assert_eq!(h.status, 403);
     assert_eq!(up.take(), vec![]);
 
@@ -539,23 +221,15 @@ async fn a_run_that_may_not_read_the_feed_gets_the_reason() {
         path: Some("/open/".into()),
         upstream: Some(format!("{}/{PKGS}", up.base)),
     }];
-    let e = with(cfg, Ok(TOKEN));
+    let e = with(cfg);
     let public = "/open/_packaging/tools/npm/registry/x";
-    send(&e, "sb-1", &key, "GET", PKGS, public).await;
+    send(&e, "sb-ado-own", &key, "GET", PKGS, public).await;
     let calls = up.take();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, format!("GET {PKGS} {public}"));
     for c in ["Bearer", "Basic", "UserAuthentication"] {
         assert!(!calls[0].1.contains(c), "{calls:?}");
     }
-    // A whole organization needs no lookup for an ID.
-    let e = with(allow("acme"), Ok(TOKEN));
-    let (h, _) = send(&e, "sb-1", &key, "GET", PKGS, &by_id).await;
-    assert_eq!(h.status, 200);
-    assert_eq!(
-        up.take(),
-        [(format!("GET {PKGS} {by_id}"), TOKEN.to_string())]
-    );
     node.stop().await;
 }
 
@@ -586,7 +260,7 @@ async fn a_run_on_a_github_project_reads_the_feed_as_its_agents_user() {
     let tmp = TempDir::new().unwrap();
     let f = fake_entra::start().await;
     fake_entra::add_agent(&f, AGENT_ID, AGENT_USER, "fixer-agent@example.test");
-    let up = fake_feed(|a| {
+    let up = FakeAzure::start(|a| {
         fake_entra::ado_who(a).as_deref() == Some(&*format!("agent-user:{AGENT_USER}"))
     })
     .await;
@@ -625,14 +299,16 @@ async fn a_run_on_a_github_project_reads_the_feed_as_its_agents_user() {
         send(&egress, sandbox, &key, "GET", PKGS, path).await
     };
 
-    let (h, body) = read("sb-fixer", "ag-fixer").await;
+    let (h, body) = read("sb-ado-fixer", "ag-fixer").await;
     assert_eq!((h.status.as_u16(), body), (200, tgz()));
     assert_eq!(up.take().len(), 2);
-    let (h, body) = read("sb-new", "ag-new").await;
+    let (h, body) = read("sb-ado-new", "ag-new").await;
     assert_eq!(h.status, 403);
     let why = reason(&h, &body);
     assert!(why.contains("the agent New has no Agent ID"), "{why}");
     assert_eq!(up.take(), vec![], "no call without an identity");
+    let ids = GitConnections { app };
+    identity_contract(&ids, "sb-ado-fixer", "sb-ado-new", "acme").await;
     // The deployment's own identity is never the one that reads.
     assert_eq!(f.lock().unwrap().log.msi_ado, 0);
     node.stop().await;
@@ -643,19 +319,19 @@ async fn a_run_on_a_github_project_reads_the_feed_as_its_agents_user() {
 async fn a_run_reads_the_feed_with_the_token_of_its_azure_devops_connection() {
     let tmp = TempDir::new().unwrap();
     // `Basic` with an empty name and the token.
-    let up = fake_feed(|a| a == "Basic OnBhdC0x").await;
+    let up = FakeAzure::start(|a| a == "Basic OnBhdC0x").await;
     let node = start(&tmp, up.hosts(), None).await;
     let app = node.app().clone();
     let who = ActsAs::Agent {
         agent: "ag-1".into(),
     };
-    ether_identity::sandbox::bind(&app, "sb-1", "default", "run-sb-1", &who)
+    ether_identity::sandbox::bind(&app, "sb-ado-conn", "default", "run-sb-ado-conn", &who)
         .await
         .unwrap();
-    let key = open_run(&node, "sb-1");
+    let key = open_run(&node, "sb-ado-conn");
     let egress = NodeEgress::new(app.clone(), "dep-1", allow("acme/web/packages"));
     let path = "/acme/web/_packaging/packages/npm/registry/@acme/ui";
-    let (h, body) = send(&egress, "sb-1", &key, "GET", PKGS, path).await;
+    let (h, body) = send(&egress, "sb-ado-conn", &key, "GET", PKGS, path).await;
     assert_eq!(h.status, 403);
     let why = reason(&h, &body);
     assert!(why.contains("connect Azure DevOps first"), "{why}");
@@ -677,8 +353,11 @@ async fn a_run_reads_the_feed_with_the_token_of_its_azure_devops_connection() {
     };
     app.spaces.put(DEPLOYMENT, &conn).await.unwrap();
     app.set_secret("conn-1", "pat-1").await.unwrap();
-    let (h, _) = send(&egress, "sb-1", &key, "GET", PKGS, path).await;
+    let (h, _) = send(&egress, "sb-ado-conn", &key, "GET", PKGS, path).await;
     assert_eq!(h.status, 200);
+    let ids = GitConnections { app };
+    identity_contract(&ids, "sb-ado-conn", "sb-unbound", "acme").await;
+    assert!(ids.authorization("sb-ado-conn", "other").await.is_err());
     node.stop().await;
 }
 
@@ -736,15 +415,15 @@ pub(crate) fn has(command: &str) -> bool {
 #[tokio::test(flavor = "multi_thread")]
 async fn npm_ci_and_dotnet_restore_work_with_the_repositorys_normal_config() {
     let tmp = TempDir::new().unwrap();
-    let up = fake_feed(|a| a == TOKEN).await;
+    let up = FakeAzure::start(|a| a == TOKEN).await;
     let node = start(&tmp, up.hosts(), None).await;
-    let key = open_run(&node, "sb-1");
+    let key = open_run(&node, "sb-ado-npm");
     let cfg = allow("acme/web/packages");
     let egress = NodeEgress::with_source(
         node.app().clone(),
         "dep-1",
         cfg.clone(),
-        Arc::new(Fixed(Ok(TOKEN))),
+        Arc::new(Fixed("sb-ado-npm")),
     );
     let proxy = EgressProxy::new();
     assert!(proxy.set_hooks(egress.clone()));
@@ -754,7 +433,7 @@ async fn npm_ci_and_dotnet_restore_work_with_the_repositorys_normal_config() {
         Secret::new(key),
     );
     let addr = proxy
-        .open("sb-1", policy, [127, 0, 0, 1].into())
+        .open("sb-ado-npm", policy, [127, 0, 0, 1].into())
         .await
         .unwrap();
     let dir = tmp.path().join("work");

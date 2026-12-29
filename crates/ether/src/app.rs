@@ -50,8 +50,8 @@ pub struct App {
     pub problems: Arc<ether_identity::refusals::Refusals>,
     /// One look for problems at a time.
     pub problems_look: tokio::sync::Mutex<()>,
-    /// The private package feeds (see [`crate::private_feeds`]).
-    pub private_feeds: crate::private_feeds::PrivateFeeds,
+    /// The private package feeds (see [`ether_feeds`]).
+    pub private_feeds: Arc<ether_feeds::PrivateFeeds>,
     /// Voice to text (see [`ether_dictation`]).
     pub dictations: Arc<ether_dictation::Dictations>,
     /// Wakes the PR loop at once, for example after a PR event.

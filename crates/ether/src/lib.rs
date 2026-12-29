@@ -1,7 +1,6 @@
 //! The Ether node as a library: the node config, the running node, and the
 //! local socket that the CLI uses to talk to a running node.
 
-pub mod ado_feeds;
 pub mod api;
 pub mod app;
 pub mod audit;
@@ -13,6 +12,7 @@ pub mod directory;
 pub mod dispatch;
 pub mod egress_ca;
 pub mod egress_gw;
+pub mod feeds;
 pub mod files;
 pub mod first_start;
 pub mod forward;
@@ -34,7 +34,6 @@ pub mod notifications;
 pub mod offboard;
 pub mod outbox;
 pub mod outside;
-pub mod private_feeds;
 pub mod problems;
 pub mod progress;
 pub mod quick;

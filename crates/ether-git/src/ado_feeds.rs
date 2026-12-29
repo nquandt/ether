@@ -1,5 +1,5 @@
 //! The private feeds of Azure Artifacts that a deployment allows. How a call
-//! to one passes: `ether::ado_feeds`.
+//! to one passes: `ether-feeds`.
 
 use serde::{Deserialize, Serialize};
 

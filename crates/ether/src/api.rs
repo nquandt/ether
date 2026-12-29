@@ -4885,7 +4885,7 @@ pub const FORWARD: &[&[ether_http::Rule]] = &[
     ether_dictation::FORWARD,
     ether_models::FORWARD,
     ether_connections::FORWARD,
-    crate::private_feeds::FORWARD,
+    ether_feeds::FORWARD,
     crate::directory::FORWARD,
     crate::work_source::FORWARD,
     crate::local_session::FORWARD,
@@ -4960,7 +4960,10 @@ fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi
             ether_connections::routes(),
             app.map(|a| a.connections.clone()),
         ))
-        .merge(crate::private_feeds::routes())
+        .merge(slice(
+            ether_feeds::routes(),
+            app.map(|a| a.private_feeds.clone()),
+        ))
         .merge(crate::directory::routes())
         .merge(crate::work_source::routes())
         .merge(crate::local_session::routes())

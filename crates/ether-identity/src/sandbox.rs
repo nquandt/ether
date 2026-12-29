@@ -114,7 +114,7 @@ pub async fn token_for_sandbox(
 }
 
 /// The `Authorization` value for `sandbox`'s reads of private Azure Artifacts
-/// feeds of the organization `org` (`ether::ado_feeds`): the Azure DevOps
+/// feeds of the organization `org` (`ether_feeds::AdoIdentity`): the Azure DevOps
 /// token of the identity that it acts as, whatever Git host its run is on.
 /// From its connection to that organization; with none, from Microsoft Entra
 /// (an agent with an Agent ID, or a person with a Microsoft account).

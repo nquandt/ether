@@ -10,15 +10,18 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Json, Path as UrlPath, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use data_encoding::BASE64;
+use ether_connections::FORWARD;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, GitAuth, GitConn, GitHost, GitOwner, TokenRenewal};
-use ether_data::util::sha256_hex;
+use ether_data::util::{now_ms, sha256_hex};
 use ether_git::hosts::Host;
+use ether_http::{Runs, rule};
 use ether_identity::connections::git_conn;
+use ether_identity::refusals;
 use ether_identity::sandbox::{ado_authorization, bind, public_read_token};
 use ether_testkit::{Client, TestCore, core, core_grouped, serve};
 use serde_json::{Value, json};
@@ -894,4 +897,74 @@ async fn a_github_sign_in_says_what_is_missing() {
     let b = json!({"host": "github", "auth": "user", "token": "ghu_x"});
     let (s, _) = w.ben.send("POST", "/git", Some(b)).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+// ---- A refused credential, and who may add what ----
+
+/// GitHub refused the token: a new one of the same account takes its place, so
+/// nothing points to a dead connection. A token that works stays beside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_token_takes_the_place_of_a_refused_one() {
+    let tokens = HashMap::from([("bot".to_string(), vec!["acme".to_string()])]);
+    let mut w = World::new(
+        "conn-refused",
+        Fake {
+            tokens,
+            ..Default::default()
+        },
+    )
+    .await;
+    let token = json!({"host": "github", "token": "bot"});
+    let first = id_of(&w.connect(token.clone()).await);
+    let second = id_of(&w.connect(token.clone()).await);
+    assert_ne!(first, second);
+
+    let refusals = &w.p.creds.refusals;
+    refusals.hear(&second, false, now_ms());
+    refusals::keep(&w.p.core, refusals).await.unwrap();
+    assert_eq!(id_of(&w.connect(token.clone()).await), second);
+    // It has a new secret, so it is not refused any more.
+    let third = id_of(&w.connect(token).await);
+    assert!(third != first && third != second);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_owner_adds_an_app_or_microsoft_entra() {
+    let mut w = World::new("conn-owner-only", Fake::default()).await;
+    let app = json!({"host": "github", "auth": "app", "app_id": "1", "private_key": "x"});
+    let entra = json!({"host": "azure_devops", "auth": "entra", "org": "acme"});
+    for body in [app, entra.clone()] {
+        let (s, v) = w.ben.send("POST", "/git", Some(body)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    }
+    let (s, v) = w.ana.send("POST", "/git", Some(entra)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(v.to_string().contains("needs Entra sign-in"), "{v}");
+    assert_eq!(w.ana.ok("GET", "/git", None).await, json!([]));
+}
+
+/// The leader keeps the connections. The way to GitHub and back is of the node
+/// that has the browser.
+#[test]
+fn the_leader_keeps_the_connections_and_each_node_makes_an_app() {
+    let runs = |method: Method, path: &str| rule(FORWARD, &method, path).unwrap().runs;
+    for (method, path) in [
+        (Method::GET, "/git"),
+        (Method::POST, "/git"),
+        (Method::DELETE, "/git/git_1"),
+        (Method::GET, "/git/git_1/repos"),
+        (Method::POST, "/git/git_1/refresh"),
+        (Method::POST, "/git/sign-in"),
+    ] {
+        let leader = matches!(runs(method, path), Runs::Leader { cap: None });
+        assert!(leader, "{path}");
+    }
+    for (method, path) in [
+        (Method::POST, "/git/github-app"),
+        (Method::GET, "/git/github-app/created"),
+        (Method::GET, "/git/github-app/installed"),
+        (Method::POST, "/git/github-app/git_1/install"),
+    ] {
+        assert!(matches!(runs(method, path), Runs::Here), "{path}");
+    }
 }

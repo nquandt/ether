@@ -62,6 +62,11 @@ models         ether-models ether-git ether-testkit
 # the tests of ether-notifications.
 notifications  ether-notifications
 
+# Private feeds through the egress gateway, with the identity of a run, the Inbox
+# and the real npm and dotnet. The rest is in the tests of ether-feeds.
+ado_feeds      ether-feeds ether-sandbox ether-git ether-sign-in
+private_feeds  ether-feeds ether-sandbox ether-git
+
 # The program `ether` on a computer of a person, and where it comes from.
 local_session  ether-client ether-sandbox ether-git ether-install
 get            ether-install ether-release ether-client

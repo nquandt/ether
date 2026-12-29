@@ -31,10 +31,10 @@
 //!   sandbox does, and only to another ruled host.
 //! - **A private Azure Artifacts feed** that the deployment allows: reads
 //!   only, with the Azure DevOps token of the run's identity
-//!   ([`crate::ado_feeds`]).
+//!   ([`ether_feeds::AdoFeeds`]).
 //! - **A private feed that an owner connected**: reads only, with the stored
 //!   credential of the feed, for the projects of the feed
-//!   ([`crate::private_feeds`]). It comes before the other kinds.
+//!   ([`ether_feeds::PrivateFeeds`]). It comes before the other kinds.
 //! - **Any other public GitHub repository**: to read only, by the rules of
 //!   [`crate::github_public`].
 //! - anything else on a ruled host: 403.
@@ -56,16 +56,16 @@ use crate::app::App;
 use crate::egress_ca::DeploymentCa;
 use crate::git_route::GitCred;
 use crate::github_public::{self, Kind};
-use crate::private_feeds::Found;
 use ether_config::config::{EgressConfig, FeedHost};
 use ether_config::github_public::{FILE_HOSTS, SIGNING_HOSTS};
 use ether_data::types::GitHost;
+use ether_feeds::{AdoFeeds, AdoIdentity, Found, Reader};
 use ether_sandbox::sandbox::egress::{EgressHooks, EgressRecord, RuledCall, host_matches};
 
 /// What `host` is for a deployment. A file host of GitHub that is a feed too
 /// stays a feed. The signing roots are read like a feed, with public GitHub.
 fn kind_in(host: &str, cfg: &EgressConfig) -> Option<RuledKind> {
-    if !cfg.ado_feeds.is_empty() && ether_config::ado_feeds::is_host(host) {
+    if !cfg.ado_feeds.is_empty() && ether_git::ado_feeds::is_host(host) {
         return Some(RuledKind::AdoFeed);
     }
     kind_of(host, &cfg.feeds).or_else(|| {
@@ -225,7 +225,7 @@ pub enum Purpose {
 /// token, Azure DevOps by the managed identity or by Entra: the agent
 /// user's or the person's token).
 #[async_trait::async_trait]
-pub trait CredentialSource: Send + Sync {
+pub trait CredentialSource: AdoIdentity {
     /// The credential of `sandbox` for `host`; none when the source has none
     /// for it.
     async fn credential(
@@ -240,13 +240,6 @@ pub trait CredentialSource: Send + Sync {
     /// no such token.
     async fn public_read(&self, _sandbox: &RuledSandbox) -> Option<String> {
         None
-    }
-
-    /// The `Authorization` value for reads of private Azure Artifacts feeds
-    /// of the organization `org` by the sandbox named `sandbox`; an error says
-    /// what its identity lacks.
-    async fn ado_packages(&self, _sandbox: &str, _org: &str) -> Result<String, String> {
-        Err("this node has no Azure DevOps identity for a sandbox".into())
     }
 }
 
@@ -302,12 +295,6 @@ impl CredentialSource for GitConnections {
             ether_data::log::log_line(&format!("egress: no token for public reads: {e}"));
             None
         })
-    }
-
-    async fn ado_packages(&self, sandbox: &str, org: &str) -> Result<String, String> {
-        ether_identity::sandbox::ado_authorization(&self.app.credentials, sandbox, org)
-            .await
-            .map_err(|e| e.to_string())
     }
 }
 
@@ -450,7 +437,7 @@ pub struct NodeEgress {
     /// For the feeds and public GitHub: a redirect goes back to the sandbox, so a feed cannot
     /// send the node to a host that is not allowed.
     feeds: reqwest::Client,
-    ado_feeds: crate::ado_feeds::AdoFeeds,
+    ado_feeds: AdoFeeds,
 }
 
 impl NodeEgress {
@@ -472,7 +459,6 @@ impl NodeEgress {
             Ok(f) => cfg.feeds = f,
             Err(e) => ether_data::log::log_line(&format!("egress.packages: {e}")),
         }
-        app.private_feeds.set_resolve(&cfg.resolve);
         let http =
             || reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10));
         let feeds = http()
@@ -480,9 +466,13 @@ impl NodeEgress {
             .build()
             .expect("the HTTP client builds");
         Arc::new(NodeEgress {
+            ado_feeds: AdoFeeds::new(
+                cfg.ado_feeds.clone(),
+                app.credentials.git_hosts.clone(),
+                feeds.clone(),
+            ),
             app,
             deployment: deployment.to_string(),
-            ado_feeds: crate::ado_feeds::AdoFeeds::new(cfg.ado_feeds.clone(), feeds.clone()),
             cfg,
             ca: tokio::sync::OnceCell::new(),
             source,
@@ -554,9 +544,10 @@ impl NodeEgress {
             );
         }
         let feeds = &self.app.private_feeds;
+        let reader = crate::gateway::run_of(&token).map(|(space, run)| Reader { space, run });
         let kind = kind_in(&call.host, &self.cfg);
         let private = match feeds
-            .find(&self.app, &token, &call.host, req.uri().path())
+            .find(reader.as_ref(), &call.host, req.uri().path())
             .await
         {
             Ok(f) => f,
@@ -564,7 +555,7 @@ impl NodeEgress {
             Err(_) if kind.is_some() => Found::None,
             Err(e) => {
                 let why = format!("the private feeds are not known now: {e}");
-                return crate::ado_feeds::refuse(&call.host, StatusCode::SERVICE_UNAVAILABLE, &why);
+                return ether_feeds::refuse(&call.host, StatusCode::SERVICE_UNAVAILABLE, &why);
             }
         };
         let package = matches!(&private, Found::Feed(_))
@@ -590,12 +581,12 @@ impl NodeEgress {
             );
         }
         let mut req = req;
-        let reader = match (&private, &kind) {
+        let registry_token = match (&private, &kind) {
             (Found::None, Some(RuledKind::Feed(_))) => reader_token(&req),
             _ => None,
         };
         strip_credentials(req.headers_mut());
-        if let Some(t) = reader {
+        if let Some(t) = registry_token {
             req.headers_mut()
                 .insert(axum::http::header::AUTHORIZATION, t);
         }
@@ -612,17 +603,11 @@ impl NodeEgress {
                         Some(RuledKind::Feed(_) | RuledKind::AdoFeed)
                     )
                 };
-                let resp = feeds.read(&self.app, &token, &o, public, req).await;
+                let resp = feeds.read(reader.as_ref(), &o, public, req).await;
                 return self.filters.response(&ctx, resp);
             }
             (_, Some(k)) => k,
-            (Found::Closed, None) => {
-                return crate::ado_feeds::refuse(
-                    &call.host,
-                    StatusCode::FORBIDDEN,
-                    "no private feed at this address is open to this project: an owner opens it in Settings, Private packages",
-                );
-            }
+            (Found::Closed, None) => return ether_feeds::closed(&call.host),
             (Found::None, None) => {
                 return refuse(StatusCode::FORBIDDEN, "not a ruled host".into());
             }
@@ -827,7 +812,6 @@ impl NodeEgress {
 
     /// A read of a private Azure Artifacts feed, as the sandbox's identity.
     async fn ado_feed(&self, sandbox: &str, host: &str, req: Request) -> Response {
-        let refuse = crate::ado_feeds::refuse;
         let names = match self.ado_feeds.check(host, req.method(), req.uri().path()) {
             Ok(n) => n,
             Err((status, why)) => {
@@ -836,30 +820,11 @@ impl NodeEgress {
                 if let Some(RuledKind::Feed(f)) = kind_of(host, &self.cfg.feeds) {
                     return self.feed(host, &f, req).await;
                 }
-                return refuse(host, status, &why);
-            }
-        };
-        let org = crate::ado_feeds::feed_path(host, req.uri().path())
-            .map(|p| p.org)
-            .unwrap_or_default();
-        let authorization = match self.source.ado_packages(sandbox, &org).await {
-            Ok(a) => a,
-            Err(e) => {
-                return refuse(
-                    host,
-                    StatusCode::FORBIDDEN,
-                    &format!("this run has no Azure DevOps identity to read the feed with: {e}"),
-                );
+                return ether_feeds::refuse(host, status, &why);
             }
         };
         self.ado_feeds
-            .read(
-                &self.app.credentials.git_hosts,
-                host,
-                names,
-                req,
-                &authorization,
-            )
+            .read(&*self.source, sandbox, host, names, req)
             .await
     }
 
