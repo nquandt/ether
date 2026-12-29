@@ -576,7 +576,7 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     let bind = |sandbox: &'static str, run: &'static str, acts_as: ActsAs| {
         let app = app.clone();
         async move {
-            ether::identity::bind(&app, sandbox, "default", run, &acts_as)
+            ether_identity::sandbox::bind(&app, sandbox, "default", run, &acts_as)
                 .await
                 .unwrap()
         }
@@ -611,7 +611,7 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     .await;
     // Bound once: the same binding again is fine, another identity is not.
     bind("sbx-fixer", "run-fixer", fixer.clone()).await;
-    let e = ether::identity::bind(
+    let e = ether_identity::sandbox::bind(
         &app,
         "sbx-fixer",
         "default",
@@ -625,7 +625,9 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     .to_string();
     assert!(e.contains("another identity"), "{e}");
     assert_eq!(
-        ether::identity::acting(&app, "sbx-docs").await.unwrap(),
+        ether_identity::sandbox::acting(&app, "sbx-docs")
+            .await
+            .unwrap(),
         ActsAs::Agent {
             agent: "ag-docs".into()
         }
@@ -793,8 +795,8 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
 
     // ---- An agent without Agent ID: stopped, no Azure DevOps call ----
     let before = ado.count();
-    let e = ether::identity::token_for_sandbox(
-        &app,
+    let e = ether_identity::sandbox::token_for_sandbox(
+        &app.credentials,
         "sbx-new",
         GitHost::AzureDevops,
         Some("Web App/app"),
@@ -894,8 +896,8 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     let (_, me) = ana.api("GET", "/me", None).await;
     assert_eq!(me["microsoft"]["connected"], false, "{me}");
     let before = ado.count();
-    let e = ether::identity::token_for_sandbox(
-        &app,
+    let e = ether_identity::sandbox::token_for_sandbox(
+        &app.credentials,
         "sbx-ana",
         GitHost::AzureDevops,
         Some("Web App/app"),
@@ -936,8 +938,8 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     assert_eq!(me["microsoft"]["connected"], true, "{me}");
     let ben_id = me["person"]["id"].as_str().unwrap().to_string();
     bind("sbx-ben", "run-ben", ActsAs::Owner { person: ben_id }).await;
-    let (_, t, _) = ether::identity::token_for_sandbox(
-        &app,
+    let (_, t, _) = ether_identity::sandbox::token_for_sandbox(
+        &app.credentials,
         "sbx-ben",
         GitHost::AzureDevops,
         Some("Web App/app"),

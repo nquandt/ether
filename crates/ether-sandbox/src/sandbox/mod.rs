@@ -63,7 +63,7 @@ pub const LABEL_NODE: &str = "ether.node";
 /// The backend: `microsandbox`, `host` or `aca`.
 pub const LABEL_KIND: &str = "ether.kind";
 /// Who the sandbox acts as: `agent:<id>` or `person:<id>` (see
-/// `ether::identity`). The deployment's record of the binding is the
+/// `ether_identity::sandbox`). The deployment's record of the binding is the
 /// source of truth; the label shows it on the sandbox itself.
 pub const LABEL_IDENTITY: &str = "ether.identity";
 

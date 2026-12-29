@@ -1160,8 +1160,8 @@ async fn pr_loop(kind: Kind) {
     // run's repository and for its metadata only, so it opens no other
     // private one. From a person's connection: none.
     if kind != Kind::Ado {
-        use ether::identity::{bind, public_read_token};
         use ether_data::types::ActsAs;
+        use ether_identity::sandbox::{bind, public_read_token};
         let app = node.app().clone();
         let person = app
             .spaces
@@ -1177,7 +1177,9 @@ async fn pr_loop(kind: Kind) {
         .await
         .unwrap();
         assert_eq!(
-            public_read_token(&app, "sb-ana", "team/app").await.unwrap(),
+            public_read_token(&app.credentials, "sb-ana", "team/app")
+                .await
+                .unwrap(),
             None
         );
         if let (Kind::GithubApp, Fake::Github(s)) = (kind, &fake) {
@@ -1193,7 +1195,7 @@ async fn pr_loop(kind: Kind) {
             )
             .await
             .unwrap();
-            let read = async || public_read_token(&app, "sb-rook", "team/app").await;
+            let read = async || public_read_token(&app.credentials, "sb-rook", "team/app").await;
             let token = read().await.unwrap();
             assert_eq!(token.as_deref(), Some("ghs_installation_3"));
             // The cache keeps it apart from the token of the repository.
@@ -1206,7 +1208,11 @@ async fn pr_loop(kind: Kind) {
                 )]
             );
             // No repository, no token: GitHub would open all of them.
-            assert!(public_read_token(&app, "sb-rook", "").await.is_err());
+            assert!(
+                public_read_token(&app.credentials, "sb-rook", "")
+                    .await
+                    .is_err()
+            );
             assert_eq!(s.lock().unwrap().minted.len(), 3);
         }
     }

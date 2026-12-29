@@ -1572,10 +1572,17 @@ impl Runner {
             Some(p) => (p.trusted_authors, p.members),
             None => (Vec::new(), vec![t.created_by.clone()]),
         };
-        let check = crate::authors::Check::new(app, &git.host, &repo, &named, &people)
-            .await
-            .map_err(|e| e.to_string())?;
-        let judged = crate::authors::judge(&check, reviews, r.seen_comment, pr.review).await;
+        let check = ether_identity::authors::Check::new(
+            &app.credentials,
+            &git.host,
+            &repo,
+            &named,
+            &people,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let judged =
+            ether_identity::authors::judge(&check, reviews, r.seen_comment, pr.review).await;
         let mut next = pr.clone();
         next.state = if pull.merged_at.is_some() {
             "merged".into()
@@ -1702,7 +1709,7 @@ impl Runner {
                     .map(|n| ether_git::events::one_line(n))
                     .collect::<Vec<_>>()
                     .join(", "),
-                crate::authors::as_data(&checks.details)
+                ether_identity::authors::as_data(&checks.details)
             ));
             patch["fixed_sha"] = json!(pull.head.sha);
             patch["ci_tries"] = json!(tries + 1);
@@ -1773,9 +1780,6 @@ fn watched(run: &Run, pr: &PrRef) -> bool {
 
 // ---- Git ----
 
-/// The connections and their tokens: [`crate::connections`].
-pub use crate::connections::git_conn;
-
 struct GitCtx {
     host: Host,
     token: String,
@@ -1784,13 +1788,24 @@ struct GitCtx {
 
 impl GitCtx {
     /// The Git context of `run` for `repo`. In the run, `sandbox` is its sandbox, which
-    /// acts as the run's bound identity (see [`crate::identity::bind`]);
+    /// acts as the run's bound identity (see [`ether_identity::sandbox::bind`]);
     /// after it (watching the PR), None: the run's acting identity.
     async fn for_repo(app: &App, run: &Run, repo: &RunRepo, sandbox: Option<&str>) -> Res<GitCtx> {
         let name = Some(repo.name.as_str());
         let (conn, token, host) = match sandbox {
-            Some(s) => crate::identity::token_for_sandbox(app, s, repo.host, name).await?,
-            None => git_conn(app, repo.host, &run.acts_as, name).await?,
+            Some(s) => {
+                ether_identity::sandbox::token_for_sandbox(&app.credentials, s, repo.host, name)
+                    .await?
+            }
+            None => {
+                ether_identity::connections::git_conn(
+                    &app.credentials,
+                    repo.host,
+                    &run.acts_as,
+                    name,
+                )
+                .await?
+            }
         };
         let author = match (&run.acts_as, &host) {
             (ActsAs::Agent { .. }, _) => (
@@ -2537,8 +2552,8 @@ impl Job {
         {
             let (id, run, who) = (&h.rec.id, &self.run.id, &self.run.acts_as);
             let bound = match h.fresh {
-                true => crate::identity::bind(&app, id, &self.space, run, who).await,
-                false => crate::identity::rebind(&app, id, &self.space, run, who).await,
+                true => ether_identity::sandbox::bind(&app, id, &self.space, run, who).await,
+                false => ether_identity::sandbox::rebind(&app, id, &self.space, run, who).await,
             };
             match bound {
                 Ok(()) => reuse = Some((t, h)),
@@ -2558,9 +2573,15 @@ impl Job {
             _ => ether_sandbox::sandbox::sandbox_name(&self.r.deployment, &self.run.id, self.epoch),
         };
         if reuse.is_none() {
-            crate::identity::bind(&app, &sandbox, &self.space, &self.run.id, &self.run.acts_as)
-                .await
-                .map_err(|e| e.to_string())?;
+            ether_identity::sandbox::bind(
+                &app,
+                &sandbox,
+                &self.space,
+                &self.run.id,
+                &self.run.acts_as,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
         }
         std::fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
         let v = app
@@ -2904,7 +2925,7 @@ impl Job {
                     deployment: self.r.deployment.clone(),
                     space: self.space.clone(),
                     thread: self.run.thread.clone(),
-                    owner: crate::identity::label(&self.run.acts_as),
+                    owner: ether_identity::sandbox::label(&self.run.acts_as),
                     meter: Default::default(),
                 };
                 if adopt.is_none() || fresh {
@@ -2947,7 +2968,7 @@ impl Job {
                     space: self.space.clone(),
                     run: self.run.id.clone(),
                     epoch: self.epoch,
-                    identity: crate::identity::label(&self.run.acts_as),
+                    identity: ether_identity::sandbox::label(&self.run.acts_as),
                     listener,
                     // The ACA egress cannot add a header to the upgrade.
                     token_in_env: kind == SandboxKind::Aca,

@@ -292,7 +292,7 @@ async fn a_run_on_a_github_project_reads_the_feed_as_its_agents_user() {
         let who = ActsAs::Agent {
             agent: agent.into(),
         };
-        ether::identity::bind(&app, sandbox, "default", &format!("run-{sandbox}"), &who)
+        ether_identity::sandbox::bind(&app, sandbox, "default", &format!("run-{sandbox}"), &who)
             .await
             .unwrap();
         let key = open_run(&node, sandbox);
@@ -325,7 +325,7 @@ async fn a_run_reads_the_feed_with_the_token_of_its_azure_devops_connection() {
     let who = ActsAs::Agent {
         agent: "ag-1".into(),
     };
-    ether::identity::bind(&app, "sb-ado-conn", "default", "run-sb-ado-conn", &who)
+    ether_identity::sandbox::bind(&app, "sb-ado-conn", "default", "run-sb-ado-conn", &who)
         .await
         .unwrap();
     let key = open_run(&node, "sb-ado-conn");

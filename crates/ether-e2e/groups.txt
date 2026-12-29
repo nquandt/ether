@@ -22,13 +22,14 @@ none           ether-speech ether-supervisor
 
 # The run path.
 runner         ether-sandbox
-runpath        ether-sandbox ether-git ether-sign-in ether-client
+runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client
 owner          ether-sandbox
-# ether-testkit has the fake Azure of githost and models.
-githost        ether-sandbox ether-git ether-models ether-testkit
-reconcile      ether-sandbox ether-git
+# ether-testkit has the fake Azure of githost and models. A connection of
+# ether-connections carries a whole run here; the rest is in its own tests.
+githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-testkit
+reconcile      ether-sandbox ether-git ether-identity
 services       ether-sandbox
-egress         ether-sandbox ether-git
+egress         ether-sandbox ether-git ether-identity
 stop           ether-sandbox ether-git
 
 # Failover and restore.

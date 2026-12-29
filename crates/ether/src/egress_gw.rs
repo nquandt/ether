@@ -187,7 +187,7 @@ pub fn rest_allowed(public: &str, host: &str, method: &Method, path: &str) -> Re
 /// The sandbox of a ruled call, its run's Git host and its repository. The
 /// identity is the sandbox's own: the one bound to it at its create
 /// ([`ether_data::types::SandboxIdentity`], found by
-/// [`crate::identity::token_for_sandbox`]); never the node's.
+/// [`ether_identity::sandbox::token_for_sandbox`]); never the node's.
 #[derive(Clone, Debug)]
 pub struct RuledSandbox {
     pub sandbox: String,
@@ -219,7 +219,7 @@ pub enum Purpose {
 }
 
 /// Where the credential of a ruled call comes from. Today:
-/// [`GitConnections`], on [`crate::identity::token_for_sandbox`]: the
+/// [`GitConnections`], on [`ether_identity::sandbox::token_for_sandbox`]: the
 /// identity that the sandbox acts as picks the connection (the GitHub App
 /// installation token narrowed to the run's repository, a personal access
 /// token, Azure DevOps by the managed identity or by Entra: the agent
@@ -285,12 +285,16 @@ impl CredentialSource for GitConnections {
             return None;
         }
         // With none the read still goes out, as anyone's.
-        crate::identity::public_read_token(&self.app, &sandbox.sandbox, &sandbox.repo)
-            .await
-            .unwrap_or_else(|e| {
-                ether_data::log::log_line(&format!("egress: no token for public reads: {e}"));
-                None
-            })
+        ether_identity::sandbox::public_read_token(
+            &self.app.credentials,
+            &sandbox.sandbox,
+            &sandbox.repo,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            ether_data::log::log_line(&format!("egress: no token for public reads: {e}"));
+            None
+        })
     }
 }
 
@@ -303,9 +307,10 @@ pub(crate) async fn conn_credential(
     repo: &str,
     purpose: Purpose,
 ) -> Result<Credential, String> {
-    let (_, token, h) = crate::identity::token_for_sandbox(app, sandbox, host, Some(repo))
-        .await
-        .map_err(|e| e.to_string())?;
+    let (_, token, h) =
+        ether_identity::sandbox::token_for_sandbox(&app.credentials, sandbox, host, Some(repo))
+            .await
+            .map_err(|e| e.to_string())?;
     let git_header = |header: String| {
         header
             .split_once("Authorization: ")
@@ -318,7 +323,7 @@ pub(crate) async fn conn_credential(
                 Purpose::Git => git_header(gh.git_auth(repo, &token).1),
                 Purpose::Rest => format!("Bearer {token}"),
             },
-            api: app.git_hosts.github_api(),
+            api: app.credentials.git_hosts.github_api(),
             public_api: format!("https://{GITHUB_API}"),
         },
         ether_git::hosts::Host::Ado(a) => Credential {
@@ -461,7 +466,11 @@ impl NodeEgress {
             .build()
             .expect("the HTTP client builds");
         Arc::new(NodeEgress {
-            ado_feeds: AdoFeeds::new(cfg.ado_feeds.clone(), app.git_hosts.clone(), feeds.clone()),
+            ado_feeds: AdoFeeds::new(
+                cfg.ado_feeds.clone(),
+                app.credentials.git_hosts.clone(),
+                feeds.clone(),
+            ),
             app,
             deployment: deployment.to_string(),
             cfg,
@@ -736,7 +745,7 @@ impl NodeEgress {
             uri.path(),
             uri.query(),
         )?;
-        let hosts = &self.app.git_hosts;
+        let hosts = &self.app.credentials.git_hosts;
         let name = read.full_name();
         if let Kind::Git(target) = read.kind {
             let st = crate::gateway::public_git(

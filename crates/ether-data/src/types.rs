@@ -474,7 +474,7 @@ pub enum GitAuth {
     /// A personal access token.
     Pat,
     /// A person who signed in to GitHub with the deployment's GitHub App
-    /// (`ether::github_user`): always personal. It reaches what both the
+    /// (`ether_identity::github_user`): always personal. It reaches what both the
     /// person and the app may reach.
     User,
     /// Azure DevOps with Microsoft Entra: no stored secret. Each call uses
@@ -607,7 +607,7 @@ pub enum GithubAppStepKind {
 }
 
 /// An owner is on GitHub, to make or to install this Ether's GitHub App
-/// (`ether::github_manifest`). The ID is the SHA-256 of the `state` value.
+/// (`ether_connections`). The ID is the SHA-256 of the `state` value.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GithubAppStep {
     pub id: String,
@@ -969,7 +969,7 @@ pub struct AgentIdSetup {
 /// Who a sandbox acts as: bound when a run makes its sandbox, kept by the
 /// deployment (never in the sandbox), so that any node can look up the
 /// identity of sandbox S and mint its token from the deployment's identity
-/// (see `ether::identity`). The ID is the sandbox name.
+/// (see `ether_identity::sandbox`). The ID is the sandbox name.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SandboxIdentity {
     pub id: String,

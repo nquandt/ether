@@ -12,11 +12,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use ether::Node;
 use ether::app::App;
-use ether::problems::{Ear, reconcile};
-use ether::runner::git_conn;
+use ether::problems::reconcile;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, Agent, GitHost, InboxItem, Person};
 use ether_git::hosts::{GitHosts, Host};
+use ether_identity::refusals::Ear;
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -205,8 +205,13 @@ impl World {
         let who = ActsAs::Owner {
             person: self.ids[person].clone(),
         };
-        if let Ok((_, _, Host::Github(gh))) =
-            git_conn(self.app(), GitHost::Github, &who, None).await
+        if let Ok((_, _, Host::Github(gh))) = ether_identity::connections::git_conn(
+            &self.app().credentials,
+            GitHost::Github,
+            &who,
+            None,
+        )
+        .await
         {
             let _ = gh.login().await;
         }
@@ -214,7 +219,7 @@ impl World {
 
     /// The node keeps what it heard and looks for problems, now.
     async fn look(&self) {
-        ether::problems::keep(self.app(), &self.app().problems)
+        ether_identity::refusals::keep(self.app(), &self.app().problems)
             .await
             .unwrap();
         reconcile(self.app()).await.unwrap();
@@ -342,10 +347,10 @@ async fn a_new_key_goes_to_the_model_whose_key_was_refused() {
     let two = w.ben.ok("POST", "/backends", key("Claude", "k-2")).await;
     assert_ne!(two["id"], *id);
 
-    Ear::new(w.app(), &id).status(403);
+    Ear::new(&w.app().problems, &id).status(403);
     w.look().await;
     assert!(w.ben.problems().await.is_empty(), "403 is not the key");
-    Ear::new(w.app(), &id).status(401);
+    Ear::new(&w.app().problems, &id).status(401);
     w.look().await;
     assert_eq!(w.ben.problems().await, one("model_sign_in", &id));
     assert!(w.ana.problems().await.is_empty());

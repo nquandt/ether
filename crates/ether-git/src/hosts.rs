@@ -63,7 +63,7 @@ pub fn check_feed_host(h: &str) -> Result<(), String> {
 /// `ETHER_GITHUB_FILES`, `ETHER_ADO_GIT`, `ETHER_ADO_PKGS`,
 /// `ETHER_ADO_ORG`), then to the public host. Who signs in
 /// to Azure DevOps is not here: the run's acting identity decides (see
-/// `ether::identity`).
+/// `ether_identity::sandbox`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHosts {
     /// The GitHub REST API base, for example `https://api.github.com`.

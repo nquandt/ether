@@ -25,10 +25,10 @@ pub struct App {
     pub running: Arc<std::sync::atomic::AtomicUsize>,
     /// The folder of the built web client, if any.
     pub web_dir: Option<PathBuf>,
-    /// Where the Git hosts are.
-    pub git_hosts: ether_git::hosts::GitHosts,
-    /// The sign-in to GitHub with the deployment's GitHub App.
-    pub github_device: Arc<ether_git::device_flow::DeviceFlow>,
+    /// Who acts on a Git host or a cloud, and with which credential.
+    pub credentials: Arc<ether_identity::Credentials>,
+    /// The ways to connect a Git host.
+    pub connections: Arc<ether_connections::Connections>,
     /// The models: their routes, GitHub Copilot and Azure OpenAI.
     pub models: Arc<ether_models::Models>,
     /// The model services that limit their calls now.
@@ -45,10 +45,11 @@ pub struct App {
     pub certs: crate::certs::Ctl,
     /// The outbox drain of this node (see [`crate::outbox`]).
     pub outbox: crate::outbox::Ctl,
-    /// What the Git hosts said about authors (see [`crate::authors`]).
-    pub authors: crate::authors::Cache,
-    /// The problems that a person must correct (see [`crate::problems`]).
-    pub problems: Arc<crate::problems::Ctl>,
+    /// The credentials that a service refused. It also wakes the look for
+    /// problems that a person must correct (see [`crate::problems`]).
+    pub problems: Arc<ether_identity::refusals::Refusals>,
+    /// One look for problems at a time.
+    pub problems_look: tokio::sync::Mutex<()>,
     /// The private package feeds (see [`ether_feeds`]).
     pub private_feeds: Arc<ether_feeds::PrivateFeeds>,
     /// Voice to text (see [`ether_dictation`]).

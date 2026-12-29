@@ -457,7 +457,7 @@ async fn drop_accounts(app: &App, p: &Person) -> Res<bool> {
         cmds.push(delete::<GithubSignIn>(&p.id));
     }
     let clean = all(app, cmds).await?;
-    crate::identity::forget_all(app, p).await?;
+    ether_identity::microsoft::forget_all(&app.credentials, p).await?;
     Ok(clean && !has.microsoft)
 }
 

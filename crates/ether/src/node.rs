@@ -288,13 +288,21 @@ impl Node {
             Arc::new(ether_http::MeshNodes(core.clone())),
             container,
         );
-        let problems = Arc::new(crate::problems::Ctl::default());
+        let problems = Arc::new(ether_identity::refusals::Refusals::default());
+        let credentials = ether_identity::Credentials::new(
+            core.clone(),
+            cfg.git_hosts.clone(),
+            entra.clone(),
+            problems.clone(),
+            cfg.roles.gateway,
+        );
+        let connections = ether_connections::Connections::new(gate.clone(), credentials.clone());
         let models = ether_models::Models::new(
             core.clone(),
             gate.clone(),
             Arc::new(crate::problems::ModelKeys {
                 core: core.clone(),
-                ctl: problems.clone(),
+                refusals: problems.clone(),
             }),
             cfg.copilot_hosts.clone(),
             crate::gateway::SILENCE,
@@ -307,7 +315,7 @@ impl Node {
         let private_feeds = ether_feeds::PrivateFeeds::new(
             core.clone(),
             gate.clone(),
-            problems.clone(),
+            Arc::new(crate::feeds::Refused(problems.clone())),
             cfg.egress.resolve.clone(),
         );
         let app = Arc::new(App {
@@ -318,11 +326,8 @@ impl Node {
             image_missing: cfg.sandbox_image_missing.into(),
             web_dir,
             running: running.clone(),
-            git_hosts: cfg.git_hosts.clone(),
-            github_device: Arc::new(ether_git::device_flow::DeviceFlow::new(
-                cfg.git_hosts.github_git(),
-                "ether-node",
-            )),
+            credentials,
+            connections,
             models,
             throttle: Default::default(),
             gateway_limits: cfg.gateway_limits,
@@ -341,11 +346,11 @@ impl Node {
             certs: crate::certs::Ctl::new(referee.clone()),
             outbox: Default::default(),
             problems,
+            problems_look: Default::default(),
             private_feeds,
             notifications,
             dictations,
             wake_prs: Default::default(),
-            authors: Default::default(),
             board: Default::default(),
             entra,
             checkpoint_keys,

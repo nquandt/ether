@@ -690,7 +690,7 @@ fn scope(deployment: &str, run: &Run, thread: &str) -> Scope {
         deployment: deployment.into(),
         space: run.space.clone(),
         thread: thread.into(),
-        owner: crate::identity::label(&run.acts_as),
+        owner: ether_identity::sandbox::label(&run.acts_as),
         meter: Default::default(),
     }
 }
@@ -712,7 +712,9 @@ async fn named_repo(app: &App, c: &Caller, args: &Value) -> Out<Option<RunRepo>>
         Value::Null => GitHost::Github,
         h => serde_json::from_value(h.clone()).map_err(|_| no("host is github or azure_devops"))?,
     };
-    let (_, _, git) = crate::connections::git_conn(app, host, &c.run.acts_as, Some(&name)).await?;
+    let (_, _, git) =
+        ether_identity::connections::git_conn(&app.credentials, host, &c.run.acts_as, Some(&name))
+            .await?;
     let not_read = |e: String| {
         no(format!(
             "Ether cannot read {name} for this person now: {e}. Start the helper with a repository that the person connected, or with none"

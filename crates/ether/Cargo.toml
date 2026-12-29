@@ -43,6 +43,7 @@ ether-api = { path = "../ether-api" }
 ether-bucket = { path = "../ether-bucket" }
 ether-client = { path = "../ether-client" }
 ether-config = { path = "../ether-config" }
+ether-connections = { path = "../ether-connections" }
 ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-install = { path = "../ether-install" }
@@ -50,6 +51,7 @@ ether-http = { path = "../ether-http" }
 ether-dictation = { path = "../ether-dictation" }
 ether-feeds = { path = "../ether-feeds" }
 ether-git = { path = "../ether-git" }
+ether-identity = { path = "../ether-identity" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-models = { path = "../ether-models" }

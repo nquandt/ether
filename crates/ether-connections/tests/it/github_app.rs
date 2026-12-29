@@ -5,29 +5,21 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use aws_lc_rs::encoding::AsDer;
-use aws_lc_rs::rsa::{KeyPair, KeySize};
 use axum::Router;
 use axum::extract::{Json, Path as UrlPath, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use data_encoding::{BASE64, BASE64URL_NOPAD};
-use ether::Node;
-use ether::runner::git_conn;
+use ether_core::people::SESSION_COOKIE;
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::{ActsAs, GitConn, GitHost, GithubAppStep, Person};
+use ether_data::types::{GitConn, GitHost, GithubAppStep, Person};
 use ether_data::util::sha256_hex;
-use ether_git::hosts::GitHosts;
-use ether_mesh::node_id;
-use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
-use reqwest::StatusCode;
+use ether_identity::connections::git_conn;
+use ether_testkit::{Someone, TestCore, core, core_grouped, serve};
 use serde_json::{Value, json};
-use tempfile::TempDir;
 
-use crate::test_node;
+use crate::{Parts, agent, app_of, parts, pem};
 
-const T0: u64 = 1_800_000_000;
 const CLIENT_SECRET: &str = "the-client-secret";
 const HOOK_SECRET: &str = "the-webhook-secret";
 
@@ -46,13 +38,6 @@ struct Fake {
 }
 
 type FakeS = Arc<Mutex<Fake>>;
-
-fn app_of(h: &HeaderMap) -> String {
-    let jwt = h["authorization"].to_str().unwrap();
-    let claims = jwt.split('.').nth(1).unwrap();
-    let claims = BASE64URL_NOPAD.decode(claims.as_bytes()).unwrap();
-    serde_json::from_slice::<Value>(&claims).unwrap()["iss"].to_string()
-}
 
 fn github(state: FakeS) -> Router {
     async fn convert(
@@ -98,13 +83,13 @@ fn github(state: FakeS) -> Router {
         .with_state(state)
 }
 
-// ---- The node and its browsers ----
+// ---- The feature and its browsers ----
 
 struct Browser {
     http: reqwest::Client,
     base: String,
     cookie: Option<String>,
-    /// All that the node answered, for the check that no secret leaves it.
+    /// All that Ether answered, for the check that no secret leaves it.
     seen: String,
 }
 
@@ -116,9 +101,6 @@ impl Browser {
         };
         let resp = req.send().await.unwrap();
         self.seen += &format!("{:?}", resp.headers());
-        if let Some(c) = resp.headers().get("set-cookie") {
-            self.cookie = Some(c.to_str().unwrap().split(';').next().unwrap().into());
-        }
         let to = resp
             .headers()
             .get("location")
@@ -175,91 +157,53 @@ fn state_of(url: &str) -> String {
 }
 
 struct World {
-    _tmp: TempDir,
-    node: Node,
+    p: Parts,
     fake: FakeS,
     hub: String,
-    /// Ana is an owner of the deployment, Ben is a member.
     ana: Browser,
     ben: Browser,
     ana_id: String,
 }
 
-async fn world() -> World {
-    let key = KeyPair::generate(KeySize::Rsa2048).unwrap();
-    let pem = format!(
-        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-        BASE64.encode(key.as_der().unwrap().as_ref())
-    );
+/// `name` is the name of the node: one that no other test has.
+async fn world(name: &str) -> World {
+    world_on(core(name).await).await
+}
+
+async fn world_on(core: TestCore) -> World {
     let fake = Arc::new(Mutex::new(Fake {
-        pem,
+        pem: pem(),
         codes: vec!["code-1".into(), "code-2".into()],
         asked: Vec::new(),
         on: HashMap::from([(11, "acme".into()), (12, "Globex".into())]),
         odd: None,
     }));
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let hub = format!("http://{}", l.local_addr().unwrap());
-    let router = github(fake.clone());
-    tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
-
-    let tmp = TempDir::new().unwrap();
-    let owner = OwnerKey::generate();
-    let trust = TrustRoot {
-        deployment: "dep-1".into(),
-        owners: vec![owner.id()],
-    };
-    let dir = tmp.path().join("node-1");
-    let id = node_id(&dir).unwrap().to_string();
-    let member = Membership {
-        trust,
-        cert: owner.certify(&CertBody::new("dep-1", &id, "node-1", Spaces::All, T0)),
-    };
-    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
-    cfg.slots = 0;
-    cfg.git_hosts = GitHosts {
-        github_api: Some(hub.clone()),
-        github_git: Some(hub.clone()),
-        ..Default::default()
-    };
-    let node = Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
-        .await
-        .expect("node starts");
-    let browser = || Browser {
+    let hub = serve(github(fake.clone())).await;
+    let p = parts(core, &hub).await;
+    // Where a node has the routes.
+    let base = serve(Router::new().nest("/api/v1", p.router.clone())).await;
+    let browser = |who: &Someone| Browser {
         http: reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap(),
-        base: format!("http://{}", node.http()),
-        cookie: None,
+        base: base.clone(),
+        cookie: Some(who.cookie.clone()),
         seen: String::new(),
     };
-    let (mut ana, mut ben) = (browser(), browser());
-    let (code, _) = node.app().new_claim(true).await.unwrap();
-    let a = ana
-        .ok("POST", "/claim", json!({"code": code, "name": "Ana"}))
-        .await;
-    let inv = ana.ok("POST", "/invites", Value::Null).await;
-    ben.ok(
-        "POST",
-        "/claim",
-        json!({"code": inv["code"], "name": "Ben"}),
-    )
-    .await;
     World {
-        _tmp: tmp,
-        ana_id: a["id"].as_str().unwrap().into(),
-        node,
+        ana: browser(&p.ana),
+        ben: browser(&p.ben),
+        ana_id: p.ana.id.clone(),
+        p,
         fake,
         hub,
-        ana,
-        ben,
     }
 }
 
 impl World {
     async fn conns(&self) -> Vec<GitConn> {
-        let spaces = &self.node.app().spaces;
+        let spaces = &self.p.core.spaces;
         spaces.list::<GitConn>(DEPLOYMENT, None).await.unwrap()
     }
 
@@ -269,7 +213,7 @@ impl World {
     }
 
     fn note(&self, to: &str) -> String {
-        let base = &self.node.app().base_url;
+        let base = &self.p.core.base_url;
         let rest = to.strip_prefix(base.as_str()).expect(to);
         rest.to_string()
     }
@@ -291,7 +235,7 @@ fn settings(code: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_makes_installs_and_uses_the_app() {
-    let mut w = world().await;
+    let mut w = world("app-makes").await;
     // The form of the browser: a personal account, and an organization.
     let form = w.ana.ok("POST", "/git/github-app", json!({})).await;
     let action = form["action"].as_str().unwrap();
@@ -305,20 +249,19 @@ async fn an_owner_makes_installs_and_uses_the_app() {
     let at = format!("{}/organizations/acme/settings/apps/new?state=", w.hub);
     assert!(action.starts_with(&at), "{action}");
     let manifest: Value = serde_json::from_str(form["manifest"].as_str().unwrap()).unwrap();
-    let base = w.node.app().base_url.clone();
+    let base = w.p.core.base_url.clone();
     assert_eq!(
         manifest["redirect_url"],
         format!("{base}/api/v1/git/github-app/created")
     );
     let state = state_of(action);
     // The store has the hash of the state only.
-    let steps = w
-        .node
-        .app()
-        .spaces
-        .list::<GithubAppStep>(DEPLOYMENT, None)
-        .await
-        .unwrap();
+    let steps =
+        w.p.core
+            .spaces
+            .list::<GithubAppStep>(DEPLOYMENT, None)
+            .await
+            .unwrap();
     assert!(steps.iter().any(|s| s.id == sha256_hex(&state)));
     assert!(!serde_json::to_string(&steps).unwrap().contains(&state));
 
@@ -337,9 +280,6 @@ async fn an_owner_makes_installs_and_uses_the_app() {
     let conn = w.conns().await.pop().unwrap();
     assert_eq!(conn.login, "ether-1a2b[bot]");
     assert_eq!(conn.owners, Some(vec![]));
-    // It is on no account yet, so the setup list does not count it.
-    let setup = w.ana.ok("GET", "/setup", Value::Null).await;
-    assert_eq!(setup["has_git"], json!(false));
 
     // Installed: Ether asks GitHub whose installation it is.
     let state = state_of(&to);
@@ -356,15 +296,10 @@ async fn an_owner_makes_installs_and_uses_the_app() {
         json!([{"name": "acme", "installation": 11}])
     );
     assert_eq!(list[0]["installation_id"], json!(11));
-    let setup = w.ana.ok("GET", "/setup", Value::Null).await;
-    assert_eq!(setup["has_git"], json!(true));
 
     // An agent uses it, with the key that came with the code.
-    let agent = ActsAs::Agent {
-        agent: "ag-1".into(),
-    };
-    let app = w.node.app();
-    let (_, token, _) = git_conn(app, GitHost::Github, &agent, Some("acme/app"))
+    let app = &w.p.core;
+    let (_, token, _) = git_conn(&w.p.creds, GitHost::Github, &agent(), Some("acme/app"))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(token, "ghs_11");
@@ -382,14 +317,14 @@ async fn an_owner_makes_installs_and_uses_the_app() {
     // Remove takes the secrets too.
     let path = format!("/git/{}", conn.id);
     w.ana.ok("DELETE", &path, Value::Null).await;
-    let app = w.node.app();
+    let app = &w.p.core;
     assert_eq!(app.secret(&conn.id).await.unwrap(), None);
     assert_eq!(app.secret(&extra).await.unwrap(), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_owner_starts_and_only_at_the_address_of_this_ether() {
-    let mut w = world().await;
+    let mut w = world("app-owner-only").await;
     let (s, _) = w.ben.api("POST", "/git/github-app", json!({})).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     let mut nobody = Browser {
@@ -413,7 +348,7 @@ async fn only_an_owner_starts_and_only_at_the_address_of_this_ether() {
         .json(&json!({}));
     let (s, _, v) = w.ana.send(req).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    let base = w.node.app().base_url.clone();
+    let base = w.p.core.base_url.clone();
     assert!(v["message"].as_str().unwrap().contains(&base), "{v}");
     // The page to install an app: owners only, and only of an app.
     let (s, _) = w
@@ -430,7 +365,7 @@ async fn only_an_owner_starts_and_only_at_the_address_of_this_ether() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_state_works_one_time_in_one_session_for_an_hour() {
-    let mut w = world().await;
+    let mut w = world("app-state").await;
     // No state, a strange one, and one of the other step.
     for q in ["code=code-1", "code=code-1&state=", "code=code-1&state=abc"] {
         let to = w.ana.back(&format!("created?{q}")).await;
@@ -450,10 +385,11 @@ async fn a_state_works_one_time_in_one_session_for_an_hour() {
     let mine = w.ana.cookie.take();
     let to = w.ana.back(&path).await;
     assert_eq!(w.note(&to), settings("other_session"));
-    let (code, _) = w.node.app().new_claim(true).await.unwrap();
-    let claim = json!({"code": code, "name": ""});
-    let p = w.ana.ok("POST", "/claim", claim).await;
-    assert_eq!(p["id"], json!(w.ana_id));
+    let token = w.p.core.new_session(&w.ana_id, "Another".into()).await;
+    w.ana.cookie = Some(format!("{SESSION_COOKIE}={}", token.unwrap()));
+    // The new session is hers.
+    let git = w.ana.ok("GET", "/git", Value::Null).await;
+    assert_eq!(git, json!([]));
     let to = w.ana.back(&path).await;
     assert_eq!(w.note(&to), settings("other_session"));
     // None of them took the code or used the state up.
@@ -473,7 +409,7 @@ async fn a_state_works_one_time_in_one_session_for_an_hour() {
 
     // After its hour.
     let state = w.ana.start(json!({})).await;
-    let app = w.node.app();
+    let app = &w.p.core;
     let id = sha256_hex(&state);
     app.spaces
         .patch::<GithubAppStep>(DEPLOYMENT, &id, json!({"expires": 1}))
@@ -487,15 +423,14 @@ async fn a_state_works_one_time_in_one_session_for_an_hour() {
     assert_eq!(w.asked(), 1);
     // The next start takes the old one out of the store.
     w.ana.start(json!({})).await;
-    let app = w.node.app();
+    let app = &w.p.core;
     let gone = app.spaces.get::<GithubAppStep>(DEPLOYMENT, &id).await;
     assert!(gone.unwrap().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_answers_at_once_make_one_app() {
-    let _grouped = test_node::grouped();
-    let mut w = world().await;
+    let mut w = world_on(core_grouped("app-two").await).await;
     let state = w.ana.start(json!({})).await;
     let mut twin = Browser {
         http: w.ana.http.clone(),
@@ -516,10 +451,10 @@ async fn two_answers_at_once_make_one_app() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn who_is_no_longer_an_owner_finishes_nothing() {
-    let mut w = world().await;
+    let mut w = world("app-no-owner").await;
     let install = w.made().await;
     let create = w.ana.start(json!({})).await;
-    let app = w.node.app();
+    let app = &w.p.core;
     app.spaces
         .patch::<Person>(DEPLOYMENT, &w.ana_id, json!({"owner": false}))
         .await
@@ -542,7 +477,7 @@ async fn who_is_no_longer_an_owner_finishes_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_of_github_that_is_not_an_app_connects_nothing() {
-    let mut w = world().await;
+    let mut w = world("app-odd").await;
     let pem = w.fake.lock().unwrap().pem.clone();
     let app = json!({"id": 77, "slug": "ether-1a2b", "pem": pem});
     let with = |k: &str, v: Value| {
@@ -590,7 +525,7 @@ async fn an_answer_of_github_that_is_not_an_app_connects_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_installation_counts_only_when_github_says_so() {
-    let mut w = world().await;
+    let mut w = world("app-installs").await;
     let state = w.made().await;
     // Installed from GitHub's own pages: no state, so nothing changes.
     let to = w
