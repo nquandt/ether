@@ -1,6 +1,6 @@
 //! What the features say about a work item from Azure DevOps: its state on the
 //! board, and where Ether comments about it. Reading the items is in
-//! `ether::work_source`.
+//! `ether-automation`.
 
 use crate::types::{EventKind, ItemSource, ItemState, PrRef, SourceRef};
 
@@ -34,6 +34,12 @@ pub fn source_ref(s: &ItemSource) -> SourceRef {
         number: s.number,
         url: s.url.clone(),
     }
+}
+
+/// What a comment of `name` says in Azure DevOps, where Ether's own identity
+/// writes it.
+pub fn outside_text(name: &str, body: &str) -> String {
+    format!("{name} in Ether:\n\n{body}")
 }
 
 #[cfg(test)]

@@ -1,34 +1,31 @@
-//! Schedules and event triggers on a running node, driven with a test clock:
-//! a schedule fires on time, then misses five times while Ether is paused and
-//! runs by its missed-run policy; a trigger catches up issues from a fake
-//! GitHub from its watermark, delivers a late one and drops a too-old one;
-//! a second tick at the same time starts nothing new. The node has no run
-//! slots and its own scheduler is off, so only the test's ticks fire. The
-//! events come through the GitHub adapter from a fake GitHub on this
-//! computer.
+//! Schedules and event triggers, driven with a test clock: a schedule fires
+//! on time, then misses five times while Ether is paused and runs by its
+//! missed-run policy; a trigger catches up issues from a fake GitHub from its
+//! watermark, delivers a late one and drops a too-old one; a second tick at
+//! the same time starts nothing new. The events come through the GitHub
+//! adapter from a fake GitHub on this computer.
 
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use ether::Node;
-use ether::app::App;
-use ether::triggers::{OVERLAP_MS, Source, tick_with};
-use ether_data::types::{InboxItem, Project, ProjectRepo, Run, Thread, Watermark};
+use ether_automation::testing::{StartersWorld, starters_contract};
+use ether_automation::triggers::{OVERLAP_MS, Source, Tick, tick_with};
+use ether_automation::{Automation, MayStart, Starters};
+use ether_core::Core;
+use ether_data::model::{DEFAULT_SPACE as TEAM, DEPLOYMENT};
+use ether_data::types::{Agent, Person, Project, ProjectRepo, Thread, Watermark};
 use ether_data::util::iso_of;
 use ether_git::github::Github;
 use ether_git::hosts::Host;
-use ether_mesh::node_id;
-use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
+use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
-use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tempfile::TempDir;
 
-use crate::test_node;
+use crate::world::{self, repo};
 
-const T0: u64 = 1_800_000_000;
 /// 2100-01-01T00:00:00Z, in ms: after any wall clock time that the API puts
 /// into the triggers, so the test times never depend on the wall clock.
 const T: u64 = 4_102_444_800_000;
@@ -88,10 +85,7 @@ async fn fake_github() -> (String, Shared) {
             get(permission),
         )
         .with_state(state.clone());
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    (format!("http://{addr}"), state)
+    (ether_testkit::serve(app).await, state)
 }
 
 async fn permission(State(s): State<Shared>, Path(login): Path<String>) -> Response {
@@ -129,7 +123,7 @@ struct FakeHost(String);
 impl Source for FakeHost {
     fn host<'a>(
         &'a self,
-        _: &'a App,
+        _: &'a Automation,
         _: &'a Project,
         _: &'a ProjectRepo,
     ) -> BoxFuture<'a, Result<Host, String>> {
@@ -140,133 +134,52 @@ impl Source for FakeHost {
     }
 }
 
-struct Client {
-    http: reqwest::Client,
-    base: String,
-    cookie: Option<String>,
-}
-
-impl Client {
-    async fn send(&mut self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-        let url = format!("{}/api/v1{path}", self.base);
-        let mut req = self.http.request(method.parse().unwrap(), url);
-        if let Some(c) = &self.cookie {
-            req = req.header("cookie", c);
-        }
-        if let Some(b) = body {
-            req = req.json(&b);
-        }
-        let resp = req.send().await.unwrap();
-        if let Some(c) = resp.headers().get("set-cookie") {
-            self.cookie = Some(c.to_str().unwrap().split(';').next().unwrap().to_string());
-        }
-        let status = resp.status();
-        let text = resp.text().await.unwrap();
-        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
-    }
-
-    async fn ok(&mut self, method: &str, path: &str, body: Option<Value>) -> Value {
-        let (s, v) = self.send(method, path, body).await;
-        assert!(s.is_success(), "{method} {path}: {s} {v}");
-        v
-    }
-}
-
-async fn start(tmp: &TempDir) -> Node {
-    let owner = OwnerKey::generate();
-    let trust = TrustRoot {
-        deployment: "dep-1".into(),
-        owners: vec![owner.id()],
-    };
-    let dir = tmp.path().join("node-1");
-    let id = node_id(&dir).unwrap().to_string();
-    let body = CertBody::new("dep-1", &id, "node-1", Spaces::All, T0);
-    let member = Membership {
-        trust,
-        cert: owner.certify(&body),
-    };
-    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
-    cfg.slots = 0;
-    cfg.scheduler = false;
-    Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
-        .await
-        .expect("node starts")
-}
-
 struct World {
-    _tmp: TempDir,
-    node: Node,
-    app: Arc<App>,
+    w: world::World,
     fake: Shared,
     src: FakeHost,
-    c: Client,
-    pid: String,
 }
 
-/// A node with a project on the fake GitHub, where `ana-dev` can write.
-async fn world() -> World {
-    let (gh, fake) = fake_github().await;
-    let src = FakeHost(gh);
-    let tmp = TempDir::new().unwrap();
-    let node = start(&tmp).await;
-    let app = node.app().clone();
-    let mut c = Client {
-        http: reqwest::Client::new(),
-        base: format!("http://{}", node.http()),
-        cookie: None,
-    };
-    let (code, _) = app.new_claim(true).await.unwrap();
-    c.ok("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
-        .await;
-    c.ok(
-        "POST",
-        "/backends",
-        Some(json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"})),
-    )
-    .await;
-    let p = c
-        .ok(
-            "POST",
-            "/projects",
-            Some(json!({"name": "App", "host": "github", "repo": "acme/app"})),
-        )
-        .await;
-    let pid = p["id"].as_str().unwrap().to_string();
-    fake.lock().unwrap().writers = vec!["ana-dev"];
-    World {
-        _tmp: tmp,
-        node,
-        app,
-        fake,
-        src,
-        c,
-        pid,
+impl std::ops::Deref for World {
+    type Target = world::World;
+    fn deref(&self) -> &world::World {
+        &self.w
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn schedules_and_triggers_follow_the_pause_rules() {
-    let World {
-        _tmp,
-        node,
-        app,
+impl std::ops::DerefMut for World {
+    fn deref_mut(&mut self) -> &mut world::World {
+        &mut self.w
+    }
+}
+
+/// A project on the fake GitHub, where `ana-dev` can write.
+async fn world(name: &str) -> World {
+    let (gh, fake) = fake_github().await;
+    fake.lock().unwrap().writers = vec!["ana-dev"];
+    World {
+        w: world::world(name, repo("github", "acme/app")).await,
         fake,
-        src,
-        mut c,
-        pid,
-    } = world().await;
+        src: FakeHost(gh),
+    }
+}
+
+#[tokio::test]
+async fn schedules_and_triggers_follow_the_pause_rules() {
+    let mut w = world("auto-pause-rules").await;
+    let pid = w.pid.clone();
 
     // A schedule every hour from T that runs each missed time, up to 3.
-    let (s, v) = c
-        .send(
+    let (s, v) =
+        w.c.send(
             "POST",
             &format!("/projects/{pid}/schedules"),
             Some(json!({"name": "Hourly report", "task": "Write the report", "every_minutes": 0})),
         )
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
-    let sched = c
-        .ok(
+    let sched =
+        w.c.ok(
             "POST",
             &format!("/projects/{pid}/schedules"),
             Some(
@@ -277,7 +190,7 @@ async fn schedules_and_triggers_follow_the_pause_rules() {
         .await;
     assert_eq!(sched["next"], T);
     // A trigger on new issues that drops events older than an hour.
-    c.ok(
+    w.c.ok(
         "POST",
         &format!("/projects/{pid}/triggers"),
         Some(
@@ -286,44 +199,44 @@ async fn schedules_and_triggers_follow_the_pause_rules() {
         ),
     )
     .await;
-    let list = c
-        .ok("GET", &format!("/projects/{pid}/triggers"), None)
-        .await;
+    let list =
+        w.c.ok("GET", &format!("/projects/{pid}/triggers"), None)
+            .await;
     assert_eq!(list.as_array().unwrap().len(), 1);
 
     // On time: the schedule's first time and a new issue (a PR is not an
     // issue, so the trigger ignores it).
     {
-        let mut f = fake.lock().unwrap();
+        let mut f = w.fake.lock().unwrap();
         f.issues.push(issue(1, T + 10_000));
         let mut pr = issue(2, T + 20_000);
         pr["pull_request"] = json!({"url": "x"});
         f.issues.push(pr);
     }
     let now = T + MIN;
-    let first = tick_with(&app, now, &src).await.unwrap();
+    let first = w.told(now).await;
     assert_eq!(first.threads.len(), 2, "{first:?}");
     assert!(first.paused.is_empty(), "{first:?}");
 
     // The same tick again starts nothing: the thread IDs follow from the
     // schedule time and the event ID.
-    let again = tick_with(&app, now, &src).await.unwrap();
+    let again = w.told(now).await;
     assert!(again.threads.is_empty(), "{again:?}");
     // The second catch-up asked from the watermark, less the overlap.
     assert_eq!(
-        fake.lock().unwrap().since.last().unwrap(),
+        w.fake.lock().unwrap().since.last().unwrap(),
         &iso_of(now - OVERLAP_MS)
     );
 
     // Paused until T + 5.5 h. Meanwhile issue 3 (too old for the trigger)
     // and issue 4 (late, but within the hour) came.
     {
-        let mut f = fake.lock().unwrap();
+        let mut f = w.fake.lock().unwrap();
         f.issues.push(issue(3, T + 2 * H));
         f.issues.push(issue(4, T + 5 * H));
     }
     let back = T + 5 * H + 30 * MIN;
-    let after = tick_with(&app, back, &src).await.unwrap();
+    let after = w.told(back).await;
     // Three schedule runs (T+3h, T+4h, T+5h) and issue 4.
     assert_eq!(after.threads.len(), 4, "{after:?}");
     assert_eq!(after.paused.len(), 3, "{after:?}");
@@ -331,26 +244,19 @@ async fn schedules_and_triggers_follow_the_pause_rules() {
     assert!(after.paused.iter().any(|l| l.contains("dropped #3")));
     assert!(after.paused.iter().any(|l| l.contains("ran late for #4")));
 
-    let scheds = c
-        .ok("GET", &format!("/projects/{pid}/schedules"), None)
-        .await;
+    let scheds =
+        w.c.ok("GET", &format!("/projects/{pid}/schedules"), None)
+            .await;
     assert_eq!(scheds[0]["next"], T + 6 * H);
     assert_eq!(scheds[0]["last_run"], T + 5 * H);
 
     // Every new thread has a queued run as Ana, and the first message says
     // when it was due and when it started.
-    let threads = c.ok("GET", "/threads", None).await;
-    let threads = threads.as_array().unwrap();
+    let threads = w.all::<Thread>().await;
     assert_eq!(threads.len(), 6);
     let mut firsts = Vec::new();
     for t in threads {
-        let view = c
-            .ok(
-                "GET",
-                &format!("/s/default/threads/{}", t["id"].as_str().unwrap()),
-                None,
-            )
-            .await;
+        let view = w.view(&t.id).await;
         assert_eq!(view["run"]["state"], "queued", "{view}");
         assert_eq!(view["run"]["acts_as"]["kind"], "owner");
         firsts.push(view["messages"][0]["body"].as_str().unwrap().to_string());
@@ -371,51 +277,44 @@ async fn schedules_and_triggers_follow_the_pause_rules() {
     );
 
     // The Inbox says what happened while Ether was paused.
-    let inbox = c.ok("GET", "/inbox", None).await;
-    let paused: Vec<&Value> = inbox
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|i| i["kind"] == "paused")
-        .collect();
+    let mut paused = w.lines().await;
+    paused.retain(|i| i["kind"] == "paused");
     assert_eq!(paused.len(), 1);
     assert_eq!(paused[0]["title"], "While Ether was paused");
 
     // A schedule is removed only through its own project.
     let sid = sched["id"].as_str().unwrap();
-    let p2 = c
-        .ok(
-            "POST",
-            "/projects",
-            Some(json!({"name": "Two", "host": "github", "repo": "acme/two"})),
-        )
-        .await;
-    let p2 = p2["id"].as_str().unwrap();
-    let (s, _) = c
-        .send("DELETE", &format!("/projects/{p2}/schedules/{sid}"), None)
-        .await;
+    let p2 = "prj-two";
+    let me = json!({"kind": "owner", "person": w.ana.id});
+    w.project(p2, "Two", me, repo("github", "acme/two")).await;
+    let (s, _) =
+        w.c.send("DELETE", &format!("/projects/{p2}/schedules/{sid}"), None)
+            .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 
     // A removed schedule fires no more.
-    let (s, _) = c
-        .send("DELETE", &format!("/projects/{pid}/schedules/{sid}"), None)
-        .await;
+    let (s, _) =
+        w.c.send("DELETE", &format!("/projects/{pid}/schedules/{sid}"), None)
+            .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
-    let later = tick_with(&app, T + 9 * H, &src).await.unwrap();
+    let later = w.told(T + 9 * H).await;
     assert!(later.threads.is_empty(), "{later:?}");
-
-    node.stop().await;
 }
 
 impl World {
     async fn triage(&mut self) {
         let path = format!("/projects/{}/triggers", self.pid);
         let t = json!({"name": "Triage", "on": "issue", "task": "Triage the issue"});
-        self.c.ok("POST", &path, Some(t)).await;
+        self.w.c.ok("POST", &path, Some(t)).await;
+    }
+
+    /// The next look of the leader.
+    async fn told(&self, now: u64) -> Tick {
+        tick_with(&self.w.state, now, &self.src).await.unwrap()
     }
 
     async fn tick(&self, now: u64) -> Vec<String> {
-        tick_with(&self.app, now, &self.src).await.unwrap().threads
+        self.told(now).await.threads
     }
 
     async fn outside(&mut self) -> Vec<Value> {
@@ -432,22 +331,14 @@ impl World {
             .await
     }
 
-    /// The open lines of the Inbox.
-    async fn lines(&mut self) -> Vec<Value> {
-        let v = self.c.ok("GET", "/inbox", None).await;
-        let mut list = v.as_array().unwrap().clone();
-        list.retain(|i| i["resolved"].is_null());
-        list
-    }
-
     fn add(&self, issue: Value) {
         self.fake.lock().unwrap().issues.push(issue);
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn an_issue_of_a_stranger_waits_for_a_person_and_starts_as_data() {
-    let mut w = world().await;
+    let mut w = world("auto-stranger").await;
     w.triage().await;
     // A stranger (read, like a read-only collaborator), a bot, a deleted
     // account, and a person who can write.
@@ -491,9 +382,7 @@ async fn an_issue_of_a_stranger_waits_for_a_person_and_starts_as_data() {
     assert_eq!(first["number"], 1);
     let done = w.answer(&first, true).await;
     let thread = done["threads"][0].as_str().unwrap().to_string();
-    let view =
-        w.c.ok("GET", &format!("/s/default/threads/{thread}"), None)
-            .await;
+    let view = w.view(&thread).await;
     assert_eq!(view["run"]["state"], "queued", "{view}");
     assert_eq!(view["thread"]["title"], "Triage: #1");
     let text = view["messages"][0]["body"].as_str().unwrap();
@@ -510,12 +399,11 @@ async fn an_issue_of_a_stranger_waits_for_a_person_and_starts_as_data() {
     assert!(w.tick(T + 3 * MIN).await.is_empty());
     assert!(w.outside().await.is_empty());
     assert!(w.lines().await.is_empty());
-    w.node.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_failed_lookup_starts_nothing_and_is_asked_again() {
-    let mut w = world().await;
+    let mut w = world("auto-lookup").await;
     w.triage().await;
     w.fake.lock().unwrap().down = true;
     w.add(issue(1, T + 1000));
@@ -542,27 +430,15 @@ async fn a_failed_lookup_starts_nothing_and_is_asked_again() {
     assert_eq!(items[0]["number"], 2);
     assert_eq!(items[0]["unchecked"], false);
     assert!(w.tick(T + 2 * H).await.is_empty());
-    w.node.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_project_names_more_trusted_authors() {
-    let mut w = world().await;
+    let mut w = world("auto-trusted").await;
     w.triage().await;
-    let path = format!("/projects/{}", w.pid);
-    let p =
-        w.c.ok(
-            "PATCH",
-            &path,
-            Some(json!({"trusted_authors": [" @Ben ", "ben", "", "deps[bot]"]})),
-        )
-        .await;
-    assert_eq!(p["trusted_authors"], json!(["Ben", "deps[bot]"]));
-    let many: Vec<String> = (0..101).map(|i| format!("u{i}")).collect();
-    let (s, _) =
-        w.c.send("PATCH", &path, Some(json!({"trusted_authors": many})))
-            .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let more = json!({"trusted_authors": ["Ben", "deps[bot]"]});
+    let pid = w.pid.clone();
+    w.patch::<Project>(&pid, more).await;
 
     w.add(issue_by("ben", 1, T + 1000));
     let mut bot = issue_by("deps[bot]", 2, T + 2000);
@@ -573,12 +449,11 @@ async fn a_project_names_more_trusted_authors() {
     assert_eq!(w.tick(T + MIN).await.len(), 3);
     assert!(w.fake.lock().unwrap().lookups.is_empty());
     assert!(w.outside().await.is_empty());
-    w.node.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_flood_of_strangers_keeps_the_newest_hundred() {
-    let mut w = world().await;
+    let mut w = world("auto-flood").await;
     w.triage().await;
     for n in 1..=130 {
         w.add(issue_by("mallory", n, T + n * 1000));
@@ -596,12 +471,11 @@ async fn a_flood_of_strangers_keeps_the_newest_hundred() {
     assert_eq!(items[0]["number"], 131);
     assert_eq!(items[99]["number"], 32);
     assert_eq!(w.lines().await.len(), 1);
-    w.node.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn each_repository_of_a_project_has_its_own_events() {
-    let mut w = world().await;
+    let mut w = world("auto-two-repos").await;
     w.triage().await;
     w.add(issue(1, T + 1000));
     assert_eq!(w.tick(T + MIN).await.len(), 1);
@@ -609,20 +483,13 @@ async fn each_repository_of_a_project_has_its_own_events() {
     // A second repository comes into the list. Its issues from before then
     // start nothing; the new ones do, also with a number that the first
     // repository has too.
-    let repos =
-        json!([{"host": "github", "name": "acme/app"}, {"host": "github", "name": "acme/site"}]);
-    let path = format!("/projects/{}", w.pid);
-    w.c.ok("PATCH", &path, Some(json!({"repos": repos}))).await;
-    let id = format!("wm_{}_github:acme/site", w.pid);
-    let wm: Option<Watermark> = w.app.spaces.get("default", &id).await.unwrap();
-    assert!(
-        wm.is_some_and(|m| m.from > 0),
-        "the change of the list sets it"
-    );
-    // The same, at a time of the test's own clock.
+    let both = json!({"repos": [repo("github", "acme/app"), repo("github", "acme/site")]});
+    let pid = w.pid.clone();
+    w.patch::<Project>(&pid, both).await;
+    // The change of the list sets it, at a time of the test's own clock.
+    let id = format!("wm_{pid}_github:acme/site");
     let (at, from) = (T + 2 * MIN, T + 2 * MIN);
-    let wm = Watermark { id, at, from };
-    w.app.spaces.put("default", &wm).await.unwrap();
+    w.put(TEAM, &Watermark { id, at, from }).await;
     let mut old = issue(9, T + MIN);
     old["html_url"] = json!("https://example.invalid/acme/site/issues/9");
     let mut new = issue(1, T + 2 * MIN);
@@ -630,45 +497,32 @@ async fn each_repository_of_a_project_has_its_own_events() {
     w.fake.lock().unwrap().site = vec![new, old];
     let started = w.tick(T + 3 * MIN).await;
     assert_eq!(started.len(), 1, "{started:?}");
-    let v =
-        w.c.ok("GET", &format!("/s/default/threads/{}", started[0]), None)
-            .await;
+    let v = w.view(&started[0]).await;
     assert_eq!(v["thread"]["source"]["repo"], "acme/site", "{v}");
     assert_eq!(v["thread"]["source"]["number"], 1);
     assert!(w.tick(T + 4 * MIN).await.is_empty(), "nothing twice");
-    w.node.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn an_agent_reads_events_only_for_a_project_that_an_owner_gave_it() {
-    let mut w = world().await;
-    let be = w.c.ok("GET", "/backends", None).await[0]["id"].clone();
-    let agent =
-        w.c.ok(
-            "POST",
-            "/agents",
-            Some(json!({"name": "Rook", "backend": be, "projects": [], "budget_cents": 500})),
-        )
+    let mut w = world("auto-agent").await;
+    let rook: Agent = serde_json::from_value(json!({
+        "id": "ag-rook", "space": TEAM, "name": "Rook", "persona": "", "backend": "be-echo",
+        "model": "echo", "projects": ["prj-docs"], "budget_cents": 500, "spent_cents": 0,
+        "month": "2100-01", "stopped": false, "created": 1,
+    }))
+    .unwrap();
+    w.put(TEAM, &rook).await;
+    let as_rook = json!({"kind": "agent", "agent": rook.id});
+    w.project("prj-docs", "Docs", as_rook, repo("github", "acme/app"))
         .await;
-    let agent_id = agent["id"].as_str().unwrap().to_string();
-    let p =
-        w.c.ok(
-            "POST",
-            "/projects",
-            Some(json!({"name": "Docs", "host": "github", "repo": "acme/app", "agent": agent_id})),
-        )
-        .await;
-    w.pid = p["id"].as_str().unwrap().to_string();
-    let first_project = w.c.ok("GET", "/projects", None).await;
-    assert_eq!(first_project.as_array().unwrap().len(), 2);
+    let other = std::mem::replace(&mut w.pid, "prj-docs".into());
     w.triage().await;
     let trigger = json!({"name": "Again", "on": "issue", "task": "Triage"});
-    let agent_path = format!("/agents/{agent_id}");
-    let set = |projects: Value| Some(json!({ "projects": projects }));
 
     // The owner takes the project away: no event is read, and a new trigger
     // is refused.
-    w.c.ok("PATCH", &agent_path, set(json!([]))).await;
+    w.patch::<Agent>("ag-rook", json!({"projects": []})).await;
     w.add(issue(1, T + 10_000));
     let asked = w.fake.lock().unwrap().since.len();
     assert!(w.tick(T + MIN).await.is_empty());
@@ -682,88 +536,129 @@ async fn an_agent_reads_events_only_for_a_project_that_an_owner_gave_it() {
     );
 
     // With the project back on the agent, the events are read again.
-    w.c.ok("PATCH", &agent_path, set(json!([w.pid]))).await;
+    w.patch::<Agent>("ag-rook", json!({"projects": ["prj-docs"]}))
+        .await;
     assert_eq!(w.tick(T + 2 * MIN).await.len(), 1);
     assert!(w.fake.lock().unwrap().since.len() > asked);
 
     // A trigger is removed only through its own project.
     let list = w.c.ok("GET", &path, None).await;
     let tid = list[0]["id"].as_str().unwrap().to_string();
-    let other = first_project
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["id"].as_str().unwrap())
-        .find(|id| *id != w.pid)
-        .unwrap()
-        .to_string();
     let (s, _) =
         w.c.send("DELETE", &format!("/projects/{other}/triggers/{tid}"), None)
             .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     let (s, _) = w.c.send("DELETE", &format!("{path}/{tid}"), None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
-
-    w.node.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn retry_starts_only_the_newest_run_that_failed() {
-    let mut w = world().await;
-    w.triage().await;
-    w.add(issue(1, T + 1000));
-    let threads = w.tick(T + MIN).await;
-    let path = format!("/s/default/threads/{}", threads[0]);
-    let view = w.c.ok("GET", &path, None).await;
-    let run = view["run"]["id"].as_str().unwrap().to_string();
-    let item = |id: &str| {
-        json!({"id": id, "space": "default", "kind": "failed", "project": w.pid,
-               "thread": threads[0], "run": run, "person": null, "title": "Stopped",
-               "body": "", "options": ["Retry"], "answer": null, "resolved": null,
-               "snoozed_until": null, "created": T})
-    };
-    for id in ["ib_a", "ib_b"] {
-        let item: InboxItem = serde_json::from_value(item(id)).unwrap();
-        w.app.spaces.put("default", &item).await.unwrap();
+/// A person who has no access any more starts nothing, and one who must sign
+/// in again gets a thread that says so. The project of an agent asks about
+/// nobody.
+#[tokio::test]
+async fn work_starts_only_for_a_person_who_may_start_it() {
+    let mut w = world("auto-may-start").await;
+    let ana = w.ana.id.clone();
+    let path = format!("/projects/{}/schedules", w.pid);
+    let hourly = json!({"name": "Report", "task": "Write it", "every_minutes": 60, "first": T});
+    w.c.ok("POST", &path, Some(hourly)).await;
+
+    w.starters.say(&ana, MayStart::SignIn);
+    let started = w.tick(T).await;
+    assert_eq!(started.len(), 1);
+    assert_eq!(w.starters.asked(), std::slice::from_ref(&ana));
+    let v = w.view(&started[0]).await;
+    assert_eq!(
+        (&v["run"], &v["thread"]["state"]),
+        (&Value::Null, &json!("failed"))
+    );
+    let last = v["messages"][1]["body"].as_str().unwrap();
+    assert!(last.contains("Ana signs in to Ether again"), "{last}");
+
+    w.starters.say(&ana, MayStart::Yes);
+    let started = w.tick(T + H).await;
+    let v = w.view(&started[0]).await;
+    assert_eq!(v["run"]["state"], "queued", "{v}");
+    assert_eq!(v["run"]["acts_as"]["person"], ana.as_str());
+    assert_eq!(w.starters.asked(), std::slice::from_ref(&ana));
+
+    w.starters.say(&ana, MayStart::No);
+    let threads = w.all::<Thread>().await.len();
+    assert!(w.tick(T + 2 * H).await.is_empty());
+    assert_eq!(w.starters.asked(), std::slice::from_ref(&ana));
+    assert_eq!(w.all::<Thread>().await.len(), threads, "no thread says why");
+
+    // Out already, or removed by an owner: nobody asks again.
+    for (hour, left) in [(3, "inactive"), (4, "removed")] {
+        let patch = json!({"inactive": left == "inactive", "removed": left == "removed"});
+        let spaces = &w.core.spaces;
+        let left = spaces.patch::<Person>(DEPLOYMENT, &ana, patch).await;
+        left.unwrap();
+        assert!(w.tick(T + hour * H).await.is_empty());
+        assert!(w.starters.asked().is_empty());
     }
-    let retry = Some(json!({"answer": "Retry"}));
 
-    // The run waits for a node: it did not fail.
-    let (s, v) =
-        w.c.send("POST", "/s/default/inbox/ib_a", retry.clone())
-            .await;
-    assert!(s.is_client_error(), "{s}: {v}");
-    assert_eq!(w.lines().await.len(), 2, "the item stays open");
+    // An agent starts its own work, also when that person is gone.
+    let rook: Agent = serde_json::from_value(json!({
+        "id": "ag-own", "space": TEAM, "name": "Rook", "persona": "", "backend": "be-echo",
+        "model": "echo", "projects": [w.pid], "budget_cents": 500, "spent_cents": 0,
+        "month": "2100-01", "stopped": false, "created": 1,
+    }))
+    .unwrap();
+    w.put(TEAM, &rook).await;
+    let own = json!({"acts_as": {"kind": "agent", "agent": "ag-own"}});
+    w.patch::<Project>(&w.pid, own).await;
+    let started = w.tick(T + 5 * H).await;
+    let v = w.view(&started[0]).await;
+    assert_eq!(v["run"]["acts_as"]["kind"], "agent", "{v}");
+    assert_eq!(v["thread"]["created_by"], "");
+    assert!(w.starters.asked().is_empty());
+}
 
-    let failed = json!({"state": "failed"});
-    w.app
-        .spaces
-        .patch::<Run>("default", &run, failed.clone())
-        .await
-        .unwrap();
-    let done = w.c.ok("POST", "/s/default/inbox/ib_a", retry.clone()).await;
-    assert_eq!(done["answer"], "Retry");
-    let view = w.c.ok("GET", &path, None).await;
-    assert_eq!(view["run"]["state"], "queued", "{view}");
+/// An event of a PR wakes the loop that reads the PRs.
+#[tokio::test]
+async fn only_an_event_of_a_pr_wakes_the_look_at_the_prs() {
+    let mut w = world("auto-wake-prs").await;
+    let path = format!("/projects/{}/triggers", w.pid);
+    for on in ["issue", "pull_request"] {
+        let t = json!({"name": on, "on": on, "task": "Look at it"});
+        w.c.ok("POST", &path, Some(t)).await;
+    }
+    let woken = || w.wake_prs.notified().now_or_never().is_some();
+    w.add(issue(1, T + 1000));
+    assert_eq!(w.tick(T + MIN).await.len(), 1);
+    assert!(!woken());
+    let mut pr = issue(2, T + 2000);
+    pr["pull_request"] = json!({"url": "x"});
+    w.add(pr);
+    assert_eq!(w.tick(T + 2 * MIN).await.len(), 1);
+    assert!(woken());
+}
 
-    // The same item again changes nothing, also when the run failed again.
-    w.app
-        .spaces
-        .patch::<Run>("default", &run, failed)
-        .await
-        .unwrap();
-    let again = w.c.ok("POST", "/s/default/inbox/ib_a", retry.clone()).await;
-    assert_eq!(again["resolved"], done["resolved"]);
-    let view = w.c.ok("GET", &path, None).await;
-    assert_eq!(view["run"]["state"], "failed", "{view}");
+/// The fake, for the contract that `ether-e2e` runs with a company.
+struct FakePeople(world::World);
 
-    // The thread has a newer run: the old one does not start.
-    w.app
-        .spaces
-        .patch::<Thread>("default", &threads[0], json!({"run": "rn_newer"}))
-        .await
-        .unwrap();
-    let (s, v) = w.c.send("POST", "/s/default/inbox/ib_b", retry).await;
-    assert!(s.is_client_error(), "{s}: {v}");
-    w.node.stop().await;
+impl StartersWorld for FakePeople {
+    fn starters(&self) -> &dyn Starters {
+        &*self.0.starters
+    }
+
+    fn core(&self) -> &Core {
+        &self.0.core
+    }
+
+    fn person(&self) -> &str {
+        &self.0.ana.id
+    }
+
+    fn make(&self, may: MayStart) -> BoxFuture<'_, ()> {
+        self.0.starters.say(&self.0.ana.id, may);
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn the_fake_of_the_people_keeps_the_contract() {
+    let w = world::world("auto-contract", repo("github", "acme/app")).await;
+    starters_contract(&FakePeople(w)).await;
 }

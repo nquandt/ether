@@ -26,7 +26,6 @@ pub mod node_group;
 pub mod notifications;
 pub mod operations;
 pub mod outbox;
-pub mod outside;
 pub mod people;
 pub mod progress;
 pub mod quick;
@@ -41,10 +40,8 @@ pub mod services;
 pub mod step_files;
 pub mod throttle;
 pub mod tools;
-pub mod triggers;
 pub mod typing;
 pub mod web;
-pub mod work_source;
 
 pub use local::{LeaseStatus, LocalRequest, LocalResponse, PeerStatus, Status};
 pub use node::Node;

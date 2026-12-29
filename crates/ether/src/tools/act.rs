@@ -13,13 +13,17 @@ use ether_api::file_names::clean;
 
 use super::input;
 use crate::api;
+use ether_automation::{NewSchedule, NewTrigger, make_schedule, make_trigger};
 use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
-use ether_data::model::DEPLOYMENT;
+use ether_data::effects::source_comment;
+use ether_data::model::{DEPLOYMENT, NewEffect};
 use ether_data::tool_types::Who;
 use ether_data::tool_types::*;
 use ether_data::types::*;
 use ether_data::util::{key_id, now_ms};
+use ether_data::work_source::{outside_text, source_ref};
+use ether_git::html_text::escape;
 use ether_http::projects::{member_project, readable_project, team};
 use ether_recall::{Actor, Caller, No, Out, no};
 
@@ -595,7 +599,7 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
             task,
             every_minutes,
         } => {
-            let new = api::NewSchedule {
+            let new = NewSchedule {
                 name: name.clone(),
                 task: task.clone(),
                 every_minutes: *every_minutes,
@@ -603,7 +607,7 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
                 missed: None,
             };
             let id = key_id("sch", &[key]);
-            let s = api::make_schedule(app, by_card()?, project, new, id).await?;
+            let s = make_schedule(app, by_card()?, project, new, id).await?;
             let link = format!("/projects/{project}/settings/automation");
             Ok(Did::new("Added the schedule", &s.name, link, "", s.task))
         }
@@ -633,14 +637,14 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
             on,
             task,
         } => {
-            let new = api::NewTrigger {
+            let new = NewTrigger {
                 name: name.clone(),
                 on: *on,
                 task: task.clone(),
                 late: None,
             };
             let id = key_id("trg", &[key]);
-            let t = api::make_trigger(app, by_card()?, project, new, id).await?;
+            let t = make_trigger(app, by_card()?, project, new, id).await?;
             let link = format!("/projects/{project}/settings/automation");
             Ok(Did::new(
                 "Added the event trigger",
@@ -729,7 +733,7 @@ pub async fn comment(
     let effects = match item.is_copy() {
         true => {
             let pr = app.spaces.get::<Project>(team, &item.project).await?;
-            pr.and_then(|p| crate::work_source::comment_effect(&p, item, &c))
+            pr.and_then(|p| comment_effect(&p, item, &c))
         }
         false => None,
     };
@@ -851,6 +855,20 @@ pub async fn say(app: &Core, space: &str, thread: &str, key: &str, d: &Did) -> O
     };
     let id = key_id("msg", &[key, "did"]);
     Ok(app.system_message_once(space, thread, &id, &body).await?)
+}
+
+/// The effect that adds a comment on the copy to the item in Azure DevOps.
+/// None: the item is of Ether only.
+fn comment_effect(p: &Project, i: &WorkItem, c: &WorkComment) -> Option<NewEffect> {
+    let s = i.source.as_ref().filter(|s| s.live)?;
+    Some(source_comment(
+        &source_ref(s),
+        &p.acts_as,
+        &p.space,
+        &c.id,
+        escape(&outside_text(&c.author_name, &c.body)),
+        c.created,
+    ))
 }
 
 #[cfg(test)]
