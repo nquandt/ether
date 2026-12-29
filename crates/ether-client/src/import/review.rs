@@ -9,8 +9,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::clean::{self, Finding};
-use super::{Bundle, Done, content_hash, cut};
+use super::{Bundle, Done, content_hash};
 use ether_data::types::AuthorKind;
+use ether_data::util::cut;
 
 pub const FILE: &str = "review.json";
 pub const PAGE: &str = "review.html";

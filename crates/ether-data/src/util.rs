@@ -1,4 +1,5 @@
-//! Small helpers that every part uses: the time, IDs, codes and hashes.
+//! Small helpers that every part uses: the time, IDs, codes, hashes and
+//! short texts.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -34,6 +35,32 @@ pub fn key_id(prefix: &str, parts: &[&str]) -> String {
 pub fn sha256_hex(s: &str) -> String {
     let d = Sha256::digest(s.as_bytes());
     d.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+pub fn sha(data: &[u8]) -> String {
+    let d = Sha256::digest(data);
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `s` with at most `max` characters.
+pub fn cut(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", &s[..at]),
+        None => s.to_string(),
+    }
+}
+
+pub fn title_of(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("New thread")
+        .trim();
+    let mut t: String = line.chars().take(60).collect();
+    if line.chars().count() > 60 {
+        t.push('…');
+    }
+    t
 }
 
 /// A one-time code that is easy to type: 8 characters from an alphabet

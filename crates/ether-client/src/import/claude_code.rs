@@ -14,11 +14,11 @@ use data_encoding::BASE64;
 use serde_json::{Value, json};
 
 use super::clean::{self, Finding, Paths};
-use super::{
-    Bundle, BundleThread, Done, FORMAT, Head, ImportMessage, Note, ProjectInfo, ThreadHead, at, cut,
-};
+use super::{Bundle, BundleThread, Done, FORMAT, Head, Note, ProjectInfo, ThreadHead, at};
+use ether_api::import::{ImportMessage, MAX_FILE};
 use ether_data::parts::ToolLine;
 use ether_data::types::{AuthorKind, GitHost};
+use ether_data::util::{cut, sha};
 
 /// The name of the source, and of who wrote the agent messages.
 pub const SOURCE: &str = "Claude Code";
@@ -301,7 +301,7 @@ impl Converter {
             .out
             .iter()
             .find(|m| !m.text.trim().is_empty())
-            .map(|m| crate::runner::title_of(&m.text));
+            .map(|m| ether_data::util::title_of(&m.text));
         self.b.threads.push(BundleThread {
             head: ThreadHead {
                 id: s.id.clone(),
@@ -433,7 +433,7 @@ impl Converter {
             "image/webp" => "webp",
             _ => return None,
         };
-        let hash = super::sha(&data);
+        let hash = sha(&data);
         let name = format!("{what}-{}.{end}", &hash[..8]);
         let id = format!("{id}/{}", &hash[..16]);
         self.b.add_file(&id, &s.id, &name, time, data);
@@ -475,7 +475,7 @@ impl Converter {
             let full = cwd.map_or_else(|| PathBuf::from(&p), |c| Path::new(c).join(&p));
             let id = format!("{}/{call}/{p}", s.id);
             match fs::metadata(&full) {
-                Ok(m) if m.len() > super::server::MAX_FILE as u64 => {
+                Ok(m) if m.len() > MAX_FILE as u64 => {
                     *self.left.entry("files over 5 MB").or_default() += 1;
                 }
                 Ok(m) if m.is_file() => match fs::read(&full) {

@@ -335,7 +335,7 @@ async fn start(
         asked: before.asked,
         ended: before.ended,
     };
-    let title = match crate::runner::title_of(&b.text) {
+    let title = match ether_data::util::title_of(&b.text) {
         t if t.trim().is_empty() => "Local session".into(),
         t => t,
     };

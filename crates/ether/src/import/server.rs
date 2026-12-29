@@ -1,5 +1,5 @@
-//! The API that [`super::apply`] writes through. The person must be able to
-//! write in the project; everything is written as that person.
+//! The API that `apply` of the crate `ether-client` writes through. The person
+//! must be able to write in the project; everything is written as that person.
 //!
 //! The ID of each object comes from the project and the ID in the source, so
 //! a request that comes again changes nothing. `dry_run` only counts.
@@ -10,34 +10,31 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use data_encoding::BASE64;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
-use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use super::{ImportMessage, sha};
 use crate::api::{Fail, Me, R, bad, not_found, readable_project, writable};
 use crate::app::App;
 use crate::files::{self, SavedFile, ThreadFile};
+use ether_api::import::{
+    Counts, ImportDone, ImportFile, ImportItem, ImportMessage, ImportThread, MAX_FILE, MAX_MESSAGES,
+};
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
+use ether_data::file_kind::kind_of;
 use ether_data::model::{Cmd, insert_cmd, patch_cmd, put_cmd};
 use ether_data::parts::ToolLine;
 use ether_data::types::{
-    AuthorKind, Imported, ItemState, Message, Person, Project, Thread, ThreadState, WorkItem,
+    AuthorKind, Imported, Message, Person, Project, Thread, ThreadState, WorkItem,
 };
-use ether_data::util::{key_id, now_ms};
+use ether_data::util::{cut, key_id, now_ms, sha};
 
 /// The capability of a node that knows these paths.
 pub const CAP_IMPORT: &str = "import/1";
-/// The largest file: with base64 it must go through `MAX_BODY`.
-pub const MAX_FILE: usize = 5 << 20;
 /// A request may go on to the leader, which takes no more.
 const MAX_BODY: usize = 8 << 20;
-/// The most messages of one request.
-pub const MAX_MESSAGES: usize = 200;
 const MAX_TITLE: usize = 200;
 const MAX_ID: usize = 500;
 
@@ -49,78 +46,6 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(import_file))
         .routes(routes!(import_item))
         .layer(DefaultBodyLimit::max(MAX_BODY))
-}
-
-/// What a request did, or would do.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct Counts {
-    pub added: u64,
-    pub changed: u64,
-    pub same: u64,
-}
-
-impl Counts {
-    pub fn add(&mut self, o: Counts) {
-        self.added += o.added;
-        self.changed += o.changed;
-        self.same += o.same;
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-pub struct ImportDone {
-    /// The ID in Ether.
-    pub id: String,
-    pub counts: Counts,
-}
-
-/// A part of a thread. A long thread comes in more than one request, each
-/// with the same head.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-pub struct ImportThread {
-    /// The kind of the source: "Claude Code".
-    pub kind: String,
-    /// The stable ID in the source.
-    pub id: String,
-    pub title: String,
-    pub created: u64,
-    pub updated: u64,
-    /// The source ID of the thread that started this one.
-    #[serde(default)]
-    pub parent: Option<String>,
-    /// At most 200.
-    pub messages: Vec<ImportMessage>,
-    #[serde(default)]
-    pub dry_run: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-pub struct ImportFile {
-    pub kind: String,
-    /// The stable ID in the source.
-    pub id: String,
-    /// The source ID of the thread.
-    pub thread: String,
-    pub name: String,
-    pub sha256: String,
-    pub created: u64,
-    /// The bytes as base64, at most 5 MB of them. Not needed in a dry run.
-    #[serde(default)]
-    pub content: String,
-    #[serde(default)]
-    pub dry_run: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-pub struct ImportItem {
-    pub id: String,
-    pub title: String,
-    pub body: String,
-    pub state: ItemState,
-    pub created: u64,
-    pub updated: u64,
-    #[serde(default)]
-    pub dry_run: bool,
 }
 
 fn thread_id(project: &str, source: &str) -> String {
@@ -146,7 +71,7 @@ fn title(s: &str) -> Result<String, Fail> {
     let one: Vec<&str> = s.split_whitespace().collect();
     match one.is_empty() {
         true => Err(bad("the title is empty")),
-        false => Ok(super::cut(&one.join(" "), MAX_TITLE)),
+        false => Ok(cut(&one.join(" "), MAX_TITLE)),
     }
 }
 
@@ -253,7 +178,7 @@ async fn import_thread(
 fn message(pr: &Project, p: &Person, thread: &str, m: ImportMessage, now: u64) -> Message {
     let (author_id, author_name) = match m.author {
         AuthorKind::Person => (p.id.clone(), p.name.clone()),
-        AuthorKind::Agent => ("import".into(), super::cut(&m.name, MAX_TITLE)),
+        AuthorKind::Agent => ("import".into(), cut(&m.name, MAX_TITLE)),
         AuthorKind::System => ("ether".into(), "Ether".into()),
     };
     Message {
@@ -341,7 +266,7 @@ async fn import_file(
     {
         return Err(bad("this thread has no room for more files"));
     }
-    let (kind, content_type) = files::kind_of(&name, &data);
+    let (kind, content_type) = kind_of(&name, &data);
     let pieces = crate::step_files::save_out(&app, &space, &tid, &data)
         .await
         .map_err(|e| {

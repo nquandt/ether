@@ -1,5 +1,5 @@
 //! Ether on a person's own computer: the client of the HTTP API, with its
-//! sign-in, and the sessions of `ether chat`.
+//! sign-in, the sessions of `ether chat`, and the import from another tool.
 //!
 //! Nothing here is a part of the node. What the node and the client say to each
 //! other is in the crate `ether-api`.
@@ -15,4 +15,5 @@ pub mod chat_web;
 pub mod chat_window;
 pub mod chat_wire;
 pub mod client;
+pub mod import;
 pub mod program;

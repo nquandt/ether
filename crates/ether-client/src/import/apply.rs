@@ -8,11 +8,12 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
-use super::server::{
-    Counts, ImportDone, ImportFile, ImportItem, ImportThread, MAX_FILE, MAX_MESSAGES,
+use super::{Bundle, BundleItem, BundleThread, Done, ThreadHead};
+use crate::client::{Api, ClientError};
+use ether_api::import::{
+    Counts, ImportDone, ImportFile, ImportItem, ImportMessage, ImportThread, MAX_FILE, MAX_MESSAGES,
 };
-use super::{Bundle, BundleItem, BundleThread, Done, ImportMessage, ThreadHead};
-use ether_client::client::{Api, ClientError};
+use ether_api::setup::RETRY_AFTER_SECS;
 use ether_data::types::{AuthorKind, Project};
 
 /// The most bytes of messages in one request, unless one message has more.
@@ -114,7 +115,7 @@ async fn post<T: DeserializeOwned>(api: &Api, path: &str, body: &impl Serialize)
     loop {
         match api.json(Method::POST, path, Some(body)).await {
             Err(ClientError::Api { status: 503, .. } | ClientError::Http(_)) if n < TRIES => {
-                tokio::time::sleep(Duration::from_secs(crate::api::RETRY_AFTER_SECS)).await;
+                tokio::time::sleep(Duration::from_secs(RETRY_AFTER_SECS)).await;
                 n += 1;
             }
             r => return r.map_err(|e| e.to_string()),

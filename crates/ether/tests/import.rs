@@ -2,12 +2,12 @@
 //! import changes only what is new, the threads are history, and only the
 //! people of the project get in.
 
-use ether::import::apply::{Options, apply};
-use ether::import::server::Counts;
-use ether::import::{
-    Bundle, BundleItem, BundleThread, FORMAT, Head, ImportMessage, Note, ProjectInfo, ThreadHead,
-};
+use ether_api::import::{Counts, ImportMessage};
 use ether_client::client::Api;
+use ether_client::import::apply::{Options, apply};
+use ether_client::import::{
+    Bundle, BundleItem, BundleThread, FORMAT, Head, Note, ProjectInfo, ThreadHead,
+};
 use ether_data::parts::ToolLine;
 use ether_data::types::{AuthorKind, GitHost, ItemState};
 use reqwest::StatusCode;
@@ -241,7 +241,7 @@ async fn only_the_people_of_an_open_project_import() {
 
     // The bytes must be what the bundle says they are.
     let mut file = json!({"kind": "X", "id": "f", "thread": "a", "name": "a.txt",
-        "sha256": ether::import::sha(b"other"), "created": 1, "content": "aGk="});
+        "sha256": ether_data::util::sha(b"other"), "created": 1, "content": "aGk="});
     let files = format!("/projects/{}/import/files", w.house);
     let (st, _) = w.ben.send("POST", &files, Some(file.clone())).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);

@@ -217,7 +217,7 @@ The sandbox path does not change: Pi in RPC mode with `ether-runner`.
 - Ether cannot put files back.
 - The agent can save one file on purpose, with `ether_file_save`.
 
-**Secrets.** The CLI takes secrets of known shapes out of the thread and of the saved session file, with the cleaner of the import ([clean.rs](../../crates/ether/src/import/clean.rs)). It cannot know every secret. A model call is not changed, as with every agent. What the agent reads becomes part of the conversation, so it goes to the store. The file on the computer stays as it is.
+**Secrets.** The CLI takes secrets of known shapes out of the thread and of the saved session file, with the cleaner of the import ([clean.rs](../../crates/ether-client/src/import/clean.rs)). It cannot know every secret. A model call is not changed, as with every agent. What the agent reads becomes part of the conversation, so it goes to the store. The file on the computer stays as it is.
 
 ## Resume
 
