@@ -79,7 +79,7 @@ def main():
         env["IT_ONLY"] = "the_api_file_of_the_web_app" if n == "06" else "no_such_test"
         log = S / f"logs2/correct-{n}.log"
         with open(log, "w") as l:
-            rc = sh("node .nx/nxw.js affected -t test,lint,format,bundle --base=HEAD~1 --outputStyle=static --nxBail=false", log=l, check=False)
+            rc = sh(f"node .nx/nxw.js run {task} --outputStyle=static", log=l, check=False)
         text = re.sub(r"\x1b\[[0-9;]*m", "", log.read_text())
         failed = bool(re.search(says, text))
         rows.append([p.stem, task, "yes" if task in picked else "NO", "yes" if failed and rc else "NO",
