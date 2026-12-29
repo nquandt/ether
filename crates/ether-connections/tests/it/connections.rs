@@ -943,6 +943,49 @@ async fn only_an_owner_adds_an_app_or_microsoft_entra() {
     assert_eq!(w.ana.ok("GET", "/git", None).await, json!([]));
 }
 
+/// A shared connection is for the owners. A personal one is for its person
+/// only, also when somebody else is an owner.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_is_changed_only_by_who_it_belongs_to() {
+    let tokens = HashMap::from([("bot".to_string(), vec!["acme".to_string()])]);
+    let mut w = World::new(
+        "conn-whose",
+        Fake {
+            tokens,
+            ..Default::default()
+        },
+    )
+    .await;
+    let token = json!({"host": "github", "token": "bot"});
+    let shared = id_of(&w.connect(token.clone()).await);
+    let personal = id_of(&w.ben.ok("POST", "/git", Some(token)).await);
+
+    for (method, end) in [("DELETE", ""), ("POST", "/refresh"), ("GET", "/repos")] {
+        let (s, v) = w
+            .ben
+            .send(method, &format!("/git/{shared}{end}"), None)
+            .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {end}: {v}");
+    }
+    let (s, v) = w
+        .ana
+        .send("DELETE", &format!("/git/{personal}"), None)
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    for end in ["/refresh", "/repos"] {
+        let method = if end == "/repos" { "GET" } else { "POST" };
+        let (s, v) = w
+            .ana
+            .send(method, &format!("/git/{personal}{end}"), None)
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{end}: {v}");
+    }
+
+    w.ben.ok("DELETE", &format!("/git/{personal}"), None).await;
+    w.ana.ok("DELETE", &format!("/git/{shared}"), None).await;
+    assert_eq!(w.ana.ok("GET", "/git", None).await, json!([]));
+}
+
 /// The leader keeps the connections. The way to GitHub and back is of the node
 /// that has the browser.
 #[test]
