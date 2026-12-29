@@ -6,7 +6,7 @@
 //!   with [`expect`]: the run, the lease epoch, a runner token made for this
 //!   one sandbox, and the run's gateway token. The gateway token is then
 //!   bound to the connection: it works only for model calls that arrive on
-//!   it ([`crate::run_tokens::bind_conn`]).
+//!   it ([`ether_run_tokens::bind_conn`]).
 //! - **Refusals.** A forged, expired or unknown runner token gets 401 at the
 //!   upgrade. A hello with no common protocol version, another run than the
 //!   token's, an epoch outside the sandbox's (from its create to the lease's
@@ -62,8 +62,8 @@ use tokio::sync::{mpsc, watch};
 
 use crate::app::App;
 use crate::gateway;
-use crate::run_tokens::{self, Caller};
 use ether_data::types::{KeptSandbox, Run, RunState};
+use ether_run_tokens::{self as run_tokens, Caller};
 use ether_runner_protocol::{
     Checkpoint, DOWN_TYPES, Down, Hello, Parsed, RefuseCode, START, TOOL_QUIET, Up, VERSIONS,
     parse_up,

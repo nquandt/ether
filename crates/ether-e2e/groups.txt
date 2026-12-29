@@ -22,17 +22,17 @@ all            ether ether-e2e ether-nodekit ether-config ether-core ether-data 
 none           ether-audit ether-speech ether-supervisor
 
 # The run path.
-run_tokens     ether-sandbox
-runner         ether-sandbox
-runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit
+run_tokens     ether-sandbox ether-run-tokens
+runner         ether-sandbox ether-run-tokens
+runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit ether-run-tokens
 owner          ether-sandbox ether-keys
 # ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
 # models, people and ado_feeds. A connection of ether-connections carries a
 # whole run in githost; the rest is in its own tests.
 githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-model-hosts ether-testkit
 reconcile      ether-sandbox ether-git ether-identity
-services       ether-sandbox
-egress         ether-sandbox ether-git ether-identity
+services       ether-sandbox ether-run-tokens
+egress         ether-sandbox ether-git ether-identity ether-run-tokens
 stop           ether-sandbox ether-git
 
 # Failover and restore.
@@ -59,7 +59,7 @@ dictation      ether-dictation
 
 # The model calls of a run: the gateway of a node, with the tokens and the
 # checks of ether-models. The rest is in the tests of ether-models.
-models         ether-models ether-model-hosts ether-git ether-testkit ether-usage
+models         ether-models ether-model-hosts ether-git ether-testkit ether-usage ether-run-tokens
 
 # Notifications: what writes a notice, and the loop of the node. The rest is in
 # the tests of ether-notifications.
@@ -77,8 +77,8 @@ automation     ether-automation ether-work ether-identity ether-git ether-testki
 
 # Private feeds through the egress gateway, with the identity of a run, the Inbox
 # and the real npm and dotnet. The rest is in the tests of ether-feeds.
-ado_feeds      ether-feeds ether-sandbox ether-git ether-sign-in ether-testkit
-private_feeds  ether-feeds ether-problems ether-sandbox ether-git
+ado_feeds      ether-feeds ether-sandbox ether-git ether-sign-in ether-testkit ether-run-tokens
+private_feeds  ether-feeds ether-problems ether-sandbox ether-git ether-run-tokens
 
 # Problems in the Inbox: the features that hear a refusal and that give a new
 # credential, and the Inbox of the API. The rest is in the tests of
@@ -87,7 +87,7 @@ problems       ether-problems ether-models ether-connections ether-identity ethe
 
 # A file that a run saves: the tool of the run, the end of a quick chat, and
 # another node. The rest is in the tests of ether-files.
-files          ether-files
+files          ether-files ether-run-tokens
 
 # The command `ether import apply` against a node: what it writes is in the
 # threads, the files, the work and the search. The rules of each route are in

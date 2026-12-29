@@ -67,6 +67,7 @@ ether-operations = { path = "../ether-operations" }
 ether-people = { path = "../ether-people" }
 ether-os = { path = "../ether-os" }
 ether-problems = { path = "../ether-problems" }
+ether-run-tokens = { path = "../ether-run-tokens" }
 ether-runner-protocol = { path = "../ether-runner-protocol" }
 ether-recall = { path = "../ether-recall" }
 ether-runs = { path = "../ether-runs" }

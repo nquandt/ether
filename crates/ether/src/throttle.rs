@@ -11,7 +11,7 @@
 //! goes away when the service keeps up again. The state is in memory, per
 //! node: two nodes find the limit each for itself.
 
-use crate::run_tokens::Why;
+use ether_run_tokens::Why;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
