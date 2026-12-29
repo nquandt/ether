@@ -57,6 +57,10 @@ dictation      ether-dictation
 # checks of ether-models. The rest is in the tests of ether-models.
 models         ether-models ether-git ether-testkit
 
+# Notifications: what writes a notice, and the loop of the node. The rest is in
+# the tests of ether-notifications.
+notifications  ether-notifications
+
 # The program `ether` on a computer of a person, and where it comes from.
 local_session  ether-client ether-sandbox ether-git ether-install
 get            ether-install ether-release ether-client

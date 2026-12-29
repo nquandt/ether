@@ -989,7 +989,7 @@ Not checked: a real Azure DevOps organization. The tests use a fake one.
 
 ### Notifications on a phone or computer (2026-12-24)
 
-Issue #162. Built ([push.rs](../crates/ether/src/push.rs)). Ether has no app in a store: the installed web app gets the notifications, with Web Push.
+Issue #162. Built ([ether-notifications](../crates/ether-notifications/src/lib.rs)). Ether has no app in a store: the installed web app gets the notifications, with Web Push.
 
 - **Only what needs the person.** An open Inbox item, or a card of an agent that waits for approval. A comment or an answer sends nothing. The end of a turn is a choice of its own (next section). The people are exactly those whose Inbox shows the item.
 - **Each person turns it on, for each device.** Settings, My devices. Nothing is on by default, and with nobody on, Ether calls no push service.
@@ -1002,7 +1002,7 @@ Issue #162. Built ([push.rs](../crates/ether/src/push.rs)). Ether has no app in 
 
 ### Notifications when an agent finishes, and from `ether chat` (owner, 2026-12-26)
 
-Built ([notice.rs](../crates/ether/src/notice.rs)). Two more notifications, and no new Inbox items.
+Built ([news.rs](../crates/ether-notifications/src/news.rs)). Two more notifications, and no new Inbox items.
 
 **"Tell me when an agent finishes"** is a switch for each device, in Settings, My devices. It is off by default, also on a device that already has notifications. A new address of the device keeps it.
 
@@ -1136,15 +1136,16 @@ New features wait while the crate `ether` becomes several crates. Before this, 9
 - **`ether-install` has no HTTP server and no run.** It has the installer, the doctor and the update. It reads and writes the spaces through `Core`, and the node gives it the count of its runs. The calls to the OS stay in `ether-os`.
 - **`ether-dictation` is voice to text in the message box.** It has the routes, the files and the process of the engine, and the limits. `ether-speech` is only the engine and what it says over its pipes.
 - **`ether-models` has the models, and makes no model call of a run.** It has the routes of the models, the sign-in to GitHub Copilot, the calls to Azure OpenAI with the node's identity, and what Pi knows of each model. The gateway stays in `ether` with the run, and so does the wait for a rate limit (`throttle.rs`): only the gateway uses it.
+- **`ether-notifications` is the notifications on a phone or computer.** It has the routes, what goes out, to whom and when, and the messages to the push services. The notice (the end of a turn, a question, a command with no output) is in `ether-data`: a run and a local session write it, and this crate reads it. So they share an object, and call no code of each other.
 - **The tests of a feature start no node.** They use `ether-testkit`, a crate for tests only that never depends on `ether`. It makes a person and a session with the code of the product, which is in `ether-core` for this.
 - **The tests of the whole node have their own crate, `ether-e2e`.** A pull request runs only the groups that [groups.txt](../crates/ether-e2e/groups.txt) gives the changed crates; `main` runs all of them. So a feature is proved by its own fast tests, and a pull request can miss a fault between two features until its merge.
 - **No re-exports.** A crate names the crate that has the item. There is no second path under an old name. A crate can re-export its own modules at its root.
 
-**The layers.** A crate depends only on crates of its own layer or of an earlier one. The slices of today are `ether-dictation` and `ether-models`. The other features are still modules of `ether`; their slices are the plan.
+**The layers.** A crate depends only on crates of its own layer or of an earlier one. The slices of today are `ether-dictation`, `ether-models` and `ether-notifications`. The other features are still modules of `ether`; their slices are the plan.
 
 1. **Base:** `ether-data`, `ether-core`, `ether-api`, `ether-os`, `ether-lease`, `ether-store`, `ether-bucket`, `ether-trust`, `ether-mesh`, `ether-http`.
 2. **Adapters:** `ether-git`, `ether-sandbox`, `ether-aca`, `ether-sign-in`, `ether-speech`, `ether-release`, `ether-supervisor`. Each one talks to one outside system. They know no feature.
-3. **Slices:** `ether-dictation`, `ether-models`, and more in the plan. One crate for each feature, with its routes, state, settings, types and tests. A slice never depends on a different slice, on `ether` or on `ether-config`. If it needs something from a different slice, it declares a small trait, and `ether` connects the two. One check of the promises of the trait runs for the fake and for the real implementation.
+3. **Slices:** `ether-dictation`, `ether-models`, `ether-notifications`, and more in the plan. One crate for each feature, with its routes, state, settings, types and tests. A slice never depends on a different slice, on `ether` or on `ether-config`. If it needs something from a different slice, it declares a small trait, and `ether` connects the two. One check of the promises of the trait runs for the fake and for the real implementation.
 4. **Assembly:** `ether-config`, `ether-install`, `ether-client`, `ether`. In the plan, `ether` only makes each slice, gives it what it needs and merges its router.
 
 `ether-testkit` is for tests only. It has its own layer between the adapters and the slices, and other crates use it only as a dev-dependency. `ether-nodekit` is for tests only too, but it uses `ether-config`, so it is in the assembly and no slice can use it. `ether-e2e` is above everything, and only it depends on `ether`.

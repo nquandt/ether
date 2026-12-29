@@ -33,13 +33,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ether::Node;
-use ether::notice::{About, Notice};
 use ether::runner::CONTINUE_MOVED;
 use ether::runner_protocol::{Checkpoint, CheckpointFiles, CkptReason, Up};
 use ether::runner_token::{self, Claims};
 use ether_config::checkpoint::CheckpointKey;
 use ether_config::config::{NodeConfig, Roles};
 use ether_data::model::{DEPLOYMENT, Query};
+use ether_data::notice::{About, Notice};
 use ether_data::types::{
     AuthorKind, Message as ThreadMessage, Person, Run, RunState, Step, StepKind, Thread,
     ThreadState,

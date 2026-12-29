@@ -36,6 +36,7 @@ ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-models = { path = "../ether-models", features = ["testing"] }
 ether-nodekit = { path = "../ether-nodekit" }
+ether-notifications = { path = "../ether-notifications", features = ["testing"] }
 ether-os = { path = "../ether-os" }
 ether-release = { path = "../ether-release" }
 ether-sandbox = { path = "../ether-sandbox" }

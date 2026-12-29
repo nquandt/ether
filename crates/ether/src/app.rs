@@ -78,8 +78,8 @@ pub struct App {
     pub runner_key: std::sync::OnceLock<Vec<u8>>,
     /// The sandboxes that stay between the turns of their threads.
     pub keeper: Arc<crate::kept::Keeper>,
-    /// The notifications to phones and computers (see [`crate::push`]).
-    pub push: crate::push::Push,
+    /// The notifications to phones and computers (see [`ether_notifications`]).
+    pub notifications: Arc<ether_notifications::Notifications>,
 }
 
 pub const CLAIM_LIFE_MS: u64 = 10 * 60 * 1000;

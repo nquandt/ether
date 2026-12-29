@@ -26,6 +26,7 @@ mod local;
 mod local_session;
 mod models;
 mod nodeloss;
+mod notifications;
 mod owner;
 mod reconcile;
 mod restore;

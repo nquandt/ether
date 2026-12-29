@@ -18,7 +18,7 @@
 //   the sign-in page; the kept page is only for no answer at all.
 // - A new worker takes over at once (skipWaiting, clients.claim). The app
 //   reloads itself for the new build only after that (src/pwa/updater.ts).
-// - A notification (crates/ether/src/push.rs) shows its text, and a tap opens
+// - A notification (crates/ether-notifications) shows its text, and a tap opens
 //   its page. Safari can show the same message with no script.
 
 const VERSION = '__VERSION__';

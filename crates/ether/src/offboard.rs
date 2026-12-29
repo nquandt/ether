@@ -29,6 +29,7 @@ use ether_data::types::{
     ActsAs, Backend, Deployment, GitConn, GithubSignIn, MsAccount, OidcLogin, PairState, Pairing,
     Person, Project, Run, Schedule, Secret, Session, Thread, Trigger,
 };
+use ether_data::util::is_seed;
 
 /// One removal (or one return) at a time on the leader of the deployment
 /// space: so two owners cannot remove each other, and a return does not
@@ -465,7 +466,7 @@ async fn drop_accounts(app: &App, p: &Person) -> Res<bool> {
 async fn active_runs(app: &Core, space: &str, p: &Person) -> Res<Vec<Run>> {
     let mut out = Vec::new();
     for r in app.spaces.every::<Run>(space, None).await? {
-        if !r.state.active() || crate::seed::is_seed(&r.id) {
+        if !r.state.active() || is_seed(&r.id) {
             continue;
         }
         let theirs = match &r.acts_as {
