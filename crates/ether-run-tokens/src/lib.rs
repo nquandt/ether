@@ -1,7 +1,7 @@
 //! The run tokens: what each token of a run on this node may do, in one table.
 //!
 //! The model gateway (`ether-model-gateway`), the Git route
-//! (`ether::git_route`) and the egress gateway (`ether::egress_gw`) ask
+//! (`ether_egress::GitGateway`) and the egress gateway (`ether_egress`) ask
 //! here who calls, and get the route, the limits and the audit of that run
 //! alone. A token opens with [`open_run`] and ends with [`finish`]; it is only
 //! in the memory of the node that works on the run.
@@ -96,7 +96,7 @@ struct Entry {
     /// The base of the public reads of a run with no repository.
     public_git: Option<Arc<GitState>>,
     /// The sandbox's egress key and the sandbox, if its calls to ruled hosts
-    /// come through the egress layer (`ether::egress_gw`).
+    /// come through the egress layer (`ether_egress`).
     egress: Option<(String, String)>,
     /// The egress key and the name of the sandbox's services VM.
     services: Option<(String, String)>,

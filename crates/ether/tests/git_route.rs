@@ -11,9 +11,13 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::{Request, State};
 use ether::Node;
+use ether_data::model::DEPLOYMENT;
 use ether_data::parts::GatewayLimits;
 use ether_data::parts::GitLimits;
-use ether_data::types::{BackendKind, GitCall};
+use ether_data::types::{ActsAs, BackendKind, GitCall, GitConn, GitHost};
+use ether_egress::{CredentialSource, GitConnections, Purpose, RuledSandbox};
+use ether_git::hosts::GitHosts;
+use ether_identity::Credentials;
 use ether_mesh::node_id;
 use ether_run_tokens::{self as run_tokens, Route, RunAudit};
 use ether_run_tokens::{GitCred, GitRoute, Guard};
@@ -191,7 +195,7 @@ async fn fake_host(tmp: &TempDir) -> Upstream {
                         "no",
                     ));
                 }
-                ether::git_route::serve_bare(&root, req, true).await
+                ether_egress::testing::serve_bare(&root, req, true).await
             }
         })
         .with_state(host.clone());
@@ -619,7 +623,7 @@ async fn with_the_mirror_cache_fetches_come_from_the_node() {
         "# app\n"
     );
     // The mirror is a bare repository with the host's branches and HEAD.
-    let dir = mirror.join(ether::git_route::mirror_name(NAME));
+    let dir = mirror.join(ether_egress::mirror_name(NAME));
     assert!(dir.join("HEAD").exists());
     let heads = ok(&dir, &["for-each-ref", "--format=%(refname)"]).await;
     assert!(
@@ -728,4 +732,44 @@ async fn a_run_reaches_each_repository_of_its_list_and_no_other() {
     assert!(!there);
     run_tokens::finish(token).await;
     node.stop().await;
+}
+
+/// The credential of a Git host is for the hosts of that service alone.
+#[tokio::test]
+async fn the_git_connections_give_no_credential_for_another_host() {
+    let core = ether_testkit::core("git-route-hosts").await;
+    let conn: GitConn = serde_json::from_value(serde_json::json!({
+        "id": "conn-hosts", "host": "github", "auth": "pat", "login": "builder", "org": null,
+        "person": null, "app_id": null, "installation_id": null, "account": null,
+        "owners": [{"name": "acme"}], "ended": false, "created": 1,
+    }))
+    .unwrap();
+    core.spaces.put(DEPLOYMENT, &conn).await.unwrap();
+    core.set_secret("conn-hosts", "pat-hosts").await.unwrap();
+    let who = ActsAs::Agent {
+        agent: "ag-hosts".into(),
+    };
+    ether_identity::sandbox::bind(&core, "sb-hosts", "default", "run-hosts", &who)
+        .await
+        .unwrap();
+    let credentials = Credentials::new(core.clone(), GitHosts::default(), None, true);
+    let source = GitConnections { credentials };
+    let own = RuledSandbox {
+        sandbox: "sb-hosts".into(),
+        git_host: GitHost::Github,
+        repo: "acme/app".into(),
+    };
+    for purpose in [Purpose::Git, Purpose::Rest] {
+        for (host, has) in [
+            ("github.com", true),
+            ("api.github.com", true),
+            ("dev.azure.com", false),
+            ("acme.visualstudio.com", false),
+            ("github.com.example.com", false),
+            ("packages.example.com", false),
+        ] {
+            let c = source.credential(&own, host, purpose).await.unwrap();
+            assert_eq!(c.is_some(), has, "{host} {purpose:?}");
+        }
+    }
 }

@@ -1031,6 +1031,7 @@ dependencies = [
  "ether-core",
  "ether-data",
  "ether-dictation",
+ "ether-egress",
  "ether-feeds",
  "ether-files",
  "ether-git",
@@ -1074,9 +1075,7 @@ dependencies = [
  "getrandom 0.3.4",
  "httpdate",
  "percent-encoding",
- "rcgen",
  "reqwest",
- "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -1231,6 +1230,7 @@ dependencies = [
  "ether-bucket",
  "ether-core",
  "ether-data",
+ "ether-egress",
  "ether-git",
  "ether-model-hosts",
  "ether-operations",
@@ -1348,6 +1348,7 @@ dependencies = [
  "ether-core",
  "ether-data",
  "ether-dictation",
+ "ether-egress",
  "ether-feeds",
  "ether-git",
  "ether-helpers",
@@ -1399,6 +1400,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-egress"
+version = "0.1.37"
+dependencies = [
+ "async-trait",
+ "axum",
+ "data-encoding",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-identity",
+ "ether-run-tokens",
+ "ether-sandbox",
+ "ether-sign-in",
+ "futures-util",
+ "hyper",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "ether-feeds"
 version = "0.1.37"
 dependencies = [
@@ -1407,6 +1434,7 @@ dependencies = [
  "ether-api",
  "ether-core",
  "ether-data",
+ "ether-egress",
  "ether-feeds",
  "ether-git",
  "ether-http",

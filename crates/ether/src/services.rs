@@ -159,10 +159,10 @@ pub fn open(spec: &RemoteSpec, layer: &Layer, sb: &SandboxRef) -> Option<Open> {
     labels.insert(LABEL_SERVES.into(), sb.name.clone());
     let mut env = BTreeMap::from([("ETHER_SERVICES_URL".to_string(), spec.listener.url())]);
     match &egress.trust {
-        Trust::Pem(pem) => env.insert("ETHER_EGRESS_CA".into(), crate::egress_gw::ca_env(pem)),
+        Trust::Pem(pem) => env.insert("ETHER_EGRESS_CA".into(), ether_egress::ca_env(pem)),
         Trust::File(f) => env.insert("ETHER_EGRESS_CA_FILE".into(), f.clone()),
     };
-    let key = Secret::new(crate::egress_gw::new_key());
+    let key = Secret::new(ether_egress::new_key());
     if !ether_run_tokens::bind_services(&spec.gateway_token, key.expose(), &vm.name, &sb.name) {
         eprintln!("[{}] the run token is not live: no Docker", vm.name);
         return None;

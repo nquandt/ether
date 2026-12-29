@@ -34,9 +34,10 @@ use ether_core::Core;
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{FeedAuth, PrivateFeed, Run};
+use ether_egress::{Reader, refuse};
 use ether_http::{Gate, HasGate};
 
-use crate::wire::{BACK, SENT, refuse};
+use crate::wire::{BACK, SENT};
 
 /// How long a node uses the feeds that it read. A change on this node counts
 /// at once.
@@ -52,20 +53,11 @@ pub struct Open {
     pub(crate) credential: Option<String>,
 }
 
-/// The run whose sandbox makes a call: its space and its ID. Its project says
-/// which feeds it reads.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Reader {
-    pub space: String,
-    pub run: String,
-}
-
 /// What the private feeds say about a call.
 pub enum Found {
     /// This feed serves it.
     Feed(Box<Open>),
-    /// A feed is on this host, but none that this run may read at this path:
-    /// [`closed`] is the answer.
+    /// A feed is on this host, but none that this run may read at this path.
     Closed,
     /// No private feed is on this host.
     None,
@@ -366,15 +358,6 @@ impl PrivateFeeds {
         }
         (status, h, Body::from_stream(r.bytes_stream())).into_response()
     }
-}
-
-/// The answer to a call that [`Found::Closed`] is about.
-pub fn closed(host: &str) -> Response {
-    refuse(
-        host,
-        StatusCode::FORBIDDEN,
-        "no private feed at this address is open to this project: an owner opens it in Settings, Private packages",
-    )
 }
 
 fn same_host(f: &PrivateFeed, host: &str) -> bool {

@@ -11,6 +11,7 @@ data-encoding = "2.11.1"
 ether-bucket = { path = "../ether-bucket" }
 ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
+ether-egress = { path = "../ether-egress" }
 ether-git = { path = "../ether-git" }
 ether-model-hosts = { path = "../ether-model-hosts" }
 ether-operations = { path = "../ether-operations" }

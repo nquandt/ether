@@ -1,5 +1,5 @@
 //! The sandbox listener: the model gateway ([`ether_model_gateway`]), the Git
-//! route, and the connections of the runner and of Docker.
+//! route ([`ether_egress`]), and the connections of the runner and of Docker.
 //!
 //! It is a listener of its own (`gateway_http` in the node config, loopback
 //! by default), apart from the web app and the API. A tunnel or a proxy in
@@ -22,10 +22,10 @@ use crate::app::App;
 /// `/runner` and the connections of Docker ([`crate::services`]), nothing
 /// else (no web app, no API).
 /// `egress` takes the calls that the ACA egress proxy rewrote from a ruled
-/// host (see [`crate::egress_gw::middleware`]).
+/// host (see [`ether_egress::middleware`]).
 ///
 /// A node with no gateway role runs no runs: every path is a 404.
-pub fn service(app: Arc<App>, egress: Option<Arc<crate::egress_gw::NodeEgress>>) -> axum::Router {
+pub fn service(app: Arc<App>, egress: Option<Arc<ether_egress::NodeEgress>>) -> axum::Router {
     if !app.roles.gateway {
         return axum::Router::new()
             .fallback(|| async { StatusCode::NOT_FOUND })
@@ -40,15 +40,12 @@ pub fn service(app: Arc<App>, egress: Option<Arc<crate::egress_gw::NodeEgress>>)
             "/services/stream/{id}",
             axum::routing::get(crate::services::stream),
         )
-        .route(
-            "/git/{token}/{*rest}",
-            axum::routing::get(crate::git_route::handle).post(crate::git_route::handle),
-        )
+        .route("/git/{token}/{*rest}", axum::routing::get(git).post(git))
         .fallback(|| async { StatusCode::NOT_FOUND })
         // A call that the ACA egress proxy rewrote from a ruled host.
         .layer(axum::middleware::from_fn_with_state(
             egress,
-            crate::egress_gw::middleware,
+            ether_egress::middleware,
         ))
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
@@ -112,6 +109,10 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     app.model_gateway
         .serve(Caller::Http, req, std::future::pending())
         .await
+}
+
+async fn git(State(app): State<Arc<App>>, req: Request) -> Response {
+    app.git_gateway.serve(Caller::Http, req).await
 }
 
 #[cfg(test)]

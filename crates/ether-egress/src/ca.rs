@@ -2,7 +2,7 @@
 //! proxy terminates TLS for a ruled host (GitHub, Azure DevOps, a configured
 //! feed) with a short-lived leaf certificate for that host, signed by this
 //! CA, and hands the decrypted request to the egress gateway
-//! ([`crate::egress_gw`]). Every other host passes through undecrypted.
+//! ([`crate::gateway`]). Every other host passes through undecrypted.
 //!
 //! - **One per deployment.** ECDSA P-256 (rustls and every common client take
 //!   it; Ed25519 server certificates are still refused by some clients). Made
