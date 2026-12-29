@@ -705,7 +705,8 @@ async fn a_session_that_ends_while_the_groups_are_read_stays_ended() {
             f.refresh_error = outage.then_some(DOWN);
         }
         let end = async {
-            hold.came.acquire().await.unwrap().forget();
+            let came = tokio::time::timeout(GUARD, hold.came.acquire()).await;
+            came.expect("the gate asks Entra").unwrap().forget();
             if !removed {
                 let r = signed(&ask, "POST", "/sign-out", &token).await;
                 assert_eq!(r.status, 204, "{name}: {r:?}");
