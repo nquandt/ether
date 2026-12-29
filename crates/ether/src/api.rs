@@ -1825,7 +1825,7 @@ fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi
         .routes(routes!(inbox))
         .routes(routes!(answer_inbox))
         .routes(routes!(events))
-        .merge(crate::tools::api::routes())
+        .merge(slice(ether_tools::routes(), app.map(|a| a.tools.clone())))
         .merge(slice(ether_files::routes(), app.map(|a| a.files.clone())))
         .merge(crate::typing::routes())
         .merge(slice(

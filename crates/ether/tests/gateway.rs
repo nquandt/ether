@@ -14,10 +14,9 @@ use axum::http::{HeaderMap, Uri};
 use axum::response::IntoResponse;
 use ether::Node;
 use ether_data::parts::GatewayLimits;
-use ether_data::tool_types::{ToolCall, ToolResult};
 use ether_data::types::{BackendKind, GatewayCall};
 use ether_mesh::node_id;
-use ether_model_gateway::testing::{CLOSED, FakeTools, Heard, OPEN, run_tools_contract};
+use ether_model_gateway::testing::{CLOSED, FakeTools, Heard, OPEN};
 use ether_model_gateway::{ModelGateway, SILENCE};
 use ether_run_tokens::{self as run_tokens, Route, RunAudit};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -27,7 +26,6 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::test_node;
-use crate::tools;
 
 const T0: u64 = 1_800_000_000;
 
@@ -716,21 +714,4 @@ async fn a_tool_call_acts_for_the_run_of_its_token() {
     for t in [one, two, none] {
         run_tokens::finish(t).await;
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_tools_of_the_node_keep_their_promises() {
-    let tmp = TempDir::new().unwrap();
-    let w = tools::world(&tmp).await;
-    let app = w.node.app();
-    // The list of the projects is for a person's own chats, not for an agent.
-    let runs = [&w.agent_run, &w.ana_run].map(|c| (c.space.clone(), c.run.clone()));
-    let done = async |(space, run): &(String, String)| {
-        let calls = app.spaces.list::<ToolCall>(space, Some(run)).await;
-        let calls = calls.unwrap();
-        calls.iter().filter(|c| c.result == ToolResult::Ok).count()
-    };
-    let real = ether::run_tools::Tools(Arc::downgrade(app));
-    run_tools_contract(&real, &runs, "ether_work_list", "ether_project_list", done).await;
-    w.node.stop().await;
 }

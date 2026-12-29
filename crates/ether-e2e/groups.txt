@@ -89,6 +89,10 @@ problems       ether-problems ether-models ether-connections ether-identity ethe
 # another node. The rest is in the tests of ether-files.
 files          ether-files ether-run-tokens ether-model-gateway
 
+# The tools of a run: what its token opens, a member that a project loses, and
+# the end of a quick chat. The rest is in the tests of ether-tools.
+tools          ether-tools ether-work ether-files
+
 # The command `ether import apply` against a node: what it writes is in the
 # threads, the files, the work and the search. The rules of each route are in
 # the tests of ether-import.
@@ -104,5 +108,5 @@ updates        ether-operations ether-install ether-release
 # services of a company, and the answer to `ether doctor`. The rest is in the
 # tests of ether-operations and of ether-install.
 certs          ether-operations ether-problems
-system         ether-operations ether-sign-in
+system         ether-operations ether-sign-in ether-tools
 reach          ether-operations ether-install

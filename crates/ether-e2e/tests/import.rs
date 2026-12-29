@@ -28,7 +28,7 @@ pub struct World {
     pub owner: OwnerKey,
     pub node: Node,
     pub ana: Client,
-    ben: Client,
+    pub ben: Client,
     /// The cookie of Ana's session.
     pub session: String,
     /// What `ether import` of Ana asks with.

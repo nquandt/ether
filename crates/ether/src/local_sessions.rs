@@ -20,11 +20,11 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::helpers;
-use crate::tools::registry;
 use ether_data::tool_types::Who;
 use ether_model_gateway as gateway;
 use ether_recall::No;
 use ether_run_tokens as run_tokens;
+use ether_tools::registry;
 
 /// The sessions of the node of `app`, with the Ether tools of the Assistant in a
 /// sandbox.

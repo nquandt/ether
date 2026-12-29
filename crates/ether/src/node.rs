@@ -367,6 +367,12 @@ impl Node {
                 Box::pin(async move { ether_operations::certs::ending(&operations).await })
             }),
         );
+        let tools = ether_tools::Tools::new(
+            core.clone(),
+            gate.clone(),
+            Arc::new(crate::tools::Files(core.clone())),
+            Arc::new(crate::tools::Computers(operations.clone())),
+        );
         let wake_prs = Arc::<tokio::sync::Notify>::default();
         // What a removal of a person asks of the other features is in the app too.
         let app = Arc::new_cyclic(|app| {
@@ -384,12 +390,13 @@ impl Node {
                     Arc::new(crate::people::Starters(people.clone())),
                     wake_prs.clone(),
                 ),
-                people,
                 model_gateway: ether_model_gateway::ModelGateway::new(
                     core.clone(),
                     model_hosts.clone(),
-                    Arc::new(crate::run_tools::Tools(app.clone())),
+                    Arc::new(crate::tools::Calls(tools.clone())),
                 ),
+                tools,
+                people,
                 local_sessions: crate::local_sessions::new(app, &core, &gate, cfg.gateway_limits),
                 core,
                 gate,
