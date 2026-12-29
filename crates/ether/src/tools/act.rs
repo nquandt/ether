@@ -21,6 +21,7 @@ use ether_data::model::DEPLOYMENT;
 use ether_data::tool_types::*;
 use ether_data::types::*;
 use ether_data::util::{key_id, now_ms};
+use ether_http::projects::{member_project, readable_project, team};
 
 /// A write as the node keeps it in a card and runs it. IDs, not names: what
 /// the person approves is what runs, also when a name changed since.
@@ -572,7 +573,7 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
             Ok(Did::new("Made work item", &i.key, link, &i.title, i.body))
         }
         Action::WorkComment { item, text } => {
-            let team = api::team(app).await?;
+            let team = team(app).await?;
             let i = app.spaces.get::<WorkItem>(&team, item).await?;
             let i = i.ok_or_else(|| no("no such work item"))?;
             writable_project(app, who, &i.project).await?;
@@ -607,7 +608,7 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
             Ok(Did::new("Added the schedule", &s.name, link, "", s.task))
         }
         Action::ScheduleDelete { project, id } => {
-            let (team, p) = api::member_project(app, by_card()?, project).await?;
+            let (team, p) = member_project(app, by_card()?, project).await?;
             // Gone already: a second run of the same approval.
             let s = app.spaces.get::<Schedule>(&team, id).await?;
             let name = match s.filter(|s| s.project == p.id) {
@@ -650,7 +651,7 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
             ))
         }
         Action::TriggerDelete { project, id } => {
-            let (team, p) = api::member_project(app, by_card()?, project).await?;
+            let (team, p) = member_project(app, by_card()?, project).await?;
             let t = app.spaces.get::<Trigger>(&team, id).await?;
             let name = match t.filter(|t| t.project == p.id) {
                 Some(t) => {
@@ -679,18 +680,16 @@ pub fn item_link(i: &WorkItem) -> String {
 /// The project of a small write: read again, with the check for who does it.
 async fn writable_project(app: &Core, who: &Actor, id: &str) -> Out<(String, Project)> {
     let (team, p) = match who {
-        Actor::Person(p) => api::readable_project(app, p, id).await?,
+        Actor::Person(p) => readable_project(app, p, id).await?,
         Actor::Run {
             for_person: Some(p),
             project,
             ..
-        } if project.as_deref().is_none_or(|x| x == id) => {
-            api::readable_project(app, p, id).await?
-        }
+        } if project.as_deref().is_none_or(|x| x == id) => readable_project(app, p, id).await?,
         Actor::Run {
             project: Some(x), ..
         } if x == id => {
-            let team = api::team(app).await?;
+            let team = team(app).await?;
             let p = app.spaces.get::<Project>(&team, id).await?;
             (team, p.ok_or_else(|| no("no such project"))?)
         }
@@ -762,7 +761,7 @@ async fn start(
     brief: &str,
     key: &str,
 ) -> Out<Did> {
-    let (team, pr) = api::readable_project(app, p, project).await?;
+    let (team, pr) = readable_project(app, p, project).await?;
     open(&pr)?;
     // The person approved this agent: no other one may do the work.
     let now = match &pr.acts_as {
@@ -772,7 +771,7 @@ async fn start(
     let chosen = match agent {
         Some(a) if now != Some(a) => {
             // Another agent of the project, or the project changed since.
-            crate::progress::agent_of(app, &team, a, &pr).await?;
+            ether_core::work::agent_of(app, &team, a, &pr).await?;
             Some(a.to_string())
         }
         None if now.is_some() => {

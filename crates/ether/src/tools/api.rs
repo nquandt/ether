@@ -13,14 +13,14 @@ use utoipa_axum::routes;
 
 use super::access::Actor;
 use super::{No, act, cards};
-use crate::api::*;
+use crate::api::S;
 use crate::app::App;
 use ether_api::setup::ApiError;
-use ether_core::facts::Core;
 use ether_data::tool_types::*;
-use ether_data::types::{Run, Thread, WorkItem};
+use ether_data::types::{Run, Thread};
 use ether_data::util::new_id;
-use ether_http::{Fail, Me, R, bad, forbidden, not_found, writable};
+use ether_http::projects::{may_read, readable_item, readable_project, team};
+use ether_http::{Me, R, bad, forbidden, not_found, writable};
 
 pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
@@ -105,18 +105,6 @@ async fn hand_over_chat(
     let (_, pr) = readable_project(&app, &p, &b.project).await?;
     writable(&pr)?;
     Ok(Json(cards::from_chat(&app, &p, &chat, &pr).await?))
-}
-
-pub(crate) async fn readable_item(
-    app: &Core,
-    p: &ether_data::types::Person,
-    id: &str,
-) -> Result<(String, WorkItem), Fail> {
-    let t = team(app).await?;
-    let item = app.spaces.get::<WorkItem>(&t, id).await?;
-    let item = item.ok_or_else(|| not_found("work item"))?;
-    may_read(app, p, Some(&item.project)).await?;
-    Ok((t, item))
 }
 
 /// The comments of a work item, the oldest first.

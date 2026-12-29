@@ -16,8 +16,8 @@
 //! ([`Notifications::tick`]). An item goes to each person whose Inbox shows it,
 //! [`DELAY_MS`] after it came, so one that closes at once disturbs nobody. A
 //! card of an agent that waits for approval goes to its person in the same way.
-//! A snoozed item goes out when it comes back. [`InboxItem::pushed`] keeps that
-//! it went out. A device gets nothing from before it turned the notifications
+//! A snoozed item goes out when it comes back. The field `pushed` of the item
+//! keeps that it went out. A device gets nothing from before it turned the notifications
 //! on, and nothing that is older than [`LATE_MS`].
 //!
 //! **Without an Inbox item.** The end of a turn, a question in a local
@@ -48,7 +48,6 @@ use std::sync::Arc;
 
 use ether_core::Core;
 use ether_core::spaces::Res;
-use ether_data::types::{InboxItem, Person, Project};
 use ether_http::{Gate, HasGate};
 use futures_util::future::BoxFuture;
 use tokio::sync::Mutex;
@@ -93,17 +92,11 @@ impl HasGate for Notifications {
     }
 }
 
-/// What the notifications need to know of the Inbox, and what only other
-/// features know. `ether` implements it. `testing::inbox_contract` checks the
+/// What the notifications need to know of the Inbox, and what only a different
+/// feature knows. `ether` implements it. `testing::inbox_contract` checks the
 /// promises. It cannot see that the item of a PR comes in one write with the end
 /// of its row: `record` in `outbox.rs` of `ether` does that.
 pub trait Inbox: Send + Sync {
-    /// Whether the Inbox of `p` shows the item. `p` sees the space of the item,
-    /// and `projects` are all projects of the deployment. It is false for an
-    /// item of a different person, for one of a project that `p` may not read
-    /// or that is gone, and for the request of `p` to join.
-    fn shows(&self, i: &InboxItem, p: &Person, projects: &[Project]) -> bool;
-
     /// Whether Ether still opens a PR for `run`, and then tells `person` or
     /// everybody. It stays true until the write that adds the Inbox item of the
     /// PR: so a caller that asks this first, and then reads the items, misses

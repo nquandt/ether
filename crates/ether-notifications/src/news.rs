@@ -14,6 +14,7 @@ use ether_data::tool_types::ToolCard;
 use ether_data::types::{
     AuthorKind, InboxKind, LocalSession, Message, Person, Project, Run, RunState, Thread,
 };
+use ether_http::projects::in_inbox;
 
 use crate::Notifications;
 use crate::sender::newest;
@@ -176,7 +177,7 @@ async fn ended(
         i.run.as_deref() == Some(id)
             && i.kind != InboxKind::Budget
             && open_at(i.resolved, n.at)
-            && state.inbox.shows(i, person, projects)
+            && in_inbox(i, person, projects)
     }) {
         return Ok(Some(Fate::Drop));
     }

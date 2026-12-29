@@ -129,6 +129,12 @@ pub fn hex_color(color: &str) -> Option<String> {
     (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then_some(c)
 }
 
+/// The name of a repository as Ether keeps it.
+pub fn repo_name(name: &str) -> String {
+    let n = name.trim();
+    n.strip_suffix(".git").unwrap_or(n).to_string()
+}
+
 /// A time in ms as RFC 3339 in UTC, for example `2026-12-20T10:00:00Z`.
 pub fn iso_of(ms: u64) -> String {
     let secs = ms / 1000;

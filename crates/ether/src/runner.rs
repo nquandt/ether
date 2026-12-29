@@ -141,7 +141,7 @@ pub(crate) async fn actor(
     match acting {
         Some(ActsAs::Agent { agent }) => {
             let project = project.as_ref().expect("an agent comes from a project");
-            let a = crate::progress::agent_of(app, &team, &agent, project).await?;
+            let a = ether_core::work::agent_of(app, &team, &agent, project).await?;
             if a.stopped {
                 return Err(refused(format!(
                     "{} is stopped: start it on its Agent page",

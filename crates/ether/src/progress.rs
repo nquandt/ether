@@ -18,7 +18,7 @@ use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{CHANGED, Cmd, Obj, Query, insert_cmd, put_cmd};
 use ether_data::types::*;
-use ether_data::util::now_ms;
+use ether_data::util::{month_of, now_ms};
 
 /// The most runs that a list reads of one project or space, newest first.
 const MAX_RUNS: i64 = 5000;
@@ -266,7 +266,7 @@ pub async fn of_agents(
         .spaces
         .list_q::<Run>(team, newest(None, MAX_RUNS))
         .await?;
-    let month = ether_data::util::month_of(now_ms());
+    let month = month_of(now_ms());
     Ok(agents
         .into_iter()
         .map(|agent| listed_agent(agent, &runs, readable, &month))
@@ -289,10 +289,7 @@ fn listed_agent(
     let merged: BTreeSet<_> = mine
         .iter()
         .flat_map(|r| r.repos.iter().filter_map(|x| x.pr.as_ref()))
-        .filter(|p| {
-            p.merged_at
-                .is_some_and(|t| ether_data::util::month_of(t) == month)
-        })
+        .filter(|p| p.merged_at.is_some_and(|t| month_of(t) == month))
         .map(|p| (p.repo.to_lowercase(), p.url.as_str(), p.number))
         .collect();
     let merged_this_month = merged.len() as u64;
@@ -318,46 +315,6 @@ fn listed_agent(
         last_run: seen.iter().map(|r| r.updated).max(),
         merged_this_month,
         agent,
-    }
-}
-
-/// Whether `agent` may work in `project`: an owner gave it the project.
-pub async fn agent_of(app: &Core, team: &str, agent: &str, project: &Project) -> Res<Agent> {
-    let refused = |why: String| SpaceError::Refused(why);
-    let a = app
-        .spaces
-        .get::<Agent>(team, agent)
-        .await?
-        .ok_or_else(|| refused("there is no such agent".into()))?;
-    if !a.projects.contains(&project.id) {
-        return Err(refused(format!(
-            "{} is not assigned to project {}: an owner adds the project on the agent's page",
-            a.name, project.name
-        )));
-    }
-    Ok(a)
-}
-
-/// Checks who a work item of `project` goes to: an agent that may work in
-/// the project, or a person who may read it.
-pub async fn check_assignee(app: &Core, team: &str, project: &Project, who: &Assignee) -> Res<()> {
-    match who {
-        Assignee::Agent { agent } => agent_of(app, team, agent, project).await.map(|_| ()),
-        Assignee::Person { person } => {
-            let p = app
-                .spaces
-                .get::<Person>(ether_data::model::DEPLOYMENT, person)
-                .await?
-                .filter(|p| !p.removed)
-                .ok_or_else(|| SpaceError::Refused("there is no such person".into()))?;
-            match project.readable_by(&p) {
-                true => Ok(()),
-                false => Err(SpaceError::Refused(format!(
-                    "{} is not a member of project {}",
-                    p.name, project.name
-                ))),
-            }
-        }
     }
 }
 
