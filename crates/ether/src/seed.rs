@@ -364,7 +364,7 @@ pub async fn put(
     )
     .await?;
     for (space, mut f, bytes) in files {
-        f.pieces = crate::step_files::save_out(&app, &space, &f.file.thread, &bytes)
+        f.pieces = ether_core::pieces::save_out(&app, &space, &f.file.thread, &bytes)
             .await
             .map_err(|e| fail(StatusCode::SERVICE_UNAVAILABLE, e))?;
         objects.push((space, put_cmd(&f)));
@@ -436,10 +436,10 @@ pub async fn remove(State(app): State<Arc<App>>, p: Me) -> Result<Json<Removed>,
                 for c in children(&app, space, "message", id).await? {
                     cmds.push(delete(space, "message", &c));
                 }
-                crate::files::forget(&app, space, id)
+                ether_core::pieces::forget_saved(&app, space, id)
                     .await
                     .map_err(space_err)?;
-                crate::step_files::forget(&app, space, id)
+                ether_core::pieces::forget(&app, space, id)
                     .await
                     .map_err(space_err)?;
             }

@@ -734,7 +734,7 @@ async fn start(
                 // A commit of the parent came between, and took a piece away.
                 let new = object(app, space, "runstate", &parent.id).await?;
                 if new["files"] == state["files"] {
-                    let _ = crate::step_files::forget(app, space, &id).await;
+                    let _ = ether_core::pieces::forget(app, space, &id).await;
                     return Err(No::Error(format!(
                         "the files for the helper could not be copied: {e}"
                     )));
@@ -759,7 +759,7 @@ async fn start(
         if app.spaces.get::<Thread>(space, &id).await?.is_some() {
             return Ok(said);
         }
-        let _ = crate::step_files::forget(app, space, &id).await;
+        let _ = ether_core::pieces::forget(app, space, &id).await;
         return Err(e);
     }
     app.wake_runs.notify_one();

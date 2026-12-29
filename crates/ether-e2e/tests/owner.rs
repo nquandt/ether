@@ -1504,7 +1504,7 @@ async fn the_files_of_a_step_come_to_the_next_node_with_its_session() {
     assert_eq!(done.state, RunState::Done, "{done:#?}");
 
     // The thread is deleted: so are its files.
-    ether::step_files::forget(b.app(), SPACE, &p.thread)
+    ether_core::pieces::forget(b.app(), SPACE, &p.thread)
         .await
         .unwrap();
     has_pieces(&b, &p.thread, &[]).await;
