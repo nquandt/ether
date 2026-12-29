@@ -27,7 +27,7 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{S, readable_thread};
+use crate::api::S;
 use crate::app::App;
 use crate::step_files;
 use crate::tools::access::Caller;
@@ -40,6 +40,7 @@ use ether_data::file_kind::{FileKind, kind_of};
 use ether_data::model::Obj;
 use ether_data::tool_types::ToolResult;
 use ether_data::util::{key_id, now_ms};
+use ether_http::threads::readable_thread;
 use ether_http::{Fail, Me, R, not_found};
 
 /// The capability of a node that serves the files of a thread. A leader of

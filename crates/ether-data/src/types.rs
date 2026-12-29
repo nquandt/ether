@@ -1038,6 +1038,38 @@ pub struct Thread {
     pub helper: Option<HelperOf>,
 }
 
+/// A helper, as the thread of its parent shows it.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct HelperInfo {
+    /// Its thread.
+    pub id: String,
+    pub title: String,
+    /// The state of its newest run.
+    pub state: Option<RunState>,
+    pub started: u64,
+    /// None while it works.
+    pub ended: Option<u64>,
+    /// What all its runs cost.
+    pub spent_cents: i64,
+    /// What it asks its parent now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    /// What it does now, or why it failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    /// The files that it changed itself, each with the folder of its
+    /// repository. None when it changed no file, or that is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Changes>,
+}
+
+/// A thread that another one belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ParentThread {
+    pub id: String,
+    pub title: String,
+}
+
 /// For whom a helper works.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct HelperOf {

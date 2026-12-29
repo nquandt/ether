@@ -27,10 +27,16 @@ use crate::audit::{self, AuditFormat, AuditPage};
 use crate::progress::{self, ListedAgent, ListedItem, Progress};
 use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
+use ether_core::work;
 use ether_data::audit::AuditFilter;
 use ether_data::model::{DEPLOYMENT, Obj, Query};
 use ether_data::types::*;
-use ether_data::util::{new_id, now_ms};
+use ether_data::util::{month_of, new_id, now_ms, repo_name};
+use ether_http::projects::{
+    admin_of, in_inbox, in_readable, may_read, member_project, readable_ids, readable_project,
+    team, writable_thread,
+};
+use ether_http::threads::{ThreadView, place_of, thread_view};
 use ether_http::{
     ChangedError, Fail, Me, R, bad, forbidden, not_found, save_edit, session_ended, session_id,
     writable,
@@ -39,20 +45,6 @@ use ether_http::{
 pub(crate) type S = State<Arc<App>>;
 
 use ether_api::setup::*;
-
-// ---- Errors ----
-
-/// Refuses a write in a thread of an archived project.
-async fn writable_thread(app: &Core, project: Option<&str>) -> Result<(), Fail> {
-    let Some(id) = project else {
-        return Ok(());
-    };
-    let t = team(app).await?;
-    if let Some(pr) = app.spaces.get::<Project>(&t, id).await? {
-        writable(&pr)?;
-    }
-    Ok(())
-}
 
 #[utoipa::path(get, path = "/version", tag = "node", responses((status = 200, body = VersionInfo)))]
 async fn version(State(app): S) -> Json<VersionInfo> {
@@ -64,70 +56,6 @@ async fn version(State(app): S) -> Json<VersionInfo> {
 }
 
 // ---- Projects and agents ----
-
-pub(crate) async fn team(app: &Core) -> Result<String, Fail> {
-    Ok(app
-        .deployment()
-        .await?
-        .ok_or_else(|| not_found("deployment"))?
-        .team_space)
-}
-
-/// The answer to a person who is not a member of a project.
-pub(crate) const NOT_A_MEMBER: &str = "you are not a member of this project";
-
-/// A project that `p` may read and change: as a member, or as the owner of
-/// the deployment. 404 if it does not exist, 403 if `p` may not.
-pub(crate) async fn readable_project(
-    app: &Core,
-    p: &Person,
-    id: &str,
-) -> Result<(String, Project), Fail> {
-    let t = team(app).await?;
-    let pr = app
-        .spaces
-        .get::<Project>(&t, id)
-        .await?
-        .ok_or_else(|| not_found("project"))?;
-    if !pr.readable_by(p) {
-        return Err(forbidden(NOT_A_MEMBER));
-    }
-    Ok((t, pr))
-}
-
-/// The IDs of the projects that `p` may read (all of them for the owner).
-async fn readable_ids(app: &Core, p: &Person) -> Result<HashSet<String>, Fail> {
-    let t = team(app).await?;
-    Ok(app
-        .spaces
-        .list::<Project>(&t, None)
-        .await?
-        .into_iter()
-        .filter(|pr| pr.readable_by(p))
-        .map(|pr| pr.id)
-        .collect())
-}
-
-/// 403 unless `p` may read the project `project` (no project: allowed).
-pub(crate) async fn may_read(app: &Core, p: &Person, project: Option<&str>) -> Result<(), Fail> {
-    if let Some(id) = project
-        && !p.owner
-    {
-        let t = team(app).await?;
-        if let Some(pr) = app.spaces.get::<Project>(&t, id).await?
-            && !pr.readable_by(p)
-        {
-            return Err(forbidden(NOT_A_MEMBER));
-        }
-    }
-    Ok(())
-}
-
-/// Whether `p` may see an object of the team space that belongs to
-/// `project` (one with no project is for everyone in the team).
-fn in_readable(project: Option<&str>, ids: &HashSet<String>) -> bool {
-    project.is_none_or(|id| ids.contains(id))
-}
 
 /// The projects that the signed-in person is a member of (all of them for
 /// the owner of the deployment).
@@ -175,11 +103,6 @@ pub struct NewRepo {
     pub name: String,
     /// `main` if it is left out.
     pub default_branch: Option<String>,
-}
-
-pub(crate) fn repo_name(name: &str) -> String {
-    let n = name.trim();
-    n.strip_suffix(".git").unwrap_or(n).to_string()
 }
 
 /// The list of a project, checked.
@@ -618,11 +541,6 @@ async fn audit_export(
         .into_response())
 }
 
-/// The owner of the deployment, or the person who made the project.
-pub(crate) fn admin_of(p: &Person, pr: &Project) -> bool {
-    p.owner || pr.admin() == Some(p.id.as_str())
-}
-
 /// Archives a project: it becomes read-only and leaves the main project
 /// list. Nothing is deleted; its threads, work items and search stay. Only
 /// the owner of the deployment or the person who made the project archives
@@ -746,7 +664,7 @@ async fn add_agent(State(app): S, p: Me, Json(b): Json<NewAgent>) -> R<Agent> {
         projects: b.projects,
         budget_cents: b.budget_cents.unwrap_or(5000),
         spent_cents: 0,
-        month: crate::runner::month_of(now_ms()),
+        month: month_of(now_ms()),
         stopped: false,
         created: now_ms(),
         warned: None,
@@ -817,7 +735,7 @@ async fn patch_agent(
     if let Some(x) = b.budget_cents {
         a.budget_cents = x;
         // Ether stopped it at its budget: a higher budget starts it again.
-        let month = crate::runner::month_of(now_ms());
+        let month = month_of(now_ms());
         if a.stopped
             && crate::problems::over_budget(&before, &month)
             && !crate::problems::over_budget(&a, &month)
@@ -952,18 +870,6 @@ async fn agent_runs(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<Run>>
 }
 
 // ---- Schedules and event triggers ----
-
-/// A project that the signed-in person may change (a member, or the owner),
-/// and that is not archived.
-pub(crate) async fn member_project(
-    app: &Core,
-    p: &Person,
-    id: &str,
-) -> Result<(String, Project), Fail> {
-    let (t, pr) = readable_project(app, p, id).await?;
-    writable(&pr)?;
-    Ok((t, pr))
-}
 
 #[utoipa::path(get, path = "/projects/{id}/schedules", tag = "projects", params(("id" = String, Path)),
     responses((status = 200, body = Vec<Schedule>), (status = 403, body = ApiError)))]
@@ -1358,71 +1264,6 @@ pub struct NewThread {
     pub agent: Option<String>,
 }
 
-#[derive(Serialize, ToSchema)]
-pub struct ThreadView {
-    pub thread: Thread,
-    /// The person who asks archived it, and nothing happened in it since.
-    pub archived: bool,
-    pub messages: Vec<Message>,
-    pub run: Option<Run>,
-    pub steps: Vec<Step>,
-    pub project: Option<Project>,
-    pub work_item: Option<WorkItem>,
-    /// The agents that help the one of this thread, in the order of their
-    /// start.
-    pub helpers: Vec<crate::helpers::HelperInfo>,
-    /// For the thread of a helper: the thread that it works for.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent: Option<crate::helpers::ParentThread>,
-}
-
-/// Where a new thread of `p` goes: its space, its project, and for a
-/// personal thread its repositories. An error if `p` may not start one
-/// there.
-pub(crate) async fn place_of(
-    app: &Core,
-    p: &Person,
-    project: Option<&str>,
-    agent: Option<&str>,
-    repos: &[ThreadRepo],
-) -> Result<(String, Option<Project>, Vec<ThreadRepo>), Fail> {
-    let (space, project) = match project {
-        Some(id) if !id.starts_with("me-") => {
-            let (t, pr) = readable_project(app, p, id).await?;
-            writable(&pr)?;
-            (t, Some(pr))
-        }
-        _ => {
-            // A company's servers hold everyone's space (Entra sign-in).
-            if !app.company() && p.space_nodes.as_ref().is_some_and(|l| l.is_empty()) {
-                return Err(Fail::new(
-                    StatusCode::CONFLICT,
-                    "no_space_node",
-                    "no node holds your personal space yet: in Settings, My devices, let a node hold it",
-                ));
-            }
-            (p.space.clone(), None)
-        }
-    };
-    if let Some(a) = agent {
-        let Some(pr) = &project else {
-            return Err(bad(
-                "an agent works in a project only: choose a project, or leave out the agent",
-            ));
-        };
-        progress::agent_of(app, &space, a, pr).await?;
-    }
-    if project.is_some() {
-        return Ok((space, project, Vec::new()));
-    }
-    let mut repos = repos.to_vec();
-    for r in &mut repos {
-        r.name = repo_name(&r.name);
-    }
-    check_repos(repos.iter().map(|r| r.name.as_str())).map_err(bad)?;
-    Ok((space, None, repos))
-}
-
 #[utoipa::path(post, path = "/threads", tag = "threads", request_body = NewThread,
     responses((status = 200, body = ThreadView)))]
 async fn new_thread(State(app): S, p: Me, Json(b): Json<NewThread>) -> R<ThreadView> {
@@ -1477,73 +1318,6 @@ async fn new_thread(State(app): S, p: Me, Json(b): Json<NewThread>) -> R<ThreadV
     .await?;
     crate::runner::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
     Ok(Json(thread_view(&app, &p, &space, &thread.id).await?))
-}
-
-/// A thread that `p` may read: in the team space or their own, and of a
-/// project that they are a member of.
-pub(crate) async fn readable_thread(
-    app: &Core,
-    p: &Person,
-    space: &str,
-    id: &str,
-) -> Result<Thread, Fail> {
-    let t = team(app).await?;
-    if !app.can_see(p, space, &t) {
-        return Err(forbidden("this space is private"));
-    }
-    let thread = app
-        .spaces
-        .get::<Thread>(space, id)
-        .await?
-        .ok_or_else(|| not_found("thread"))?;
-    may_read(app, p, thread.project.as_deref()).await?;
-    Ok(thread)
-}
-
-pub(crate) async fn thread_view(
-    app: &Core,
-    p: &Person,
-    space: &str,
-    id: &str,
-) -> Result<ThreadView, Fail> {
-    let t = team(app).await?;
-    let thread = readable_thread(app, p, space, id).await?;
-    let messages = app.spaces.every::<Message>(space, Some(id)).await?;
-    let run = match &thread.run {
-        Some(r) => app.spaces.get::<Run>(space, r).await?,
-        None => None,
-    };
-    let steps = match &thread.run {
-        Some(r) => app.spaces.list::<Step>(space, Some(r)).await?,
-        None => Vec::new(),
-    };
-    let project = match &thread.project {
-        Some(pid) => app.spaces.get::<Project>(&t, pid).await?,
-        None => None,
-    };
-    let work_item = match &thread.work_item {
-        Some(w) => app.spaces.get::<WorkItem>(&t, w).await?,
-        None => None,
-    };
-    let archived = match app.spaces.get::<ArchivedThread>(&p.space, id).await {
-        Ok(mark) => mark.is_some_and(|a| a.holds(&thread)),
-        // A personal space can be paused while the team space is on.
-        Err(SpaceError::Unavailable(_)) => false,
-        Err(e) => return Err(e.into()),
-    };
-    let helpers = crate::helpers::infos(app, space, id).await?;
-    let parent = crate::helpers::parent(app, &thread).await?;
-    Ok(ThreadView {
-        helpers,
-        parent,
-        archived,
-        thread,
-        messages,
-        run,
-        steps,
-        project,
-        work_item,
-    })
 }
 
 #[utoipa::path(get, path = "/s/{space}/threads/{id}", tag = "threads",
@@ -2078,7 +1852,7 @@ pub struct NewWorkItem {
 async fn add_work(State(app): S, p: Me, Json(b): Json<NewWorkItem>) -> R<WorkItem> {
     let (t, pr) = readable_project(&app, &p, &b.project).await?;
     if let Some(a) = &b.assignee {
-        progress::check_assignee(&app, &t, &pr, a).await?;
+        work::check_assignee(&app, &t, &pr, a).await?;
     }
     let new = ItemText {
         title: b.title,
@@ -2172,7 +1946,7 @@ async fn start_item(
         _ => None,
     };
     if let Some(a) = &chosen {
-        progress::agent_of(app, t, a, &project).await?;
+        work::agent_of(app, t, a, &project).await?;
     }
     if let (None, ActsAs::Agent { agent }) = (&item.assignee, &project.acts_as) {
         item.assignee = Some(Assignee::Agent {
@@ -2293,7 +2067,7 @@ async fn patch_work(
     }
     if let Some(a) = b.assignee {
         let (_, project) = readable_project(&app, &p, &item.project).await?;
-        progress::check_assignee(&app, &t, &project, &a).await?;
+        work::check_assignee(&app, &t, &project, &a).await?;
         item.assignee = Some(a);
     }
     if b.unassign == Some(true) {
@@ -2324,19 +2098,9 @@ async fn inbox(State(app): S, p: Me) -> R<Vec<InboxItem>> {
             Err(e) => return Err(e.into()),
         }
     }
-    out.retain(|i| shows(i, &p, &projects));
+    out.retain(|i| in_inbox(i, &p, &projects));
     out.sort_by_key(|t| std::cmp::Reverse(t.created));
     Ok(Json(out))
-}
-
-/// Whether the Inbox of `p` shows the item, if they see its space.
-pub(crate) fn shows(i: &InboxItem, p: &Person, projects: &[Project]) -> bool {
-    i.person.as_ref().is_none_or(|x| *x == p.id)
-        // A new member does not get their own request.
-        && i.asker.as_ref() != Some(&p.id)
-        && i.project.as_ref().is_none_or(|id| {
-            projects.iter().any(|pr| pr.id == *id && pr.readable_by(p))
-        })
 }
 
 #[derive(Deserialize, ToSchema)]

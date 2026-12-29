@@ -384,7 +384,7 @@ async fn starts_at_the_same_moment_keep_the_limit() {
     let (first, said) = good.next().expect("one start");
     assert!(good.next().is_none(), "{all:?}");
     assert_eq!(&call(first).await, said);
-    let of = helpers::of_thread(app, &w.space, &run.thread).await;
+    let of = ether_core::work::helpers_of(app, &w.space, &run.thread).await;
     assert_eq!(of.unwrap().len(), 2);
     w.c.ok("POST", &format!("{path}/stop"), json!({})).await;
     let (one, two) = (w.helper(&v, 0), {
