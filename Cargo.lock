@@ -1051,6 +1051,7 @@ dependencies = [
  "ether-problems",
  "ether-recall",
  "ether-release",
+ "ether-run-tokens",
  "ether-runner-protocol",
  "ether-runs",
  "ether-sandbox",
@@ -1340,6 +1341,7 @@ dependencies = [
  "ether-os",
  "ether-people",
  "ether-release",
+ "ether-run-tokens",
  "ether-runner-protocol",
  "ether-runs",
  "ether-sandbox",
@@ -1784,6 +1786,18 @@ dependencies = [
  "thiserror 2.0.21",
  "utoipa",
  "zip",
+]
+
+[[package]]
+name = "ether-run-tokens"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-core",
+ "ether-data",
+ "ether-sandbox",
+ "ether-usage",
+ "tokio",
 ]
 
 [[package]]

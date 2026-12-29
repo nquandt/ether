@@ -1,0 +1,18 @@
+[package]
+name = "ether-run-tokens"
+description = "The tokens of the runs on a node: what each one may call, and the audit of its calls"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = "0.8"
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-sandbox = { path = "../ether-sandbox" }
+ether-usage = { path = "../ether-usage" }
+tokio = { workspace = true, features = ["rt", "sync"] }
+
+[lints]
+workspace = true
