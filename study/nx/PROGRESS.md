@@ -6,15 +6,17 @@
 
 ## Steps
 
+- Finished 2026-12-29 01:25. All steps are done.
+
 - [x] Branch and brief
 - [x] Baseline: CI from the logs of 18 runs (`bench/results/ci-*`), local from `bench.py`, setup `today`
 - [x] Add Nx: `nx.json`, `.nx/ether.mjs`, `.nx/nxw.js`, `.github/workflows/ci-nx.yml`
 - [x] Measure (`bench/results/local.csv`)
 - [x] Correctness: 12 patches (`bench/results/correctness.csv`)
-- [ ] Case 7: restore the cache of Nx in another checkout
+- [x] Case 7: restore the cache of Nx in another checkout
 - [x] Cost, with a trial split of a crate
-- [ ] Rebase onto the newest `main`
-- [ ] Report
+- [x] Rebase onto the newest `main`
+- [x] Report
 
 ## Added to the scope while the work ran
 
@@ -33,5 +35,5 @@
 - `harness.rs` in `ether-sandbox` has a test that reads the source of all crates. So each Rust change picks `ether-sandbox` and what uses it.
 - Nx 24 keeps its results in `~/.nx/<id>`, for all checkouts of a repository, unless `cacheDirectory` is set. The first runs here wrote there. Now `nx.json` sets it. No timed run took a kept result (0 hits in the logs).
 - Trial split (`trial-split.patch`): `throttle.rs` became `ether-throttle`. 0 lines changed for Nx.
-- `get::a_computer_installs_ether_from_its_own_ether` takes 125 s on this Mac: it packs the debug program with a compressor that is compiled with no optimization.
+- `get::a_computer_installs_ether_from_its_own_ether` takes 125 s on this Mac: it packs the debug program with a compressor that is compiled with no optimization. An optimized one (`bench/it.sh`) makes this test faster alone, but not `it`.
 - Today `changes.sh` skips two tests that must fail: `deploy/server/Dockerfile` (patch 05) and `web/openapi.json` (patch 06).
