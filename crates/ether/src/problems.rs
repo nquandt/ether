@@ -304,7 +304,7 @@ pub async fn reconcile(app: &App) -> Res<()> {
         return Ok(());
     };
     let now = now_ms();
-    let wrong = wrong_now(app, &team, &crate::runner::month_of(now)).await?;
+    let wrong = wrong_now(app, &team, &ether_data::util::month_of(now)).await?;
     let owners: Vec<String> = app
         .spaces
         .list::<Person>(DEPLOYMENT, None)

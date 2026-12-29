@@ -14,12 +14,13 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api;
 use crate::app::App;
 use crate::kept;
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
 use ether_data::types::{Person, Project, Run, Thread, ThreadRepo, ThreadState};
+use ether_http::projects::team;
+use ether_http::threads::{place_of, readable_thread};
 use ether_http::{Fail, ForwardedFor, Me, MeshNodes, NodeRequest, Nodes};
 
 /// Where the person writes: in a thread, or the first message of a new one.
@@ -55,8 +56,8 @@ async fn typing(
     // The sandbox of the thread, or none for a new thread.
     let (thread, project, sandbox) = match (&b.space, &b.thread) {
         (Some(space), Some(id)) => {
-            let t = api::readable_thread(&app, &p, space, id).await?;
-            let team = api::team(&app).await?;
+            let t = readable_thread(&app, &p, space, id).await?;
+            let team = team(&app).await?;
             let project = match &t.project {
                 Some(id) => app.spaces.get::<Project>(&team, id).await?,
                 None => None,
@@ -76,7 +77,7 @@ async fn typing(
         }
         _ => {
             let (space, project, repos) =
-                api::place_of(&app, &p, b.project.as_deref(), b.agent.as_deref(), &b.repos).await?;
+                place_of(&app, &p, b.project.as_deref(), b.agent.as_deref(), &b.repos).await?;
             (
                 new_thread(&app, &p, space, &project, repos, &b),
                 project,

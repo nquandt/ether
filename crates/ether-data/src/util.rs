@@ -114,6 +114,27 @@ pub fn hex_color(color: &str) -> Option<String> {
     (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then_some(c)
 }
 
+/// `YYYY-MM` of a time in ms.
+pub fn month_of(ms: u64) -> String {
+    let days = (ms / 86_400_000) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}")
+}
+
+/// The name of a repository as Ether keeps it.
+pub fn repo_name(name: &str) -> String {
+    let n = name.trim();
+    n.strip_suffix(".git").unwrap_or(n).to_string()
+}
+
 /// A time in ms as RFC 3339 in UTC, for example `2026-12-20T10:00:00Z`.
 pub fn iso_of(ms: u64) -> String {
     let secs = ms / 1000;
@@ -213,6 +234,13 @@ pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn month_of_known_dates() {
+        assert_eq!(month_of(0), "1970-01");
+        assert_eq!(month_of(1_798_675_200_000), "2026-12");
+        assert_eq!(month_of(1_709_164_800_000), "2024-02");
+    }
 
     #[test]
     fn pair_codes_have_the_short_shape() {

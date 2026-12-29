@@ -17,7 +17,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use data_encoding::BASE64URL_NOPAD as B64;
 use ether_core::spaces::Res;
-use ether_data::types::{InboxItem, InboxKind, Person, Project};
+use ether_data::types::{InboxItem, InboxKind, Person};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
@@ -223,15 +223,6 @@ impl FakeInbox {
 }
 
 impl Inbox for FakeInbox {
-    fn shows(&self, i: &InboxItem, p: &Person, projects: &[Project]) -> bool {
-        let reads = |id| {
-            let project = projects.iter().find(|x| x.id == id);
-            project.is_some_and(|x| x.readable_by(p))
-        };
-        let for_them = i.person.as_deref().unwrap_or(&p.id) == p.id;
-        for_them && i.asker.as_deref() != Some(&p.id) && i.project.as_deref().is_none_or(reads)
-    }
-
     fn pr_comes<'a>(
         &'a self,
         space: &'a str,
@@ -264,37 +255,6 @@ pub struct InboxWorld<'a> {
 /// does not keep.
 pub async fn inbox_contract(inbox: &dyn Inbox, w: InboxWorld<'_>) {
     let (owner, member) = (w.owner, w.member);
-    let project = |id: &str, members: &[&Person]| -> Project {
-        let members: Vec<_> = members.iter().map(|p| &p.id).collect();
-        serde_json::from_value(json!({
-            "id": id, "space": w.space, "name": id, "key": "NOT", "repos": [],
-            "acts_as": {"kind": "owner", "person": owner.id},
-            "members": members, "next_item": 1, "created": 1,
-        }))
-        .unwrap()
-    };
-    let projects = [project("mine", &[member]), project("theirs", &[owner])];
-    let sees = |i: &InboxItem| [owner, member].map(|p| inbox.shows(i, p, &projects));
-
-    let all = item(w.space, "all", None, 1);
-    assert_eq!(sees(&all), [true, true], "an item for everybody");
-    let one = item(w.space, "one", Some(&member.id), 1);
-    assert_eq!(sees(&one), [false, true], "for one person, not the owner");
-    let of = |project: &str, person: Option<&str>| InboxItem {
-        project: Some(project.into()),
-        ..item(w.space, "of-project", person, 1)
-    };
-    assert_eq!(sees(&of("mine", None)), [true, true], "a member reads it");
-    assert_eq!(sees(&of("theirs", None)), [true, false], "not a member");
-    let left = of("theirs", Some(&member.id));
-    assert_eq!(sees(&left), [false, false], "they left the project");
-    assert_eq!(sees(&of("gone", None)), [false, false], "no such project");
-    let join = InboxItem {
-        asker: Some(member.id.clone()),
-        ..of("mine", None)
-    };
-    assert_eq!(sees(&join), [true, false], "their own request to join");
-
     let comes = async |run: &str, p: &Person| inbox.pr_comes(w.space, run, &p.id).await.unwrap();
     assert!(!comes("run-a", member).await, "nobody asked for a PR");
     (w.ask_pr)("run-a", Some(&member.id)).await;

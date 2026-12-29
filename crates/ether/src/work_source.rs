@@ -37,7 +37,7 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{S, readable_project};
+use crate::api::S;
 use crate::app::App;
 use crate::triggers::{GitHosts, Source, assigned, thread_id};
 use ether_api::setup::ApiError;
@@ -50,6 +50,7 @@ use ether_data::util::{clip, key_id, now_ms};
 use ether_git::events::one_line;
 use ether_git::hosts::Host;
 use ether_git::html_text::escape;
+use ether_http::projects::{admin_of, readable_item, readable_project};
 use ether_http::{Fail, Me, R, bad, forbidden, writable};
 
 /// The capability of a node that knows the routes of this module.
@@ -499,7 +500,7 @@ fn words(s: &str) -> String {
 #[utoipa::path(get, path = "/work/{id}/source-comments", tag = "work", params(("id" = String, Path)),
     responses((status = 200, body = Vec<OutsideComment>), (status = 400, body = ApiError), (status = 404, body = ApiError)))]
 async fn source_comments(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<OutsideComment>> {
-    let (t, i) = crate::tools::api::readable_item(&app, &p, &id).await?;
+    let (t, i) = readable_item(&app, &p, &id).await?;
     let Some(s) = i.source.as_ref().filter(|s| s.live) else {
         return Ok(Json(Vec::new()));
     };
@@ -555,7 +556,7 @@ async fn view(app: &Core, team: &str, p: &Project) -> Res<WorkSourceView> {
 async fn as_admin(app: &Core, p: &Person, id: &str) -> Result<(String, Project), Fail> {
     let (t, pr) = readable_project(app, p, id).await?;
     writable(&pr)?;
-    if !crate::api::admin_of(p, &pr) {
+    if !admin_of(p, &pr) {
         return Err(forbidden(
             "only the owner of this Ether and the person who made the project change where its work items come from",
         ));
