@@ -37,7 +37,7 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{Fail, Me, R, S, bad, forbidden, readable_project, writable};
+use crate::api::{S, readable_project};
 use crate::app::App;
 use crate::triggers::{GitHosts, Source, assigned, thread_id};
 use ether_api::setup::ApiError;
@@ -50,6 +50,7 @@ use ether_data::util::{key_id, now_ms};
 use ether_git::events::{clip, one_line};
 use ether_git::hosts::Host;
 use ether_git::html_text::escape;
+use ether_http::{Fail, Me, R, bad, forbidden, writable};
 
 /// The capability of a node that knows the routes of this module.
 pub const CAP_WORK_SOURCE: &str = "work-source/1";

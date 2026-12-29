@@ -42,7 +42,7 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{Fail, Me, R, S, bad, forbidden, not_found, session_of, session_token};
+use crate::api::S;
 use crate::app::App;
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
@@ -55,6 +55,7 @@ use ether_data::util::{new_id, now_ms, random_hex, sha256_hex};
 use ether_git::github::Github;
 use ether_git::github_app::AppKey;
 use ether_git::hosts::GitHosts;
+use ether_http::{Fail, Me, R, bad, forbidden, not_found, session_of, session_token};
 
 /// How long a step may take. GitHub's limit for the whole flow is one hour.
 /// With less, an app could be made on GitHub whose key Ether then refuses.

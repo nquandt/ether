@@ -1128,6 +1128,7 @@ New features wait while the crate `ether` becomes several crates. Before this, 9
 - **`ether-git` knows no node and no space.** Who acts, and with which connection, stays in `ether`.
 - **`ether-core` has the spaces and no feature.** It has no HTTP, no Git host and no sandbox. A feature crate reads and writes the data through it. Where a node gets its keys stays in `ether`.
 - **`Core` is what each feature uses.** It has the spaces, the clock, the secrets and the messages. `App` holds a `Core` and the features, and gives the `Core` to a feature that needs no other one.
+- **`ether-http` has what the routes of every feature share: who asks, and the errors.** It knows no feature and no provider of a sign-in. `ether` makes its one gate and gives it to each feature.
 - **`ether-api` has only what the server and a client share.** A type that only the web app uses stays with its route.
 - **`ether-client` knows no node.** It is the client of the HTTP API and `ether chat`. How the program installs and updates itself comes to it as functions (`Program`), because the installer also knows the node.
 - **`ether-sign-in` asks the providers, and decides nothing.** It gets tokens from Entra, an OpenID Connect provider and Key Vault. People, sessions, and who acts on what stay in `ether`.
@@ -1138,7 +1139,7 @@ New features wait while the crate `ether` becomes several crates. Before this, 9
 
 **The layers.** A crate depends only on crates of its own layer or of an earlier one. No slice has its own crate today: the features are still modules of `ether`. The slices are the plan.
 
-1. **Base:** `ether-data`, `ether-core`, `ether-api`, `ether-os`, `ether-lease`, `ether-store`, `ether-bucket`, `ether-trust`, `ether-mesh`.
+1. **Base:** `ether-data`, `ether-core`, `ether-api`, `ether-os`, `ether-lease`, `ether-store`, `ether-bucket`, `ether-trust`, `ether-mesh`, `ether-http`.
 2. **Adapters:** `ether-git`, `ether-sandbox`, `ether-aca`, `ether-sign-in`, `ether-speech`, `ether-release`, `ether-supervisor`. Each one talks to one outside system. They know no feature.
 3. **Slices (planned):** one crate for each feature, with its routes, state, settings, types and tests. A slice never depends on a different slice, on `ether` or on `ether-config`. If it needs something from a different slice, it declares a small trait, and `ether` connects the two.
 4. **Assembly:** `ether-config`, `ether-install`, `ether-client`, `ether`. In the plan, `ether` only makes each slice, gives it what it needs and merges its router.

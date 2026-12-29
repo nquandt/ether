@@ -334,7 +334,7 @@ pub async fn allowed(
     };
     let of = match project {
         Some(id) => match app.spaces.get::<Project>(&d.team_space, id).await? {
-            Some(p) if p.archived.is_some() => return no(crate::api::ARCHIVED),
+            Some(p) if p.archived.is_some() => return no(ether_http::ARCHIVED),
             Some(p) if p.helpers.on => p.helpers.at_once,
             _ => return no(OFF),
         },

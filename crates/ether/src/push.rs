@@ -48,7 +48,7 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{Fail, R, S, bad, me_and_session, shows};
+use crate::api::{S, shows};
 use crate::app::App;
 use crate::notice::{About, Fate, Notice, look};
 use ether_api::setup::ApiError;
@@ -58,6 +58,7 @@ use ether_data::model::{Cmd, DEPLOYMENT, Obj, Query};
 use ether_data::tool_types::{CardState, ToolCard};
 use ether_data::types::{Agent, InboxItem, InboxKind, Person, Project, PushTo, Secret, Session};
 use ether_git::events::clip;
+use ether_http::{Fail, R, bad, me_and_session};
 
 /// An item waits this long: one that closes at once disturbs nobody.
 pub const DELAY_MS: u64 = 10_000;

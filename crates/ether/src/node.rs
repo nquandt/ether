@@ -276,13 +276,13 @@ impl Node {
             company: entra.is_some(),
         });
         let sign_in = match &entra {
-            Some(entra) => crate::api::SignIn::Company(Arc::new(crate::api::EntraGroups {
+            Some(entra) => ether_http::SignIn::Company(Arc::new(crate::api::EntraGroups {
                 core: core.clone(),
                 entra: entra.clone(),
             })),
-            None => crate::api::SignIn::Personal,
+            None => ether_http::SignIn::Personal,
         };
-        let gate = crate::api::Gate::new(core.clone(), sign_in)?;
+        let gate = ether_http::Gate::new(core.clone(), sign_in)?;
         let app = Arc::new(App {
             core,
             gate,

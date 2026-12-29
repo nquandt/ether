@@ -131,7 +131,7 @@ fn line(label: &str, text: impl Into<String>) -> CardLine {
 
 fn open(p: &Project) -> Out<&Project> {
     match p.archived {
-        Some(_) => Err(no(api::ARCHIVED)),
+        Some(_) => Err(no(ether_http::ARCHIVED)),
         None => Ok(p),
     }
 }

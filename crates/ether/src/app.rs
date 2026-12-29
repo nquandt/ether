@@ -12,8 +12,8 @@ use ether_data::types::*;
 pub struct App {
     /// The facts of this node and its spaces; the features take this part.
     pub core: Arc<Core>,
-    /// Who may ask: the check of each request (see [`crate::api::Me`]).
-    pub gate: Arc<crate::api::Gate>,
+    /// Who may ask: the check of each request (see [`ether_http::Me`]).
+    pub gate: Arc<ether_http::Gate>,
     /// See [`ether_config::config::NodeConfig::audit_days`].
     pub audit_days: u32,
     /// Sandbox slots on this node.
@@ -85,8 +85,6 @@ pub struct App {
 }
 
 pub const CLAIM_LIFE_MS: u64 = 10 * 60 * 1000;
-/// A session in use is renewed at most once in this time.
-pub const SESSION_RENEW_MS: u64 = 24 * 3600 * 1000;
 /// A pairing request waits this long for an approval.
 pub const PAIR_LIFE_MS: u64 = 10 * 60 * 1000;
 /// At most this many pairing requests wait at one time in a deployment.
@@ -99,8 +97,8 @@ impl std::ops::Deref for App {
     }
 }
 
-impl crate::api::HasGate for App {
-    fn gate(&self) -> &crate::api::Gate {
+impl ether_http::HasGate for App {
+    fn gate(&self) -> &ether_http::Gate {
         &self.gate
     }
 }

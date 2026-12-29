@@ -40,9 +40,7 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{
-    Fail, ForwardedFor, Me, R, S, bad, forbidden, not_found, session_id, session_over,
-};
+use crate::api::S;
 use crate::app::App;
 use crate::gateway;
 use crate::helpers;
@@ -55,6 +53,7 @@ use ether_data::types::{
     Run, RunState, Thread, ThreadState,
 };
 use ether_data::util::{key_id, now_ms, random_hex};
+use ether_http::{Fail, ForwardedFor, Me, R, bad, forbidden, not_found, session_id, session_over};
 
 use ether_api::local::*;
 

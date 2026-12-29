@@ -29,13 +29,13 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::api::Me;
 use crate::app::App;
 use ether_core::facts::Core;
 use ether_data::model::{Cmd, DEPLOYMENT, Obj, Query, put_cmd};
 use ether_data::tool_types::{ToolCall, ToolCard, WorkComment};
 use ether_data::types::*;
 use ether_data::util::now_ms;
+use ether_http::Me;
 
 /// The ID prefix of seeded objects.
 pub const PREFIX: &str = "seed-";

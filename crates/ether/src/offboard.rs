@@ -1,7 +1,7 @@
 //! An owner removes a person in one step.
 //!
 //! The first write says that the person is removed. From then on nobody signs
-//! in as them ([`crate::api::Me`]), and no new work starts for them
+//! in as them ([`ether_http::Me`]), and no new work starts for them
 //! ([`crate::runner`], [`crate::triggers`]). The other steps take away what
 //! the person has: sessions, waiting sign-ins, running work, memberships,
 //! model logins and Git accounts, with their secrets.

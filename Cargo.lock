@@ -1029,6 +1029,7 @@ dependencies = [
  "ether-core",
  "ether-data",
  "ether-git",
+ "ether-http",
  "ether-install",
  "ether-lease",
  "ether-mesh",
@@ -1208,6 +1209,23 @@ dependencies = [
  "ether-data",
  "percent-encoding",
  "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "utoipa",
+]
+
+[[package]]
+name = "ether-http"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "axum-extra",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "futures-util",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

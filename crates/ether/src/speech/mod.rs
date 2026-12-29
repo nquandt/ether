@@ -46,12 +46,12 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{self, Fail, ForwardedFor, Me, R};
 use crate::app::App;
 use ether_api::setup::ApiError;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{Deployment, Person};
 use ether_data::util::new_id;
+use ether_http::{Fail, ForwardedFor, Me, R};
 
 /// A node that can run the speech engine, and takes these requests.
 pub const CAP_SPEECH: &str = "speech/1";
@@ -427,7 +427,7 @@ impl Speech {
             .get(id)
             .filter(|d| d.person == p.id)
             .cloned()
-            .ok_or_else(|| api::not_found("dictation"))?;
+            .ok_or_else(|| ether_http::not_found("dictation"))?;
         i.used = app.now();
         lock(&d.text).used = i.used;
         Ok(d)
@@ -690,7 +690,7 @@ fn here(app: &App) -> SpeechInfo {
 
 /// Asks the node of the engine for its state.
 async fn ask(app: &Core, node: &str, how: Method, body: Vec<u8>, h: &HeaderMap) -> SpeechInfo {
-    let proof = api::session_token(&CookieJar::from_headers(h)).unwrap_or_default();
+    let proof = ether_http::session_token(&CookieJar::from_headers(h)).unwrap_or_default();
     match crate::forward::ask::<SpeechInfo>(app, node, how, "/speech", body, proof).await {
         Some(i) => SpeechInfo {
             node_name: i.node_name.or_else(|| name_of(app, node)),
@@ -730,10 +730,12 @@ async fn put_speech(
     Json(b): Json<SpeechPlace>,
 ) -> R<SpeechInfo> {
     if !p.owner {
-        return Err(api::forbidden("only an owner can change the deployment"));
+        return Err(ether_http::forbidden(
+            "only an owner can change the deployment",
+        ));
     }
     if app.company() {
-        return Err(api::forbidden(NOT_HERE));
+        return Err(ether_http::forbidden(NOT_HERE));
     }
     let mine = b.node.as_ref() == Some(&app.node_id);
     // Another node saved the setting, and tells this one.
@@ -746,22 +748,22 @@ async fn put_speech(
         return Ok(Json(info(&app, SpeechState::Off, None)));
     }
     if mine && !app.speech.supported() {
-        return Err(api::bad(CANNOT));
+        return Err(ether_http::bad(CANNOT));
     }
     if let Some(n) = b.node.as_ref().filter(|_| !mine)
         && !crate::forward::can(&app, n, CAP_SPEECH).await
     {
-        return Err(api::bad(CANNOT));
+        return Err(ether_http::bad(CANNOT));
     }
     let before = app
         .deployment()
         .await?
-        .ok_or_else(|| api::not_found("deployment"))?;
+        .ok_or_else(|| ether_http::not_found("deployment"))?;
     let after = Deployment {
         speech_node: b.node.clone(),
         ..before.clone()
     };
-    api::save_edit(&app, DEPLOYMENT, &before, &after, None).await?;
+    ether_http::save_edit(&app, DEPLOYMENT, &before, &after, None).await?;
     let body = serde_json::to_vec(&b).expect("settings serialize");
     if before.speech_node != b.node
         && let Some(old) = &before.speech_node
@@ -791,10 +793,12 @@ const CANNOT: &str = "This node cannot run the speech engine. It needs Windows, 
     responses((status = 200, body = Vec<SpeechNode>), (status = 403, body = ApiError)))]
 async fn speech_nodes(State(app): S, Me(p): Me) -> R<Vec<SpeechNode>> {
     if !p.owner {
-        return Err(api::forbidden("only an owner can change the deployment"));
+        return Err(ether_http::forbidden(
+            "only an owner can change the deployment",
+        ));
     }
     if app.company() {
-        return Err(api::forbidden(NOT_HERE));
+        return Err(ether_http::forbidden(NOT_HERE));
     }
     let mesh = app.spaces.mesh();
     let mut nodes = vec![SpeechNode {
@@ -849,7 +853,7 @@ async fn audio(
     body: Bytes,
 ) -> R<Dictated> {
     if body.is_empty() || !body.len().is_multiple_of(2) {
-        return Err(api::bad("a part has whole samples of 16 bits"));
+        return Err(ether_http::bad("a part has whole samples of 16 bits"));
     }
     let s = mine(&app).await?;
     let d = s.of(&app, &p, &id)?;

@@ -1,0 +1,23 @@
+[package]
+name = "ether-http"
+description = "What the routes of every feature share: who asks, and the errors"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = "0.8"
+axum-extra = { version = "0.12.6", features = ["cookie"] }
+ether-api = { path = "../ether-api" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+futures-util = "0.3.34"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+utoipa = { version = "6", features = ["axum_extras"] }
+
+[lints]
+workspace = true

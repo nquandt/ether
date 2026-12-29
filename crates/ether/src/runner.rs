@@ -446,7 +446,7 @@ async fn start_run_as(
         None => None,
     };
     if project.as_ref().is_some_and(|p| p.archived.is_some()) {
-        return Err(refused(crate::api::ARCHIVED));
+        return Err(refused(ether_http::ARCHIVED));
     }
     // A later run in the same thread goes on with the same branch and PR.
     let prev = match &thread.run {
@@ -740,7 +740,7 @@ pub async fn retry(app: &Core, person: &Person, space: &str, run: &str, more: bo
             .await?
             .is_some_and(|p| p.archived.is_some())
     {
-        return Err(refused(crate::api::ARCHIVED));
+        return Err(refused(ether_http::ARCHIVED));
     }
     if r.helper.is_some() {
         return Err(refused(ether_data::parts::FOR_ITS_PARENT));

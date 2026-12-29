@@ -35,11 +35,11 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
-use crate::api::ForwardedFor;
 use crate::app::App;
 use ether_core::facts::Core;
 use ether_core::spaces::FORWARD_LIMIT;
 use ether_data::model::DEPLOYMENT;
+use ether_http::ForwardedFor;
 
 /// The capability of a node that takes whole requests with the person's
 /// proof (see `Envelope::proof`).
@@ -179,7 +179,7 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     // The identity: the person's own session credential, which the leader
     // checks.
     let jar = axum_extra::extract::CookieJar::from_headers(req.headers());
-    let proof = crate::api::session_token(&jar).unwrap_or_default();
+    let proof = ether_http::session_token(&jar).unwrap_or_default();
     let (parts, body) = req.into_parts();
     let body = match axum::body::to_bytes(body, MAX_BODY).await {
         Ok(b) => b,
@@ -533,7 +533,7 @@ async fn to_node(app: &Core, node: &str, req: Request) -> Response {
             .map_or_else(|| parts.uri.path().to_string(), |p| p.as_str().to_string()),
         headers: vec![("content-type".into(), "application/octet-stream".into())],
         body: body.to_vec(),
-        proof: Some(crate::api::session_token(&jar).unwrap_or_default()),
+        proof: Some(ether_http::session_token(&jar).unwrap_or_default()),
     };
     match send_to(app, node, &env, false).await {
         Ok((head, stream)) => {
