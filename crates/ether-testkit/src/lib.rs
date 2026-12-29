@@ -1,5 +1,5 @@
 //! What the tests of a feature need in place of a node: a [`Core`] of their
-//! own, people who are signed in, and an HTTP client.
+//! own, people who are signed in, an HTTP client, and a fake of the other nodes.
 //!
 //! Only tests use this crate. It never depends on `ether`: a test that needs a
 //! whole node belongs to `ether`.
@@ -8,9 +8,11 @@
 
 mod core;
 mod http;
+mod nodes;
 
 pub use crate::core::{Someone, TestCore, core, core_on, membership, person};
 pub use crate::http::{Client, serve};
+pub use crate::nodes::{FakeNodes, NodesWorld, nodes_contract};
 
 use std::time::Duration;
 

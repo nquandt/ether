@@ -23,7 +23,7 @@ pub enum Runs {
     /// The one that gets it. For an exception from a rule that comes later.
     Here,
     /// The one that gets it, and another node may send it there with
-    /// `Nodes`, whoever leads.
+    /// [`Nodes`](crate::Nodes), whoever leads.
     Asked,
     /// The leader of the space in the path (`/s/{space}/…`), else of the
     /// deployment space. A leader that does not say `cap` does not get it:

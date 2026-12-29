@@ -12,9 +12,11 @@ axum = "0.8"
 ether-bucket = { path = "../ether-bucket" }
 ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
+ether-http = { path = "../ether-http" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-trust = { path = "../ether-trust" }
+futures-util = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 serde_json.workspace = true
 tempfile.workspace = true
@@ -22,7 +24,6 @@ tokio.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
 
 [dev-dependencies]
-futures-util = "0.3.34"
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

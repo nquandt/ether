@@ -4,11 +4,10 @@ use std::sync::{Arc, Mutex};
 
 use axum::http::{Method, StatusCode};
 use ether_core::Core;
-use ether_dictation::testing::{World, nodes_contract};
-use ether_dictation::{FORWARD, Nodes, SpeechInfo, SpeechPlace, SpeechState};
+use ether_dictation::testing::answers_contract;
+use ether_dictation::{CAP_SPEECH, FORWARD, SpeechInfo, SpeechPlace, SpeechState};
 use ether_http::{Runs, rule};
-use ether_testkit::{Someone, core, person};
-use futures_util::future::BoxFuture;
+use ether_testkit::{FakeNodes, NodesWorld, core, nodes_contract, person};
 use serde_json::json;
 
 use crate::dictation::{Node, turn_on};
@@ -17,78 +16,32 @@ use crate::dictation::{Node, turn_on};
 const ABLE: &str = "node-able";
 const UNABLE: &str = "node-unable";
 
-/// The other nodes of a deployment. They read the setting where this node
-/// does, and know the people that [`FakeNodes::know`] got.
-pub struct FakeNodes {
-    core: Arc<Core>,
-    there: Mutex<bool>,
-    /// The proof of each person, and whether it is an owner.
-    people: Mutex<Vec<(String, bool)>>,
-    /// The setting that each write asked for.
-    told: Mutex<Vec<Option<String>>>,
-}
+/// The setting that each write asked [`ABLE`] for.
+#[derive(Clone, Default)]
+struct Told(Arc<Mutex<Vec<Option<String>>>>);
 
-impl FakeNodes {
-    /// Nobody is there yet.
-    pub fn new(core: Arc<Core>) -> FakeNodes {
-        FakeNodes {
-            core,
-            there: Mutex::new(false),
-            people: Mutex::default(),
-            told: Mutex::default(),
-        }
-    }
-
-    fn there(&self, there: bool) {
-        *self.there.lock().unwrap() = there;
-    }
-
-    fn know(&self, who: &Someone) {
-        let mut people = self.people.lock().unwrap();
-        people.push((proof(who), who.owner));
-    }
-
-    fn told(&self) -> Vec<Option<String>> {
-        std::mem::take(&mut self.told.lock().unwrap())
-    }
-
-    fn has(&self, node: &str) -> bool {
-        *self.there.lock().unwrap() && node == ABLE
+impl Told {
+    fn take(&self) -> Vec<Option<String>> {
+        std::mem::take(&mut self.0.lock().unwrap())
     }
 }
 
-fn proof(who: &Someone) -> String {
-    who.cookie.split_once('=').unwrap().1.into()
-}
-
-impl Nodes for FakeNodes {
-    fn can<'a>(&'a self, node: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move { self.has(node) })
-    }
-
-    fn ask<'a>(
-        &'a self,
-        node: &'a str,
-        method: Method,
-        path: &'a str,
-        body: Vec<u8>,
-        proof: String,
-    ) -> BoxFuture<'a, Option<Vec<u8>>> {
-        Box::pin(async move {
-            assert_eq!(path, "/speech");
-            if !self.has(node) {
-                return None;
-            }
-            let who = self.people.lock().unwrap().clone();
-            let (_, owner) = who.into_iter().find(|(p, _)| *p == proof)?;
-            let on = if method == Method::GET {
-                self.core.deployment().await.unwrap()?.speech_node
+/// Puts [`ABLE`] there, which reads the setting where this node does, and
+/// [`UNABLE`], which gets no request.
+fn put_nodes(fake: &FakeNodes, core: &Arc<Core>, told: &Told) {
+    let (core, told) = (core.clone(), told.clone());
+    fake.put(ABLE, &[CAP_SPEECH], move |who, req| {
+        let (core, told) = (core.clone(), told.clone());
+        async move {
+            assert_eq!(req.path, "/speech");
+            let on = if req.method == Method::GET {
+                core.deployment().await.unwrap()?.speech_node
             } else {
-                let place: SpeechPlace = serde_json::from_slice(&body).unwrap();
-                if !owner {
+                let place: SpeechPlace = serde_json::from_slice(&req.body).unwrap();
+                if !who.owner {
                     return None;
                 }
-                self.told.lock().unwrap().push(place.node.clone());
+                told.0.lock().unwrap().push(place.node.clone());
                 place.node
             };
             let on = on.filter(|n| n == ABLE);
@@ -104,8 +57,9 @@ impl Nodes for FakeNodes {
                 problem: None,
             };
             Some(serde_json::to_vec(&info).unwrap())
-        })
-    }
+        }
+    });
+    fake.put(UNABLE, &[], |_, _| async { None });
 }
 
 /// The other node that gets the request, if the rules send it to one.
@@ -122,19 +76,21 @@ async fn elsewhere(core: &Core, path: &str) -> Option<String> {
 async fn the_fake_keeps_the_contract() {
     let core = core("dictation-contract").await;
     let fake = FakeNodes::new(core.clone());
+    put_nodes(&fake, &core, &Told::default());
     let owner = person(&core, "Ana", true).await;
     let member = person(&core, "Ben", false).await;
-    fake.there(true);
-    fake.know(&owner);
-    fake.know(&member);
-    let world = World {
-        able: ABLE.into(),
-        unable: UNABLE.into(),
-        gone: "node-gone".into(),
-        owner: proof(&owner),
-        member: proof(&member),
+    let world = NodesWorld {
+        able: ABLE,
+        cap: CAP_SPEECH,
+        unable: UNABLE,
+        gone: "node-gone",
+        owner: &owner,
+        member: &member,
+        read: "/speech",
+        write: ("/speech", br#"{"node":null}"#.to_vec()),
     };
     nodes_contract(&fake, &world).await;
+    answers_contract(&fake, ABLE, owner.token()).await;
 }
 
 /// The setting is saved here. The node that had the engine and the node that
@@ -147,7 +103,6 @@ async fn the_engine_moves_between_the_nodes() {
     let node = Node::new(core, fake.clone());
     node.engine("works");
     let who = person(&node.core, "Ana", true).await;
-    fake.know(&who);
     let mut ana = node.client(&who);
     let dictation = "/speech/dictations/dc_1/end";
 
@@ -157,7 +112,8 @@ async fn the_engine_moves_between_the_nodes() {
         ana.send("PUT", "/speech", to(ABLE)).await.0,
         StatusCode::BAD_REQUEST
     );
-    fake.there(true);
+    let told = Told::default();
+    put_nodes(&fake, &node.core, &told);
     assert_eq!(
         ana.send("PUT", "/speech", to(UNABLE)).await.0,
         StatusCode::BAD_REQUEST
@@ -170,7 +126,7 @@ async fn the_engine_moves_between_the_nodes() {
         (&v["state"], &v["node_name"]),
         (&json!("ready"), &json!("Able"))
     );
-    assert_eq!(fake.told(), [Some(ABLE.into())]);
+    assert_eq!(told.take(), [Some(ABLE.into())]);
     assert_eq!(ana.ok("GET", "/speech", None).await["state"], "ready");
     // Every dictation goes there. The setting does not: each node answers it.
     assert_eq!(
@@ -182,14 +138,14 @@ async fn the_engine_moves_between_the_nodes() {
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
 
     // It does not answer now.
-    fake.there(false);
+    fake.remove(ABLE);
     let v = ana.ok("GET", "/speech", None).await;
     assert_eq!((&v["state"], &v["node"]), (&json!("away"), &json!(ABLE)));
-    fake.there(true);
+    put_nodes(&fake, &node.core, &told);
 
     // Back to this node: the other one turns its engine off.
     let v = turn_on(&mut ana, &here).await;
     assert_eq!((&v["state"], &v["node"]), (&json!("ready"), &json!(here)));
-    assert_eq!(fake.told(), [Some(here)]);
+    assert_eq!(told.take(), [Some(here)]);
     assert_eq!(elsewhere(&node.core, dictation).await, None);
 }

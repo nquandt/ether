@@ -28,6 +28,7 @@ ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-dictation = { path = "../ether-dictation", features = ["testing"] }
 ether-git = { path = "../ether-git" }
+ether-http = { path = "../ether-http" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-nodekit = { path = "../ether-nodekit" }

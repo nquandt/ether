@@ -38,7 +38,7 @@ for slice in $(sed -n 's/^slice//p' <<< "$layers"); do no_reexports+=" crates/$s
 # A dev-dependency on a higher layer is a finding too: with it, the tests of
 # a low crate run for each change above it.
 exceptions='
-dev:ether-http->ether-testkit its tests need a Core that leads, and the testkit uses only crates below ether-http
+dev:ether-http->ether-testkit its tests need a Core that leads
 '
 
 members() {

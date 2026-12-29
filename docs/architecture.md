@@ -498,7 +498,7 @@ A person speaks into a message box, and a model on one node turns the speech (En
 - **The browser** ([dictation.ts](../web/src/lib/dictation.ts), [mic.ts](../web/src/lib/mic.ts)) makes 16 kHz mono sound, and sends it in numbered parts of half a second: `POST /speech/dictations`, `.../{id}/audio?seq=&have=`, `.../{id}/end`. A part that comes twice counts once. Each answer has the new text. The browser keeps the audio that is not text yet (2 minutes at most), so a lost answer or a new start of the engine loses no word.
 - **The engine** finds the pauses with a small second model. A phrase between two pauses becomes text. A phrase of 16 seconds with no pause is cut in a gap between two words; the next reading begins a little before the cut and counts only the words after it, so no word is lost or doubled ([segment.rs](../crates/ether-speech/src/segment.rs)). While a person speaks, a guess of the open phrase goes out too.
 - **Limits:** 2 dictations at once for a person and 8 for a node, 64 KB for a part, 2 minutes of audio that is not text yet. The length of a dictation has no limit.
-- **Several nodes:** the node that takes the request passes it to `speech_node`, with the person's own credential ([lib.rs](../crates/ether-dictation/src/lib.rs) `FORWARD`). For the setting, [ether-dictation](../crates/ether-dictation/src/nodes.rs) asks that node (`Nodes`). A node that can run the engine says `speech/1` in its capabilities; a node in a container does not. When the node does not answer, the web app shows no microphone. A company's deployment has no voice to text.
+- **Several nodes:** the node that takes the request passes it to `speech_node`, with the person's own credential ([lib.rs](../crates/ether-dictation/src/lib.rs) `FORWARD`). For the setting, [ether-dictation](../crates/ether-dictation/src/api.rs) asks that node (`Nodes` of `ether-http`). A node that can run the engine says `speech/1` in its capabilities; a node in a container does not. When the node does not answer, the web app shows no microphone. A company's deployment has no voice to text.
 - **Nothing is kept.** Audio and text are in the memory of the node and the engine only, not in the store, a log or the audit.
 
 ### Files that an agent shows
@@ -539,6 +539,7 @@ sequenceDiagram
 ```
 
 - **Which node.** Each feature says where its requests run, as data beside its routes: a list `FORWARD` of rules, each with paths and one of four answers ([rules.rs](../crates/ether-http/src/rules.rs)). `Leader`: the leader of the space, and what a leader must say that it can do. `Chosen`: the node that the settings of the deployment choose, such as the one with the speech engine. `Asked`: the node that gets the request, also from another node that asks it. `Here`: the node that gets it from the client, for an exception from a later rule. A path with no rule runs on the node that gets it. [api.rs](../crates/ether/src/api.rs) collects the lists (`FORWARD`), the first rule that has the path counts, and [forward.rs](../crates/ether/src/forward.rs) does what it says. A test in forward.rs has the node of each kind of request.
+- **How a feature asks one node.** It uses `Nodes` ([nodes.rs](../crates/ether-http/src/nodes.rs)): `can`, `ask` for an answer and `tell` for a hint. The request goes in the same message as a forwarded one (`Envelope`), with the person's own credential, and the other node checks it in the same place (`Leader::run` in [forward.rs](../crates/ether/src/forward.rs)). The message keeps its form, because nodes of two versions talk to each other during an update; a test has its text.
 - **Which leader.** `forward::target` maps a path to a space: `/s/{space}/...` goes to that space's leader; `/me`, `/people`, `/projects`, `/threads`, `/inbox` and the other shared lists go to the deployment space leader, which reads the other spaces through their leaders. Node-local paths (version, updates, storage, Nodes, the event stream, sign-in steps) stay on the node that got the request ([forward.rs](../crates/ether/src/forward.rs)).
 - **Ship before answer.** The leader answers a write only once it is in the bucket. Writes within `ship_group_ms` (200 ms) share one ship. A write not shipped within 10 s, or whose leader lost the lease first, ends with 503 and `Retry-After` ([spaces.rs](../crates/ether-core/src/spaces.rs) `local`, `durable`).
 - **Request IDs.** Each write gets a request ID where it starts. The space file keeps the last 10,000 (`_ether_req`), so a write sent again, also to a new leader, applies once ([ether-store](../crates/ether-store/src/lib.rs) `write_once`).
@@ -764,11 +765,11 @@ sequenceDiagram
 | Spaces: local store, routing to the leader, ship before answer | [crates/ether-core/src/spaces.rs](../crates/ether-core/src/spaces.rs) |
 | Whole-request forwarding | [crates/ether/src/forward.rs](../crates/ether/src/forward.rs) |
 | HTTP API and router | [crates/ether/src/api.rs](../crates/ether/src/api.rs) |
-| The HTTP crate: who may ask (`Gate`, `Me`), the errors and results of the handlers, and the rules for the node of a request (`Rule`). It knows no feature | [crates/ether-http/](../crates/ether-http/src/lib.rs) |
+| The HTTP crate: who may ask (`Gate`, `Me`), the errors and results of the handlers, the rules for the node of a request (`Rule`), and how a feature asks another node (`Nodes`). It knows no feature | [crates/ether-http/](../crates/ether-http/src/lib.rs) |
 | The data crate: stored types, commands, queries, the index of recall and of the audit, small helpers. It has no network, no node and no HTTP | [crates/ether-data/](../crates/ether-data/src/lib.rs) |
 | The sandbox crate: the groups (microsandbox, Azure Container Apps, host for tests), the egress proxy, the images. It knows no node and no space; the node picks its groups from its settings in `node_group.rs` | [crates/ether-sandbox/](../crates/ether-sandbox/src/lib.rs), [crates/ether/src/node_group.rs](../crates/ether/src/node_group.rs) |
 | The core crate: the spaces (lease, store, the way to the leader), how a store is sealed, and `Core`: what each feature needs of the node. It has no HTTP, no Git host and no sandbox | [crates/ether-core/](../crates/ether-core/src/lib.rs) |
-| For the tests of a feature: a `Core` with no node, a person, an HTTP client | [crates/ether-testkit/](../crates/ether-testkit/src/lib.rs) |
+| For the tests of a feature: a `Core` with no node, a person, an HTTP client, a fake of the other nodes | [crates/ether-testkit/](../crates/ether-testkit/src/lib.rs) |
 | For the tests that start a node: its settings, a fake Azure and a fake Microsoft Entra | [crates/ether-nodekit/](../crates/ether-nodekit/src/lib.rs) |
 | The end-to-end tests, and when each group of them runs | [crates/ether-e2e/](../crates/ether-e2e/tests/e2e.rs), [groups.txt](../crates/ether-e2e/groups.txt) |
 | The API crate: the types that the server and its clients share | [crates/ether-api/](../crates/ether-api/src/lib.rs) |
@@ -850,8 +851,8 @@ A slice is one feature in one crate: its routes, its state, its background work,
 2. **The state.** One struct, here `Dictations`. `new` takes the `Arc<Core>`, the `Arc<Gate>` of the node, and only the values that the feature needs, not the config. The crate never sees `App`. The struct implements `HasGate`, so a handler can take `Me`.
 3. **The routes.** `routes()` gives an `OpenApiRouter<Arc<Dictations>>`, with its limit of a body. It takes no state, because the API document is made with no node. Its type says which state it needs. If the feature has loops, one more function starts them. Voice to text has none: its engine starts with the first dictation. It has no setting in the config of a node either.
 4. **Which node runs a request.** If it is not simply the node that gets it, the crate has a list `FORWARD` of rules (see [A write](#5-a-write), "Which node"). A new path that a leader serves always names a capability, because a leader of an earlier version does not know the path.
-5. **What it needs from other parts.** The crate declares a small trait, here [`Nodes`](../crates/ether-dictation/src/nodes.rs), and its comment says what each implementation promises. First look if the base has it already: the answers of the other nodes come from `Core`, so they need no trait.
-6. **The proof of the trait.** One function checks each promise, here `nodes_contract` in [testing.rs](../crates/ether-dictation/src/testing.rs). It is behind the feature `testing`, because the tests of two crates call it and a folder `tests` cannot be shared. It runs for the fake in the tests of the slice, and for the real implementation where that has what it needs: here with real nodes, in `ether-e2e`.
+5. **What it needs from other parts.** First look if the base has it already: the data comes from `Core`, and a feature asks another node with `Nodes` of [ether-http](../crates/ether-http/src/nodes.rs), which the state gets as an `Arc<dyn Nodes>`. If not, the crate declares a small trait, and its comment says what each implementation promises.
+6. **The proof of the trait.** One function checks each promise, and it runs for the fake in the tests of the slice, and for the real implementation where that has what it needs. For `Nodes` it is there: `nodes_contract` in [ether-testkit](../crates/ether-testkit/src/nodes.rs), beside the fake (`FakeNodes`); it runs with real nodes in `ether-e2e`. Voice to text adds what the node with the engine answers (`answers_contract` in [testing.rs](../crates/ether-dictation/src/testing.rs)). That is behind the feature `testing`, because the tests of two crates call it and a folder `tests` cannot be shared.
 7. **The tests.** They are one program, `tests/it/main.rs`. It makes a `Core`, people and a `Client::direct` with `ether-testkit`, and a gate with `Gate::new`. Only a test that needs real nodes goes to `ether-e2e`.
 
 **What `ether` gets**
@@ -860,7 +861,7 @@ A slice is one feature in one crate: its routes, its state, its background work,
 2. **[app.rs](../crates/ether/src/app.rs):** one field with the state.
 3. **[node.rs](../crates/ether/src/node.rs):** it makes the state, after the gate. If other nodes must know that this node has the feature, it adds the capability of the slice to `caps`.
 4. **[api.rs](../crates/ether/src/api.rs), `router_and_doc`:** one `.merge(slice(...))` with the routes and the state. This is the only right place ([Who may ask](#who-may-ask)). A crate with rules also has one line in `FORWARD`, just above.
-5. **The trait:** its implementation is next to the code that does the work, here `SpeechNodes` in [forward.rs](../crates/ether/src/forward.rs).
+5. **A trait of the crate:** its implementation is next to the code that does the work. The one of `Nodes` is in the base (`MeshNodes`), so node.rs only makes it.
 
 **What the lists get**
 
@@ -882,6 +883,7 @@ A test of one feature starts no node. It uses [ether-testkit](../crates/ether-te
 - **`core`** gives a `Core` that leads the deployment space, the team space and each other space that the test asks for. The bucket is in memory, and a start takes about 20 ms. `core_on` takes another bucket.
 - **`person`** stores a person with a session, with the same code as the node (`ether-core/src/people.rs`).
 - **`Client`** calls the router of the feature, with no socket or through one that `serve` opens. **`until`** waits for a state.
+- **`FakeNodes`** is in place of the other nodes: the test says what each one can do and what it answers.
 
 What it does not have: a lease, a second node, the gateway, the loops of the node. A test of these starts a node (below). Only tests use `ether-testkit`, and it never depends on `ether`.
 

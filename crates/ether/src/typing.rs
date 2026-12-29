@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::{Extension, Json};
 use axum_extra::extract::CookieJar;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ use crate::kept;
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
 use ether_data::types::{Person, Project, Run, Thread, ThreadRepo, ThreadState};
-use ether_http::{Fail, ForwardedFor, Me};
+use ether_http::{Fail, ForwardedFor, Me, MeshNodes, NodeRequest, Nodes};
 
 /// Where the person writes: in a thread, or the first message of a new one.
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
@@ -98,8 +98,14 @@ async fn typing(
         if forwarded.is_none() {
             let proof =
                 ether_http::session_token(&CookieJar::from_headers(&headers)).unwrap_or_default();
-            let body = serde_json::to_vec(&b).unwrap_or_default();
-            tokio::spawn(crate::forward::tell(app.core.clone(), node, body, proof));
+            let req = NodeRequest {
+                method: Method::POST,
+                path: "/typing".into(),
+                body: serde_json::to_vec(&b).unwrap_or_default(),
+                proof,
+            };
+            let nodes = MeshNodes(app.core.clone());
+            tokio::spawn(async move { nodes.tell(&node, req).await });
         }
         return done;
     }

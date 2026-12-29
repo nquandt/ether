@@ -1,13 +1,15 @@
 //! What the routes of every feature share: the check of the person who asks,
-//! the errors, and how a feature says where its requests run.
+//! the errors, where the requests of a feature run, and the way to ask another
+//! node.
 //!
-//! This crate knows no feature, no provider of a sign-in and no other node.
+//! This crate knows no feature and no provider of a sign-in.
 //! `ether` makes the one [`Gate`] of a node, and the router of a feature gets
 //! it with its state.
 
 mod edit;
 mod fail;
 mod gate;
+mod nodes;
 mod rules;
 
 pub use edit::save_edit;
@@ -16,4 +18,5 @@ pub use gate::{
     ForwardedFor, Gate, Groups, HasGate, Me, Recheck, SignIn, WrongGate, me_and_session,
     session_ended, session_id, session_of, session_over, session_token,
 };
+pub use nodes::{Envelope, Head, MeshNodes, NodeRequest, Nodes, caps, send};
 pub use rules::{Chosen, Rule, Runs, rule};

@@ -123,8 +123,11 @@ while read -r crate folder; do
   got=$(select_for "$folder/src/lib.rs" | sed -n 's/^crates=//p')
   want=$(jq -r --arg crate "$crate" '
     .packages as $all
-    | def up: . as $n | $n, ($all[] | select(.name != $n and any(.dependencies[]; .path and .name == $n)) | .name | up);
-    [$crate | up] | unique | map("-p " + .) | join(" ")' <<< "$metadata")
+    # The tests of ether-http use ether-testkit, which uses ether-http: $below
+    # ends such a circle.
+    | def up($below): . as $n | ($below + [$n]) as $to | $n, ($all[]
+        | select(.name | IN($to[]) | not) | select(any(.dependencies[]; .path and .name == $n)) | .name | up($to));
+    [$crate | up([])] | unique | map("-p " + .) | join(" ")' <<< "$metadata")
   [ "$got" = "$want" ] || fail "$crate: '$got', not '$want'"
 done < <(jq -r '(.workspace_root + "/") as $r | .packages[]
   | "\(.name) \(.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml"))"' <<< "$metadata")

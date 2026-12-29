@@ -34,48 +34,17 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use ether_mesh::{BodyStream, CAP_HTTP, CertBody, EndpointId, HttpAnswer, HttpHandler, MeshError};
 use futures_util::StreamExt;
-use futures_util::future::BoxFuture;
-use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
 use crate::app::App;
 use ether_core::facts::Core;
 use ether_core::spaces::FORWARD_LIMIT;
 use ether_data::model::DEPLOYMENT;
-use ether_http::{Chosen, ForwardedFor, Runs};
+use ether_http::{Chosen, Envelope, ForwardedFor, Head, Runs};
 
 /// The capability of a node that takes whole requests with the person's
 /// proof (see `Envelope::proof`).
 pub const CAP_PROOF: &str = "proof/1";
-
-/// A forwarded request, as it goes in the mesh message.
-#[derive(Serialize, Deserialize)]
-struct Envelope {
-    /// The space that the leader must lead.
-    space: String,
-    method: String,
-    /// The path and query under `/api/v1`.
-    uri: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-    /// The person's own session credential, as the client sent it (empty
-    /// with no session). The leader checks it. None from a node of an
-    /// earlier version, which sent a person ID that the leader no longer
-    /// takes.
-    #[serde(default)]
-    proof: Option<String>,
-}
-
-/// The head of the answer.
-#[derive(Serialize, Deserialize)]
-struct Head {
-    status: u16,
-    headers: Vec<(String, String)>,
-    /// The node does not lead the space (any more): nothing ran, and the
-    /// forwarding node serves the request itself.
-    #[serde(default)]
-    moved: bool,
-}
 
 /// The header on an answer that the leader gave to a whole forwarded
 /// request (for checks and measurements).
@@ -331,20 +300,10 @@ async fn whole_leader(
             "the leader of space {space} did not answer just now; if it is gone, another node takes over when its lease ends"
         ))));
     }
-    if !app.spaces.know(id).await {
-        return None;
-    }
-    let mesh = app.spaces.mesh();
-    if mesh.caps(&id).is_none() {
-        let _ = tokio::time::timeout(FORWARD_LIMIT, mesh.ping(id)).await;
-    }
-    let has = |caps: &[String], want: &str| caps.iter().any(|c| c == want);
-    if !mesh.caps(&id).is_some_and(|c| {
-        has(&c, CAP_HTTP) && has(&c, CAP_PROOF) && needs.is_none_or(|n| has(&c, n))
-    }) {
-        return None;
-    }
-    Some(Ok(id))
+    let caps = ether_http::caps(app, id).await?;
+    let has = |want: &str| caps.iter().any(|c| c == want);
+    let whole = has(CAP_HTTP) && has(CAP_PROOF) && needs.is_none_or(has);
+    whole.then_some(Ok(id))
 }
 
 /// The leader's side: runs a forwarded request through the API, as the
@@ -416,119 +375,6 @@ impl Leader {
     }
 }
 
-/// The hint that goes to a node which does not lead its space.
-const HINT: &str = "/typing";
-
-/// Passes the hint of a person ([`crate::typing`]) to `node`, which can start
-/// a sandbox. Nobody hears of a failure: an older node knows no such path.
-pub async fn tell(app: Arc<Core>, node: String, body: Vec<u8>, proof: String) {
-    let Ok(id) = node.parse::<EndpointId>() else {
-        return;
-    };
-    let env = Envelope {
-        space: DEPLOYMENT.into(),
-        method: Method::POST.to_string(),
-        uri: HINT.into(),
-        headers: vec![("content-type".into(), "application/json".into())],
-        body,
-        proof: Some(proof),
-    };
-    let raw = serde_json::to_vec(&env).expect("envelopes serialize");
-    if app.spaces.know(id).await {
-        let call = app.spaces.mesh().http_call(id, raw, false);
-        let _ = tokio::time::timeout(FORWARD_LIMIT, call).await;
-    }
-}
-
-/// The node `node`, if it answers and says that it has `cap`.
-async fn node_with(app: &Core, node: &str, cap: &str) -> Option<EndpointId> {
-    let id = node.parse::<EndpointId>().ok()?;
-    if !app.spaces.know(id).await {
-        return None;
-    }
-    let mesh = app.spaces.mesh();
-    if mesh.caps(&id).is_none() {
-        let _ = tokio::time::timeout(FORWARD_LIMIT, mesh.ping(id)).await;
-    }
-    let caps = mesh.caps(&id)?;
-    caps.iter().any(|c| c == cap).then_some(id)
-}
-
-/// Sends one request to `node`, which need not lead the deployment space
-/// ([`ether_dictation`]). Its answer, or why there is none.
-async fn send_to(
-    app: &Core,
-    node: &str,
-    cap: &str,
-    env: &Envelope,
-    again: bool,
-) -> Result<(Head, BodyStream), String> {
-    let id = node_with(app, node, cap)
-        .await
-        .ok_or("it does not answer")?;
-    let raw = serde_json::to_vec(env).expect("envelopes serialize");
-    let call = app.spaces.mesh().http_call(id, raw, again);
-    let (head, body) = tokio::time::timeout(FORWARD_LIMIT, call)
-        .await
-        .map_err(|_| "it does not answer")?
-        .map_err(|e| e.to_string())?;
-    let head: Head = serde_json::from_slice(&head).map_err(|e| e.to_string())?;
-    if head.moved {
-        return Err("it does not take the request".into());
-    }
-    Ok((head, body))
-}
-
-/// The way of voice to text to the other nodes.
-pub struct SpeechNodes(pub Arc<Core>);
-
-impl ether_dictation::Nodes for SpeechNodes {
-    fn can<'a>(&'a self, node: &'a str) -> BoxFuture<'a, bool> {
-        let there = node_with(&self.0, node, ether_dictation::CAP_SPEECH);
-        Box::pin(async { there.await.is_some() })
-    }
-
-    fn ask<'a>(
-        &'a self,
-        node: &'a str,
-        method: Method,
-        path: &'a str,
-        body: Vec<u8>,
-        proof: String,
-    ) -> BoxFuture<'a, Option<Vec<u8>>> {
-        Box::pin(ask(&self.0, node, method, path, body, proof))
-    }
-}
-
-/// Asks `node` as the person of `proof`. The body of its answer, if that is
-/// a 200.
-async fn ask(
-    app: &Core,
-    node: &str,
-    method: Method,
-    uri: &str,
-    body: Vec<u8>,
-    proof: String,
-) -> Option<Vec<u8>> {
-    let again = method == Method::GET;
-    let env = Envelope {
-        space: DEPLOYMENT.into(),
-        method: method.to_string(),
-        uri: uri.into(),
-        headers: vec![("content-type".into(), "application/json".into())],
-        body,
-        proof: Some(proof),
-    };
-    let (head, mut stream) = send_to(app, node, ether_dictation::CAP_SPEECH, &env, again)
-        .await
-        .ok()?;
-    let mut all = Vec::new();
-    while let Some(c) = stream.next().await {
-        all.extend(c.ok()?);
-    }
-    (head.status == 200).then_some(all)
-}
-
 /// Passes a request to `node`, the one that the settings choose for it.
 async fn to_node(app: &Core, node: &str, chosen: &Chosen, req: Request) -> Response {
     let (parts, body) = req.into_parts();
@@ -550,7 +396,7 @@ async fn to_node(app: &Core, node: &str, chosen: &Chosen, req: Request) -> Respo
         body: body.to_vec(),
         proof: Some(ether_http::session_token(&jar).unwrap_or_default()),
     };
-    match send_to(app, node, chosen.cap, &env, false).await {
+    match ether_http::send(app, node, chosen.cap, &env, false).await {
         Ok((head, stream)) => {
             let body = Body::from_stream(
                 stream.map(|c| c.map(Bytes::from).map_err(std::io::Error::other)),
@@ -797,35 +643,6 @@ mod tests {
                 assert_eq!(way(method, path), want, "{method} {path}");
             }
         }
-    }
-
-    /// Nodes of other versions read these, and write them.
-    #[test]
-    fn the_messages_keep_their_form() {
-        let env = Envelope {
-            space: "sam".into(),
-            method: "POST".into(),
-            uri: "/s/sam/threads?a=1".into(),
-            headers: vec![("content-type".into(), "application/json".into())],
-            body: b"{}".to_vec(),
-            proof: Some("p".into()),
-        };
-        let form = r#"{"space":"sam","method":"POST","uri":"/s/sam/threads?a=1","headers":[["content-type","application/json"]],"body":[123,125],"proof":"p"}"#;
-        assert_eq!(serde_json::to_string(&env).unwrap(), form);
-        // An earlier version names a person, and has no proof.
-        let old = form.replace(r#""proof":"p""#, r#""person":"p_1""#);
-        let old: Envelope = serde_json::from_str(&old).unwrap();
-        assert_eq!((old.uri.as_str(), old.proof), ("/s/sam/threads?a=1", None));
-
-        let head = Head {
-            status: 200,
-            headers: vec![("etag".into(), "1".into())],
-            moved: false,
-        };
-        let form = r#"{"status":200,"headers":[["etag","1"]],"moved":false}"#;
-        assert_eq!(serde_json::to_string(&head).unwrap(), form);
-        let old: Head = serde_json::from_str(r#"{"status":200,"headers":[]}"#).unwrap();
-        assert!(!old.moved);
     }
 
     #[test]

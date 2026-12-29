@@ -26,7 +26,6 @@
 mod api;
 mod engine;
 mod files;
-mod nodes;
 mod speech;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -35,7 +34,6 @@ pub use api::{
     Dictated, Have, NewDictation, Part, Piece, SpeechInfo, SpeechNode, SpeechPlace, SpeechState,
     routes,
 };
-pub use nodes::Nodes;
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -43,7 +41,7 @@ use std::sync::Arc;
 
 use ether_core::Core;
 use ether_data::types::Deployment;
-use ether_http::{Chosen, Fail, Gate, HasGate, Rule, Runs};
+use ether_http::{Chosen, Fail, Gate, HasGate, Nodes, Rule, Runs};
 use ether_speech::wire::{Event, MAX_FRAME};
 use ether_speech::{RATE, sherpa};
 
