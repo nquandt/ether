@@ -1226,7 +1226,7 @@ struct Job {
     run: Run,
     epoch: u64,
     work: PathBuf,
-    token: String,
+    token: RunToken,
     agent: Option<Agent>,
     /// The node stops: hand the run over.
     stop: tokio::sync::watch::Receiver<bool>,
@@ -1309,7 +1309,7 @@ impl Job {
             run,
             epoch,
             work,
-            token: random_hex(24),
+            token: RunToken::new(),
             agent: None,
             stop,
             note: None,
@@ -1538,7 +1538,7 @@ impl Job {
                 // With a new sandbox now, from the checkpoint. The old run
                 // token is dead.
                 self.no_reuse = true;
-                self.token = random_hex(24);
+                self.token = RunToken::new();
             },
             Ok(Some(end)) => Ok(end),
             Err(e) => Err(e),
@@ -2232,7 +2232,7 @@ impl Job {
                     listener,
                     // The ACA egress cannot add a header to the upgrade.
                     token_in_env: kind == SandboxKind::Aca,
-                    gateway_token: self.token.clone(),
+                    gateway_token: self.token.to_string(),
                     egress: sandbox_egress.clone(),
                     runner_token,
                     adopt: adopt.clone(),
@@ -2287,7 +2287,7 @@ impl Job {
                     workspace: ws.clone(),
                     home: self.work.join("pi"),
                     gateway: self.r.gateway.clone(),
-                    token: self.token.clone(),
+                    token: self.token.to_string(),
                     api: api.into(),
                     model: self.run.model.clone(),
                     model_entry,
@@ -4408,6 +4408,29 @@ impl Job {
                 let _ = app.inbox(item).await;
             }
         }
+    }
+}
+
+/// The run token of one try, with the egress key that is bound to it. The try
+/// ends it and waits for its audit; the drop is for a task that fails before.
+struct RunToken(String);
+
+impl RunToken {
+    fn new() -> RunToken {
+        RunToken(random_hex(24))
+    }
+}
+
+impl std::ops::Deref for RunToken {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for RunToken {
+    fn drop(&mut self) {
+        run_tokens::close(&self.0);
     }
 }
 

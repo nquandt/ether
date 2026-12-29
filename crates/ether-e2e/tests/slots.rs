@@ -180,6 +180,51 @@ async fn a_run_whose_task_panics_in_a_turn_goes_on_in_its_sandbox() {
     a.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn after_the_task_of_a_run_panics_its_token_and_its_key_stop_working() {
+    let (w, mut creates) = World::new(shared_group(SandboxKind::Aca));
+    let a = w
+        .start_with("node-a", Roles::BOTH, |c| {
+            with_egress_key(c);
+            c.run_lease_ms = SHORT_LEASE_MS;
+        })
+        .await;
+    probed(&a).await;
+    post_run(&a, "run-slot-panic-key").await;
+    let spec = next_create(&mut creates).await;
+    let key = spec.egress.key.clone().expect("an egress key");
+    let token = || ether_run_tokens::token_of_egress(key.expose()).map(|c| c.token);
+    let old = token().expect("the token of the run");
+    let t = egress_call(&a, &key).await;
+    assert!(t.contains("no Git route"), "{t}");
+
+    // No runner is here yet, so the run looks at its sandbox.
+    *w.group.panics.lock().unwrap() = Some("inspect");
+    panicked(&w).await;
+    no_slot_taken(&a).await;
+    assert!(token().is_none());
+    assert!(ether_run_tokens::run_of(&old).is_none());
+    let t = egress_call(&a, &key).await;
+    assert!(t.contains(DEAD), "{t}");
+    let r = reqwest::Client::new()
+        .post(format!("http://{}/gw/{old}/chat/completions", a.gateway()))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+
+    // The next task of the run has a token and a key of its own.
+    called(&w, format!("set_egress {}", spec.name)).await;
+    let policy = w.group.policies.lock().unwrap()[&spec.name].clone();
+    let new = policy.key.expect("a new egress key");
+    let t = egress_call(&a, &new).await;
+    assert!(t.contains("no Git route"), "{t}");
+    let t = egress_call(&a, &key).await;
+    assert!(t.contains(DEAD), "{t}");
+    a.stop().await;
+}
+
 /// Why the run waits, as the leader of its space wrote it.
 async fn waits_for_a_slot(node: &Node, run: &str) {
     until("reason to wait", move || async move {

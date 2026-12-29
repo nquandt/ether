@@ -818,6 +818,24 @@ async fn a_sandbox_goes_early_with_its_thread_project_or_access() {
     a.stop().await;
 }
 
+const DEAD: &str = "no live run has this sandbox's egress key";
+
+/// A node whose sandboxes on ACA have an egress key.
+fn with_egress_key(c: &mut NodeConfig) {
+    let group = "/subscriptions/s/resourceGroups/g/providers/Microsoft.App/sandboxGroups/x";
+    c.sandbox = SandboxKind::Aca;
+    // Only the run's own rights count here, and no call leaves.
+    c.egress.github = ether_egress::settings::github::PublicGithub::Off;
+    c.aca = Some(
+        serde_json::from_value(json!({
+            "group": group, "region": "centralus", "vnet_connection": "v",
+            "image": "disk:d1", "node_url": "http://10.0.0.4:8090",
+            "egress_gateway": "https://gateway.example",
+        }))
+        .unwrap(),
+    );
+}
+
 /// The answer of the node's egress gateway to a Git call with the egress
 /// key `key`, as the group's proxy sends it.
 async fn egress_call(a: &Node, key: &ether_sandbox::sandbox::Secret) -> String {
@@ -838,24 +856,8 @@ async fn egress_call(a: &Node, key: &ether_sandbox::sandbox::Secret) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn each_run_has_its_own_egress_key_and_an_idle_sandbox_none_that_works() {
-    const DEAD: &str = "no live run has this sandbox's egress key";
     let (w, mut creates) = World::new(shared_group(SandboxKind::Aca));
-    let a = w
-        .start_with("node-a", Roles::BOTH, |c| {
-            let group = "/subscriptions/s/resourceGroups/g/providers/Microsoft.App/sandboxGroups/x";
-            c.sandbox = SandboxKind::Aca;
-            // Only the run's own rights count here, and no call leaves.
-            c.egress.github = ether_egress::settings::github::PublicGithub::Off;
-            c.aca = Some(
-                serde_json::from_value(json!({
-                    "group": group, "region": "centralus", "vnet_connection": "v",
-                    "image": "disk:d1", "node_url": "http://10.0.0.4:8090",
-                    "egress_gateway": "https://gateway.example",
-                }))
-                .unwrap(),
-            );
-        })
-        .await;
+    let a = w.start_with("node-a", Roles::BOTH, with_egress_key).await;
     probed(&a).await;
     let p = post_run(&a, "run-key").await;
     let spec = next_create(&mut creates).await;
