@@ -96,8 +96,8 @@ async fn typing(
     if node != app.node_id {
         // A web node starts no sandbox. Another node does, once.
         if forwarded.is_none() {
-            let proof =
-                ether_http::session_token(&CookieJar::from_headers(&headers)).unwrap_or_default();
+            let token = ether_http::session_token(&CookieJar::from_headers(&headers));
+            let proof = token.map(|t| t.expose()).unwrap_or_default();
             let body = serde_json::to_vec(&b).unwrap_or_default();
             tokio::spawn(crate::forward::tell(app.core.clone(), node, body, proof));
         }

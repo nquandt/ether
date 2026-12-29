@@ -191,10 +191,28 @@ impl<S: HasGate + Send + Sync> FromRequestParts<S> for Me {
     }
 }
 
-/// The session credential of the cookie, as it is: the proof that a
-/// follower forwards with a whole request. Never log it or store it.
-pub fn session_token(jar: &CookieJar) -> Option<String> {
-    jar.get(COOKIE).map(|c| c.value().to_string())
+/// The session credential of a person. Who has it is that person, so it has no
+/// `Debug`, no `Display` and no `Serialize`: a log or an answer cannot show it.
+///
+/// ```compile_fail,E0277
+/// fn log(token: ether_http::SessionToken) {
+///     println!("{token:?}");
+/// }
+/// ```
+pub struct SessionToken(String);
+
+impl SessionToken {
+    /// The credential as text. Only to send it to another node of the
+    /// deployment, as the proof of who asks. Never log it or store it.
+    pub fn expose(self) -> String {
+        self.0
+    }
+}
+
+/// The session credential of the cookie, with no check of it. Which session it
+/// is, without the credential: [`session_id`].
+pub fn session_token(jar: &CookieJar) -> Option<SessionToken> {
+    jar.get(COOKIE).map(|c| SessionToken(c.value().to_string()))
 }
 
 /// The ID of the session that asks: of the proof of a forwarded request, else
@@ -203,7 +221,7 @@ pub fn session_token(jar: &CookieJar) -> Option<String> {
 pub fn session_id(jar: &CookieJar, forwarded: Option<&ForwardedFor>) -> String {
     let token = match forwarded {
         Some(f) => Some(f.proof.clone()),
-        None => session_token(jar),
+        None => session_token(jar).map(|t| t.0),
     };
     sha256_hex(&token.unwrap_or_default())
 }
@@ -216,6 +234,12 @@ async fn signed_in(app: &Gate, jar: &CookieJar) -> Result<Option<Person>, Fail> 
 /// The session of the cookie and its person, if it is valid. A session in
 /// use renews: at most once a day it gets a new `last_used` and expires 30
 /// days after it, so only a session idle for 30 days expires.
+///
+/// It is right only for a route that answers a person who is not signed in
+/// with something else than a 401, such as a page that a provider sends the
+/// browser to. The caller must handle `None`. Each other route takes [`Me`],
+/// or calls [`me_and_session`] if it needs the session too. It reads the
+/// cookie only, never the proof of a forwarded request.
 pub async fn session_of(app: &Gate, jar: &CookieJar) -> Result<Option<(Session, Person)>, Fail> {
     let Some(s) = checked_session(app, jar).await? else {
         return Ok(None);
@@ -234,7 +258,7 @@ pub async fn session_of(app: &Gate, jar: &CookieJar) -> Result<Option<(Session, 
 /// is due. One read of the store (and a write once a day).
 async fn checked_session(app: &Gate, jar: &CookieJar) -> Result<Option<Session>, Fail> {
     match session_token(jar) {
-        Some(token) => checked_token(app, &token).await,
+        Some(token) => checked_token(app, &token.0).await,
         None => Ok(None),
     }
 }
