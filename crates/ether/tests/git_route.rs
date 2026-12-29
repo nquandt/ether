@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Request, State};
-use ether::gateway::{self, GatewayLimits, Route, RunAudit};
-use ether::git_route::{GitCred, GitLimits, GitRoute, Guard};
-use ether::types::{BackendKind, GitCall};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether::gateway::{self, Route, RunAudit};
+use ether::git_route::{GitCred, GitRoute, Guard};
+use ether_config::config::{GatewayLimits, NetworkKind, NodeConfig};
+use ether_data::parts::GitLimits;
+use ether_data::types::{BackendKind, GitCall};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use tempfile::TempDir;

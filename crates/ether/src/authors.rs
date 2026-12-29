@@ -18,17 +18,18 @@
 //! that fails gives [`Verdict::Unknown`], which is not trusted, is not kept
 //! and is asked again later.
 
-pub use ether_git::events::{Author, Decision, Vote, clip, one_line, review_state};
+use ether_git::events::{Author, review_state};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::app::*;
-use crate::github::{ReviewComment, Reviews};
-use crate::model::DEPLOYMENT;
-use crate::runner::Host;
-use crate::spaces::Res;
-use crate::types::*;
+use ether_core::spaces::Res;
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::*;
+use ether_data::util::random_hex;
+use ether_git::github::{ReviewComment, Reviews};
+use ether_git::hosts::Host;
 
 /// A positive answer of the host is used this long: a person who loses
 /// write access stops counting after it.
@@ -226,7 +227,7 @@ impl<'a> Check<'a> {
         let Host::Ado(a) = self.host else { return None };
         // The account is part of the answer (`me`), so the connection's own
         // account must not get the answer of another one.
-        let (project, _) = crate::ado::split(self.repo);
+        let (project, _) = ether_git::ado::split(self.repo);
         let key = format!("{}|{project}|{}", a.org_url(), a.who()).to_lowercase();
         let now = self.app.now();
         if let Some(Kept::Teams(t)) = self.app.authors.get(&key, now) {
@@ -237,7 +238,7 @@ impl<'a> Check<'a> {
             return None;
         }
         let read = async {
-            Ok::<_, crate::github::GhError>(Teams {
+            Ok::<_, ether_git::github::GhError>(Teams {
                 me: a.me().await?.to_lowercase(),
                 ids: a.team_members(self.repo).await?,
             })

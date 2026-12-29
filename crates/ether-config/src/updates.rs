@@ -1,5 +1,5 @@
 //! The settings of the updates: the source, the policy, the channel and the
-//! extra trusted keys. What a node does with them: `ether::update`.
+//! extra trusted keys. What a node does with them: `ether_install::update`.
 
 use ether_data::model::Obj;
 use ether_release::{self as release, Channel, PublicKey};

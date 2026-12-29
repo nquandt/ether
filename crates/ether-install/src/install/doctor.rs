@@ -7,8 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::{Env, Layout, Options, Os, SERVICE_NAME, Scope, TASK_NAME, layout, linux, macos, msb};
+use super::{Env, Layout, Options, SERVICE_NAME, Scope, TASK_NAME, layout, linux, macos, msb};
 use crate::reach::{self, Reach};
+use ether_os::Os;
 use ether_sandbox::sandbox_image::reference;
 
 /// What the doctor found.

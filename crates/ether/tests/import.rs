@@ -2,14 +2,14 @@
 //! import changes only what is new, the threads are history, and only the
 //! people of the project get in.
 
-use ether::client::Api;
 use ether::import::apply::{Options, apply};
 use ether::import::server::Counts;
 use ether::import::{
     Bundle, BundleItem, BundleThread, FORMAT, Head, ImportMessage, Note, ProjectInfo, ThreadHead,
-    ToolLine,
 };
-use ether::types::{AuthorKind, GitHost, ItemState};
+use ether_client::client::Api;
+use ether_data::parts::ToolLine;
+use ether_data::types::{AuthorKind, GitHost, ItemState};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;

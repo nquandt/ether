@@ -2,7 +2,8 @@
 //! seeded objects need a `seed-` ID, an answer or a stop ends a seeded run at
 //! once, and removal deletes exactly the seeded and marked objects.
 
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{NetworkKind, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;

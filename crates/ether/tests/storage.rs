@@ -14,8 +14,9 @@
 //! answers with a secret; only an owner sees or changes the storage. No test
 //! sleeps or retries: the test waits for the move's own state.
 
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
 use ether_bucket::{Bucket, Location};
+use ether_config::config::{NetworkKind, NodeConfig};
 use ether_lease::{LeaseRecord, ObjectStore};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};

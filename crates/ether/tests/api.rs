@@ -2,7 +2,8 @@
 //! agent, start a thread, start a work item of an agent's project. The node
 //! has no run slots, so no run starts and the test needs no Docker and no Pi.
 
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{NetworkKind, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;

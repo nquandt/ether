@@ -12,14 +12,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use data_encoding::BASE64;
-use ether::app::sha256_hex;
-use ether::config::Roles;
-use ether::entra_sign_in::GRACE_MS;
-use ether::model::DEPLOYMENT;
-use ether::step_files::CheckpointKey;
-use ether::types::{Person, Session};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::checkpoint::CheckpointKey;
+use ether_config::config::{NetworkKind, NodeConfig, Roles};
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::{Person, Session};
+use ether_data::util::sha256_hex;
 use ether_mesh::{Mesh, MeshConfig, Network, node_id};
+use ether_sign_in::entra_sign_in::GRACE_MS;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -236,7 +236,7 @@ async fn stored(node: &Node, token: &str) -> Option<(u64, u64)> {
 
 /// A clock of the node that stands until the test moves it.
 fn clock(nodes: &[&Node]) -> Arc<AtomicU64> {
-    let now = Arc::new(AtomicU64::new(ether::app::now_ms()));
+    let now = Arc::new(AtomicU64::new(ether_data::util::now_ms()));
     for n in nodes {
         let now = now.clone();
         n.app().set_clock(move || now.load(Ordering::SeqCst));

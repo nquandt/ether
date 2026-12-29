@@ -23,7 +23,7 @@ use ether_bucket::entra::{Managed, ManagedEndpoint};
 use ether_bucket::token::{CachedToken, Clock, system_clock};
 use serde_json::{Value, json};
 
-use crate::types::AzureMode;
+use ether_data::types::AzureMode;
 
 /// The path of the one model endpoint, after the base of [`endpoint`].
 pub const RESPONSES: &str = "responses";

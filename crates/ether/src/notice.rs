@@ -10,14 +10,15 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::app::{App, key_id};
-use crate::model::Query;
+use crate::app::App;
 use crate::outbox::OPEN_PR;
-use crate::spaces::Res;
-use crate::tools::types::ToolCard;
-use crate::types::{
+use ether_core::spaces::Res;
+use ether_data::model::Query;
+use ether_data::tool_types::ToolCard;
+use ether_data::types::{
     AuthorKind, InboxKind, LocalSession, Message, Person, Project, Run, RunState, Thread, obj,
 };
+use ether_data::util::key_id;
 
 /// A terminal without a sign of life for this long is lost, as the web app
 /// shows it (web/src/lib/local.ts).

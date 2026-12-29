@@ -40,12 +40,14 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::app::App;
-pub use crate::config::GatewayLimits;
 use crate::git_route::{GitRoute, GitState};
-use crate::model::{self, Cmd};
 use crate::throttle::{self, Limited, Refusal, Why};
-use crate::types::{ActsAs, AzureMode, Backend, BackendKind, EgressCall, GatewayCall, GitCall};
 use crate::usage::Meter;
+use ether_config::config::GatewayLimits;
+use ether_data::model::{self, Cmd};
+use ether_data::types::{
+    ActsAs, AzureMode, Backend, BackendKind, EgressCall, GatewayCall, GitCall,
+};
 
 /// The service of the gateway listener (the sandbox listener):
 /// `/gw/<run token>/...`, `/git/<run token>/...`, the runner's WebSocket
@@ -113,7 +115,7 @@ pub async fn bind(addrs: &[String]) -> Result<Vec<TcpListener>, crate::Error> {
                 .into());
             }
         }
-        match crate::supervised::bind(addr).await {
+        match ether_install::supervised::bind(addr).await {
             Ok(l) => out.push(l),
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
                 return Err(format!(
@@ -437,7 +439,10 @@ pub(crate) fn run_of(token: &str) -> Option<(String, String)> {
 
 /// Writes the audit record of one egress connection of `sandbox`, in the
 /// run that its live run token belongs to. False if no live token has it.
-pub(crate) fn audit_egress(sandbox: &str, rec: crate::sandbox::egress::EgressRecord) -> bool {
+pub(crate) fn audit_egress(
+    sandbox: &str,
+    rec: ether_sandbox::sandbox::egress::EgressRecord,
+) -> bool {
     let mut routes = ROUTES.lock().expect("lock");
     let Some(e) = routes.values_mut().find(|e| {
         [&e.egress, &e.services]
@@ -451,7 +456,7 @@ pub(crate) fn audit_egress(sandbox: &str, rec: crate::sandbox::egress::EgressRec
         return true;
     };
     e.egress_seq += 1;
-    let created = crate::app::now_ms();
+    let created = ether_data::util::now_ms();
     // The time in the id: a later token of the run counts from 1 again.
     let _ = tx.send(Record::Egress(EgressCall {
         id: format!("{run}-egress-{created}-{:06}", e.egress_seq),
@@ -509,7 +514,7 @@ pub(crate) fn public_git(token: &str, name: &str, upstream: &str) -> Option<Arc<
                 // The time: a later token of the run counts on from it.
                 Arc::new(GitState::new(
                     GitRoute::public_read(name, upstream),
-                    crate::app::now_ms(),
+                    ether_data::util::now_ms(),
                     audit,
                 ))
             })
@@ -947,7 +952,7 @@ pub async fn serve(
     )
     .await;
     let record = a.audit.as_ref().map(|(tx, run)| {
-        let now = crate::app::now_ms();
+        let now = ether_data::util::now_ms();
         let rec = GatewayCall {
             id: format!("{run}-gw-{:06}", a.seq),
             run: run.clone(),
@@ -1268,7 +1273,7 @@ async fn ask(
         }
         (BackendKind::PiLogin, _) => {
             let provider = route.provider.clone().unwrap_or_default();
-            match crate::harness::pi_token(&provider).await {
+            match ether_sandbox::harness::pi_token(&provider).await {
                 Some(t) => {
                     let mut o = out.bearer_auth(t);
                     if provider == "anthropic" {
@@ -1488,7 +1493,7 @@ fn echo(body: &[u8]) -> Response {
         )
     };
 
-    let id = format!("echo-{}", crate::app::random_hex(4));
+    let id = format!("echo-{}", ether_data::util::random_hex(4));
     let usage = json!({"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150});
     let calls: Vec<Value> = tools
         .iter()
@@ -1618,7 +1623,7 @@ async fn ether_tool(app: &App, route: &Route, op: &str, body: &[u8]) -> Response
     };
     let person = match app
         .spaces
-        .get::<crate::types::Person>(crate::model::DEPLOYMENT, person)
+        .get::<ether_data::types::Person>(ether_data::model::DEPLOYMENT, person)
         .await
     {
         Ok(Some(p)) => p,

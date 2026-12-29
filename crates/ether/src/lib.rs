@@ -1,22 +1,6 @@
 //! The Ether node as a library: the node config, the running node, and the
 //! local socket that the CLI uses to talk to a running node.
 
-// The data has its own crate; its modules keep their names here.
-pub use ether_data::log::{log_line, log_to_file};
-pub use ether_data::{failure, model, sandbox_settings, start_steps, types};
-
-// The spaces, the clients of the Git hosts and the sandbox drivers too.
-pub use ether_client::{
-    chat, chat_holder, chat_kept, chat_node, chat_session, chat_starter, chat_startup, chat_web,
-    chat_window, chat_wire, client,
-};
-pub use ether_config::{config, container, feeds};
-pub use ether_core::spaces;
-pub use ether_git::{ado, device_flow, github, github_app, html_text};
-pub use ether_install::{client_program, client_update, install, release, supervised, update};
-pub use ether_sandbox::{harness, sandbox};
-pub use ether_sign_in::{agent_id, entra_sign_in, oidc};
-
 pub mod ado_feeds;
 pub mod api;
 pub mod app;
@@ -86,7 +70,6 @@ pub mod usage;
 pub mod web;
 pub mod work_source;
 
-pub use config::{CopilotHosts, GitHosts, NetworkKind, NodeConfig, default_data_dir, secure_dir};
 pub use local::{LeaseStatus, LocalRequest, LocalResponse, PeerStatus, Status};
 pub use node::Node;
 

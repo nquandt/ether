@@ -3,9 +3,9 @@
 use super::registry::Who;
 use super::{Out, no};
 use crate::app::App;
-use crate::model::DEPLOYMENT;
 use crate::recall::Reach;
-use crate::types::{ActsAs, Agent, Person, Project, Run, Thread, WorkItem};
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::{ActsAs, Agent, Person, Project, Run, Thread, WorkItem};
 
 pub struct Caller {
     pub run: Run,
@@ -243,7 +243,7 @@ impl Caller {
 
     /// The thread that the call names. A thread of another space or project
     /// gives the same answer as one that does not exist.
-    pub async fn thread(&self, app: &App, i: &super::types::ThreadIn) -> Out<Thread> {
+    pub async fn thread(&self, app: &App, i: &ether_data::tool_types::ThreadIn) -> Out<Thread> {
         let id = i.thread.trim();
         let mut spaces: Vec<&str> = self.reach.own.as_deref().into_iter().collect();
         spaces.push(&self.team);

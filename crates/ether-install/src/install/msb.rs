@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use super::Os;
+use ether_os::Os;
 
 /// The microsandbox release that Ether installs.
 pub const VERSION: &str = "0.8.7";

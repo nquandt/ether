@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ether::app::App;
-use ether::types::{ActsAs, Agent, KeptSandbox, Project};
+use ether_data::types::{ActsAs, Agent, KeptSandbox, Project};
 
 use super::*;
 
@@ -30,7 +30,7 @@ impl Clock {
         let c = Clock::default();
         let by = c.0.clone();
         node.app()
-            .set_clock(move || ether::app::now_ms() + by.load(Ordering::SeqCst));
+            .set_clock(move || ether_data::util::now_ms() + by.load(Ordering::SeqCst));
         c
     }
 
@@ -719,7 +719,7 @@ async fn a_machine_that_stops_deletes_its_own_idle_sandbox() {
 }
 
 async fn delete(app: &App, space: &str, kind: &str, id: &str) {
-    let cmd = ether::model::Cmd::Delete {
+    let cmd = ether_data::model::Cmd::Delete {
         kind: kind.into(),
         id: id.into(),
     };
@@ -774,7 +774,7 @@ async fn a_sandbox_goes_early_with_its_thread_project_or_access() {
         r.project = Some(project.id.clone());
         r.agent = Some(agent.id.clone());
         r.node = String::new();
-        let running = ether::sandbox::SandboxState::Running;
+        let running = ether_sandbox::sandbox::SandboxState::Running;
         w.group.fake.insert(&r.id, BTreeMap::new(), running);
         app.spaces.put(SPACE, &r).await.unwrap();
         // With all in place this node takes it and it stays.
@@ -816,7 +816,7 @@ async fn a_sandbox_goes_early_with_its_thread_project_or_access() {
 
 /// The answer of the node's egress gateway to a Git call with the egress
 /// key `key`, as the group's proxy sends it.
-async fn egress_call(a: &Node, key: &ether::sandbox::Secret) -> String {
+async fn egress_call(a: &Node, key: &ether_sandbox::sandbox::Secret) -> String {
     reqwest::Client::new()
         .get(format!(
             "http://{}/o/r.git/info/refs?service=git-upload-pack",
@@ -841,7 +841,7 @@ async fn each_run_has_its_own_egress_key_and_an_idle_sandbox_none_that_works() {
             let group = "/subscriptions/s/resourceGroups/g/providers/Microsoft.App/sandboxGroups/x";
             c.sandbox = SandboxKind::Aca;
             // Only the run's own rights count here, and no call leaves.
-            c.egress.github = ether::github_public::PublicGithub::Off;
+            c.egress.github = ether_config::github_public::PublicGithub::Off;
             c.aca = Some(
                 serde_json::from_value(json!({
                     "group": group, "region": "centralus", "vnet_connection": "v",

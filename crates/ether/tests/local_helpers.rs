@@ -7,8 +7,9 @@ use super::*;
 
 use axum::body::Body;
 use axum::extract::Request;
-use ether::helpers::{self, MESSAGE, START, STOP, TAKE, WAIT, wait_here};
-use ether::types::{Message, Run, RunState, Thread};
+use ether::helpers::{self, wait_here};
+use ether_api::helpers::{MESSAGE, START, STOP, TAKE, WAIT};
+use ether_data::types::{Message, Run, RunState, Thread};
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
 
@@ -53,7 +54,7 @@ async fn with_files(p: &Person, tmp: &std::path::Path) -> Terminal {
 
 fn names(t: &Terminal) -> Vec<&str> {
     let all = t.chat.setup.tools.iter().map(|t| t.name.as_str());
-    all.filter(|n| helpers::is_tool(n)).collect()
+    all.filter(|n| ether_api::helpers::is_tool(n)).collect()
 }
 
 fn text(r: &Value) -> &str {
@@ -111,7 +112,7 @@ impl World {
     async fn finish(&self, helper: &str, report: &str) {
         let m: Message = serde_json::from_value(json!({
             "id": format!("msg-{helper}"), "thread": helper, "author": "agent", "author_id": "assistant",
-            "author_name": "Assistant", "body": report, "created": ether::app::now_ms()
+            "author_name": "Assistant", "body": report, "created": ether_data::util::now_ms()
         }))
         .unwrap();
         let s = &self.node.app().spaces;
@@ -348,7 +349,7 @@ async fn a_command_with_no_output_ends_one_wait() {
         }
     };
     let again = "Call ether_helper_wait again";
-    let since = ether::app::now_ms() - 600_000;
+    let since = ether_data::util::now_ms() - 600_000;
     let hangs = |call: &str| {
         let quiet = json!({"call": call, "command": "npm run dev", "since": since});
         json!({"state": RunState::Running, "quiet": quiet})

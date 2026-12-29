@@ -6,8 +6,8 @@
 //! there, because its session file is not there. The others end the
 //! processes of the real thing hard, as a power cut does.
 
-use ether::chat_kept::{self as kept, Kept, TRIES};
-use ether::local_session::LocalStarted;
+use ether_api::local::LocalStarted;
+use ether_client::chat_kept::{self as kept, Kept, TRIES};
 
 use super::*;
 
@@ -592,7 +592,7 @@ async fn an_update_starts_the_starter_again() {
     let new = m.ether.clone();
     let bin = m.home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    m.ether = bin.join(ether::update::exe_name());
+    m.ether = bin.join(ether_install::update::exe_name());
     std::fs::copy(&new, &m.ether).unwrap();
     crashed(&mut w, &m, |_| ()).await;
     let mut old = m.starter();

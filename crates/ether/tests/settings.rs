@@ -5,10 +5,11 @@
 //! The node has no run slots; personal logins are written straight to the
 //! store, so the test needs no Pi and no GitHub.
 
-use ether::model::DEPLOYMENT;
+use ether::Node;
 use ether::runner::git_conn;
-use ether::types::{ActsAs, Backend, BackendKind, GitAuth, GitConn, GitHost};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::{ActsAs, Backend, BackendKind, GitAuth, GitConn, GitHost};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;

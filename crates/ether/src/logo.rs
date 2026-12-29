@@ -1,6 +1,6 @@
 //! The colors of the logo: an owner sets them for the whole deployment, so
 //! people who use more than one Ether see which one a tab or an app on the
-//! home screen is ([`crate::types::LogoColors`]).
+//! home screen is ([`ether_data::types::LogoColors`]).
 //!
 //! With colors set, the node draws the icons itself: the tab icon, the icons
 //! of the manifest and the one that iOS takes. Without, the files of the web
@@ -18,7 +18,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use crate::app::App;
-use crate::types::LogoColors;
+use ether_data::types::LogoColors;
 
 /// The mark on its 32 grid (the same path as `web/src/ui/Logo.tsx`).
 const MARK: &str =

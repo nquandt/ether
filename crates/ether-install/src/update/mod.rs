@@ -22,21 +22,18 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, Notify, watch};
 use utoipa::ToSchema;
 
-use crate::release::{self, Channel, Manifest};
 use ether_config::config::ServiceKind;
 use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::model::{Cmd, DEPLOYMENT, Obj};
+use ether_release::{Channel, Manifest};
 
 pub mod mirror;
 pub mod source;
 pub mod stage;
 pub mod swap;
 
-pub use ether_config::updates::{
-    SETTINGS_ID, UpdatePolicy, UpdateSeed, UpdateSettings, UpdateSource, Window, parse_policy,
-    parse_source, settings_id,
-};
+use ether_config::updates::{SETTINGS_ID, UpdatePolicy, UpdateSeed, UpdateSettings, settings_id};
 pub use source::{Offer, Upstream};
 
 /// A check of the source runs this often.
@@ -512,7 +509,7 @@ impl Updater {
         Updater {
             program,
             exe: exe_name(),
-            target: release::own_target(),
+            target: ether_release::own_target(),
             supervisor,
             upstream: Upstream::default(),
             seed,
@@ -935,7 +932,7 @@ impl Updater {
         version: &str,
         want: &Want,
         target: &str,
-        st: &crate::supervised::Status,
+        st: &ether_supervisor::proto::Status,
     ) -> Result<(), String> {
         if !st.versions.iter().any(|v| v == version) {
             // Show the download while it runs.
@@ -944,7 +941,7 @@ impl Updater {
             let a = stage::select(offer, target)?;
             let dir = core.data_dir.join("update");
             std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            let archive = dir.join(release::archive_name(version, target));
+            let archive = dir.join(ether_release::archive_name(version, target));
             stage::download(&self.client, &offer.locate(&a.url), &archive, a).await?;
             let (raw, sig, arc) = (offer.raw.clone(), offer.sig.clone(), archive.clone());
             let r = crate::supervised::call(move |c| c.offer(&raw, &sig, &arc)).await;
@@ -1004,7 +1001,8 @@ pub fn missing_keys_note(deployment: &[String], supervisor: &[String]) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::release::{Artifact, TARGETS};
+    use ether_config::updates::{UpdateSource, Window, parse_policy, parse_source};
+    use ether_release::{Artifact, TARGETS};
 
     #[test]
     fn a_new_ask_has_the_id_that_the_node_reads() {

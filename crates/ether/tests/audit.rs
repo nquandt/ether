@@ -5,7 +5,7 @@
 use crate::offboard::{Client, World, id_of, me, project, team};
 use ether::Node;
 use ether::audit;
-use ether::types::*;
+use ether_data::types::*;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -179,7 +179,7 @@ async fn owners_and_project_admins_read_filter_and_export_the_audit() {
         "{text}"
     );
     let (_, _, text) = ana.file("/audit/export?format=json").await;
-    let list: Vec<audit::AuditEntry> = serde_json::from_str(&text).unwrap();
+    let list: Vec<ether_data::audit::AuditEntry> = serde_json::from_str(&text).unwrap();
     assert_eq!(list.len(), 9);
     let (_, _, text) = ana.file("/audit/export?format=json&agent=none").await;
     assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!([]));

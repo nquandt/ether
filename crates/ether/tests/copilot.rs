@@ -29,9 +29,10 @@ use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode as AxStatus};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use ether::copilot::SignInState;
-use ether::types::{ActsAs, Backend};
-use ether::{CopilotHosts, NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{CopilotHosts, NetworkKind, NodeConfig};
+use ether_data::types::{ActsAs, Backend};
+use ether_git::device_flow::SignInState;
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -422,7 +423,7 @@ async fn a_person_signs_in_to_copilot_and_only_their_runs_use_it() {
 
     let backend: Backend = app
         .spaces
-        .get(ether::model::DEPLOYMENT, &be_id)
+        .get(ether_data::model::DEPLOYMENT, &be_id)
         .await
         .unwrap()
         .unwrap();

@@ -23,7 +23,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{NetworkKind, NodeConfig};
 use ether_lease::{FolderStore, LeaseRecord, ObjectStore};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -43,7 +44,7 @@ struct Holds {
 }
 
 impl Holds {
-    fn hook(self: &Arc<Self>) -> ether::spaces::OpenHook {
+    fn hook(self: &Arc<Self>) -> ether_core::spaces::OpenHook {
         let me = self.clone();
         Arc::new(move |space: &str| {
             let held = {

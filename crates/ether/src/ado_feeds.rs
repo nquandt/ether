@@ -37,9 +37,9 @@ use axum::response::{IntoResponse, Response};
 use percent_encoding::percent_decode_str;
 use reqwest::Url;
 
-pub use ether_config::ado_feeds::{AdoFeed, PKGS, hosts, is_host, is_name, is_org, org_of, parse};
+use ether_config::ado_feeds::{AdoFeed, PKGS, is_host, is_name, is_org, org_of};
 
-use crate::config::GitHosts;
+use ether_git::hosts::GitHosts;
 
 /// Where the package files are, as suffixes of a host. Never open to a
 /// sandbox: only the gateway goes there, after a redirect from the feed.
@@ -162,7 +162,7 @@ fn ids_in(index: &serde_json::Value, of: &AdoFeed) -> Option<Ids> {
 /// (and npm for a package file) only the reason phrase of the status line.
 /// Over HTTP/2 there is no such phrase: NuGet then shows only the status.
 pub(crate) fn refuse(host: &str, status: StatusCode, why: &str) -> Response {
-    crate::log_line(&format!("egress: {host} refused: {why}"));
+    ether_data::log::log_line(&format!("egress: {host} refused: {why}"));
     let text = format!("egress: {why}");
     let line: String = text
         .chars()
@@ -461,6 +461,7 @@ impl AdoFeeds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_config::ado_feeds::parse;
 
     const PROJECT_ID: &str = "0c6b4f63-5b0e-4f39-9d0e-2a3f6d1c7a11";
     const FEED_ID: &str = "7d1f0a52-90c4-4c0b-8a53-0b1a5d2e6f77";

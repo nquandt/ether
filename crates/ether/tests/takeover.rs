@@ -10,7 +10,8 @@
 //! the request goes through. (The wait itself is tested with a stopped clock
 //! in `spaces::tests`.)
 
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{NetworkKind, NodeConfig};
 use ether_lease::{Cond, FolderStore, LeaseRecord, ObjectStore};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -91,7 +92,7 @@ async fn a_request_during_the_takeover_waits_and_is_never_refused() {
         }
         assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
         let v: Value = r.json().await.unwrap();
-        assert_eq!(v["message"], ether::spaces::STARTING, "{v}");
+        assert_eq!(v["message"], ether_core::spaces::STARTING, "{v}");
         tokio::task::yield_now().await;
     }
     let (raw, _) = referee

@@ -6,7 +6,7 @@
 //!   sandbox listener with its runner token. If the sandbox has no services
 //!   VM, the node makes one ([`Site::ready`]); a thread that never uses
 //!   Docker never has one.
-//! - **It lives with its sandbox.** [`crate::sandbox::LocalGroup`] suspends,
+//! - **It lives with its sandbox.** [`ether_sandbox::sandbox::LocalGroup`] suspends,
 //!   wakes and removes the two together, and the sweep gives it the verdict
 //!   of its sandbox.
 //! - **Neither VM takes a connection.** The services VM dials `GET /services`
@@ -19,8 +19,7 @@
 //!   of the run, with an egress key of its own that opens nothing else: no
 //!   Git, no model. The key is good while the run is live.
 
-pub use ether_sandbox::names::is_own;
-pub use ether_sandbox::services_image::{REPOSITORY, get_image, image};
+use ether_sandbox::services_image::image;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -36,8 +35,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use crate::app::App;
 use crate::remote::{Layer, RemoteSpec, Trust};
 use crate::runner_token::{Bad, Claims};
-use crate::sandbox::egress::Secret;
-use crate::sandbox::{
+use ether_sandbox::sandbox::egress::Secret;
+use ether_sandbox::sandbox::{
     self, DISK_GB, DataDisk, LABEL_IDENTITY, LABEL_SERVES, SandboxGroup, SandboxRef, SandboxSpec,
     SandboxState,
 };
@@ -278,7 +277,7 @@ impl Site {
         })
         .await
         .map_err(|_| "its Docker engine did not answer in time".to_string())?;
-        crate::log_line(&format!(
+        ether_data::log::log_line(&format!(
             "[{}] the services VM is ready in {} ms ({})",
             self.vm.name,
             start.elapsed().as_millis(),
@@ -297,7 +296,7 @@ impl Site {
     /// One connection to the engine.
     async fn connect(&self, app: &App) -> Result<WebSocket, String> {
         let l = self.ready(app).await?;
-        let id = format!("{}-{}", next_id(), crate::app::random_hex(8));
+        let id = format!("{}-{}", next_id(), ether_data::util::random_hex(8));
         let (tx, rx) = oneshot::channel();
         WAITING.lock().expect("lock").insert(
             id.clone(),
@@ -410,7 +409,7 @@ pub async fn docker(
             join(sb, vm).await;
         }),
         Err(e) => {
-            crate::log_line(&format!("[{}] {e}", site.vm.name));
+            ether_data::log::log_line(&format!("[{}] {e}", site.vm.name));
             (
                 StatusCode::BAD_GATEWAY,
                 format!("the services VM of this sandbox: {e}\n"),

@@ -15,11 +15,12 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{self, ApiError, Fail, Me};
+use crate::api::{self, Fail, Me};
 use crate::app::App;
 use crate::forward::ForwardedFor;
 use crate::kept;
-use crate::types::{Person, Project, Run, Thread, ThreadRepo, ThreadState};
+use ether_api::setup::ApiError;
+use ether_data::types::{Person, Project, Run, Thread, ThreadRepo, ThreadState};
 
 /// Where the person writes: in a thread, or the first message of a new one.
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
@@ -161,7 +162,7 @@ fn new_thread(
 /// of the project, else this one, else the one with the most free slots.
 fn best_node(app: &App, project: Option<&Project>) -> Option<String> {
     let needs = project.map(|p| p.needs.clone()).unwrap_or_default();
-    let fits = |c: &crate::sandbox::Capacity| crate::dispatch::qualifies(c, &needs);
+    let fits = |c: &ether_sandbox::sandbox::Capacity| crate::dispatch::qualifies(c, &needs);
     let here = app.roles.gateway && app.board.mine().is_none_or(|c| fits(&c));
     let mut nodes = app.board.live(app.now());
     nodes.retain(|(_, c)| fits(c) && c.free > 0);

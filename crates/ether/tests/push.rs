@@ -17,16 +17,18 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::{Router, serve};
 use data_encoding::BASE64URL_NOPAD as B64;
-use ether::model::{Cmd, NewEffect, Obj};
+use ether::Node;
 use ether::notice::Notice;
-use ether::push::{DELAY_MS, LATE_MS, tick};
+use ether::push::{DELAY_MS, tick};
 use ether::runner::start_run_once;
-use ether::tools::types::{CardState, ToolCard};
-use ether::types::{
+use ether_api::local::LATE_MS;
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_data::model::{Cmd, NewEffect, Obj};
+use ether_data::tool_types::{CardState, ToolCard};
+use ether_data::types::{
     ActsAs, AuthorKind, InboxItem, InboxKind, Message, Person, QuietCommand, Run, RunState,
     Session, Thread, ThreadState,
 };
-use ether::{NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::{Value, json};
@@ -622,7 +624,7 @@ async fn a_device_says_whether_it_wants_the_end_of_a_turn() {
     let old = old.pop().unwrap().push.unwrap();
     let mut old = serde_json::to_value(old).unwrap();
     old.as_object_mut().unwrap().remove("finished");
-    let old: ether::types::PushTo = serde_json::from_value(old).unwrap();
+    let old: ether_data::types::PushTo = serde_json::from_value(old).unwrap();
     assert!(!old.finished);
     w.ends(&w.turn("a")).await;
     w.tick(DELAY_MS).await;
@@ -945,7 +947,7 @@ struct Terminal {
 impl World {
     /// Real time: the API writes the time of what the terminal tells.
     async fn live(&mut self) -> String {
-        self.node.app().set_clock(ether::app::now_ms);
+        self.node.app().set_clock(ether_data::util::now_ms);
         self.on_with_ends().await;
         let be =
             json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"});
@@ -1112,7 +1114,7 @@ async fn a_turn_in_a_terminal_ends_with_one_notification() {
         .await;
     let sp = &w.node.app().spaces;
     let thread = sp.get::<Thread>(&space, &t.thread).await.unwrap().unwrap();
-    let now = ether::app::now_ms();
+    let now = ether_data::util::now_ms();
     let c = card(&space, &t.thread, &thread.run.unwrap(), &w.ana_id, now);
     sp.put(&space, &c).await.unwrap();
     w.tells(&t, end("e-6", json!([]))).await;

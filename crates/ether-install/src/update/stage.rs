@@ -8,7 +8,7 @@ use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 
 use super::source::{Offer, is_http};
-use crate::release::{self, Artifact};
+use ether_release::Artifact;
 
 /// The file in a staged folder that says it is complete.
 pub const READY: &str = ".ready";
@@ -98,7 +98,7 @@ async fn download_to(
             a.size
         ));
     }
-    let sha = release::hex(&h.finalize());
+    let sha = ether_release::hex(&h.finalize());
     if sha != a.sha256.to_ascii_lowercase() {
         return Err(format!(
             "the SHA-256 of the archive is {sha}, the manifest says {}",
@@ -115,7 +115,7 @@ async fn download_to(
 /// the program folder; see docs/updates.md).
 pub fn unpack(archive: &Path, root: &str, into: &Path, exe: &str) -> Result<(), String> {
     let sup = super::swap::supervisor_exe(exe);
-    release::unpack::unpack(archive, root, into, &[exe, &sup])
+    ether_release::unpack::unpack(archive, root, into, &[exe, &sup])
 }
 
 /// Downloads, checks and unpacks the release of `target`, once. Returns
@@ -148,13 +148,13 @@ pub async fn stage(
         }
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let archive = root.join(release::archive_name(&m.version, target));
+    let archive = root.join(ether_release::archive_name(&m.version, target));
     if let Err(e) = download(client, &offer.locate(&a.url), &archive, a).await {
         let _ = std::fs::remove_dir_all(&dir);
         return Err(e);
     }
     let (arc, into, exe_name) = (archive.clone(), dir.clone(), exe.to_string());
-    let root_name = release::archive_root(&m.version, target);
+    let root_name = ether_release::archive_root(&m.version, target);
     let res = tokio::task::spawn_blocking(move || unpack(&arc, &root_name, &into, &exe_name)).await;
     let _ = std::fs::remove_file(&archive);
     match res {

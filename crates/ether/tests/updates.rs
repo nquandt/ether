@@ -5,11 +5,13 @@
 
 use std::path::{Path, PathBuf};
 
-use ether::release::{self, Manifest, PublicKey, SigningKey};
-use ether::update::source::{self, Upstream};
-use ether::update::{UpdateSettings, UpdateSource, mirror, stage};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_config::updates::{UpdateSettings, UpdateSource};
+use ether_install::update::source::{self, Upstream};
+use ether_install::update::{mirror, stage};
 use ether_mesh::node_id;
+use ether_release::{Manifest, PublicKey, SigningKey};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -60,8 +62,9 @@ impl Client {
 
 /// A `.tar.gz` release archive of `version` for [`TARGET`].
 fn archive(dir: &Path, version: &str) {
-    let root = release::archive_root(version, TARGET);
-    let file = std::fs::File::create(dir.join(release::archive_name(version, TARGET))).unwrap();
+    let root = ether_release::archive_root(version, TARGET);
+    let file =
+        std::fs::File::create(dir.join(ether_release::archive_name(version, TARGET))).unwrap();
     let gz = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
     let mut t = tar::Builder::new(gz);
     let mut add = |path: &str, data: &[u8]| {
@@ -84,7 +87,7 @@ fn publish(mirror: &Path, key: &SigningKey, version: &str, edit: impl FnOnce(&mu
     let dir = mirror.join(format!("v{version}"));
     std::fs::create_dir_all(&dir).unwrap();
     archive(&dir, version);
-    let mut m = release::build_manifest(
+    let mut m = ether_release::build_manifest(
         &dir,
         version,
         "2027-01-15T10:00:00Z",
@@ -93,8 +96,8 @@ fn publish(mirror: &Path, key: &SigningKey, version: &str, edit: impl FnOnce(&mu
     .unwrap();
     edit(&mut m);
     let bytes = m.to_bytes();
-    std::fs::write(dir.join(release::MANIFEST), &bytes).unwrap();
-    std::fs::write(dir.join(release::SIGNATURE), key.sign(&bytes)).unwrap();
+    std::fs::write(dir.join(ether_release::MANIFEST), &bytes).unwrap();
+    std::fs::write(dir.join(ether_release::SIGNATURE), key.sign(&bytes)).unwrap();
     std::fs::write(
         mirror.join(format!("{}.json", m.channel)),
         json!({ "version": version }).to_string(),
@@ -274,7 +277,7 @@ async fn a_check_without_a_leader_is_not_a_failed_update() {
     app.spaces.set_role("deployment", nobody).await;
     let report = app.updater.check_now(app, T0 * 1000).await;
     assert_eq!(report.error, None);
-    assert_eq!(report.state, ether::update::UpdateState::Idle);
+    assert_eq!(report.state, ether_install::update::UpdateState::Idle);
     assert_eq!(report.checked, 0, "it did not ask the source");
     node.stop().await;
 }
@@ -343,7 +346,7 @@ async fn a_release_is_staged_only_if_its_archive_matches_the_manifest() {
     assert!(err.contains("larger"), "{err}");
 
     // A manifest changed after it was signed.
-    let m = mirror_dir.join("v9.0.2").join(release::MANIFEST);
+    let m = mirror_dir.join("v9.0.2").join(ether_release::MANIFEST);
     let text = std::fs::read_to_string(&m).unwrap();
     std::fs::write(&m, text.replace("9.0.2\"", "9.0.3\"")).unwrap();
     let err = source::check(&client, &settings(&url, &keys), &Upstream::default())
@@ -429,7 +432,7 @@ async fn a_mirror_copies_a_checked_release_and_may_sign_it_again() {
     assert_eq!(m.pointers, vec!["stable.json"]);
     assert!(
         ours.join("v9.0.0")
-            .join(format!("{}.upstream", release::SIGNATURE))
+            .join(format!("{}.upstream", ether_release::SIGNATURE))
             .exists()
     );
     let folder = ours.to_string_lossy().into_owned();
@@ -438,7 +441,7 @@ async fn a_mirror_copies_a_checked_release_and_may_sign_it_again() {
         .await
         .unwrap();
     assert_eq!(offer.manifest.version, "9.0.0");
-    s.channel = release::Channel::Preview;
+    s.channel = ether_release::Channel::Preview;
     let offer = source::check(&client, &s, &Upstream::default())
         .await
         .unwrap();

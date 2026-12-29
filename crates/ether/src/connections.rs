@@ -22,15 +22,16 @@ use std::sync::{LazyLock, Mutex};
 
 use serde_json::json;
 
-use crate::api::Repo;
-use crate::app::{App, now_ms, refused};
-use crate::github::{GhError, Github};
-use crate::github_app::{AppAuth, AppKey, TOKENS};
-use crate::model::DEPLOYMENT;
+use crate::app::App;
 use crate::problems::Ear;
-use crate::runner::Host;
-use crate::spaces::Res;
-use crate::types::*;
+use ether_core::facts::refused;
+use ether_core::spaces::Res;
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::*;
+use ether_data::util::now_ms;
+use ether_git::github::{GhError, Github};
+use ether_git::github_app::{AppAuth, AppKey, TOKENS};
+use ether_git::hosts::{Host, Repo};
 
 /// How long Ether keeps "this token can see this repository".
 const SEEN_MS: u64 = 10 * 60 * 1000;
@@ -104,7 +105,7 @@ pub async fn git_conn(
                 .heard_by(ear.hears()),
         ),
         GitHost::AzureDevops => {
-            let ado = crate::ado::Ado::for_conn(&app.git_hosts, &conn, &token);
+            let ado = ether_git::ado::Ado::for_conn(&app.git_hosts, &conn, &token);
             // With Microsoft Entra each run has its own identity: a refusal
             // says nothing about the connection.
             Host::Ado(match conn.auth {
@@ -134,7 +135,7 @@ async fn pick(app: &App, host: GitHost, acts_as: &ActsAs, repo: Option<&str>) ->
     match host {
         GitHost::Github => github(app, &s, acts_as, repo).await,
         GitHost::AzureDevops => {
-            let org = match crate::ado::org_in(repo) {
+            let org = match ether_git::ado::org_in(repo) {
                 Some(o) => o.to_string(),
                 None => short_org(app, &s).await?.unwrap_or_default(),
             };
@@ -284,7 +285,7 @@ pub(crate) async fn read_owners(
     c: &GitConn,
     all: bool,
 ) -> Result<Vec<GitOwner>, GhError> {
-    let said = |e: crate::spaces::SpaceError| GhError(e.to_string());
+    let said = |e: ether_core::spaces::SpaceError| GhError(e.to_string());
     match (c.host, c.auth) {
         (GitHost::AzureDevops, _) => Ok(org_owner(c.org.as_deref().unwrap_or_default())),
         (GitHost::Github, GitAuth::App) => {
@@ -313,7 +314,7 @@ pub(crate) async fn read_owners(
 /// The owner of an Azure DevOps connection: its organization.
 pub(crate) fn org_owner(org: &str) -> Vec<GitOwner> {
     vec![GitOwner {
-        name: crate::ado::org_name(org),
+        name: ether_git::ado::org_name(org),
         installation: None,
     }]
 }
@@ -374,7 +375,7 @@ async fn sees(app: &App, c: &GitConn, repo: &str) -> Result<bool, GhError> {
 // ---- Azure DevOps ----
 
 fn org_of(c: &GitConn) -> String {
-    crate::ado::org_name(c.org.as_deref().unwrap_or_default())
+    ether_git::ado::org_name(c.org.as_deref().unwrap_or_default())
 }
 
 fn in_org<'a>(s: &'a Scope, org: &str) -> Option<&'a GitConn> {
@@ -431,7 +432,7 @@ pub(crate) async fn keep_short(app: &App, person: Option<&str>, new: Option<&str
     let other = s
         .all()
         .map(org_of)
-        .chain(new.map(crate::ado::org_name))
+        .chain(new.map(ether_git::ado::org_name))
         .any(|o| !o.eq_ignore_ascii_case(&now));
     let Some(d) = app.deployment().await? else {
         return Ok(());
@@ -478,13 +479,13 @@ pub(crate) async fn conn_token(
     if conn.auth == GitAuth::Entra {
         // No stored secret: the acting identity's token, never the
         // deployment's own.
-        return crate::identity::entra_token(app, acts_as, &crate::ado::ado_scope()).await;
+        return crate::identity::entra_token(app, acts_as, &ether_git::ado::ado_scope()).await;
     }
     if conn.auth != GitAuth::App {
         return secret(app, conn).await;
     }
     let auth = app_auth(app, conn, installation_for(conn, repo)?).await?;
-    crate::github_app::installation_token(
+    ether_git::github_app::installation_token(
         &app.git_hosts,
         &TOKENS,
         &conn.id,
@@ -539,7 +540,7 @@ async fn app_auth(app: &App, conn: &GitConn, installation: u64) -> Res<AppAuth> 
 
 /// The token for REST reads of public GitHub repositories by a run on
 /// `repo`: only from a GitHub App connection, and one that opens no private
-/// repository but `repo` ([`crate::github_app::public_token`]). None for any
+/// repository but `repo` ([`ether_git::github_app::public_token`]). None for any
 /// other connection: a person's token could open their private repositories.
 pub(crate) async fn public_read_token(
     app: &App,
@@ -550,7 +551,7 @@ pub(crate) async fn public_read_token(
     if conn.auth != GitAuth::App {
         return Ok(None);
     }
-    crate::github_app::public_token(
+    ether_git::github_app::public_token(
         &app.git_hosts,
         &TOKENS,
         &conn.id,
@@ -572,7 +573,7 @@ pub(crate) async fn repos(app: &App, conn: &GitConn, acts_as: &ActsAs) -> Res<Ve
     let said = |e: GhError| refused(e.to_string());
     if conn.host == GitHost::AzureDevops {
         let token = conn_token(app, conn, acts_as, None).await?;
-        let mut list = crate::ado::Ado::for_conn(&app.git_hosts, conn, &token)
+        let mut list = ether_git::ado::Ado::for_conn(&app.git_hosts, conn, &token)
             .repos()
             .await
             .map_err(said)?;
@@ -608,7 +609,7 @@ pub(crate) async fn repos(app: &App, conn: &GitConn, acts_as: &ActsAs) -> Res<Ve
         let read = async {
             let auth = app_auth(app, &conn, installation).await?;
             let now = now_ms() / 1000;
-            let token = crate::github_app::installation_token(
+            let token = ether_git::github_app::installation_token(
                 &app.git_hosts,
                 &TOKENS,
                 &conn.id,
@@ -630,7 +631,7 @@ pub(crate) async fn repos(app: &App, conn: &GitConn, acts_as: &ActsAs) -> Res<Ve
             }
             // One installation that is gone does not hide the others.
             Err(e) => {
-                crate::log_line(&format!(
+                ether_data::log::log_line(&format!(
                     "git: the repositories of {} ({}): {e}",
                     o.name, conn.login
                 ));

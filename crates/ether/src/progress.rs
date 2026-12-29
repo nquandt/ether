@@ -14,10 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
 
-use crate::app::{App, now_ms};
-use crate::model::{CHANGED, Cmd, Obj, Query, insert_cmd, put_cmd};
-use crate::spaces::{Res, SpaceError};
-use crate::types::*;
+use crate::app::App;
+use ether_core::spaces::{Res, SpaceError};
+use ether_data::model::{CHANGED, Cmd, Obj, Query, insert_cmd, put_cmd};
+use ether_data::types::*;
+use ether_data::util::now_ms;
 
 /// The most runs that a list reads of one project or space, newest first.
 const MAX_RUNS: i64 = 5000;
@@ -345,7 +346,7 @@ pub async fn check_assignee(app: &App, team: &str, project: &Project, who: &Assi
         Assignee::Person { person } => {
             let p = app
                 .spaces
-                .get::<Person>(crate::model::DEPLOYMENT, person)
+                .get::<Person>(ether_data::model::DEPLOYMENT, person)
                 .await?
                 .filter(|p| !p.removed)
                 .ok_or_else(|| SpaceError::Refused("there is no such person".into()))?;
