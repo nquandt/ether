@@ -322,7 +322,7 @@ impl Keeper {
         match self.max {
             Some(m) => m as usize,
             None if shared => SHARED_MAX as usize,
-            None => app.slots,
+            None => app.slots.total(),
         }
     }
 
@@ -381,7 +381,7 @@ impl Keeper {
     fn used(&self, app: &App) -> usize {
         let _one = self.counting.lock().expect("lock");
         let warm = |i: &Arc<Item>| i.look().at == At::Warm && !i.ending.load(Ordering::SeqCst);
-        crate::runner::running_count(app) + self.items().iter().filter(|i| warm(i)).count()
+        app.slots.running() + self.items().iter().filter(|i| warm(i)).count()
     }
 
     /// The run that used `sandbox` is over: its slot is free, or it is now
@@ -391,7 +391,7 @@ impl Keeper {
         if let Some(i) = self.item(sandbox) {
             i.ending.store(false, Ordering::SeqCst);
         }
-        app.running.fetch_sub(1, Ordering::SeqCst);
+        app.slots.give_back();
     }
 
     fn add(&self, rec: &KeptSandbox, at: At, ending: bool) -> Reserved {
@@ -723,7 +723,7 @@ impl Keeper {
             && !self.closing.load(Ordering::SeqCst)
             && app.roles.gateway
             && !app.updater.draining()
-            && !app.image_missing.load(Ordering::SeqCst)
+            && !app.slots.image_missing()
     }
 
     /// Until when a sandbox waits that starts to do so `now`.
@@ -751,7 +751,7 @@ impl Keeper {
             i.set(At::Suspended);
         }
         let used = self.used(app);
-        if used < app.slots {
+        if used < app.slots.total() {
             return (old, true);
         }
         // One place is enough only if no more than the slots are in use.
@@ -761,7 +761,7 @@ impl Keeper {
             .filter(|i| i.look().at == At::Warm && i.waits().is_none())
             .filter(|i| !person.is_empty() && i.person == person)
             .min_by_key(|i| i.look().idle)
-            .filter(|_| used == app.slots && self.suspends(app));
+            .filter(|_| used == app.slots.total() && self.suspends(app));
         let free = own.is_some();
         if let Some(own) = own {
             self.suspend_soon(app, own);
@@ -914,7 +914,7 @@ impl Keeper {
     /// more than the slots, one is suspended (in the background) or given up:
     /// first one that only waits for a message, then the oldest.
     pub async fn make_room(self: &Arc<Self>, app: &Arc<App>) {
-        while self.used(app) > app.slots {
+        while self.used(app) > app.slots.total() {
             let Some(old) = self.longest(At::Warm) else {
                 return;
             };
@@ -1074,7 +1074,11 @@ impl Keeper {
 }
 
 fn live(app: &App, node: &str) -> bool {
-    app.board.live(app.now()).iter().any(|(n, _)| n == node)
+    app.slots
+        .board
+        .live(app.now())
+        .iter()
+        .any(|(n, _)| n == node)
 }
 
 /// The place of an idle sandbox for a runner that dials: it has no rights,

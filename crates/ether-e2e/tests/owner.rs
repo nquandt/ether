@@ -98,6 +98,8 @@ struct Spy {
     policies: std::sync::Mutex<BTreeMap<String, EgressPolicy>>,
     /// Each resume fails.
     no_resume: std::sync::atomic::AtomicBool,
+    /// A test that has it holds each create back.
+    hold: tokio::sync::Mutex<()>,
 }
 
 impl Spy {
@@ -109,6 +111,7 @@ impl Spy {
             calls: Default::default(),
             policies: Default::default(),
             no_resume: Default::default(),
+            hold: Default::default(),
         };
         (Arc::new(spy), rx)
     }
@@ -134,6 +137,7 @@ impl SandboxGroup for Spy {
         self.fake.probe().await
     }
     async fn create(&self, spec: &SandboxSpec) -> Result<SandboxRef, GroupError> {
+        drop(self.hold.lock().await);
         let sb = self.fake.create(spec).await?;
         let _ = self.created.send(spec.clone());
         Ok(sb)
@@ -751,9 +755,7 @@ async fn a_gateway_restart_reattaches_the_same_sandbox_at_the_next_epoch() {
     let b = w.start("node-b", Roles::BOTH).await;
     let nb = &b;
     until("node B's group probe", move || async move {
-        nb.app()
-            .group_shared
-            .load(std::sync::atomic::Ordering::SeqCst)
+        nb.app().slots.group_shared()
     })
     .await;
     shipped(&a, DEPLOYMENT).await;
@@ -826,9 +828,7 @@ async fn a_failed_model_call_stays_failed_on_the_next_gateway() {
     let b = w.start("node-b", Roles::BOTH).await;
     let nb = &b;
     until("node B's group probe", move || async move {
-        nb.app()
-            .group_shared
-            .load(std::sync::atomic::Ordering::SeqCst)
+        nb.app().slots.group_shared()
     })
     .await;
     shipped(&a, DEPLOYMENT).await;
@@ -877,9 +877,7 @@ async fn a_drain_sends_moved_and_the_next_gateway_adopts_at_once() {
     let b = w.start("node-b", Roles::BOTH).await;
     let nb = &b;
     until("node B's group probe", move || async move {
-        nb.app()
-            .group_shared
-            .load(std::sync::atomic::Ordering::SeqCst)
+        nb.app().slots.group_shared()
     })
     .await;
 
@@ -935,7 +933,7 @@ async fn a_control_only_node_steers_and_stops_through_the_store_and_tokens_are_c
     let token = token_of(&spec);
 
     // The control-only node offers runs nothing and has no sandbox routes.
-    assert!(c.app().board.mine().is_none());
+    assert!(c.app().slots.board.mine().is_none());
     assert_eq!(dial(c.gateway(), &token).await.err(), Some(404));
     let http = reqwest::Client::new();
     let gw = http
@@ -1038,7 +1036,7 @@ async fn a_control_only_node_steers_and_stops_through_the_store_and_tokens_are_c
     let r = get_run(&a, &p.run).await.unwrap();
     assert_eq!(r.holder, a.app().node_id, "node C never held the run");
     assert_eq!(r.lease_epoch, 1);
-    assert_eq!(c.app().running.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(c.app().slots.running(), 0);
     c.stop().await;
     a.stop().await;
 }
@@ -1246,9 +1244,7 @@ async fn a_gateway_that_dies_with_its_sandbox_restages_from_the_checkpoint() {
     let b = w.start("node-b", Roles::BOTH).await;
     let nb = &b;
     until("node B's group probe", move || async move {
-        nb.app()
-            .group_shared
-            .load(std::sync::atomic::Ordering::SeqCst)
+        nb.app().slots.group_shared()
     })
     .await;
     shipped(&a, DEPLOYMENT).await;

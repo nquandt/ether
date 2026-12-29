@@ -28,13 +28,9 @@ pub struct App {
     pub tools: Arc<ether_tools::Tools>,
     /// The helpers that the runs start (see [`ether_helpers`]).
     pub helpers: Arc<ether_helpers::Helpers>,
-    /// Sandbox slots on this node.
-    pub slots: usize,
-    /// The sandbox image is not on this computer yet: no runs until it is
-    /// (see [`crate::sandbox_image`]).
-    pub image_missing: Arc<std::sync::atomic::AtomicBool>,
-    /// The runs that run on this node now.
-    pub running: Arc<std::sync::atomic::AtomicUsize>,
+    /// The runs that this node does at the same time, and what it and the
+    /// others offer runs.
+    pub slots: Arc<crate::slots::Slots>,
     /// The folder of the built web client, if any.
     pub web_dir: Option<PathBuf>,
     /// Who acts on a Git host or a cloud, and with which credential.
@@ -70,8 +66,6 @@ pub struct App {
     pub local_sessions: Arc<ether_local_sessions::LocalSessions>,
     /// Wakes the PR loop at once, for example after a PR event.
     pub wake_prs: Arc<tokio::sync::Notify>,
-    /// The sandbox capacities of this node and the others, for dispatch.
-    pub board: Arc<crate::dispatch::Board>,
     /// Enterprise sign-in with Microsoft Entra ID, if the deployment sets it:
     /// then claim codes and invites are off.
     pub entra: Option<Arc<ether_sign_in::entra_sign_in::Entra>>,
@@ -87,10 +81,6 @@ pub struct App {
     pub wake_runs: Arc<tokio::sync::Notify>,
     /// Whether the traffic is here, for a new copy of a container.
     pub traffic: crate::handover::Traffic,
-    /// The node's sandbox group is shared (every gateway node reaches the
-    /// same sandboxes, as on ACA): a sandbox outlives its gateway, so a run
-    /// moves by reattach. Set by the group's probe.
-    pub group_shared: std::sync::atomic::AtomicBool,
     /// The connections of the runners in the sandboxes (see [`ether_runner_link`]).
     pub runner_link: Arc<ether_runner_link::RunnerLink>,
     /// The sandboxes that stay between the turns of their threads.

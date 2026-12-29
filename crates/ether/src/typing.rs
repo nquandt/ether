@@ -165,8 +165,8 @@ fn new_thread(
 fn best_node(app: &App, project: Option<&Project>) -> Option<String> {
     let needs = project.map(|p| p.needs.clone()).unwrap_or_default();
     let fits = |c: &ether_sandbox::sandbox::Capacity| crate::dispatch::qualifies(c, &needs);
-    let here = app.roles.gateway && app.board.mine().is_none_or(|c| fits(&c));
-    let mut nodes = app.board.live(app.now());
+    let here = app.roles.gateway && app.slots.board.mine().is_none_or(|c| fits(&c));
+    let mut nodes = app.slots.board.live(app.now());
     nodes.retain(|(_, c)| fits(c) && c.free > 0);
     if let Some(want) = project.and_then(|p| p.prefer_node.as_ref())
         && ((here && *want == app.node_id) || nodes.iter().any(|(n, _)| n == want))

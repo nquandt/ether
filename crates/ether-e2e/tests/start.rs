@@ -28,9 +28,7 @@ pub(super) async fn aca_node(w: &World) -> Node {
         })
         .await;
     until("the group probe", || async {
-        node.app()
-            .group_shared
-            .load(std::sync::atomic::Ordering::SeqCst)
+        node.app().slots.group_shared()
     })
     .await;
     node

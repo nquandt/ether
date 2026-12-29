@@ -542,7 +542,7 @@ async fn a_web_node_passes_the_hint_to_a_node_with_sandboxes() {
     let c = w.start("node-c", Roles::CONTROL).await;
     let n = &c;
     until("the board of the web node", move || async move {
-        !n.app().board.live(n.app().now()).is_empty()
+        !n.app().slots.board.live(n.app().now()).is_empty()
     })
     .await;
     types(&c, &ana, json!({})).await;

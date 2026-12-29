@@ -795,6 +795,7 @@ sequenceDiagram
 | Data objects and commands | [crates/ether-data/src/types.rs](../crates/ether-data/src/types.rs), [crates/ether-data/src/model.rs](../crates/ether-data/src/model.rs) |
 | How a run starts, gets an answer and stops, in the store: who it acts as, its model, its branches, its number, and what it takes over from the last run. Every feature that starts a run uses it. It has no route and no loop | [crates/ether-runs/](../crates/ether-runs/src/lib.rs) |
 | Runs, placement, PR loop | [crates/ether/src/runner.rs](../crates/ether/src/runner.rs) |
+| The slots of a node: how many runs it does now, and what it and the other nodes offer | [crates/ether/src/slots.rs](../crates/ether/src/slots.rs), [dispatch.rs](../crates/ether/src/dispatch.rs) |
 | Helpers: agents that an agent starts | [crates/ether-helpers/](../crates/ether-helpers/src/lib.rs), tests in [tests/helpers.rs](../crates/ether-e2e/tests/helpers.rs) |
 | The audit view and its file, and how long the records stay | [crates/ether-audit/](../crates/ether-audit/src/lib.rs); the records and their index: [audit.rs](../crates/ether-data/src/audit.rs) of `ether-data` |
 | Run numbers, progress and spend on the lists; what an agent works on now | [crates/ether-threads/src/progress.rs](../crates/ether-threads/src/progress.rs), [crates/ether-projects/src/agents.rs](../crates/ether-projects/src/agents.rs) |

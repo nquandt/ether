@@ -1,0 +1,223 @@
+//! The slots of a node: how many runs it does at the same time. A slot is free
+//! again however its run ends, and no two placements take the same one.
+
+use super::*;
+
+/// A node with one slot that keeps no sandbox after a run: what is taken is
+/// taken by a run.
+async fn one_slot(w: &World, name: &str) -> Node {
+    let a = w
+        .start_with(name, Roles::BOTH, |c| {
+            c.slots = 1;
+            c.sandbox_warm_ms = 0;
+            c.sandbox_keep_ms = 0;
+        })
+        .await;
+    probed(&a).await;
+    a
+}
+
+fn taken(node: &Node) -> usize {
+    node.app().slots.running()
+}
+
+async fn no_slot_taken(node: &Node) {
+    until("free slot", move || async move { taken(node) == 0 }).await;
+}
+
+/// `next` gets the only slot, does its turn, and gives it back.
+async fn has_the_slot(
+    node: &Node,
+    creates: &mut mpsc::UnboundedReceiver<SandboxSpec>,
+    next: &Posted,
+) {
+    let spec = next_create(creates).await;
+    assert_eq!(spec.name, sandbox_name(DEP, &next.run, 1));
+    assert_eq!(taken(node), 1);
+    let (_ws, _) = whole_turn(node, &spec, &next.run, S3).await;
+    let r = done_on(node, &next.run, &next.thread).await;
+    assert_eq!(r.state, RunState::Done, "{r:#?}");
+    no_slot_taken(node).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slot_is_free_again_after_a_run_that_worked_failed_or_was_stopped() {
+    let (w, mut creates) = world(4, true);
+    let a = one_slot(&w, "node-a").await;
+    let p = post_run(&a, "run-slot-done").await;
+    has_the_slot(&a, &mut creates, &p).await;
+
+    // It fails, is tried once more, and fails again: one slot all the time.
+    let failed = other_thread(&a, &p, "run-slot-failed").await;
+    for epoch in 1..=2 {
+        let spec = next_create(&mut creates).await;
+        assert_eq!(spec.name, sandbox_name(DEP, &failed.run, epoch));
+        assert_eq!(taken(&a), 1);
+        let mut ws = dial(a.gateway(), &runner_token_of(&spec)).await.unwrap();
+        hello_ops(&mut ws, &failed.run, epoch, &["ready"]).await;
+        until_frame(&mut ws, "turn", &mut Vec::new()).await;
+        let mut broken = message(1, "", "error");
+        if let Up::Message { error, .. } = &mut broken {
+            *error = Some("the stream broke".into());
+        }
+        send(&mut ws, &broken).await;
+        let end = Up::Settled {
+            seq: 2,
+            aborted: false,
+            steers: None,
+        };
+        send(&mut ws, &end).await;
+    }
+    let r = done_on(&a, &failed.run, &failed.thread).await;
+    assert_eq!(r.state, RunState::Failed, "{r:#?}");
+    no_slot_taken(&a).await;
+    let next = other_thread(&a, &p, "run-slot-after-failed").await;
+    has_the_slot(&a, &mut creates, &next).await;
+
+    let stopped = other_thread(&a, &p, "run-slot-stopped").await;
+    let spec = next_create(&mut creates).await;
+    let mut ws = dial(a.gateway(), &runner_token_of(&spec)).await.unwrap();
+    hello_ops(&mut ws, &stopped.run, 1, &["ready"]).await;
+    until_frame(&mut ws, "turn", &mut Vec::new()).await;
+    assert_eq!(taken(&a), 1);
+    let url = format!(
+        "http://{}/api/v1/s/{SPACE}/threads/{}/stop",
+        a.http(),
+        stopped.thread
+    );
+    let resp = reqwest::Client::new()
+        .post(url)
+        .header("cookie", &p.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let (na, rid) = (&a, stopped.run.as_str());
+    until("stopped run", move || async move {
+        get_run(na, rid)
+            .await
+            .is_some_and(|r| r.state == RunState::Stopped)
+    })
+    .await;
+    no_slot_taken(&a).await;
+    let next = other_thread(&a, &p, "run-slot-after-stopped").await;
+    has_the_slot(&a, &mut creates, &next).await;
+    a.stop().await;
+}
+
+/// Why the run waits, as the leader of its space wrote it.
+async fn waits_for_a_slot(node: &Node, run: &str) {
+    until("reason to wait", move || async move {
+        get_run(node, run)
+            .await
+            .is_some_and(|r| r.waiting.is_some_and(|w| w.contains("free slot")))
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_queued_runs_never_take_the_same_slot() {
+    let (w, mut creates) = world(1, true);
+    let a = one_slot(&w, "node-a").await;
+    let p = post_run(&a, "run-slot-first").await;
+    has_the_slot(&a, &mut creates, &p).await;
+
+    // Both are there before a placement can have one, as it reads them at once.
+    let hold = w.group.hold.lock().await;
+    let one = other_thread(&a, &p, "run-slot-one").await;
+    let two = other_thread(&a, &p, "run-slot-two").await;
+    let (na, r1) = (&a, one.run.as_str());
+    until("run with the slot", move || async move { taken(na) == 1 }).await;
+    let held = async |id: &str| get_run(na, id).await.unwrap().lease_epoch;
+    let first = held(r1).await == 1;
+    let (has, waits) = if first { (&one, &two) } else { (&two, &one) };
+    // The reason comes from the pass that then looks at the slots. A second
+    // one proves that the first pass is over. The sandbox of the other run is
+    // still in the making, so the slot is taken all the time.
+    for _ in 0..2 {
+        waits_for_a_slot(&a, &waits.run).await;
+        assert_eq!((held(&has.run).await, held(&waits.run).await), (1, 0));
+        assert_eq!(taken(&a), 1);
+        let clear = json!({"waiting": null});
+        a.app()
+            .spaces
+            .patch::<Run>(SPACE, &waits.run, clear)
+            .await
+            .unwrap();
+        a.app().wake_runs.notify_one();
+    }
+    drop(hold);
+    has_the_slot(&a, &mut creates, has).await;
+    has_the_slot(&a, &mut creates, waits).await;
+    assert_eq!(w.group.fake.creates(), 3);
+    a.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_people_who_type_at_the_same_moment_never_take_the_same_slot() {
+    let (w, _creates) = world(4, true);
+    let a = one_slot(&w, "node-a").await;
+    let app = a.app().clone();
+    for round in 0..50 {
+        let start = Arc::new(std::sync::Barrier::new(4));
+        let typists: Vec<_> = (0..4)
+            .map(|n| {
+                let (app, start) = (app.clone(), start.clone());
+                let rec: KeptSandbox = serde_json::from_value(json!({
+                    "id": format!("sb-type-{round}-{n}"), "space": SPACE, "thread": "",
+                    "person": format!("p-type-{n}"), "origin": "", "since": 1, "print": "x",
+                    "node": app.node_id, "acked": 0, "warm_until": u64::MAX,
+                    "until": u64::MAX, "idle": 0, "born": 0, "ready": false, "version": 0
+                }))
+                .unwrap();
+                std::thread::spawn(move || {
+                    start.wait();
+                    app.keeper.wait_for(&app, &rec).map(|place| (rec, place))
+                })
+            })
+            .collect();
+        let got: Vec<_> = typists
+            .into_iter()
+            .filter_map(|t| t.join().unwrap())
+            .collect();
+        assert_eq!(got.len(), 1, "round {round}");
+        assert_eq!(app.keeper.count(), (1, 0));
+        for (rec, place) in got {
+            app.keeper.cancel(&rec);
+            drop(place);
+        }
+    }
+    a.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_nodes_that_take_a_run_at_the_same_moment_one_gets_it() {
+    let (w, _creates) = world(4, true);
+    // Neither takes a run by itself, so the test does.
+    let a = w.start("node-a", Roles::CONTROL).await;
+    let b = w.start("node-b", Roles::CONTROL).await;
+    let p = post_run(&a, "run-slot-race").await;
+    let (na, nb) = (&a, &b);
+    for round in 1..=20 {
+        let take = |n: &Node| ether_data::model::Cmd::RunTake {
+            id: p.run.clone(),
+            node: n.app().node_id.clone(),
+            now: n.app().now(),
+            ttl: RUN_LEASE_MS,
+        };
+        let (x, y) = tokio::join!(
+            na.app().spaces.write(SPACE, take(na)),
+            nb.app().spaces.write(SPACE, take(nb)),
+        );
+        let got: Vec<_> = [x, y].into_iter().filter_map(Result::ok).collect();
+        assert_eq!(got, [json!(round)]);
+        let free = json!({"holder": "", "lease_until": 0});
+        na.app()
+            .spaces
+            .patch::<Run>(SPACE, &p.run, free)
+            .await
+            .unwrap();
+    }
+    b.stop().await;
+    a.stop().await;
+}

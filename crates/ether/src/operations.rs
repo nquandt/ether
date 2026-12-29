@@ -1,30 +1,25 @@
 //! What `ether-operations` needs from the runs and from the updater.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ether_core::Core;
 use ether_install::update::Updater;
 use ether_sandbox::sandbox::Capacity;
 
-use crate::dispatch::{self, Board};
 use crate::kept::Keeper;
+use crate::slots::Slots;
 
 /// The sandboxes of this node, and what the others say of theirs.
 pub struct Sandboxes {
-    pub board: Arc<Board>,
+    pub slots: Arc<Slots>,
     pub keeper: Arc<Keeper>,
-    pub image_missing: Arc<AtomicBool>,
-    pub running: Arc<AtomicUsize>,
 }
 
 impl ether_operations::Sandboxes for Sandboxes {
     /// The sandbox capacity of this node now, with the free slots and the time
     /// of this moment.
     fn mine(&self) -> Option<Capacity> {
-        let mut c = self.board.mine()?;
-        c.image_missing = self.image_missing.load(Ordering::SeqCst);
-        c.free = dispatch::free(&c, self.running());
+        let mut c = self.slots.now(self.slots.board.mine()?);
         let (idle, suspended) = self.keeper.count();
         c.idle = idle as u32;
         c.suspended = suspended as u32;
@@ -33,11 +28,11 @@ impl ether_operations::Sandboxes for Sandboxes {
     }
 
     fn others(&self) -> Vec<(String, Capacity)> {
-        self.board.live(ether_data::util::now_ms())
+        self.slots.board.live(ether_data::util::now_ms())
     }
 
     fn running(&self) -> usize {
-        self.running.load(Ordering::SeqCst)
+        self.slots.running()
     }
 }
 

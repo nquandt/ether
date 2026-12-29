@@ -7,7 +7,6 @@
 use ether_git::hosts::Host;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -37,11 +36,6 @@ use ether_sandbox::harness::{Pi, SandboxKind, Spec};
 use ether_sandbox::sandbox::Size;
 
 mod waiting;
-
-/// The runs that run on the node of `app` now.
-pub fn running_count(app: &App) -> usize {
-    app.running.load(Ordering::SeqCst)
-}
 
 /// Ether fixes a PR by itself at most this many times.
 const MAX_FIX_RUNS: u32 = 3;
@@ -441,10 +435,7 @@ impl Runner {
         if self.app.updater.draining() || !self.app.roles.gateway {
             return Ok(());
         }
-        let full = || {
-            self.app.image_missing.load(Ordering::SeqCst)
-                || running_count(&self.app) >= self.app.slots
-        };
+        let full = || self.app.slots.full();
         for space in self.spaces().await? {
             // A full node still reads the runs if it leads the space (the
             // queued reasons) or has an idle run to park for a queued one.
@@ -467,8 +458,8 @@ impl Runner {
             // The run leases are on the app clock (the wall clock; tests set
             // it), the same clock as the renewals in `Job::run`.
             let now = self.app.now();
-            let mine = self.app.board.mine();
-            let others = self.app.board.live(now);
+            let mine = self.app.slots.board.mine();
+            let others = self.app.slots.board.live(now);
             for r in runs.into_iter().rev() {
                 // A seeded run is for display only (see `crate::seed`).
                 if is_seed(&r.id) {
@@ -559,7 +550,7 @@ impl Runner {
             return;
         };
         let epoch = epoch.as_u64().unwrap_or(0);
-        self.app.running.fetch_add(1, Ordering::SeqCst);
+        self.app.slots.take();
         let me = self.clone();
         let space = space.to_string();
         let stop = stop.clone();
@@ -597,7 +588,7 @@ impl Runner {
         if info.state != ether_sandbox::sandbox::SandboxState::Running {
             return None;
         }
-        let shared = self.app.group_shared.load(Ordering::SeqCst);
+        let shared = self.app.slots.group_shared();
         if !shared
             && !info
                 .label(ether_sandbox::sandbox::LABEL_NODE)
@@ -645,10 +636,7 @@ impl Runner {
     ) {
         let mut all = others.to_vec();
         if let Some(m) = mine {
-            let mut m = m.clone();
-            m.image_missing = self.app.image_missing.load(Ordering::SeqCst);
-            m.free = crate::dispatch::free(&m, running_count(&self.app));
-            all.push((self.app.node_id.clone(), m));
+            all.push((self.app.node_id.clone(), self.app.slots.now(m.clone())));
         }
         let why = crate::dispatch::reason(&all, &r.needs, self.app.company());
         if why == r.waiting {
@@ -2365,7 +2353,7 @@ impl Job {
         if let Harness::Remote(r) = &mut pi {
             // No reconnect in time with the sandbox still there: in a shared
             // group another gateway may reach it; hand over, keep it.
-            if res.is_err() && r.gave_up_alive() && app.group_shared.load(Ordering::SeqCst) {
+            if res.is_err() && r.gave_up_alive() && app.slots.group_shared() {
                 res = Ok(End::Handover);
             }
             match &res {
@@ -2407,7 +2395,7 @@ impl Job {
         // In a shared group the sandbox outlives this node's hold on the
         // run: at a drain (or when another node took the run) it is let go,
         // not destroyed, and the next owner adopts it.
-        let shared = app.group_shared.load(Ordering::SeqCst);
+        let shared = app.slots.group_shared();
         match pi {
             Harness::Remote(r) if shared && matches!(res, Ok(End::Handover | End::Fenced)) => {
                 let conn = r.release();

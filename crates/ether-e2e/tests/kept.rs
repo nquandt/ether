@@ -12,6 +12,10 @@ use ether_data::types::{ActsAs, Agent, KeptSandbox, Project};
 
 use super::*;
 
+/// How many runs a node does at the same time.
+#[path = "slots.rs"]
+mod slots;
+
 /// The sandbox that starts when a person begins to type.
 #[path = "waiting.rs"]
 mod waiting;
@@ -41,7 +45,7 @@ impl Clock {
 
 async fn probed(node: &Node) {
     until("the group probe", move || async move {
-        node.app().group_shared.load(Ordering::SeqCst)
+        node.app().slots.group_shared()
     })
     .await;
 }
@@ -707,7 +711,7 @@ async fn a_machine_that_stops_deletes_its_own_idle_sandbox() {
     let a = w.start("node-a", Roles::BOTH).await;
     let n = &a;
     until("group probe", move || async move {
-        n.app().board.mine().is_some_and(|m| m.slots == 4)
+        n.app().slots.board.mine().is_some_and(|m| m.slots == 4)
     })
     .await;
     let p = post_run(&a, "run-local").await;
