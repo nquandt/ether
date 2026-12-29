@@ -10,6 +10,7 @@ pub use ether_client::{
     chat, chat_holder, chat_kept, chat_node, chat_session, chat_starter, chat_startup, chat_web,
     chat_window, chat_wire, client,
 };
+pub use ether_config::{config, container, feeds};
 pub use ether_core::spaces;
 pub use ether_git::{ado, device_flow, github, github_app, html_text};
 pub use ether_sandbox::{harness, sandbox};
@@ -26,15 +27,12 @@ pub mod checkpoint_key;
 pub mod client_program;
 pub mod client_update;
 pub mod computers;
-pub mod config;
 pub mod connections;
-pub mod container;
 pub mod copilot;
 pub mod directory;
 pub mod dispatch;
 pub mod egress_ca;
 pub mod egress_gw;
-pub mod feeds;
 pub mod files;
 pub mod first_start;
 pub mod forward;

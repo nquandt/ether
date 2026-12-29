@@ -1025,6 +1025,7 @@ dependencies = [
  "ether-api",
  "ether-bucket",
  "ether-client",
+ "ether-config",
  "ether-core",
  "ether-data",
  "ether-git",
@@ -1137,6 +1138,28 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "ether-config"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "data-encoding",
+ "ether-bucket",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-os",
+ "ether-release",
+ "ether-sandbox",
+ "ether-sign-in",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "utoipa",
 ]
 
 [[package]]

@@ -20,6 +20,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub use ether_data::util::normalize_url;
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -147,16 +148,6 @@ impl ClientFile {
             self.current = self.logins.last().map(|l| l.url.clone());
         }
         Some(login)
-    }
-}
-
-/// `127.0.0.1:4747/` → `http://127.0.0.1:4747`.
-pub fn normalize_url(url: &str) -> String {
-    let u = url.trim().trim_end_matches('/');
-    if u.contains("://") {
-        u.to_string()
-    } else {
-        format!("http://{u}")
     }
 }
 

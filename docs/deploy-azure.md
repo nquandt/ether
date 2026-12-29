@@ -15,7 +15,7 @@ What is in the repository:
 | Part | File |
 | --- | --- |
 | The server image | [deploy/server/Dockerfile](../deploy/server/Dockerfile), built by [.github/workflows/server-image.yml](../.github/workflows/server-image.yml) |
-| Container mode | `ether node run --container` ([container.rs](../crates/ether/src/container.rs)) |
+| Container mode | `ether node run --container` ([container.rs](../crates/ether-config/src/container.rs)) |
 | The template | [deploy/azure/main.bicep](../deploy/azure/main.bicep), example values in [main.example.bicepparam](../deploy/azure/main.example.bicepparam) |
 | The sandbox group (optional; runs use it with an internal environment and `sandboxImage`) | [deploy/azure/modules/sandbox-group.bicep](../deploy/azure/modules/sandbox-group.bicep) |
 | The preflight (read-only) | [deploy/azure/preflight.sh](../deploy/azure/preflight.sh) |

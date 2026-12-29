@@ -8,6 +8,7 @@
 //! newest manifest in the run's `runstate`. It encrypts the pieces of secret
 //! files, and removes what no manifest names any more.
 
+pub use ether_config::checkpoint::CheckpointKey;
 pub use ether_sandbox::names::ENV_KEY;
 use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
@@ -56,41 +57,6 @@ const RUN_CALLS: usize = 32;
 
 /// Deletes at the same time.
 const DELETES: usize = 8;
-
-/// The value of [`ENV_KEY`]. It never shows in `Debug` output.
-#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct CheckpointKey([u8; 32]);
-
-impl std::fmt::Debug for CheckpointKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("CheckpointKey(***)")
-    }
-}
-
-impl TryFrom<String> for CheckpointKey {
-    type Error = String;
-    fn try_from(s: String) -> Result<Self, String> {
-        BASE64
-            .decode(s.trim().as_bytes())
-            .ok()
-            .and_then(|b| b.try_into().ok())
-            .map(CheckpointKey)
-            .ok_or_else(|| "the checkpoint key must be the base64 of 32 random bytes".to_string())
-    }
-}
-
-impl CheckpointKey {
-    pub(crate) fn bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl From<CheckpointKey> for String {
-    fn from(k: CheckpointKey) -> String {
-        BASE64.encode(&k.0)
-    }
-}
 
 /// AES-256-GCM: a random nonce, then the ciphertext and its tag.
 fn seal(key: &[u8; 32], aad: &[u8], mut data: Vec<u8>) -> Result<Vec<u8>, String> {

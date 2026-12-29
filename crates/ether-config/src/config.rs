@@ -5,6 +5,7 @@ pub use ether_git::hosts::GitHosts;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ether_bucket::Location;
 use serde::{Deserialize, Serialize};
@@ -73,7 +74,7 @@ pub struct NodeConfig {
     pub bucket: Option<Location>,
     /// Where runs run: `microsandbox` (default), `aca`, or `host` (tests).
     #[serde(default = "default_sandbox")]
-    pub sandbox: crate::harness::SandboxKind,
+    pub sandbox: ether_sandbox::harness::SandboxKind,
     /// The folder of the built web app. Default: `web/dist` next to the binary.
     #[serde(default)]
     pub web: Option<PathBuf>,
@@ -142,7 +143,7 @@ pub struct NodeConfig {
     /// `--update-policy` give. The node writes them into the deployment
     /// only if it has no update settings yet.
     #[serde(default)]
-    pub update_seed: Option<crate::update::UpdateSeed>,
+    pub update_seed: Option<crate::updates::UpdateSeed>,
     /// The program folder that self-update replaces (`ether` and `web/`).
     /// Default: the folder of the running program.
     #[serde(default)]
@@ -159,7 +160,7 @@ pub struct NodeConfig {
     pub sandbox_idle_ms: u64,
     /// How long a sandbox stays up and connected after a turn, in ms, so the
     /// next message of the thread starts at once in it (see
-    /// [`crate::kept`]). It starts again after each turn. On a cloud group
+    /// `ether::kept`). It starts again after each turn. On a cloud group
     /// it costs compute for this time. 0: not at all. Default 15 min.
     #[serde(default = "default_sandbox_warm_ms")]
     pub sandbox_warm_ms: u64,
@@ -175,7 +176,7 @@ pub struct NodeConfig {
     pub sandbox_kept_max: Option<u32>,
     /// How long a sandbox waits for a message once a person begins to type,
     /// in ms: a new one for a new chat, or the suspended one of the thread
-    /// (see [`crate::kept`]). It has no rights before the message. At most
+    /// (see `ether::kept`). It has no rights before the message. At most
     /// one per person; a run takes its slot. On a cloud group it costs
     /// compute for this time. 0: no sandbox starts before a message.
     /// Default 2 min.
@@ -186,22 +187,22 @@ pub struct NodeConfig {
     /// ID, its region or endpoint, and the sign-in (a managed identity, or
     /// the Azure CLI for development). Default: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub aca: Option<crate::sandbox::aca::AcaConfig>,
+    pub aca: Option<ether_sandbox::sandbox::aca::AcaConfig>,
     /// Enterprise sign-in with Microsoft Entra ID (an Azure deployment):
     /// the tenant, the app registration, its credential and the two groups
     /// (owners, members). With it the provider is fixed and claim codes and
     /// invites are off. Default: none (a personal install claims with a
-    /// code). See [`crate::entra_sign_in`].
+    /// code). See [`ether_sign_in::entra_sign_in`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entra: Option<crate::entra_sign_in::EntraConfig>,
+    pub entra: Option<ether_sign_in::entra_sign_in::EntraConfig>,
     /// Seals the secret files (`.env` and such) in the checkpoints of runs:
     /// the base64 of 32 random bytes, the same on every gateway node.
     /// Default: the environment variable `ETHER_CHECKPOINT_KEY`, else a key
     /// derived from the Entra token key, else the Key Vault secret of a
     /// container, else the key that the nodes make and share. See
-    /// [`crate::checkpoint_key`].
+    /// `ether::checkpoint_key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checkpoint_key: Option<crate::step_files::CheckpointKey>,
+    pub checkpoint_key: Option<crate::checkpoint::CheckpointKey>,
     /// Make the key for secret files if the deployment has none. Default on.
     /// Off in a container, whose disk does not last: Key Vault has its key.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -209,9 +210,9 @@ pub struct NodeConfig {
     /// The key for secret files from Key Vault (container mode). It is never
     /// written to `config.json`.
     #[serde(skip)]
-    pub vault_checkpoint_key: Option<crate::step_files::CheckpointKey>,
+    pub vault_checkpoint_key: Option<crate::checkpoint::CheckpointKey>,
     /// This start found no sandbox image: the node gets it, and takes no
-    /// runs until then. Set by [`crate::node_group::check_slots`], never saved.
+    /// runs until then. Set by `ether::node_group::check_slots`, never saved.
     #[serde(skip)]
     pub sandbox_image_missing: bool,
     /// Encrypt the store in the bucket. Default (or the environment variable
@@ -219,7 +220,7 @@ pub struct NodeConfig {
     /// no if the nodes made it. `true` also takes a key that a node made:
     /// then keep a copy of `checkpoint.key`, without it all data is lost.
     /// `false` keeps a clear store clear; it does not decrypt one. See
-    /// [`crate::store_key`].
+    /// `ether::store_key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seal_store: Option<bool>,
     /// What this node does: `control` (the web app and the API), `gateway`
@@ -296,7 +297,7 @@ pub struct GatewayLimits {
     #[serde(default = "default_max_request_bytes")]
     pub max_request_bytes: u64,
     /// The longest time, in seconds, that one call waits for a model service
-    /// that is over its rate limit (see [`crate::throttle`]). Then the run
+    /// that is over its rate limit (see `ether::throttle`). Then the run
     /// fails. Default 30 minutes; 0: do not wait.
     #[serde(default = "default_max_wait_secs")]
     pub max_wait_secs: u64,
@@ -445,7 +446,7 @@ impl EgressConfig {
 
     /// `feeds` and the hosts of `packages`. A host of `feeds` stays as it is
     /// set there.
-    pub(crate) fn all_feeds(&self) -> Result<Vec<FeedHost>, String> {
+    pub fn all_feeds(&self) -> Result<Vec<FeedHost>, String> {
         let mut out = self.feeds.clone();
         for f in crate::feeds::parse(&self.packages)? {
             if !out.iter().any(|o| o.host.eq_ignore_ascii_case(&f.host)) {
@@ -471,6 +472,19 @@ pub struct FeedHost {
     pub upstream: Option<String>,
 }
 
+/// How long the runs get to hand over at a stop, by default
+/// (`stop_runs_ms`).
+pub const STOP_RUNS: Duration = Duration::from_secs(10);
+
+/// How long each later phase of a stop gets, by default (`stop_drain_ms`).
+pub const STOP_DRAIN: Duration = Duration::from_secs(3);
+
+/// The longest that a stop takes with these bounds: the runs, then the
+/// drain, then the mesh.
+pub fn stop_bound(runs: Duration, drain: Duration) -> Duration {
+    runs + drain * 2
+}
+
 /// The team space of a deployment.
 pub const DEFAULT_SPACE: &str = "default";
 
@@ -486,7 +500,7 @@ fn default_slots() -> usize {
 fn default_space_lease_ms() -> u64 {
     10_000
 }
-pub(crate) fn default_sandbox_idle_ms() -> u64 {
+pub fn default_sandbox_idle_ms() -> u64 {
     600_000
 }
 fn default_sandbox_warm_ms() -> u64 {
@@ -509,16 +523,16 @@ fn default_pr_poll_ms() -> u64 {
     30_000
 }
 fn default_stop_runs_ms() -> u64 {
-    crate::node::STOP_RUNS.as_millis() as u64
+    STOP_RUNS.as_millis() as u64
 }
 fn default_stop_drain_ms() -> u64 {
-    crate::node::STOP_DRAIN.as_millis() as u64
+    STOP_DRAIN.as_millis() as u64
 }
 fn default_ship_group_ms() -> u64 {
-    crate::spaces::SHIP_GROUP.as_millis() as u64
+    ether_core::spaces::SHIP_GROUP.as_millis() as u64
 }
-fn default_sandbox() -> crate::harness::SandboxKind {
-    crate::harness::SandboxKind::Microsandbox
+fn default_sandbox() -> ether_sandbox::harness::SandboxKind {
+    ether_sandbox::harness::SandboxKind::Microsandbox
 }
 
 impl NodeConfig {
@@ -571,10 +585,10 @@ impl NodeConfig {
 
     /// The longest that a stop of a node with this config takes: the runs,
     /// then the drain, then the mesh, each bounded.
-    pub fn stop_bound(&self) -> std::time::Duration {
-        crate::node::stop_bound(
-            std::time::Duration::from_millis(self.stop_runs_ms),
-            std::time::Duration::from_millis(self.stop_drain_ms),
+    pub fn stop_bound(&self) -> Duration {
+        stop_bound(
+            Duration::from_millis(self.stop_runs_ms),
+            Duration::from_millis(self.stop_drain_ms),
         )
     }
 
@@ -617,7 +631,7 @@ impl NodeConfig {
         })?;
         let raw: serde_json::Value = serde_json::from_slice(&raw).map_err(io::Error::other)?;
         if raw["sandbox"] == "docker" {
-            crate::log_line(OLD_DOCKER);
+            ether_data::log::log_line(OLD_DOCKER);
         }
         let cfg: Self = serde_json::from_value(raw).map_err(io::Error::other)?;
         // A wrong name stops the start, and does not close or open a host.
@@ -660,7 +674,7 @@ pub fn secure_dir(dir: &Path) -> io::Result<Option<String>> {
 /// listen address (a wildcard address as the loopback one).
 pub fn url_of_config(cfg: &NodeConfig) -> String {
     if let Some(b) = &cfg.base_url {
-        return crate::client::normalize_url(b);
+        return ether_data::util::normalize_url(b);
     }
     let http = cfg.http.trim();
     let http = if let Some(port) = http.strip_prefix("0.0.0.0:") {
@@ -670,13 +684,13 @@ pub fn url_of_config(cfg: &NodeConfig) -> String {
     } else {
         http.to_string()
     };
-    crate::client::normalize_url(&http)
+    ether_data::util::normalize_url(&http)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::SandboxKind;
+    use ether_sandbox::harness::SandboxKind;
 
     fn cfg() -> NodeConfig {
         NodeConfig::new(Path::new("referee"), vec![], NetworkKind::Direct)

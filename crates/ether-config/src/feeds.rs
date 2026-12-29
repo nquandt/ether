@@ -15,7 +15,7 @@
 //! releases have their own rule ([`crate::github_public`]).
 
 use crate::config::FeedHost;
-use crate::egress_gw;
+use crate::ruled;
 
 /// Where mise reads the version lists of its tools.
 const MISE_VERSIONS: (&str, Option<&str>) = ("mise-versions.jdx.dev", None);
@@ -205,7 +205,7 @@ fn add(out: &mut Vec<FeedHost>, host: &str, path: Option<&str>) {
 }
 
 /// A public DNS name, or `*.` and one: no scheme, port, path or address.
-pub(crate) fn check_host(h: &str) -> Result<(), String> {
+pub fn check_host(h: &str) -> Result<(), String> {
     let name = h.strip_prefix("*.").unwrap_or(h);
     let label = |l: &str| {
         !l.is_empty()
@@ -226,7 +226,7 @@ pub(crate) fn check_host(h: &str) -> Result<(), String> {
     if name.ends_with(".localhost") {
         return Err(format!("{h} is a loopback name"));
     }
-    if egress_gw::kind_of(name, &[]).is_some() || h == egress_gw::ADO_OLD {
+    if ruled::kind_of(name, &[]).is_some() || h == ruled::ADO_OLD {
         return Err(format!(
             "{h} is a Git host: it has its own rules and cannot be a feed"
         ));

@@ -1004,10 +1004,6 @@ pub fn local_base_url(listen: std::net::SocketAddr) -> String {
 /// Said under a link that uses [`local_base_url`].
 pub const LOCAL_LINK_NOTE: &str = "This link is this computer's own address. Through a port forward, a tunnel or a proxy, open the same path at your base URL (set it with `--base-url` to see it here).";
 
-/// How long the runs get to hand over at a stop, by default
-/// (`stop_runs_ms`).
-pub const STOP_RUNS: Duration = Duration::from_secs(10);
-
 /// How long `ether status` and the Nodes page wait for each peer (a store
 /// move keeps the full connect timeout: it must not miss a slow peer). The peers are called at the same time, so a peer that is off costs
 /// this once, not the network's connect timeout per peer.
@@ -1016,15 +1012,6 @@ pub const PEER_PING_LIMIT: Duration = Duration::from_secs(3);
 /// The mesh phase of a stop for a restart into a new version, when no other
 /// node is known (see [`Node::stop`]).
 pub const MESH_ALONE: Duration = Duration::from_millis(100);
-
-/// How long each later phase of a stop gets, by default (`stop_drain_ms`).
-pub const STOP_DRAIN: Duration = Duration::from_secs(3);
-
-/// The longest that a stop takes with these bounds: the runs, then the
-/// drain, then the mesh.
-pub fn stop_bound(runs: Duration, drain: Duration) -> Duration {
-    runs + drain * 2
-}
 
 /// How long a service manager waits for the node to stop before it kills
 /// it (systemd `TimeoutStopSec`, launchd `ExitTimeOut`). Well above the stop
@@ -2542,7 +2529,7 @@ mod tests {
         p.push("http", Duration::from_millis(3));
         p.push("mesh", Duration::from_millis(100));
         assert_eq!(p.line(), "stop: http 3 ms, mesh 100 ms (total 103 ms)");
-        assert!(MESH_ALONE < STOP_DRAIN);
+        assert!(MESH_ALONE < crate::config::STOP_DRAIN);
     }
 
     /// The service managers wait longer than a stop with the default config

@@ -129,6 +129,16 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// `127.0.0.1:4747/` → `http://127.0.0.1:4747`.
+pub fn normalize_url(url: &str) -> String {
+    let u = url.trim().trim_end_matches('/');
+    if u.contains("://") {
+        u.to_string()
+    } else {
+        format!("http://{u}")
+    }
+}
+
 /// HMAC-SHA256 (RFC 2104).
 pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
     const BLOCK: usize = 64;

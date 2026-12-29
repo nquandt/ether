@@ -3,7 +3,7 @@
 //! --container` or `ETHER_CONTAINER=1`.
 //!
 //! - **The image is the version.** The node never updates itself
-//!   ([`crate::update::Supervisor::Image`]); the Updates page says that a
+//!   (`ether::update::Supervisor::Image`); the Updates page says that a
 //!   redeploy with a newer image tag updates it.
 //! - **No service install.** The platform starts and restarts the node.
 //! - **Settings from the environment.** `config.json` is written from the
@@ -26,9 +26,9 @@ pub use ether_sign_in::key_vault::{
     Env, KEY_VAULT_API, KeyVault, SecretStore, check_secret_name, check_vault_url, get,
 };
 
+use crate::checkpoint::CheckpointKey;
 use crate::config::{NetworkKind, NodeConfig};
-use crate::sandbox::aca::{AcaAuth, AcaConfig};
-use crate::step_files::CheckpointKey;
+use ether_sandbox::sandbox::aca::{AcaAuth, AcaConfig};
 
 /// Turns container mode on (`1`, `true`, `yes`).
 pub const ENV_CONTAINER: &str = "ETHER_CONTAINER";
@@ -96,9 +96,9 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_EGRESS_FEEDS` | none: the package hosts that sandboxes may read: presets and hosts, comma-separated (see [`crate::feeds`]) |
 /// | `ETHER_EGRESS_ADO_FEEDS` | none: the private Azure Artifacts feeds that sandboxes may read as their run's identity: `<org>/<project>/<feed>`, `<org>/<feed>` or `<org>`, comma-separated (see [`crate::ado_feeds`]) |
 /// | `ETHER_EGRESS_GITHUB` | `on`: the public GitHub repositories that sandboxes may read: `on`, `off`, or owners and repositories, comma-separated (see [`crate::github_public`]) |
-/// | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key, else the Key Vault secret `ether-checkpoint-key`, else the key of another node; with none, secret files (`.env` and such) are not in the checkpoints. Base64 of 32 random bytes (see [`crate::checkpoint_key`]) |
-/// | `ETHER_SEAL_STORE` | `on` with a key from a setting or Key Vault: the store in the bucket is encrypted. `off` keeps a clear store clear (see [`crate::store_key`]) |
-/// | `ETHER_ENTRA_*` | none: enterprise sign-in with Microsoft Entra ID (see [`crate::entra_sign_in::EntraConfig::from_env`]) |
+/// | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key, else the Key Vault secret `ether-checkpoint-key`, else the key of another node; with none, secret files (`.env` and such) are not in the checkpoints. Base64 of 32 random bytes (see `ether::checkpoint_key`) |
+/// | `ETHER_SEAL_STORE` | `on` with a key from a setting or Key Vault: the store in the bucket is encrypted. `off` keeps a clear store clear (see `ether::store_key`) |
+/// | `ETHER_ENTRA_*` | none: enterprise sign-in with Microsoft Entra ID (see [`ether_sign_in::entra_sign_in::EntraConfig::from_env`]) |
 ///
 /// With an ACA group the node's sandbox kind is `aca`: its runs go to the
 /// group (when `ETHER_SLOTS` is above 0 and the group has what runs need).
@@ -179,12 +179,12 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
         cfg.egress.github = crate::github_public::PublicGithub::parse(&g)
             .map_err(|e| format!("ETHER_EGRESS_GITHUB: {e}"))?;
     }
-    cfg.entra = crate::entra_sign_in::EntraConfig::from_env(env)?;
+    cfg.entra = ether_sign_in::entra_sign_in::EntraConfig::from_env(env)?;
     if let Some(r) = get(env, "ETHER_ROLES") {
         cfg.roles = crate::config::Roles::parse(&r).map_err(|e| format!("ETHER_ROLES: {e}"))?;
     }
     if cfg.aca.is_some() {
-        cfg.sandbox = crate::harness::SandboxKind::Aca;
+        cfg.sandbox = ether_sandbox::harness::SandboxKind::Aca;
     }
     Ok(cfg)
 }
@@ -233,16 +233,18 @@ fn aca_from_env(env: &impl Env) -> Result<Option<AcaConfig>, String> {
     aca.node_url = get(env, "ETHER_ACA_NODE_URL");
     aca.egress_gateway = get(env, "ETHER_ACA_EGRESS_GATEWAY");
     if let Some(g) = &aca.egress_gateway {
-        crate::sandbox::aca::gateway_host(g)
+        ether_sandbox::sandbox::aca::gateway_host(g)
             .map_err(|e| format!("ETHER_ACA_EGRESS_GATEWAY: {e}"))?;
     }
     // A value that is set is checked now; a missing one only means no runs
     // (the start says so).
     if let Some(image) = &aca.image {
-        crate::sandbox::aca::check_image(image).map_err(|e| format!("ETHER_ACA_IMAGE: {e}"))?;
+        ether_sandbox::sandbox::aca::check_image(image)
+            .map_err(|e| format!("ETHER_ACA_IMAGE: {e}"))?;
     }
     if let Some(url) = &aca.node_url {
-        crate::sandbox::aca::node_address(url).map_err(|e| format!("ETHER_ACA_NODE_URL: {e}"))?;
+        ether_sandbox::sandbox::aca::node_address(url)
+            .map_err(|e| format!("ETHER_ACA_NODE_URL: {e}"))?;
     }
     Ok(Some(aca))
 }
@@ -485,7 +487,7 @@ mod tests {
         assert_eq!(aca.max_sandboxes, defaults.max_sandboxes);
         assert_eq!(aca.blocked_identities, defaults.blocked_identities);
         assert_eq!(aca.auto_suspend_secs, None);
-        assert_eq!(c.sandbox, crate::harness::SandboxKind::Aca);
+        assert_eq!(c.sandbox, ether_sandbox::harness::SandboxKind::Aca);
         // No image and no address of the node: no runs, and the start says
         // which setting is missing.
         assert!(aca.runs().unwrap_err().contains("ETHER_ACA_IMAGE"));
@@ -630,7 +632,7 @@ mod tests {
         assert!(with("none").unwrap().egress.feeds.is_empty());
 
         let c = with("node, npm, packages.example.com").unwrap();
-        let ruled = crate::egress_gw::ruled_hosts(&c.egress);
+        let ruled = crate::ruled::ruled_hosts(&c.egress);
         for h in ["nodejs.org", "registry.npmjs.org", "packages.example.com"] {
             assert!(ruled.iter().any(|r| r == h), "{h}: {ruled:?}");
         }
@@ -670,7 +672,7 @@ mod tests {
             e.extend_from_slice(v);
             let c = config_from_env(&env_of(&e))?;
             Ok::<_, String>((
-                crate::egress_gw::ruled_hosts(&c.egress)
+                crate::ruled::ruled_hosts(&c.egress)
                     .iter()
                     .any(|h| h == crate::github_public::RAW),
                 c.egress.github.to_string(),
