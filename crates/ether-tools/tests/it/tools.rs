@@ -2,7 +2,7 @@
 //! comes again, and the log.
 
 use axum::http::StatusCode;
-use ether_data::tool_types::{ToolCall, ToolCard, ToolResult};
+use ether_data::tool_types::{CardState, ToolCall, ToolCard, ToolResult};
 use ether_data::types::{Agent, Person, Project, Run, Thread};
 use ether_testkit::core_grouped;
 use serde_json::{Value, json};
@@ -399,6 +399,31 @@ async fn a_declined_card_does_nothing() {
         ["You declined: Archive the project Garden"]
     );
     assert_eq!(w.ana.ok("GET", "/cards", None).await, json!([]));
+}
+
+/// The space of a card is not enough: only the person whom it asks answers it.
+#[tokio::test]
+async fn a_card_for_another_person_is_no_card() {
+    let mut w = world("tools-other-card").await;
+    let run = w.ana_run.clone();
+    let off = json!({"project": "Garden"});
+    run.ok("ether_project_archive", off).await;
+    let id = s(&w.ana.ok("GET", "/cards", None).await[0]["id"]);
+    let sp = w.core.spaces.clone();
+    let for_ben = json!({ "person": w.ben_id });
+    sp.patch::<ToolCard>(&w.ana_space, &id, for_ben)
+        .await
+        .unwrap();
+    for approve in [true, false] {
+        let answer = Some(json!({ "approve": approve }));
+        let path = format!("/cards/{id}");
+        let (st, v) = w.ana.send("POST", &path, answer).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{v}");
+    }
+    let card = sp.get::<ToolCard>(&w.ana_space, &id).await.unwrap();
+    assert_eq!(card.unwrap().state, CardState::Waiting);
+    let garden = sp.get::<Project>(&w.team, &w.garden).await.unwrap();
+    assert_eq!(garden.unwrap().archived, None);
 }
 
 /// Text goes from a person's own space to other people only by a card. A

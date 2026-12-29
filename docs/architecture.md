@@ -777,7 +777,8 @@ sequenceDiagram
 | What an owner sees and does about the deployment: the nodes, their certificates, the storage and its move, the settings of the updates, the system view of a company, the keys of the issuer | [crates/ether-operations/](../crates/ether-operations/src/lib.rs); with nodes [certs.rs](../crates/ether-e2e/tests/certs.rs), [storage.rs](../crates/ether-e2e/tests/storage.rs), [updates.rs](../crates/ether-e2e/tests/updates.rs), [system.rs](../crates/ether-e2e/tests/system.rs) |
 | Spaces: local store, routing to the leader, ship before answer | [crates/ether-core/src/spaces.rs](../crates/ether-core/src/spaces.rs) |
 | Whole-request forwarding | [crates/ether/src/forward.rs](../crates/ether/src/forward.rs) |
-| HTTP API and router | [crates/ether/src/api.rs](../crates/ether/src/api.rs) |
+| HTTP listener, router and API document | [crates/ether/src/api.rs](../crates/ether/src/api.rs) |
+| Version and event stream | [crates/ether/src/events.rs](../crates/ether/src/events.rs) |
 | The HTTP crate: who may ask (`Gate`, `Me`), the errors and results of the handlers, the rules for the node of a request (`Rule`), how a feature asks another node (`Nodes`), and who may read and change a project or a thread. It knows no feature | [crates/ether-http/](../crates/ether-http/src/lib.rs), tests of the last in [tests/work.rs](../crates/ether-http/tests/work.rs) |
 | The data crate: stored types, commands, queries, the index of recall and of the audit, small helpers. It has no network, no node and no HTTP | [crates/ether-data/](../crates/ether-data/src/lib.rs) |
 | The sandbox crate: the groups (microsandbox, Azure Container Apps, host for tests), the egress proxy, the images. It knows no node and no space; the node picks its groups from its settings in `node_group.rs` | [crates/ether-sandbox/](../crates/ether-sandbox/src/lib.rs), [crates/ether/src/node_group.rs](../crates/ether/src/node_group.rs) |
