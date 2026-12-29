@@ -673,6 +673,177 @@ mod tests {
         assert_eq!(needs("/threads"), None);
     }
 
+    /// Where a request goes, as text: `here`; the space whose leader serves
+    /// it, with what that leader must know; the capability of the node that
+    /// the settings choose. `, asked`: a node that does not lead the
+    /// deployment space takes it too, from another node.
+    fn way(method: &str, path: &str) -> String {
+        let method = method.parse().unwrap();
+        let chosen = path.starts_with("/speech/dictations");
+        let to = match target(&method, path) {
+            _ if chosen => format!("chosen {}", ether_dictation::CAP_SPEECH),
+            Some(space) => match needs(path) {
+                Some(cap) => format!("{space} {cap}"),
+                None => space,
+            },
+            None => "here".into(),
+        };
+        let asked = path == HINT || ether_dictation::forwards(path);
+        if asked { format!("{to}, asked") } else { to }
+    }
+
+    #[test]
+    fn each_request_goes_to_its_node() {
+        let all = "GET POST PUT PATCH DELETE";
+        let table = [
+            // The leader of the space of the path.
+            (all, "/s/sam/threads", "sam"),
+            (all, "/s/sam/threads/th_1", "sam"),
+            (all, "/s/sam/threads/th_1/messages", "sam"),
+            (all, "/s/sam", "sam"),
+            (all, "/s/sam/threads/th_1/files", "sam files/1"),
+            (all, "/s/sam/threads/th_1/files/f_1/content", "sam files/1"),
+            (all, "/s/sam/local", "sam local/1"),
+            (all, "/s/sam/local/th_1/turn", "sam local/1"),
+            (all, "/s/sam/localhost", "sam"),
+            (all, "/s/sam/computers", "sam computers/1"),
+            (
+                all,
+                "/s/sam/computers/c_1/starts/s_1/take",
+                "sam computers/1",
+            ),
+            (all, "/s/", "here"),
+            (all, "/s//threads", "here"),
+            (all, "/s//local", "here"),
+            (all, "/s", "here"),
+            // The leader of the deployment space.
+            ("GET PATCH", "/me", "deployment"),
+            ("POST PUT DELETE", "/me", "here"),
+            (all, "/me/space-nodes/n_1", "deployment"),
+            (all, "/me/space-nodes", "here"),
+            (all, "/me/space-nodes/n_1/more", "here"),
+            (all, "/me/devices", "here"),
+            (all, "/me/push", "here"),
+            (all, "/people", "deployment"),
+            (all, "/people/p_1/access", "deployment"),
+            (all, "/agents/a_1/runs", "deployment"),
+            (all, "/threads", "deployment"),
+            (all, "/quick/th_1/keep", "deployment"),
+            (all, "/inbox/i_1", "deployment"),
+            (all, "//threads", "deployment"),
+            (all, "/threadsX", "here"),
+            (all, "/backends", "deployment"),
+            ("GET POST PUT PATCH", "/backends/be_1", "deployment"),
+            ("DELETE", "/backends/be_1", "here"),
+            ("DELETE", "/backends", "deployment"),
+            ("DELETE", "/backends/be_1/models", "deployment"),
+            (all, "/git", "deployment"),
+            (all, "/git/git_1/repos", "deployment"),
+            (all, "/git/github-app", "here"),
+            (all, "/git/github-app/created", "here"),
+            (all, "/git/github-app/git_1/install", "here"),
+            (all, "/git/github-apps", "deployment"),
+            (all, "/private-feeds", "deployment private-feeds/1"),
+            (all, "/private-feeds/pf_1", "deployment private-feeds/1"),
+            (all, "/private-feeds/pf_1/check", "here"),
+            (
+                all,
+                "/private-feeds/pf_1/check/x",
+                "deployment private-feeds/1",
+            ),
+            (all, "/projects", "deployment"),
+            (all, "/projects/p_1", "deployment"),
+            (all, "/projects/p_1/schedules", "deployment"),
+            (all, "/projects/p_1/join", "deployment directory/1"),
+            (all, "/projects/p_1/join/x", "deployment"),
+            (all, "/projects/p_1/import", "deployment import/1"),
+            (all, "/projects/p_1/import/work", "deployment import/1"),
+            (all, "/projects/p_1/work-source", "deployment work-source/1"),
+            (
+                all,
+                "/projects/p_1/work-source/items",
+                "deployment work-source/1",
+            ),
+            (all, "/work", "deployment"),
+            (all, "/work/w_1", "deployment"),
+            (all, "/work/w_1/source-comments", "deployment work-source/1"),
+            (all, "/work/w_1/source-comments/x", "deployment"),
+            // Voice to text, and the hint that a person types.
+            (all, "/speech", "here, asked"),
+            (all, "/speech/", "here"),
+            (all, "/speech/nodes", "here"),
+            (all, "/speech/dictations", "chosen speech/1, asked"),
+            (all, "/speech/dictations/dc_1", "chosen speech/1, asked"),
+            (
+                all,
+                "/speech/dictations/dc_1/audio",
+                "chosen speech/1, asked",
+            ),
+            (all, "/typing", "here, asked"),
+            (all, "/typing/x", "here"),
+            // With no session, and what is about this node.
+            (all, "/version", "here"),
+            (all, "/setup", "here"),
+            (all, "/claim", "here"),
+            (all, "/claim/check", "here"),
+            (all, "/sign-out", "here"),
+            (all, "/pair", "here"),
+            (all, "/pair/status", "here"),
+            (all, "/pairings/x", "here"),
+            (all, "/oidc", "here"),
+            (all, "/oidc/start", "here"),
+            (all, "/oidc/callback", "here"),
+            (all, "/reach", "here"),
+            (all, "/deployment", "here"),
+            (all, "/deployment/storage", "here"),
+            (all, "/nodes", "here"),
+            (all, "/system", "here"),
+            (all, "/updates", "here"),
+            (all, "/events", "here"),
+            (all, "/search", "here"),
+            (all, "/audit", "here"),
+            (all, "/certificates", "here"),
+            (all, "/cards", "here"),
+            (all, "/copilot/sign-in", "here"),
+            (all, "/", "here"),
+            (all, "/none", "here"),
+        ];
+        for (methods, path, want) in table {
+            for method in methods.split(' ') {
+                assert_eq!(way(method, path), want, "{method} {path}");
+            }
+        }
+    }
+
+    /// Nodes of other versions read these, and write them.
+    #[test]
+    fn the_messages_keep_their_form() {
+        let env = Envelope {
+            space: "sam".into(),
+            method: "POST".into(),
+            uri: "/s/sam/threads?a=1".into(),
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: b"{}".to_vec(),
+            proof: Some("p".into()),
+        };
+        let form = r#"{"space":"sam","method":"POST","uri":"/s/sam/threads?a=1","headers":[["content-type","application/json"]],"body":[123,125],"proof":"p"}"#;
+        assert_eq!(serde_json::to_string(&env).unwrap(), form);
+        // An earlier version names a person, and has no proof.
+        let old = form.replace(r#""proof":"p""#, r#""person":"p_1""#);
+        let old: Envelope = serde_json::from_str(&old).unwrap();
+        assert_eq!((old.uri.as_str(), old.proof), ("/s/sam/threads?a=1", None));
+
+        let head = Head {
+            status: 200,
+            headers: vec![("etag".into(), "1".into())],
+            moved: false,
+        };
+        let form = r#"{"status":200,"headers":[["etag","1"]],"moved":false}"#;
+        assert_eq!(serde_json::to_string(&head).unwrap(), form);
+        let old: Head = serde_json::from_str(r#"{"status":200,"headers":[]}"#).unwrap();
+        assert!(!old.moved);
+    }
+
     #[test]
     fn the_cookie_does_not_go_to_the_leader() {
         assert!(hop("cookie"));
