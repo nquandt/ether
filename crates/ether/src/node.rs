@@ -231,7 +231,7 @@ impl Node {
             ether_local_sessions::CAP_COMPUTERS.to_string(),
             ether_import::CAP_IMPORT.to_string(),
             ether_feeds::CAP_PRIVATE_FEEDS.to_string(),
-            crate::directory::CAP_DIRECTORY.to_string(),
+            ether_projects::CAP_DIRECTORY.to_string(),
             ether_automation::CAP_WORK_SOURCE.to_string(),
         ];
         if ether_dictation::supported(container) {
@@ -309,6 +309,9 @@ impl Node {
         let audit = ether_audit::Audit::new(core.clone(), gate.clone(), cfg.audit_days);
         let files = ether_files::Files::new(core.clone(), gate.clone());
         let import = ether_import::Import::new(core.clone(), gate.clone());
+        let outbox = ether_outbox::Outbox::new(core.clone(), credentials.clone());
+        let projects =
+            ether_projects::Projects::new(core.clone(), gate.clone(), credentials.clone());
         let connections = ether_connections::Connections::new(gate.clone(), credentials.clone());
         let model_hosts = ether_model_hosts::ModelHosts::new(
             cfg.copilot_hosts.clone(),
@@ -374,6 +377,7 @@ impl Node {
             Arc::new(crate::tools::Computers(operations.clone())),
         );
         let wake_prs = Arc::<tokio::sync::Notify>::default();
+        let wake_runs = Arc::<tokio::sync::Notify>::default();
         // What a removal of a person asks of the other features is in the app too.
         let app = Arc::new_cyclic(|app| {
             let people = ether_people::People::new(
@@ -382,6 +386,7 @@ impl Node {
                 credentials.clone(),
                 Arc::new(crate::people::Leavers(app.clone())),
             );
+            let local_sessions = crate::local_sessions::new(app, &core, &gate, cfg.gateway_limits);
             App {
                 automation: ether_automation::Automation::new(
                     core.clone(),
@@ -396,13 +401,21 @@ impl Node {
                     Arc::new(crate::tools::Calls(tools.clone())),
                 ),
                 tools,
+                threads: ether_threads::Threads::new(
+                    core.clone(),
+                    gate.clone(),
+                    Arc::new(crate::threads::Terminals(local_sessions.clone())),
+                    wake_runs.clone(),
+                    outbox.kick.clone(),
+                ),
                 people,
-                local_sessions: crate::local_sessions::new(app, &core, &gate, cfg.gateway_limits),
+                local_sessions,
                 core,
                 gate,
                 audit,
                 files,
                 import,
+                projects,
                 slots: cfg.slots,
                 image_missing,
                 web_dir,
@@ -415,7 +428,7 @@ impl Node {
                 shelf: crate::get::Shelf::default(),
                 updater,
                 operations,
-                outbox: Default::default(),
+                outbox,
                 problems,
                 private_feeds,
                 notifications,
@@ -425,7 +438,7 @@ impl Node {
                 entra,
                 checkpoint_keys,
                 roles: cfg.roles,
-                wake_runs: Default::default(),
+                wake_runs,
                 traffic: Default::default(),
                 group_shared: Default::default(),
                 runner_key: Default::default(),
@@ -787,7 +800,7 @@ impl Node {
         if cfg.outbox {
             tasks.push((
                 "the outbox",
-                crate::outbox::spawn(app.clone(), stopped.clone()),
+                ether_outbox::spawn(app.outbox.clone(), stopped.clone()),
             ));
         }
         // The runner.

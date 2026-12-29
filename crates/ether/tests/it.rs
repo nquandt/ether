@@ -27,8 +27,6 @@ mod cli;
 mod gate;
 mod gateway;
 mod git_route;
-mod outbox;
-mod quick;
 mod recall;
 mod seams;
 mod settings;

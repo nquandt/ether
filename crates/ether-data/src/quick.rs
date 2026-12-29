@@ -1,5 +1,5 @@
 //! What a run in a quick chat must know. The quick chats themselves are in
-//! `ether::quick`.
+//! `ether_threads::quick`.
 
 use crate::types::Thread;
 

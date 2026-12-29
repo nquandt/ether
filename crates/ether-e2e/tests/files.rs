@@ -182,7 +182,7 @@ async fn the_files_go_with_the_thread() {
     let done = json!({"state": "done"});
     sp.patch::<Run>(&run.space, &run.run, done).await.unwrap();
     let late = app.now() + 48 * 3600 * 1000;
-    let closed = ether::quick::sweep(app, late).await.unwrap();
+    let closed = ether_threads::quick::sweep(app, late).await.unwrap();
     assert_eq!(closed, std::slice::from_ref(&run.thread));
     let keys = ether_lease::ObjectStore::list(&bucket, &at).await.unwrap();
     assert!(keys.is_empty(), "{keys:?}");

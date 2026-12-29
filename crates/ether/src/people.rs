@@ -46,7 +46,7 @@ impl Leaving for Leavers {
         person: &'a str,
     ) -> BoxFuture<'a, Res<()>> {
         Box::pin(async move {
-            crate::directory::close(&self.app()?.core, space, project, person, false).await
+            ether_work::join::close(&self.app()?.core, space, project, person, false).await
         })
     }
 }

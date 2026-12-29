@@ -13,6 +13,9 @@
 //! and the marker in its body, a comment by its marker. The result goes into
 //! the row, in the same write as what follows from it (the PR of the run,
 //! the Inbox item).
+//!
+//! `ether` makes one [`Outbox`] and starts its loop with [`spawn`]. Who asks for
+//! an effect only writes it: the builders are in `ether_data::effects`.
 
 use ether_data::model::ALREADY_DONE;
 use std::future::Future;
@@ -22,9 +25,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::app::App;
 use ether_core::Core;
-use ether_core::spaces::{Res, SpaceError};
+use ether_core::spaces::Res;
 use ether_data::effects::{
     AddComment, COMMENT, CommentOn, OPEN_PR, OpenPr, comment, source_comment,
 };
@@ -35,6 +37,8 @@ use ether_data::types::{
 };
 use ether_data::util::key_id;
 use ether_git::hosts::Host;
+use ether_identity::Credentials;
+use tokio::sync::Notify;
 
 /// Tries of an effect before it waits for a person (Retry in the Inbox).
 pub const MAX_ATTEMPTS: u64 = 6;
@@ -114,7 +118,7 @@ pub trait Hosts: Send + Sync {
 
 /// A space of a running node.
 pub struct NodeSpace {
-    pub app: Arc<App>,
+    pub app: Arc<Outbox>,
     pub space: String,
 }
 
@@ -145,7 +149,7 @@ impl SpaceIo for NodeSpace {
 }
 
 /// The Git connections of a running node.
-pub struct NodeHosts(pub Arc<App>);
+pub struct NodeHosts(pub Arc<Outbox>);
 
 impl Hosts for NodeHosts {
     async fn host(&self, host: GitHost, acts_as: &ActsAs, repo: &str) -> Result<Host, String> {
@@ -156,11 +160,33 @@ impl Hosts for NodeHosts {
     }
 }
 
-/// The node side of the outbox: a wake-up and one drain at a time.
-#[derive(Default)]
-pub struct Ctl {
-    pub kick: tokio::sync::Notify,
+/// The outbox of a node: a wake-up and one drain at a time.
+pub struct Outbox {
+    core: Arc<Core>,
+    credentials: Arc<Credentials>,
+    /// Drains at once, for an effect that is new or due again.
+    pub kick: Arc<Notify>,
     busy: tokio::sync::Mutex<()>,
+}
+
+impl Outbox {
+    /// `credentials` are the ones of the node: an effect goes out as the one
+    /// that it names.
+    pub fn new(core: Arc<Core>, credentials: Arc<Credentials>) -> Arc<Outbox> {
+        Arc::new(Outbox {
+            core,
+            credentials,
+            kick: Arc::default(),
+            busy: Default::default(),
+        })
+    }
+}
+
+impl std::ops::Deref for Outbox {
+    type Target = Core;
+    fn deref(&self) -> &Core {
+        &self.core
+    }
 }
 
 // ---- Carrying effects out ----
@@ -698,25 +724,10 @@ pub async fn fail<I: SpaceIo>(io: &I, e: &Effect, err: &str, now: u64) -> Result
     Ok(true)
 }
 
-/// Retry from the Inbox: the effect is due again at once.
-pub async fn retry(app: &App, space: &str, key: &str) -> Result<(), SpaceError> {
-    app.spaces
-        .write(
-            space,
-            Cmd::OutboxRetry {
-                key: key.into(),
-                now: app.now(),
-            },
-        )
-        .await?;
-    app.outbox.kick.notify_one();
-    Ok(())
-}
-
 /// The drain loop of a node: on the spaces that it leads, at each write
 /// and every few seconds (for effects that wait for their next try).
 pub fn spawn(
-    app: Arc<App>,
+    app: Arc<Outbox>,
     mut stopped: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -730,7 +741,7 @@ pub fn spawn(
                         return;
                     }
                 }
-                _ = app.outbox.kick.notified() => {}
+                _ = app.kick.notified() => {}
                 _ = stopped.changed() => return,
             }
             drain_led(&app).await;
@@ -739,9 +750,9 @@ pub fn spawn(
 }
 
 /// One drain of every space that this node leads.
-pub async fn drain_led(app: &Arc<App>) {
-    let _one = app.outbox.busy.lock().await;
-    let spaces = match crate::runner::spaces_of(app).await {
+pub async fn drain_led(app: &Arc<Outbox>) {
+    let _one = app.busy.lock().await;
+    let spaces = match ether_runs::spaces_of(app).await {
         Ok(s) => s,
         Err(_) => return,
     };

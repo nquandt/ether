@@ -15,6 +15,10 @@ pub struct App {
     pub audit: Arc<ether_audit::Audit>,
     /// The files that a run saves for people (see [`ether_files`]).
     pub files: Arc<ether_files::Files>,
+    /// The projects, their directory and the agents (see [`ether_projects`]).
+    pub projects: Arc<ether_projects::Projects>,
+    /// The threads, the work items and the Inbox (see [`ether_threads`]).
+    pub threads: Arc<ether_threads::Threads>,
     /// The import of a project from another tool (see [`ether_import`]).
     pub import: Arc<ether_import::Import>,
     /// The schedules, the triggers and the work items of outside tools (see
@@ -50,8 +54,8 @@ pub struct App {
     /// The nodes, their certificates, the storage and the updates (see
     /// [`ether_operations`]).
     pub operations: Arc<ether_operations::Operations>,
-    /// The outbox drain of this node (see [`crate::outbox`]).
-    pub outbox: crate::outbox::Ctl,
+    /// The outbox drain of this node (see [`ether_outbox`]).
+    pub outbox: Arc<ether_outbox::Outbox>,
     /// The look for the problems that a person must correct (see [`ether_problems`]).
     pub problems: Arc<ether_problems::Problems>,
     /// The private package feeds (see [`ether_feeds`]).
@@ -74,7 +78,7 @@ pub struct App {
     pub roles: ether_config::config::Roles,
     /// Wakes the run placement at once, for example when a runner of a
     /// sandbox that outlived its gateway connects here.
-    pub wake_runs: tokio::sync::Notify,
+    pub wake_runs: Arc<tokio::sync::Notify>,
     /// Whether the traffic is here, for a new copy of a container.
     pub traffic: crate::handover::Traffic,
     /// The node's sandbox group is shared (every gateway node reaches the
