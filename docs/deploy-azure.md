@@ -560,7 +560,7 @@ A run can build a project only if its sandbox can read the toolchain and the pac
 | `node` | another Node version (add `npm` for packages) | `nodejs.org`, `mise-versions.jdx.dev` |
 | `apt` | system packages with `apt-get install` (Debian and Ubuntu) | `deb.debian.org`, `archive.ubuntu.com`, `security.ubuntu.com`, `ports.ubuntu.com` |
 | `alpine` | Alpine packages with `apk add` | `dl-cdn.alpinelinux.org` |
-| `docker` | images from Docker Hub | `registry-1.docker.io`, `auth.docker.io`, `production.cloudfront.docker.com`, `production.cloudflare.docker.com`, `docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com` |
+| `docker` | images from Docker Hub | `registry-1.docker.io`, `auth.docker.io`, `production.cloudfront.docker.com`, `production.cloudflare.docker.com`, `docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com`, `docker-images-prod.s3.dualstack.us-east-1.amazonaws.com` |
 | `ghcr` | images from GitHub Container Registry | `ghcr.io`, `pkg-containers.githubusercontent.com` |
 | `mcr` | images from Microsoft | `mcr.microsoft.com`, `*.data.mcr.microsoft.com` |
 | `quay` | images from Quay | `quay.io`, `*.quay.io` |

@@ -116,6 +116,10 @@ pub const PRESETS: &[Preset] = &[
                 "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com",
                 None,
             ),
+            (
+                "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com",
+                None,
+            ),
         ],
     },
     Preset {
