@@ -2,12 +2,17 @@
 //! node.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, header};
 use ether::operations::Sandboxes;
+use ether::threads::Terminals;
 use ether::tools::{Calls, Files};
+use ether_api::local::{Numbered, Order};
 use ether_api::tools::{CALL, SEARCH};
 use ether_core::Core;
 use ether_core::refusals::{is_refused, keep};
@@ -19,12 +24,15 @@ use ether_data::util::now_ms;
 use ether_model_gateway::testing::run_tools_contract;
 use ether_operations::testing::{SandboxesWorld, sandboxes_contract};
 use ether_sandbox::sandbox::Capacity;
-use ether_testkit::{core, gate, person};
+use ether_testkit::{Someone, TestCore, core, gate, person, until};
+use ether_threads::testing::{TerminalsWorld, session, terminals_contract};
 use ether_tools::SaveFile;
 use ether_tools::registry::ROWS;
 use ether_tools::testing::{FakeComputers, FilesWorld, save_file_contract};
+use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 #[tokio::test]
 async fn the_refused_keys_of_the_node_keep_their_promises() {
@@ -210,6 +218,92 @@ async fn the_tools_of_the_node_keep_their_promises() {
     let runs = runs.try_into().unwrap();
     let (open, closed) = ("ether_work_list", "ether_project_list");
     run_tools_contract(&Calls(tools), &runs, open, closed, done).await;
+}
+
+/// A local session of Ben, whose terminals keep the real request open.
+struct Listens {
+    core: TestCore,
+    ben: Someone,
+    router: Router,
+    terminals: Arc<Terminals>,
+    /// What the newest terminal got.
+    got: Mutex<Arc<Mutex<Vec<Order>>>>,
+}
+
+const LOCAL: &str = "th-seams-local";
+
+impl TerminalsWorld for Listens {
+    fn terminals(&self) -> Arc<dyn ether_threads::Terminals> {
+        self.terminals.clone()
+    }
+
+    fn thread(&self) -> &str {
+        LOCAL
+    }
+
+    fn listens(&self, conn: u64) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let local = json!({ "local": session(conn) });
+            let (sp, space) = (&self.core.spaces, &self.ben.space);
+            sp.patch::<Thread>(space, LOCAL, local).await.unwrap();
+            let orders = format!("/s/{space}/local/{LOCAL}/orders/{conn}");
+            let req = Request::get(orders)
+                .header(header::COOKIE, &self.ben.cookie)
+                .body(Body::empty())
+                .unwrap();
+            let r = self.router.clone().oneshot(req).await.unwrap();
+            assert!(r.status().is_success(), "{}", r.status());
+            let got = Arc::<Mutex<Vec<Order>>>::default();
+            *self.got.lock().unwrap() = got.clone();
+            // A terminal reads all the time: an empty line says that it is there.
+            tokio::spawn(async move {
+                let mut parts = r.into_body().into_data_stream();
+                while let Some(Ok(part)) = parts.next().await {
+                    let lines = part.split(|b| *b == b'\n').filter(|l| !l.is_empty());
+                    let order = |l| serde_json::from_slice::<Numbered>(l).unwrap().order;
+                    got.lock().unwrap().extend(lines.map(order));
+                }
+            });
+        })
+    }
+
+    fn got(&self, n: usize) -> BoxFuture<'_, Vec<Order>> {
+        Box::pin(async move {
+            let got = self.got.lock().unwrap().clone();
+            until("the terminal has the orders", async || {
+                got.lock().unwrap().len() >= n
+            })
+            .await;
+            got.lock().unwrap().clone()
+        })
+    }
+}
+
+/// The real sessions, with no node behind them: an order needs no model and no
+/// helper.
+#[tokio::test]
+async fn the_terminals_of_the_node_keep_their_promises() {
+    let core = core("seams-terminals").await;
+    let ben = person(&core, "Ben", true).await;
+    let thread: Thread = serde_json::from_value(json!({
+        "id": LOCAL, "space": ben.space, "project": null, "repos": [],
+        "title": "Look at my disk", "created_by": ben.id, "worker": "Assistant",
+        "state": "running", "run": null, "work_item": null, "prs": [], "created": 1,
+        "updated": 1,
+    }))
+    .unwrap();
+    core.spaces.put(&ben.space, &thread).await.unwrap();
+    let gate = gate(&core);
+    let sessions = ether::local_sessions::new(&Weak::new(), &core, &gate, Default::default());
+    let router = ether_local_sessions::routes().with_state(sessions.clone());
+    let world = Listens {
+        core,
+        ben,
+        router: router.split_for_parts().0,
+        terminals: Arc::new(Terminals(sessions)),
+        got: Mutex::default(),
+    };
+    terminals_contract(&world).await;
 }
 
 /// The registry of the tools names a route for each tool, and the document of

@@ -71,14 +71,15 @@ notifications  ether-notifications
 people         ether-people ether-automation ether-identity ether-sign-in ether-testkit
 
 # The work of the people of a project: a request to join, its answer in the
-# Inbox and the removal of the person. The rest is in the tests of
-# ether-projects.
-work           ether-projects ether-work ether-people
+# Inbox and the removal of the person; and what membership and the archive of a
+# project open and close in its threads, its work and the search. The rest is in
+# the tests of ether-projects and of ether-threads.
+work           ether-projects ether-threads ether-work ether-people
 
 # A work item of Azure DevOps that a person starts and changes, and the comment
 # that the outbox puts there. Who a schedule starts work for is in people. The
 # rest is in the tests of ether-automation.
-automation     ether-automation ether-work ether-identity ether-git ether-testkit ether-outbox
+automation     ether-automation ether-work ether-threads ether-identity ether-git ether-testkit ether-outbox
 
 # Private feeds through the egress gateway, with the identity of a run, the Inbox
 # and the real npm and dotnet. The rest is in the tests of ether-feeds.
@@ -88,15 +89,15 @@ private_feeds  ether-feeds ether-problems ether-sandbox ether-git ether-run-toke
 # Problems in the Inbox: the features that hear a refusal and that give a new
 # credential, and the Inbox of the API. The rest is in the tests of
 # ether-problems.
-problems       ether-problems ether-models ether-connections ether-identity ether-git
+problems       ether-problems ether-threads ether-models ether-connections ether-identity ether-git
 
 # A file that a run saves: the tool of the run, the end of a quick chat, and
 # another node. The rest is in the tests of ether-files.
-files          ether-files ether-run-tokens ether-model-gateway
+files          ether-files ether-run-tokens ether-threads ether-model-gateway
 
 # The tools of a run: what its token opens, a member that a project loses, and
 # the end of a quick chat. The rest is in the tests of ether-tools.
-tools          ether-tools ether-work ether-files
+tools          ether-tools ether-work ether-files ether-threads
 
 # The command `ether import apply` against a node: what it writes is in the
 # threads, the files, the work and the search. The rules of each route are in
@@ -105,7 +106,7 @@ import         ether-import ether-client
 
 # The program `ether` on a computer of a person, and where it comes from. What
 # the node decides for a session is in the tests of ether-local-sessions.
-local_session  ether-local-sessions ether-recall ether-client ether-sandbox ether-git ether-install ether-model-gateway
+local_session  ether-local-sessions ether-threads ether-recall ether-client ether-sandbox ether-git ether-install ether-model-gateway
 get            ether-install ether-release ether-client
 updates        ether-operations ether-install ether-release
 

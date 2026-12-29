@@ -9,13 +9,26 @@
 //! ([`sweep`]). "Keep as thread" clears the flag and the expiry, and the
 //! chat becomes a thread of the person's space.
 
-use serde_json::json;
+use std::sync::Arc;
 
-use ether_core::facts::Core;
+use axum::Json;
+use axum::extract::{Path, State};
+use serde::Deserialize;
+use serde_json::json;
+use utoipa::ToSchema;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::{S, Threads};
+use ether_api::setup::ApiError;
+use ether_core::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{Cmd, DEPLOYMENT, Query};
 use ether_data::tool_types::{ToolCall, ToolCard};
 use ether_data::types::*;
+use ether_data::util::new_id;
+use ether_http::threads::{ThreadView, thread_view};
+use ether_http::{Me, R, bad, not_found};
 
 /// The page context is cut to this many characters.
 pub const CONTEXT_MAX: usize = 200;
@@ -167,6 +180,106 @@ pub async fn keep(app: &Core, space: &str, id: &str) -> Res<()> {
         )
         .await
         .map(|_| ())
+}
+
+// ---- The routes ----
+
+pub fn routes() -> OpenApiRouter<Arc<Threads>> {
+    OpenApiRouter::new()
+        .routes(routes!(quick_chats, new_quick_chat))
+        .routes(routes!(keep_quick_chat))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewQuickChat {
+    pub text: String,
+    /// The page that the person asks from, in words ("Billing · Work board
+    /// · 29 items"). At most 200 characters are kept.
+    pub context: Option<String>,
+    /// A model backend; else the person's first one.
+    pub backend: Option<String>,
+    pub model: Option<String>,
+    pub from: Option<String>,
+}
+
+/// The person's open quick chats, newest first. A quick chat is a thread of
+/// the person's own space that closes 24 h after its last message.
+#[utoipa::path(get, path = "/quick", tag = "threads",
+    responses((status = 200, body = Vec<Thread>)))]
+async fn quick_chats(State(app): S, p: Me) -> R<Vec<Thread>> {
+    match open_in(&app, &p.space, app.now()).await {
+        Ok(list) => Ok(Json(list)),
+        // The personal space can be paused while the team space is on.
+        Err(SpaceError::Unavailable(_)) => Ok(Json(Vec::new())),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Starts a quick chat with the Assistant in the person's own space: a
+/// thread with `quick` set and the page context, and a run.
+#[utoipa::path(post, path = "/quick", tag = "threads", request_body = NewQuickChat,
+    responses((status = 200, body = ThreadView)))]
+async fn new_quick_chat(State(app): S, p: Me, Json(b): Json<NewQuickChat>) -> R<ThreadView> {
+    let text = b.text.trim();
+    if text.is_empty() {
+        return Err(bad("write a question"));
+    }
+    let now = app.now();
+    let space = p.space.clone();
+    let thread = Thread {
+        id: new_id("th"),
+        space: space.clone(),
+        project: None,
+        repos: Vec::new(),
+        title: ether_data::util::title_of(text),
+        created_by: p.id.clone(),
+        worker: String::new(),
+        state: ThreadState::Idle,
+        run: None,
+        work_item: None,
+        prs: Vec::new(),
+        created: now,
+        updated: now,
+        source: None,
+        quick: true,
+        expires: Some(ether_core::facts::expires_after(now)),
+        context: clean_context(b.context.as_deref()),
+        agent: None,
+        imported: None,
+        local: None,
+        helper: None,
+    };
+    app.spaces.put(&space, &thread).await?;
+    app.add_message(
+        &space,
+        &thread.id,
+        AuthorKind::Person,
+        &p.id,
+        &p.name,
+        text,
+        b.from.clone(),
+    )
+    .await?;
+    ether_runs::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
+    Ok(Json(thread_view(&app, &p, &space, &thread.id).await?))
+}
+
+/// Keeps a quick chat as a thread of the person's space: it no longer
+/// closes by itself, and it is in the thread lists. A thread that is not a
+/// quick chat (any more) stays as it is.
+#[utoipa::path(post, path = "/quick/{id}/keep", tag = "threads", params(("id" = String, Path)),
+    responses((status = 200, body = ThreadView), (status = 404, body = ApiError)))]
+async fn keep_quick_chat(State(app): S, p: Me, Path(id): Path<String>) -> R<ThreadView> {
+    let space = p.space.clone();
+    let t = app
+        .spaces
+        .get::<Thread>(&space, &id)
+        .await?
+        .ok_or_else(|| not_found("quick chat"))?;
+    if t.quick {
+        keep(&app, &space, &id).await?;
+    }
+    Ok(Json(thread_view(&app, &p, &space, &id).await?))
 }
 
 #[cfg(test)]

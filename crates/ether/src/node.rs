@@ -377,6 +377,7 @@ impl Node {
             Arc::new(crate::tools::Computers(operations.clone())),
         );
         let wake_prs = Arc::<tokio::sync::Notify>::default();
+        let wake_runs = Arc::<tokio::sync::Notify>::default();
         // What a removal of a person asks of the other features is in the app too.
         let app = Arc::new_cyclic(|app| {
             let people = ether_people::People::new(
@@ -385,6 +386,7 @@ impl Node {
                 credentials.clone(),
                 Arc::new(crate::people::Leavers(app.clone())),
             );
+            let local_sessions = crate::local_sessions::new(app, &core, &gate, cfg.gateway_limits);
             App {
                 automation: ether_automation::Automation::new(
                     core.clone(),
@@ -399,8 +401,15 @@ impl Node {
                     Arc::new(crate::tools::Calls(tools.clone())),
                 ),
                 tools,
+                threads: ether_threads::Threads::new(
+                    core.clone(),
+                    gate.clone(),
+                    Arc::new(crate::threads::Terminals(local_sessions.clone())),
+                    wake_runs.clone(),
+                    outbox.kick.clone(),
+                ),
                 people,
-                local_sessions: crate::local_sessions::new(app, &core, &gate, cfg.gateway_limits),
+                local_sessions,
                 core,
                 gate,
                 audit,
@@ -429,7 +438,7 @@ impl Node {
                 entra,
                 checkpoint_keys,
                 roles: cfg.roles,
-                wake_runs: Default::default(),
+                wake_runs,
                 traffic: Default::default(),
                 group_shared: Default::default(),
                 runner_key: Default::default(),

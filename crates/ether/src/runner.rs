@@ -417,7 +417,7 @@ impl Runner {
                     }
                     // Quick chats close 24 h after their last message, on the
                     // leader of each personal space.
-                    if let Err(e) = crate::quick::sweep(&self.app, self.app.now()).await
+                    if let Err(e) = ether_threads::quick::sweep(&self.app, self.app.now()).await
                         && !matches!(e, SpaceError::Unavailable(_))
                     {
                         eprintln!("quick chats: {e}");

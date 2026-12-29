@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use ether_core::Core;
-use ether_core::spaces::{Res, SpaceError};
+use ether_core::spaces::Res;
 use ether_data::effects::{
     AddComment, COMMENT, CommentOn, OPEN_PR, OpenPr, comment, source_comment,
 };
@@ -722,21 +722,6 @@ pub async fn fail<I: SpaceIo>(io: &I, e: &Effect, err: &str, now: u64) -> Result
     })
     .await?;
     Ok(true)
-}
-
-/// Retry from the Inbox: the effect is due again at once.
-pub async fn retry(app: &Outbox, space: &str, key: &str) -> Result<(), SpaceError> {
-    app.spaces
-        .write(
-            space,
-            Cmd::OutboxRetry {
-                key: key.into(),
-                now: app.now(),
-            },
-        )
-        .await?;
-    app.kick.notify_one();
-    Ok(())
 }
 
 /// The drain loop of a node: on the spaces that it leads, at each write

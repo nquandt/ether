@@ -1,8 +1,7 @@
-//! Recall across projects, on a running node: the search finds what a person
-//! can read now (their own space and the projects they are a member of,
-//! archived ones too), and nothing else. Archive makes a project read-only.
-//! The node has no run slots, so no run starts and the test needs no Docker
-//! and no Pi.
+//! Recall across projects, on a running node: the token of a run finds what its
+//! person can read now, and nothing else. The search of the API is in the tests
+//! of `ether-threads`. The node has no run slots, so no run starts and the test
+//! needs no Docker and no Pi.
 
 use ether::Node;
 use ether_data::types::BackendKind;
@@ -17,25 +16,6 @@ use tempfile::TempDir;
 use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
-
-/// The hits of a search, as (kind, thread title) pairs, sorted.
-async fn search(who: &mut Client, query: &str) -> Vec<(String, String)> {
-    let v = who.ok("GET", &format!("/search?{query}"), None).await;
-    assert_eq!(v["missing"], json!([]), "{v}");
-    let mut out: Vec<(String, String)> = v["hits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|h| {
-            (
-                h["kind"].as_str().unwrap().to_string(),
-                h["thread_title"].as_str().unwrap_or("").to_string(),
-            )
-        })
-        .collect();
-    out.sort();
-    out
-}
 
 async fn start(tmp: &TempDir) -> Node {
     let owner = OwnerKey::generate();
@@ -59,19 +39,14 @@ async fn start(tmp: &TempDir) -> Node {
 
 struct Team {
     node: Node,
-    ana: Client,
-    ben: Client,
-    cy: Client,
     ana_id: String,
     ben_id: String,
     ana_space: String,
-    house: String,
     house_thread: String,
 }
 
-/// Ana (the owner), Ben and Cy (members of the deployment). Ana makes the
-/// House project and starts a thread in it, and keeps a thread in her own
-/// space. Ben is a member of House; Cy is not.
+/// Ana (the owner) and Ben. Ana makes the House project and starts a thread in
+/// it, and keeps a thread in her own space. Ben is a member of House.
 async fn team(tmp: &TempDir) -> Team {
     let node = start(tmp).await;
     let base = format!("http://{}/api/v1", node.http());
@@ -93,12 +68,10 @@ async fn team(tmp: &TempDir) -> Team {
         (c, p["id"].as_str().unwrap().to_string())
     };
     let (mut ben, ben_id) = join("Ben", &mut ana).await;
-    let (mut cy, _) = join("Cy", &mut ana).await;
     // Invited people opt this node in to hold their personal spaces.
     let here = node.app().node_id.clone();
-    for c in [&mut ben, &mut cy] {
-        c.ok("PUT", &format!("/me/space-nodes/{here}"), None).await;
-    }
+    ben.ok("PUT", &format!("/me/space-nodes/{here}"), None)
+        .await;
     node.sync_people().await.unwrap();
     ana.ok("PATCH", "/deployment", Some(json!({"mode": "team"})))
         .await;
@@ -146,259 +119,11 @@ async fn team(tmp: &TempDir) -> Team {
     .await;
     Team {
         node,
-        ana,
-        ben,
-        cy,
         ana_id: me["id"].as_str().unwrap().to_string(),
         ben_id,
         ana_space: me["space"].as_str().unwrap().to_string(),
-        house,
         house_thread,
     }
-}
-
-fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
-    v.iter()
-        .map(|(a, b)| (a.to_string(), b.to_string()))
-        .collect()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn search_finds_only_what_a_person_reads_now() {
-    let tmp = TempDir::new().unwrap();
-    let mut t = team(&tmp).await;
-    let house_title = "The roofer quoted 12400 for slate tiles";
-    let own_title = "Private roofer savings plan";
-
-    // The owner: her own space and her project.
-    let ana = search(&mut t.ana, "q=roofer").await;
-    assert_eq!(
-        ana,
-        pairs(&[
-            ("message", own_title),
-            ("message", house_title),
-            ("thread", own_title),
-            ("thread", house_title),
-        ])
-    );
-    // A member: the project only, not Ana's own space.
-    assert_eq!(
-        search(&mut t.ben, "q=roofer").await,
-        pairs(&[("message", house_title), ("thread", house_title)])
-    );
-    // Not a member: nothing.
-    assert!(search(&mut t.cy, "q=roofer").await.is_empty());
-    let (s, v) =
-        t.cy.send("GET", &format!("/search?q=roofer&space={}", t.house), None)
-            .await;
-    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
-    let (s, _) = t
-        .ben
-        .send(
-            "GET",
-            &format!("/search?q=roofer&space={}", t.ana_space),
-            None,
-        )
-        .await;
-    assert_eq!(s, StatusCode::FORBIDDEN);
-
-    // Filters: one space, one kind, a date range.
-    assert_eq!(
-        search(&mut t.ana, &format!("q=roofer&space={}", t.ana_space)).await,
-        pairs(&[("message", own_title), ("thread", own_title)])
-    );
-    assert_eq!(
-        search(
-            &mut t.ana,
-            &format!("q=roofer&space={}&kind=thread", t.house)
-        )
-        .await,
-        pairs(&[("thread", house_title)])
-    );
-    assert!(
-        search(&mut t.ana, "q=roofer&from=2999-01-01")
-            .await
-            .is_empty()
-    );
-    assert_eq!(search(&mut t.ana, "q=roofer&to=2999-01-01").await.len(), 4);
-    let (s, v) = t.ana.send("GET", "/search?q=roofer&kind=cost", None).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
-    let (s, _) = t.ana.send("GET", "/search?q=%20", None).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
-
-    // A hit carries its place and a link to its thread.
-    let v = t.ben.ok("GET", "/search?q=12400&kind=message", None).await;
-    let h = &v["hits"][0];
-    assert_eq!(h["project"], t.house);
-    assert_eq!(h["project_name"], "House");
-    assert_eq!(h["archived"], false);
-    assert_eq!(h["thread"], t.house_thread);
-    assert_eq!(
-        h["link"],
-        format!(
-            "/threads/{}/{}",
-            h["space"].as_str().unwrap(),
-            t.house_thread
-        )
-    );
-    assert!(h["snippet"].as_str().unwrap().contains("**12400**"), "{h}");
-
-    // A member who leaves the project finds nothing of it any more.
-    t.ana
-        .ok(
-            "PATCH",
-            &format!("/projects/{}", t.house),
-            Some(json!({"remove_member": t.ben_id})),
-        )
-        .await;
-    assert!(search(&mut t.ben, "q=roofer").await.is_empty());
-    // Only the owner or the project's maker removes others; the last
-    // member stays.
-    let (s, _) =
-        t.cy.send(
-            "PATCH",
-            &format!("/projects/{}", t.house),
-            Some(json!({"remove_member": t.ana_id})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::FORBIDDEN);
-    let (s, _) = t
-        .ana
-        .send(
-            "PATCH",
-            &format!("/projects/{}", t.house),
-            Some(json!({"remove_member": t.ana_id})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
-
-    t.node.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_archived_project_is_read_only_and_still_found() {
-    let tmp = TempDir::new().unwrap();
-    let mut t = team(&tmp).await;
-    let house = t.house.clone();
-    let space = t.house_thread_space().await;
-
-    // Only the owner or the project's maker archives it.
-    let (s, v) = t
-        .ben
-        .send("POST", &format!("/projects/{house}/archive"), None)
-        .await;
-    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
-    // Not while a thread works.
-    let (s, v) = t
-        .ana
-        .send("POST", &format!("/projects/{house}/archive"), None)
-        .await;
-    assert_eq!(s, StatusCode::CONFLICT, "{v}");
-    assert!(
-        v["message"].as_str().unwrap().contains("stop it first"),
-        "{v}"
-    );
-    t.ana
-        .ok(
-            "POST",
-            &format!("/s/{space}/threads/{}/stop", t.house_thread),
-            None,
-        )
-        .await;
-    let pr = t
-        .ana
-        .ok("POST", &format!("/projects/{house}/archive"), None)
-        .await;
-    assert!(pr["archived"].is_u64(), "{pr}");
-
-    // Writes are refused with a clear answer.
-    let refused = [
-        (
-            "PATCH",
-            format!("/projects/{house}"),
-            Some(json!({"name": "Home"})),
-        ),
-        (
-            "POST",
-            "/threads".to_string(),
-            Some(json!({"text": "More roof work", "project": house})),
-        ),
-        (
-            "POST",
-            format!("/s/{space}/threads/{}/messages", t.house_thread),
-            Some(json!({"text": "And the gutters?"})),
-        ),
-        (
-            "POST",
-            "/work".to_string(),
-            Some(json!({"project": house, "title": "Gutters"})),
-        ),
-        (
-            "POST",
-            format!("/projects/{house}/schedules"),
-            Some(json!({"name": "Weekly", "task": "Check", "every_minutes": 60})),
-        ),
-    ];
-    for (m, path, body) in refused {
-        let (s, v) = t.ana.send(m, &path, body).await;
-        assert_eq!(s, StatusCode::CONFLICT, "{m} {path}: {v}");
-        assert_eq!(v["code"], "archived", "{v}");
-        assert!(v["message"].as_str().unwrap().contains("read-only"), "{v}");
-    }
-    // Reads work; the search still finds it, marked as archived.
-    t.ana
-        .ok(
-            "GET",
-            &format!("/s/{space}/threads/{}", t.house_thread),
-            None,
-        )
-        .await;
-    let v = t
-        .ben
-        .ok("GET", &format!("/search?q=roofer&space={house}"), None)
-        .await;
-    assert_eq!(v["hits"].as_array().unwrap().len(), 2, "{v}");
-    assert!(
-        v["hits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|h| h["archived"] == true)
-    );
-    // It is still in the list, with its archive time: the web app groups it.
-    let list = t.ana.ok("GET", "/projects", None).await;
-    let found = list
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["id"] == house)
-        .unwrap();
-    assert!(found["archived"].is_u64());
-
-    // Unarchive: the owner or the maker only; then writes work again.
-    let (s, _) = t
-        .ben
-        .send("POST", &format!("/projects/{house}/unarchive"), None)
-        .await;
-    assert_eq!(s, StatusCode::FORBIDDEN);
-    let pr = t
-        .ana
-        .ok("POST", &format!("/projects/{house}/unarchive"), None)
-        .await;
-    assert!(pr["archived"].is_null(), "{pr}");
-    t.ana
-        .ok(
-            "POST",
-            "/work",
-            Some(json!({"project": house, "title": "Gutters"})),
-        )
-        .await;
-    assert_eq!(
-        search(&mut t.ben, "q=gutters&kind=work_item").await,
-        pairs(&[("work_item", "")])
-    );
-
-    t.node.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -476,71 +201,5 @@ async fn the_assistant_recalls_through_its_run_token() {
     run_tokens::close("tok-ana");
     run_tokens::close("tok-ben");
     run_tokens::close("tok-agent");
-    t.node.stop().await;
-}
-
-impl Team {
-    async fn house_thread_space(&mut self) -> String {
-        let v = self
-            .ana
-            .ok(
-                "GET",
-                &format!("/search?q=roofer&space={}&kind=thread", self.house),
-                None,
-            )
-            .await;
-        v["hits"][0]["space"].as_str().unwrap().to_string()
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_person_archives_a_thread_for_themselves_until_it_changes() {
-    async fn archived(c: &mut Client, id: &str) -> bool {
-        let list = c.ok("GET", "/threads", None).await;
-        let mut all = list.as_array().unwrap().iter();
-        let t = all.find(|t| t["id"] == id).expect("it is in the list");
-        t["archived"].as_bool().unwrap()
-    }
-
-    let tmp = TempDir::new().unwrap();
-    let mut t = team(&tmp).await;
-    let id = t.house_thread.clone();
-    let path = format!("/s/{}/threads/{id}", t.house_thread_space().await);
-    let archive = format!("{path}/archive");
-
-    // Not while it works, and not by a person who may not read it.
-    let (s, v) = t.ana.send("POST", &archive, None).await;
-    assert_eq!(s, StatusCode::CONFLICT, "{v}");
-    let (s, v) = t.cy.send("POST", &archive, None).await;
-    assert!(s.is_client_error(), "{s} {v}");
-
-    t.ana.ok("POST", &format!("{path}/stop"), None).await;
-    assert!(!archived(&mut t.ana, &id).await);
-    let v = t.ana.ok("POST", &archive, None).await;
-    assert_eq!(v["archived"], true, "{v}");
-    assert!(archived(&mut t.ana, &id).await);
-    assert_eq!(t.ana.ok("GET", &path, None).await["archived"], true);
-    // Only for her: Ben keeps it. The search still finds it for both.
-    assert!(!archived(&mut t.ben, &id).await);
-    assert_eq!(t.ben.ok("GET", &path, None).await["archived"], false);
-    assert!(!search(&mut t.ana, "q=roofer").await.is_empty());
-
-    // Back by hand; a second time changes nothing.
-    for _ in 0..2 {
-        let v = t.ana.ok("POST", &format!("{path}/unarchive"), None).await;
-        assert_eq!(v["archived"], false, "{v}");
-    }
-    assert!(!archived(&mut t.ana, &id).await);
-
-    // Back by itself when something happens in it, and it stays back.
-    t.ana.ok("POST", &archive, None).await;
-    let text = json!({"text": "And the gutters?"});
-    t.ben
-        .ok("POST", &format!("{path}/messages"), Some(text))
-        .await;
-    assert!(!archived(&mut t.ana, &id).await);
-    t.ana.ok("POST", &format!("{path}/stop"), None).await;
-    assert!(!archived(&mut t.ana, &id).await);
-
     t.node.stop().await;
 }

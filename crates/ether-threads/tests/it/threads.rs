@@ -1,0 +1,255 @@
+//! Who sees a thread, which agent works in it, and the numbers of its runs.
+
+use axum::http::StatusCode;
+use ether_data::model::DEFAULT_SPACE as TEAM;
+use ether_data::types::Run;
+use ether_testkit::{Client, core_grouped};
+use serde_json::{Value, json};
+
+use crate::world::*;
+
+/// Ben is no member: the lists leave the project out, and each read or change
+/// of it is refused.
+#[tokio::test]
+async fn a_thread_is_only_for_those_who_may_read_its_project() {
+    let mut w = world("threads-access").await;
+    let p = w.project("Billing", &[]).await;
+    let (at, v) = w.thread(Some(&p), "Fix the totals").await;
+    let (own, _) = w.thread(None, "Plan my week").await;
+    let th = s(&v["thread"]["id"]);
+    let run = format!("/s/{TEAM}/runs/{}", s(&v["run"]["id"]));
+    let item = json!({"project": p, "title": "Round the cents"});
+    let item = w.ana.ok("POST", "/work", Some(item)).await;
+    let item = format!("/work/{}", s(&item["id"]));
+
+    for list in ["/threads", "/work", &format!("/threads?project={p}")] {
+        assert_eq!(w.ben.ok("GET", list, None).await, json!([]), "{list}");
+    }
+    for (method, path, body) in [
+        ("GET", own, json!({})),
+        ("GET", at.clone(), json!({})),
+        ("POST", format!("{at}/messages"), json!({"text": "Hi"})),
+        ("POST", format!("{at}/stop"), json!({})),
+        ("POST", format!("{at}/pr"), json!({})),
+        ("POST", format!("{at}/archive"), json!({})),
+        ("GET", format!("{run}/diff"), json!({})),
+        ("GET", format!("{run}/gateway"), json!({})),
+        ("POST", format!("{run}/auto-fix"), json!({"auto_fix": true})),
+        (
+            "POST",
+            "/threads".into(),
+            json!({"project": p, "text": "Run as me"}),
+        ),
+        (
+            "POST",
+            "/work".into(),
+            json!({"project": p, "title": "Mine"}),
+        ),
+        ("POST", format!("{item}/start"), json!({})),
+        ("PATCH", item.clone(), json!({"title": "Mine"})),
+    ] {
+        gets(&mut w.ben, StatusCode::FORBIDDEN, method, &path, body).await;
+    }
+    assert_eq!(
+        w.ana.ok("GET", "/work", None).await[0]["title"],
+        "Round the cents"
+    );
+    let v = w.ana.ok("GET", &at, None).await;
+    assert_eq!(v["run"]["state"], "queued", "nobody stopped it");
+
+    // Ana adds Ben: now he sees it.
+    w.members(&p, &[&w.ana_id, &w.ben_id]).await;
+    assert_eq!(ids(&w.ben.ok("GET", "/threads", None).await), [th]);
+    w.ben.ok("GET", &at, None).await;
+}
+
+#[tokio::test]
+async fn a_person_archives_a_thread_for_themselves_until_it_changes() {
+    async fn archived(c: &mut Client, id: &str) -> bool {
+        let list = c.ok("GET", "/threads", None).await;
+        row(&list, &json!(id))["archived"].as_bool().unwrap()
+    }
+
+    let mut w = world("threads-archive").await;
+    let p = w.project("House", &[&w.ben_id]).await;
+    let (path, v) = w.thread(Some(&p), "The roofer quoted 12400").await;
+    let id = s(&v["thread"]["id"]);
+    let archive = format!("{path}/archive");
+
+    // Not while it works, and not by a person who may not read it.
+    gets(
+        &mut w.ana,
+        StatusCode::CONFLICT,
+        "POST",
+        &archive,
+        json!({}),
+    )
+    .await;
+    gets(
+        &mut w.cy,
+        StatusCode::FORBIDDEN,
+        "POST",
+        &archive,
+        json!({}),
+    )
+    .await;
+
+    w.ana.ok("POST", &format!("{path}/stop"), None).await;
+    assert!(!archived(&mut w.ana, &id).await);
+    let v = w.ana.ok("POST", &archive, None).await;
+    assert_eq!(v["archived"], true, "{v}");
+    assert!(archived(&mut w.ana, &id).await);
+    assert_eq!(w.ana.ok("GET", &path, None).await["archived"], true);
+    // Only for her: Ben keeps it. The search still finds it for both.
+    assert!(!archived(&mut w.ben, &id).await);
+    assert_eq!(w.ben.ok("GET", &path, None).await["archived"], false);
+    for c in [&mut w.ana, &mut w.ben] {
+        let found = c.ok("GET", "/search?q=roofer", None).await;
+        assert_eq!(found["hits"].as_array().unwrap().len(), 2, "{found}");
+    }
+
+    // Back by hand; a second time changes nothing.
+    for _ in 0..2 {
+        let v = w.ana.ok("POST", &format!("{path}/unarchive"), None).await;
+        assert_eq!(v["archived"], false, "{v}");
+    }
+    assert!(!archived(&mut w.ana, &id).await);
+
+    // Back by itself when something happens in it, and it stays back.
+    w.ana.ok("POST", &archive, None).await;
+    let text = json!({"text": "And the gutters?"});
+    let post = format!("{path}/messages");
+    w.ben.ok("POST", &post, Some(text)).await;
+    assert!(!archived(&mut w.ana, &id).await);
+    w.ana.ok("POST", &format!("{path}/stop"), None).await;
+    assert!(!archived(&mut w.ana, &id).await);
+}
+
+#[tokio::test]
+async fn a_run_starts_only_for_a_project_of_the_agent() {
+    let mut w = world("threads-assigned").await;
+    let p = w.project("Docs", &[&w.ben_id]).await;
+    w.assign(&w.rook, &[]).await;
+    let ask = json!({"project": p, "text": "Write the guide"});
+    let no = StatusCode::BAD_REQUEST;
+    let v = gets(&mut w.ben, no, "POST", "/threads", ask.clone()).await;
+    let why = s(&v["message"]);
+    assert!(why.contains("Rook is not assigned to project Docs"), "{v}");
+
+    // The owner adds the project on the agent: the run starts.
+    w.assign(&w.rook, &[&p]).await;
+    let view = w.ben.ok("POST", "/threads", Some(ask)).await;
+    assert_eq!(view["run"]["state"], "queued");
+    assert_eq!(view["run"]["acts_as"]["agent"], w.rook);
+}
+
+#[tokio::test]
+async fn a_thread_uses_the_agent_that_the_person_chose() {
+    let mut w = world("threads-agent").await;
+    let p = w.project("Billing", &[]).await;
+    let wren = w.agent("Wren").await;
+    let ask = |agent: Value| json!({"project": p, "text": "Fix the totals", "agent": agent});
+    let no = StatusCode::BAD_REQUEST;
+
+    // Wren does not have the project yet, and an agent needs a project.
+    let v = gets(&mut w.ana, no, "POST", "/threads", ask(json!(wren))).await;
+    let why = s(&v["message"]);
+    assert!(
+        why.contains("Wren is not assigned to project Billing"),
+        "{v}"
+    );
+    gets(&mut w.ana, no, "POST", "/threads", ask(json!("ag-nobody"))).await;
+    let own = json!({"text": "Fix the totals", "agent": wren});
+    gets(&mut w.ana, no, "POST", "/threads", own).await;
+
+    w.assign(&wren, &[&p]).await;
+    let view = w.ana.ok("POST", "/threads", Some(ask(json!(wren)))).await;
+    assert_eq!(view["run"]["acts_as"]["agent"], wren);
+    assert_eq!(view["thread"]["worker"], "Wren");
+
+    // The next run of the thread is by the same agent.
+    w.end_run(&view, 0).await;
+    let at = format!("/s/{TEAM}/threads/{}", s(&view["thread"]["id"]));
+    let more = json!({"text": "And the cents"});
+    w.ana
+        .ok("POST", &format!("{at}/messages"), Some(more))
+        .await;
+    let next = w.ana.ok("GET", &at, None).await;
+    assert_ne!(next["run"]["id"], view["run"]["id"]);
+    assert_eq!(next["run"]["acts_as"]["agent"], wren);
+
+    // With no choice, the project's own agent works.
+    let view = w.ana.ok("POST", "/threads", Some(ask(Value::Null))).await;
+    assert_eq!(view["run"]["acts_as"]["agent"], w.rook);
+}
+
+#[tokio::test]
+async fn the_runs_of_a_project_have_their_own_numbers() {
+    // The writes wait for each other as on a real node: two runs that start at
+    // the same time meet.
+    let mut w = world_on(core_grouped("threads-numbers").await).await;
+    let p = w.project("Billing", &[&w.ben_id]).await;
+    let ask = json!({"project": p, "text": "Fix the totals"});
+    let first = w.ana.ok("POST", "/threads", Some(ask.clone())).await;
+    assert_eq!(first["run"]["number"], 1);
+    let second = w.ana.ok("POST", "/threads", Some(ask.clone())).await;
+    assert_eq!(second["run"]["number"], 2);
+
+    // Two that start at the same time have two numbers.
+    let (x, y) = tokio::join!(
+        w.ana.ok("POST", "/threads", Some(ask.clone())),
+        w.ben.ok("POST", "/threads", Some(ask.clone())),
+    );
+    let mut two = [&x, &y].map(|v| v["run"]["number"].as_u64().unwrap());
+    two.sort();
+    assert_eq!(two, [3, 4]);
+
+    // Another project starts at 1.
+    let docs = w.project("Docs", &[]).await;
+    let b = json!({"project": docs, "text": "Write the guide"});
+    let v = w.ana.ok("POST", "/threads", Some(b)).await;
+    assert_eq!(v["run"]["number"], 1);
+
+    // The list says the number, and the step while the run works.
+    let run = s(&second["run"]["id"]);
+    let works = json!({"state": "running", "step": 6, "plan": [
+        {"text": "Read", "state": "done"},
+        {"text": "Change", "state": "doing"},
+        {"text": "Test", "state": "todo"},
+    ]});
+    let sp = &w.core.spaces;
+    sp.patch::<Run>(TEAM, &run, works).await.unwrap();
+    let all = w.ana.ok("GET", "/threads", None).await;
+    let r = row(&all, &second["thread"]["id"]);
+    assert_eq!(
+        (
+            &r["run_number"],
+            &r["step"],
+            &r["plan_size"],
+            &r["plan_done"]
+        ),
+        (&json!(2), &json!(6), &json!(3), &json!(1)),
+        "{r}"
+    );
+}
+
+/// A run of an older version has no number. The numbers start after such
+/// runs, so that a new run does not look like the first one.
+#[tokio::test]
+async fn the_numbers_start_after_the_runs_of_an_older_version() {
+    let mut w = world("threads-old-runs").await;
+    let p = w.project("Billing", &[]).await;
+    for id in ["run-old-1", "run-old-2"] {
+        let old = json!({
+            "id": id, "space": TEAM, "thread": "th-old", "project": p,
+            "acts_as": {"kind": "agent", "agent": w.rook}, "worker": "Rook", "backend": "b",
+            "model": "echo", "state": "done", "step": 7, "plan": [], "holder": "", "holder_name": "",
+            "lease_epoch": 0, "lease_until": 0, "repos": [], "spent_cents": 5, "tokens": 0,
+            "question": null, "error": null, "activity": null, "started": 1, "updated": 2,
+        });
+        let old: Run = serde_json::from_value(old).unwrap();
+        w.core.spaces.put(TEAM, &old).await.unwrap();
+    }
+    let (_, v) = w.thread(Some(&p), "Fix the totals").await;
+    assert_eq!(v["run"]["number"], 3);
+}
