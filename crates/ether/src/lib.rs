@@ -4,7 +4,6 @@
 pub mod api;
 pub mod app;
 pub mod cli;
-pub mod directory;
 pub mod dispatch;
 pub mod egress_ca;
 pub mod egress_gw;

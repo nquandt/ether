@@ -6,9 +6,7 @@
 
 use ether::Node;
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::{
-    ActsAs, Backend, BackendKind, GitAuth, GitConn, GitHost, GitOwner, Watermark,
-};
+use ether_data::types::{ActsAs, Backend, BackendKind, GitAuth, GitConn, GitHost, GitOwner};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -403,43 +401,6 @@ async fn in_a_team_a_personal_chat_never_uses_a_shared_model() {
     node.stop().await;
 }
 
-/// A form sends the `version` it opened at: a save over a newer change is
-/// refused with 409 `changed` and the current object; a form without a
-/// version (an older client) saves over it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stale_form_of_a_project_gets_409_changed() {
-    let tmp = TempDir::new().unwrap();
-    let node = start(&tmp).await;
-    let (mut ana, _, _, _) = ana_and_ben(&node).await;
-
-    let p = ana
-        .ok(
-            "POST",
-            "/projects",
-            Some(json!({"name": "App", "host": "github", "repo": "team/app"})),
-        )
-        .await;
-    let path = format!("/projects/{}", p["id"].as_str().unwrap());
-    let pv = p["version"].as_u64().unwrap();
-    ana.ok(
-        "PATCH",
-        &path,
-        Some(json!({"name": "App 2", "version": pv})),
-    )
-    .await;
-    let (s, body) = ana
-        .send(
-            "PATCH",
-            &path,
-            Some(json!({"name": "App 3", "version": pv})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::CONFLICT);
-    assert_eq!(body["current"]["name"], "App 2");
-
-    node.stop().await;
-}
-
 /// An owner sets the colors of the logo: the icons and the manifest follow,
 /// for a browser that is not signed in too, and Ether's own come back.
 #[tokio::test(flavor = "multi_thread")]
@@ -538,55 +499,5 @@ async fn the_git_step_counts_a_github_app_only_with_an_account() {
         let setup = ana.ok("GET", "/setup", None).await;
         assert_eq!(setup["has_git"], json!(counts));
     }
-    node.stop().await;
-}
-
-/// With several Azure DevOps organizations a repository can have its
-/// organization in front.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_project_takes_both_forms_of_an_azure_devops_name() {
-    let tmp = TempDir::new().unwrap();
-    let node = start(&tmp).await;
-    let (mut ana, ..) = ana_and_ben(&node).await;
-    let repo = |n: &str| json!({"host": "azure_devops", "name": n});
-    let p = json!({"name": "Shop", "repos": [repo("shop/app"), repo("globex/shop/site")]});
-    let p = ana.ok("POST", "/projects", Some(p)).await;
-    assert_eq!(p["repos"][0]["name"], "shop/app");
-    assert_eq!(p["repos"][1]["name"], "globex/shop/site");
-    node.stop().await;
-}
-
-/// The people whose events start work, and a repository that is added later:
-/// it has events only from then on.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_project_names_more_trusted_authors_and_repositories() {
-    let tmp = TempDir::new().unwrap();
-    let node = start(&tmp).await;
-    let mut c = Client::new(&format!("http://{}", node.http()));
-    let (code, _) = node.app().new_claim(true).await.unwrap();
-    let who = json!({"code": code, "name": "Ana"});
-    c.ok("POST", "/claim", Some(who)).await;
-    let p = json!({"name": "App", "host": "github", "repo": "acme/app"});
-    let p = c.ok("POST", "/projects", Some(p)).await;
-    let id = p["id"].as_str().unwrap();
-    let path = format!("/projects/{id}");
-
-    let more = json!({"trusted_authors": [" @Ben ", "ben", "", "deps[bot]"]});
-    let p = c.ok("PATCH", &path, Some(more)).await;
-    assert_eq!(p["trusted_authors"], json!(["Ben", "deps[bot]"]));
-    let many: Vec<String> = (0..101).map(|i| format!("u{i}")).collect();
-    let many = json!({"trusted_authors": many});
-    let (s, _) = c.send("PATCH", &path, Some(many)).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
-
-    let repos =
-        json!([{"host": "github", "name": "acme/app"}, {"host": "github", "name": "acme/site"}]);
-    c.ok("PATCH", &path, Some(json!({"repos": repos}))).await;
-    let wm = format!("wm_{id}_github:acme/site");
-    let wm: Option<Watermark> = node.app().spaces.get("default", &wm).await.unwrap();
-    assert!(
-        wm.is_some_and(|m| m.from > 0),
-        "the change of the list sets it"
-    );
     node.stop().await;
 }

@@ -1,11 +1,10 @@
 //! How far work is, for the lists: the number of a run, the step and the
-//! plan of a running thread, what a work item cost, and what an agent does
-//! now.
+//! plan of a running thread, and what a work item cost.
 //!
 //! The lists compute all of it from the runs that are stored; only the
 //! number of a run is kept (`number.rs` of `ether-runs`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -14,7 +13,6 @@ use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{Obj, Query};
 use ether_data::types::*;
-use ether_data::util::{month_of, now_ms};
 
 /// The most runs that a list reads of one project or space, newest first.
 const MAX_RUNS: i64 = 5000;
@@ -142,97 +140,6 @@ pub async fn of_items(app: &Core, team: &str, items: Vec<WorkItem>) -> Res<Vec<L
         .collect())
 }
 
-/// An agent as the lists show it.
-#[derive(Clone, Debug, Serialize, ToSchema)]
-pub struct ListedAgent {
-    #[serde(flatten)]
-    pub agent: Agent,
-    /// What it works on now, if the person who asks may read it.
-    pub working: Option<AgentWork>,
-    /// When its last run changed; only runs that the person may read count.
-    pub last_run: Option<u64>,
-    /// How many of its PRs were merged this month.
-    pub merged_this_month: u64,
-}
-
-/// The run that an agent works on.
-#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
-pub struct AgentWork {
-    pub space: String,
-    pub thread: String,
-    pub project: Option<String>,
-    pub run_number: Option<u64>,
-    pub state: RunState,
-    pub started: u64,
-    /// While it waits for helpers: how many (see [`crate::helpers`]).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub waits_for: Option<usize>,
-}
-
-/// `agents` with what they do. `readable`: the projects that the person who
-/// asks may read.
-pub async fn of_agents(
-    app: &Core,
-    team: &str,
-    agents: Vec<Agent>,
-    readable: &HashSet<String>,
-) -> Res<Vec<ListedAgent>> {
-    let runs = app
-        .spaces
-        .list_q::<Run>(team, newest(None, MAX_RUNS))
-        .await?;
-    let month = month_of(now_ms());
-    Ok(agents
-        .into_iter()
-        .map(|agent| listed_agent(agent, &runs, readable, &month))
-        .collect())
-}
-
-/// `runs`: newest first.
-fn listed_agent(
-    agent: Agent,
-    runs: &[Run],
-    readable: &HashSet<String>,
-    month: &str,
-) -> ListedAgent {
-    let mine: Vec<&Run> = runs
-        .iter()
-        .filter(|r| matches!(&r.acts_as, ActsAs::Agent { agent: a } if *a == agent.id))
-        // A helper is a part of the run that started it.
-        .filter(|r| r.helper.is_none())
-        .collect();
-    let merged: BTreeSet<_> = mine
-        .iter()
-        .flat_map(|r| r.repos.iter().filter_map(|x| x.pr.as_ref()))
-        .filter(|p| p.merged_at.is_some_and(|t| month_of(t) == month))
-        .map(|p| (p.repo.to_lowercase(), p.url.as_str(), p.number))
-        .collect();
-    let merged_this_month = merged.len() as u64;
-    let seen: Vec<&&Run> = mine
-        .iter()
-        .filter(|r| r.project.as_ref().is_some_and(|p| readable.contains(p)))
-        .collect();
-    // One that runs comes before one that waits.
-    let now = seen
-        .iter()
-        .find(|r| r.state == RunState::Running)
-        .or_else(|| seen.iter().find(|r| r.state.active()));
-    ListedAgent {
-        working: now.map(|r| AgentWork {
-            waits_for: r.waits_on.as_ref().map(|w| w.helpers.len()),
-            space: r.space.clone(),
-            thread: r.thread.clone(),
-            project: r.project.clone(),
-            run_number: r.number,
-            state: r.state,
-            started: r.started,
-        }),
-        last_run: seen.iter().map(|r| r.updated).max(),
-        merged_this_month,
-        agent,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,15 +158,6 @@ mod tests {
             .unwrap()
             .extend(more.as_object().unwrap().clone());
         serde_json::from_value(v).unwrap()
-    }
-
-    fn agent() -> Agent {
-        serde_json::from_value(json!({
-            "id": "ag1", "space": "team", "name": "Rook", "persona": "", "backend": "b",
-            "model": "m", "projects": ["p1"], "budget_cents": 100, "spent_cents": 0,
-            "month": "2026-12", "stopped": false, "created": 1,
-        }))
-        .unwrap()
     }
 
     #[test]
@@ -293,52 +191,5 @@ mod tests {
     fn a_run_from_before_the_numbers_has_none() {
         let v = serde_json::to_value(Progress::of(&run("r", "done", json!({})))).unwrap();
         assert_eq!(v, json!({}));
-    }
-
-    fn with_pr(id: &str, number: u64, merged_at: Option<u64>) -> Run {
-        let state = if merged_at.is_some() {
-            "merged"
-        } else {
-            "open"
-        };
-        run(
-            id,
-            "done",
-            json!({"repos": [{"host": "github", "name": "acme/app", "folder": "app", "pr": {
-                "host": "github", "repo": "acme/app", "number": number,
-                "url": format!("https://github.com/acme/app/pull/{number}"), "title": "t",
-                "branch": "b", "state": state, "checks": "passed", "failed_checks": [],
-                "review_comments": 0, "auto_fix": true, "merged_at": merged_at,
-            }}]}),
-        )
-    }
-
-    #[test]
-    fn an_agent_counts_each_pr_merged_this_month_once() {
-        let dec = 1_798_675_200_000; // 2026-12
-        let runs = [
-            with_pr("r1", 1, Some(dec)),
-            // A later run of the same thread has the same PR.
-            with_pr("r2", 1, Some(dec)),
-            with_pr("r3", 2, Some(dec)),
-            with_pr("r4", 3, None),
-            with_pr("r5", 4, Some(1_709_164_800_000)),
-        ];
-        let a = listed_agent(agent(), &runs, &HashSet::from(["p1".into()]), "2026-12");
-        assert_eq!(a.merged_this_month, 2);
-        assert_eq!(a.working, None);
-        assert_eq!(a.last_run, Some(2));
-    }
-
-    #[test]
-    fn an_agent_shows_only_work_that_the_person_may_read() {
-        let runs = [
-            run("r1", "needs_input", json!({"number": 9})),
-            run("r2", "running", json!({"number": 8})),
-        ];
-        let a = listed_agent(agent(), &runs, &HashSet::from(["p1".into()]), "2026-12");
-        assert_eq!(a.working.unwrap().run_number, Some(8));
-        let a = listed_agent(agent(), &runs, &HashSet::from(["p2".into()]), "2026-12");
-        assert_eq!((a.working, a.last_run), (None, None));
     }
 }

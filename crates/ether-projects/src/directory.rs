@@ -18,28 +18,18 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path, State};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::S;
-use crate::app::App;
+use crate::{Projects, S};
 use ether_api::setup::ApiError;
-use ether_core::facts::Core;
-use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::{ActsAs, InboxItem, InboxKind, Person, Project};
+use ether_data::types::{ActsAs, InboxItem, Person, Project};
 use ether_data::util::now_ms;
 use ether_http::projects::team;
-use ether_http::{Fail, Me, R, bad, not_found, save_edit};
-
-/// The capability of a node that knows the routes of this module.
-pub const CAP_DIRECTORY: &str = "directory/1";
-
-/// The answers to a request.
-pub const ADD: &str = "Add to the project";
-pub const DECLINE: &str = "Decline";
+use ether_http::{Fail, Me, R, bad, not_found};
+use ether_work::join::{ADD, DECLINE, join_item, request_id};
 
 /// After a member declined, the person can ask again after this time.
 const AGAIN_MS: u64 = 24 * 60 * 60 * 1000;
@@ -72,10 +62,6 @@ pub struct DirectoryEntry {
     /// The name of the person who made it.
     pub admin: Option<String>,
     pub standing: Standing,
-}
-
-fn request_id(project: &str, person: &str) -> String {
-    format!("join-{project}-{person}")
 }
 
 /// Whether a person who is not a member finds the project.
@@ -187,7 +173,7 @@ async fn ask_to_join(
         options: vec![ADD.into(), DECLINE.into()],
         asker: Some(p.id.clone()),
         pushed: None,
-        ..blank(id, &t, &pr.id, now)
+        ..join_item(id, &t, &pr.id, now)
     };
     app.spaces.put(&t, &item).await?;
     Ok(Json(item))
@@ -212,126 +198,7 @@ async fn take_back_join(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-fn blank(id: String, space: &str, project: &str, now: u64) -> InboxItem {
-    InboxItem {
-        id,
-        space: space.into(),
-        kind: InboxKind::Join,
-        project: Some(project.into()),
-        thread: None,
-        run: None,
-        agent: None,
-        person: None,
-        title: String::new(),
-        body: String::new(),
-        options: Vec::new(),
-        answer: None,
-        resolved: None,
-        snoozed_until: None,
-        created: now,
-        effect: None,
-        about: None,
-        asker: None,
-        pushed: None,
-    }
-}
-
-/// Does what a member answered to a request: adds the person, or not. A
-/// dismissed request is declined. The caller checked that the member may
-/// change the project, and closes the item after this.
-pub(crate) async fn answered(
-    app: &Core,
-    item: &InboxItem,
-    answer: Option<&str>,
-) -> Result<(), Fail> {
-    let (Some(project), Some(asker)) = (&item.project, &item.asker) else {
-        return Ok(());
-    };
-    let add = match answer {
-        Some(ADD) => true,
-        Some(DECLINE) | None => false,
-        Some(_) => return Err(bad(format!("answer with \"{ADD}\" or \"{DECLINE}\""))),
-    };
-    let t = &item.space;
-    let mut pr = app
-        .spaces
-        .get::<Project>(t, project)
-        .await?
-        .ok_or_else(|| not_found("project"))?;
-    let person = app
-        .spaces
-        .get::<Person>(DEPLOYMENT, asker)
-        .await?
-        .filter(|x| !x.removed);
-    if add {
-        if person.is_none() {
-            return Err(bad("this person is not in this Ether any more"));
-        }
-        if matches!(pr.acts_as, ActsAs::Owner { .. }) {
-            return Err(bad(
-                "the project acts as a person now, so it takes no other members: set an agent first",
-            ));
-        }
-        if !pr.members.contains(asker) {
-            let before = pr.clone();
-            pr.members.push(asker.clone());
-            // Only on the list as it was read: no change of another member
-            // is lost.
-            save_edit(app, t, &before, &pr, Some(before.version)).await?;
-        }
-    }
-    if person.is_none() {
-        return Ok(());
-    }
-    let now = now_ms();
-    let mut news = InboxItem {
-        person: Some(asker.clone()),
-        title: match add {
-            true => format!("You are now a member of {}", pr.name),
-            false => format!("Your request to join {} was declined", pr.name),
-        },
-        resolved: Some(now),
-        ..blank(format!("joined-{project}-{asker}"), t, project, now)
-    };
-    if !add {
-        // They cannot read an item that belongs to the project.
-        news.project = None;
-    }
-    app.spaces.put(t, &news).await?;
-    Ok(())
-}
-
-/// Closes the open request of a person who is a member now, or who was
-/// removed from this Ether.
-pub(crate) async fn close(
-    app: &Core,
-    team: &str,
-    project: &str,
-    person: &str,
-    added: bool,
-) -> Res<()> {
-    let id = request_id(project, person);
-    let open = app
-        .spaces
-        .get::<InboxItem>(team, &id)
-        .await?
-        .is_some_and(|i| i.resolved.is_none());
-    if open {
-        let patch = json!({"resolved": now_ms(), "answer": added.then_some(ADD)});
-        app.spaces.patch::<InboxItem>(team, &id, patch).await?;
-    }
-    Ok(())
-}
-
-/// Where the requests run.
-pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
-    paths: &["/projects/*/join"],
-    runs: ether_http::Runs::Leader {
-        cap: Some(CAP_DIRECTORY),
-    },
-}];
-
-pub(crate) fn routes() -> OpenApiRouter<Arc<App>> {
+pub fn routes() -> OpenApiRouter<Arc<Projects>> {
     OpenApiRouter::new()
         .routes(routes!(project_directory))
         .routes(routes!(ask_to_join, take_back_join))
