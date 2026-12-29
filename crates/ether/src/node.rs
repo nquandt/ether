@@ -21,13 +21,17 @@ use crate::Error;
 use crate::app::App;
 use crate::config::{NetworkKind, NodeConfig};
 use crate::local::{
-    LeaseStatus, LocalInfo, LocalRequest, LocalResponse, PeerStatus, Status, serve_one, socket_name,
+    LeaseStatus, LocalRequest, LocalResponse, PeerStatus, Status, serve_one, socket_name,
 };
 use crate::model::DEPLOYMENT;
 use crate::runner::Runner;
 pub use crate::spaces::describe;
 use crate::spaces::{CAP_REQ, Forwarded, Spaces};
 use crate::types::{ActsAs, Agent, Deployment, Person, Project};
+use ether_install::folder::LocalInfo;
+pub use ether_install::folder::{
+    LOCK_FILE, SERVICE_STOP_TIMEOUT, data_dir_locked, find_web, node_name, show_recovery,
+};
 
 struct Inner {
     mesh: Arc<Mesh>,
@@ -259,6 +263,7 @@ impl Node {
             keys: checkpoint_keys.clone(),
             next: Forwarded(spaces.clone()),
         }));
+        let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let app = Arc::new(App {
             core: crate::app::Core {
                 spaces: spaces.clone(),
@@ -277,7 +282,7 @@ impl Node {
             slots: cfg.slots,
             image_missing: cfg.sandbox_image_missing.into(),
             web_dir,
-            running: Default::default(),
+            running: running.clone(),
             git_hosts: cfg.git_hosts.clone(),
             copilot: crate::copilot::Copilot::new(cfg.copilot_hosts.clone()),
             github_device: Arc::new(crate::device_flow::DeviceFlow::new(
@@ -295,6 +300,8 @@ impl Node {
                 crate::update::supervisor(),
                 cfg.update_seed.clone(),
                 crate::app::now_ms(),
+                cfg.roles.into(),
+                running,
             ),
             storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
             certs: crate::certs::Ctl::new(referee.clone()),
@@ -956,39 +963,6 @@ impl Phases {
     }
 }
 
-/// What to print about a new recovery key `text`: the key itself on a
-/// terminal; else the path of the private file in `keep` that now holds it.
-pub fn show_recovery(
-    text: &str,
-    deployment: &str,
-    keep: &Path,
-    terminal: bool,
-) -> io::Result<String> {
-    if terminal {
-        return Ok(format!(
-            "Save this recovery key now. Ether shows it one time only:\n{text}\n"
-        ));
-    }
-    fs::create_dir_all(keep)?;
-    let path = keep.join(format!("recovery-key-{deployment}.txt"));
-    // A new file only: a saved key is never written over.
-    ether_os::files::write_private_new(&path, format!("{text}\n").as_bytes())?;
-    Ok(format!(
-        "The recovery key is in {} (only this user can read it), not in this output, which a log may keep.\nMove it somewhere safe now (a password manager, or a copy offline), then delete the file.\n",
-        path.display()
-    ))
-}
-
-/// The node name to sign: `--name`, else this computer's name. In a
-/// container the host name is the container ID: give `--name` there.
-pub fn node_name(flag: Option<String>, env: impl Fn(&str) -> Option<String>) -> String {
-    flag.map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty())
-        .or_else(|| env("COMPUTERNAME").filter(|n| !n.is_empty()))
-        .or_else(|| env("HOSTNAME").filter(|n| !n.is_empty()))
-        .unwrap_or_else(|| "this computer".into())
-}
-
 /// The address of the web app on this computer, from the address that the
 /// node listens on: a node that listens on all addresses (`0.0.0.0` or
 /// `[::]`) is `localhost` here. Only the base URL (`--base-url`) knows the
@@ -1012,11 +986,6 @@ pub const PEER_PING_LIMIT: Duration = Duration::from_secs(3);
 /// The mesh phase of a stop for a restart into a new version, when no other
 /// node is known (see [`Node::stop`]).
 pub const MESH_ALONE: Duration = Duration::from_millis(100);
-
-/// How long a service manager waits for the node to stop before it kills
-/// it (systemd `TimeoutStopSec`, launchd `ExitTimeOut`). Well above the stop
-/// bound with the default config, so a stop ends by itself.
-pub const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Waits for `task` until `deadline`, then aborts it. A task that is aborted
 /// is not awaited: a task that never yields would hold the stop again.
@@ -1251,9 +1220,6 @@ async fn learn_all(referee: &Bucket, mesh: &Mesh, board: &crate::dispatch::Board
     }
 }
 
-/// The name of the lock file in the data folder.
-pub const LOCK_FILE: &str = "node.lock";
-
 /// Takes the lock of the data folder, or says that another node holds it.
 fn lock_data_dir(dir: &Path) -> Result<Locked, Error> {
     fs::create_dir_all(dir)?;
@@ -1269,39 +1235,6 @@ fn lock_data_dir(dir: &Path) -> Result<Locked, Error> {
         }
         Err(fs::TryLockError::Error(e)) => Err(e.into()),
     }
-}
-
-/// Whether a node holds the lock of the data folder now. Two that look at the
-/// same time do not see each other.
-pub fn data_dir_locked(dir: &Path) -> io::Result<bool> {
-    let file = match fs::OpenOptions::new().write(true).open(dir.join(LOCK_FILE)) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    match file.try_lock_shared() {
-        Ok(()) => {
-            drop(Locked::new(file));
-            Ok(false)
-        }
-        Err(fs::TryLockError::WouldBlock) => Ok(true),
-        Err(fs::TryLockError::Error(e)) => Err(e),
-    }
-}
-
-/// The folder of the web app next to the running executable: `web/dist` in
-/// its folder or up to three folders above it.
-pub fn find_web() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let mut dir = exe.parent()?.to_path_buf();
-    for _ in 0..4 {
-        let w = dir.join("web").join("dist");
-        if w.join("index.html").exists() {
-            return Some(w);
-        }
-        dir = dir.parent()?.to_path_buf();
-    }
-    None
 }
 
 /// The lease of each space, from the node config: `space_lease_ms`, and a
@@ -2550,51 +2483,6 @@ mod tests {
         assert_eq!(at("0.0.0.0:8080"), "http://localhost:8080");
         assert_eq!(at("[::]:9000"), "http://localhost:9000");
         assert_eq!(at("192.168.1.20:4747"), "http://192.168.1.20:4747");
-    }
-
-    /// On a terminal the recovery key is printed. Else it goes to a private
-    /// file in the data folder, and the output has only its path.
-    #[test]
-    fn the_recovery_key_stays_out_of_logs() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let key = "ether-recovery-1-secret";
-
-        let shown = show_recovery(key, "dep1", dir.path(), true).unwrap();
-        assert!(shown.contains(key));
-        assert!(!dir.path().join("recovery-key-dep1.txt").exists());
-
-        let shown = show_recovery(key, "dep2", dir.path(), false).unwrap();
-        let path = dir.path().join("recovery-key-dep2.txt");
-        assert!(!shown.contains(key), "{shown}");
-        assert!(shown.contains(&path.display().to_string()), "{shown}");
-        assert!(shown.contains("Move it somewhere safe"), "{shown}");
-        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{key}\n"));
-        // Windows has no mode: `None`.
-        let mode = ether_os::files::mode(&path).unwrap();
-        assert_eq!(mode.unwrap_or(0o600), 0o600);
-        // A second key never overwrites a saved one.
-        assert!(show_recovery("other", "dep2", dir.path(), false).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{key}\n"));
-    }
-
-    /// `--name` wins; else the computer's name; in a container `HOSTNAME`
-    /// is the container ID, which is why `--name` is there.
-    #[test]
-    fn the_node_name_is_the_flag_else_the_host_name() {
-        let env = |vars: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                vars.iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| v.to_string())
-            }
-        };
-        let container = env(&[("HOSTNAME", "3f2a9c1d7e44")]);
-        assert_eq!(node_name(Some("node-a".into()), container), "node-a");
-        assert_eq!(node_name(None, container), "3f2a9c1d7e44");
-        assert_eq!(node_name(Some("  ".into()), container), "3f2a9c1d7e44");
-        let windows = env(&[("COMPUTERNAME", "DESK"), ("HOSTNAME", "x")]);
-        assert_eq!(node_name(None, windows), "DESK");
-        assert_eq!(node_name(None, env(&[])), "this computer");
     }
 
     #[test]

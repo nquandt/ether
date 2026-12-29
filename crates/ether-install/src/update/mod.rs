@@ -15,17 +15,18 @@
 //! See docs/updates.md.
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, Notify, watch};
 use utoipa::ToSchema;
 
-use crate::app::App;
-use crate::model::{Cmd, DEPLOYMENT, Obj};
 use crate::release::{self, Channel, Manifest};
-use crate::spaces::SpaceError;
+use ether_config::config::ServiceKind;
+use ether_core::facts::Core;
+use ether_core::spaces::SpaceError;
+use ether_data::model::{Cmd, DEPLOYMENT, Obj};
 
 pub mod mirror;
 pub mod source;
@@ -134,7 +135,7 @@ pub struct NodeUpdate {
     pub restart_settings: Option<String>,
     /// What the node does (none from an older node).
     #[serde(default)]
-    pub service: Option<crate::system::ServiceKind>,
+    pub service: Option<ServiceKind>,
     /// When the certificate of the node ends, in ms (none from an older
     /// node).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,7 +297,7 @@ pub fn exe_name() -> &'static str {
 /// of a new version, or puts the earlier version back after too many.
 /// Returns true when it put the earlier version back: the process should
 /// then exit for a restart.
-pub fn startup(cfg: &crate::NodeConfig, sup: Supervisor) -> bool {
+pub fn startup(cfg: &ether_config::NodeConfig, sup: Supervisor) -> bool {
     // Under the Ether supervisor the supervisor counts the starts.
     if matches!(
         sup,
@@ -341,7 +342,7 @@ static PROCESS_START: OnceLock<u64> = OnceLock::new();
 /// Called first thing in the process that runs a node: the start of the
 /// time to "serving" in the log.
 pub fn mark_process_start() {
-    let _ = PROCESS_START.set(crate::app::now_ms());
+    let _ = PROCESS_START.set(ether_data::util::now_ms());
 }
 
 pub fn process_start() -> Option<u64> {
@@ -385,7 +386,11 @@ pub fn away_line(t: &RestartTiming, process_start: Option<u64>, serving: u64) ->
 ///   detached first.
 /// - The Windows service returns an error status instead (see
 ///   `service.rs`); its first recovery action restarts it at once.
-pub fn exit_for_restart(cfg: &crate::NodeConfig, sup: Supervisor, stop_began: Option<u64>) -> ! {
+pub fn exit_for_restart(
+    cfg: &ether_config::NodeConfig,
+    sup: Supervisor,
+    stop_began: Option<u64>,
+) -> ! {
     if sup == Supervisor::Ether {
         // The supervisor starts the version it switches to once this
         // process has ended; the app cannot write the program folder.
@@ -420,13 +425,13 @@ pub fn exit_for_restart(cfg: &crate::NodeConfig, sup: Supervisor, stop_began: Op
 }
 
 /// Leaves the [`RESTART_NOTE`] in the program folder, just before the exit.
-pub fn write_restart_note(cfg: &crate::NodeConfig, stop_began: u64) {
+pub fn write_restart_note(cfg: &ether_config::NodeConfig, stop_began: u64) {
     let Some(program) = cfg.update_program.clone().or_else(program_dir) else {
         return;
     };
     let note = RestartTiming {
         stop_began,
-        exited: crate::app::now_ms(),
+        exited: ether_data::util::now_ms(),
     };
     if let Ok(raw) = serde_json::to_vec(&note) {
         let _ = std::fs::write(program.join(RESTART_NOTE), raw);
@@ -476,6 +481,10 @@ pub struct Updater {
     restart: watch::Sender<Option<String>>,
     /// See [`NodeUpdate::restart_settings`].
     restart_settings: Option<String>,
+    /// What this node does, for the list of the services.
+    service: ServiceKind,
+    /// The runs on this node now: it waits for them before a restart.
+    running: Arc<AtomicUsize>,
     /// Wakes the node's update loop.
     pub wake: Notify,
 }
@@ -486,6 +495,8 @@ impl Updater {
         supervisor: Supervisor,
         seed: Option<UpdateSeed>,
         started_ms: u64,
+        service: ServiceKind,
+        running: Arc<AtomicUsize>,
     ) -> Updater {
         let (restart, _) = watch::channel(None);
         // A container image is never changed in place: no program folder.
@@ -516,11 +527,13 @@ impl Updater {
             draining: AtomicBool::new(false),
             restart,
             restart_settings,
+            service,
+            running,
             wake: Notify::new(),
         }
     }
 
-    pub(crate) fn client(&self) -> &reqwest::Client {
+    pub fn client(&self) -> &reqwest::Client {
         &self.client
     }
 
@@ -547,8 +560,8 @@ impl Updater {
         self.restart.send_replace(Some(version.to_string()));
     }
 
-    pub async fn settings(&self, app: &App) -> Result<UpdateSettings, SpaceError> {
-        Ok(app
+    pub async fn settings(&self, core: &Core) -> Result<UpdateSettings, SpaceError> {
+        Ok(core
             .spaces
             .get::<UpdateSettings>(DEPLOYMENT, SETTINGS_ID)
             .await?
@@ -557,7 +570,7 @@ impl Updater {
 
     /// After the node serves: clear a finished update, release the update
     /// lease, and seed the settings from the install if there are none.
-    pub async fn healthy(&self, app: &App) {
+    pub async fn healthy(&self, core: &Core) {
         if self.supervisor == Supervisor::Ether {
             // The supervisor waits for this to finish a switch.
             if let Err(e) = crate::supervised::call(|c| c.ready()).await {
@@ -567,85 +580,92 @@ impl Updater {
         if let Some(program) = &self.program
             && self.supervisor != Supervisor::Ether
         {
-            match swap::on_healthy(program, app.version, self.exe) {
-                Ok(Some(p)) => crate::log_line(&format!("updated from {} to {}", p.from, p.to)),
+            match swap::on_healthy(program, core.version, self.exe) {
+                Ok(Some(p)) => {
+                    ether_data::log::log_line(&format!("updated from {} to {}", p.from, p.to))
+                }
                 Ok(None) => {}
                 Err(e) => eprintln!("update: clean-up after the start: {e}"),
             }
             if let Some(t) = take_restart_note(program) {
-                crate::log_line(&away_line(&t, process_start(), crate::app::now_ms()));
+                ether_data::log::log_line(&away_line(
+                    &t,
+                    process_start(),
+                    ether_data::util::now_ms(),
+                ));
             }
         }
-        let _ = app
+        let _ = core
             .spaces
             .write(
                 DEPLOYMENT,
                 Cmd::Lease {
                     id: LEASE_ID.into(),
-                    node: app.node_id.clone(),
-                    now: crate::app::now_ms(),
+                    node: core.node_id.clone(),
+                    now: ether_data::util::now_ms(),
                     ttl: 0,
                 },
             )
             .await;
         if let Some(seed) = &self.seed {
             let mut s = seed.settings();
-            s.updated = crate::app::now_ms();
+            s.updated = ether_data::util::now_ms();
             if s.check().is_ok() {
                 // Refused when the deployment has settings: they win.
-                let _ = app.spaces.insert(DEPLOYMENT, &s).await;
+                let _ = core.spaces.insert(DEPLOYMENT, &s).await;
             }
         }
     }
 
     /// Asks the source now, on this node, and reports.
-    pub async fn check_now(&self, app: &App, now: u64) -> NodeUpdate {
+    pub async fn check_now(&self, core: &Core, now: u64) -> NodeUpdate {
         {
             let mut l = self.local.lock().await;
             l.next_check = 0;
         }
-        self.tick(app, now).await
+        self.tick(core, now).await
     }
 
     /// One turn: check if due, decide, stage, apply. Returns the state.
-    pub async fn tick(&self, app: &App, now: u64) -> NodeUpdate {
+    pub async fn tick(&self, core: &Core, now: u64) -> NodeUpdate {
         let mut l = self.local.lock().await;
         let mut report = NodeUpdate {
-            id: app.node_id.clone(),
-            name: app.node_name.clone(),
-            version: app.version.into(),
+            id: core.node_id.clone(),
+            name: core.node_name.clone(),
+            version: core.version.into(),
             target: self.target.map(String::from),
             supervised: !matches!(self.supervisor, Supervisor::None | Supervisor::Image)
                 && self.program.is_some(),
             image: self.supervisor == Supervisor::Image,
             restart_settings: self.restart_settings.clone(),
-            service: Some(app.roles.into()),
-            cert_expires: Some(app.spaces.mesh().cert().expires * 1000),
+            service: Some(self.service),
+            cert_expires: Some(core.spaces.mesh().cert().expires * 1000),
             ..NodeUpdate::default()
         };
         // The settings are in the deployment space. Without its leader, as in
         // the first seconds of a start, there is nothing to check yet: this is
         // no failed update, so it is not kept and not shown.
         // It does not wait for the leader either: the next turn comes.
-        if app.spaces.leaderless(DEPLOYMENT) {
+        if core.spaces.leaderless(DEPLOYMENT) {
             return report;
         }
-        let (settings, ask) = match self.asked(app).await {
+        let (settings, ask) = match self.asked(core).await {
             Ok(v) => v,
             Err(e) => {
-                crate::log_line(&format!("updates: not checked yet: {e}"));
+                ether_data::log::log_line(&format!("updates: not checked yet: {e}"));
                 return report;
             }
         };
         let res = self
-            .turn(app, now, &mut l, &mut report, &settings, &ask)
+            .turn(core, now, &mut l, &mut report, &settings, &ask)
             .await;
         if let Err(e) = res {
             report.state = UpdateState::Failed;
             report.error = Some(e.clone());
             l.last_error = Some(e);
         }
-        if l.reported.as_ref() != Some(&report) && app.spaces.put(DEPLOYMENT, &report).await.is_ok()
+        if l.reported.as_ref() != Some(&report)
+            && core.spaces.put(DEPLOYMENT, &report).await.is_ok()
         {
             l.reported = Some(report.clone());
         }
@@ -653,9 +673,9 @@ impl Updater {
     }
 
     /// What the deployment asks: the settings and the last request.
-    async fn asked(&self, app: &App) -> Result<(UpdateSettings, UpdateAsk), String> {
-        let settings = self.settings(app).await.map_err(|e| e.to_string())?;
-        let ask = app
+    async fn asked(&self, core: &Core) -> Result<(UpdateSettings, UpdateAsk), String> {
+        let settings = self.settings(core).await.map_err(|e| e.to_string())?;
+        let ask = core
             .spaces
             .get::<UpdateAsk>(DEPLOYMENT, SETTINGS_ID)
             .await
@@ -666,7 +686,7 @@ impl Updater {
 
     async fn turn(
         &self,
-        app: &App,
+        core: &Core,
         now: u64,
         l: &mut Local,
         report: &mut NodeUpdate,
@@ -713,12 +733,12 @@ impl Updater {
             report.failed_version = local_failed.as_ref().map(|f| f.version.clone());
             None
         };
-        if let Ok(nodes) = app.spaces.list::<NodeUpdate>(DEPLOYMENT, None).await {
+        if let Ok(nodes) = core.spaces.list::<NodeUpdate>(DEPLOYMENT, None).await {
             failed.extend(nodes.into_iter().filter_map(|n| n.failed_version));
         }
         let offered = l.offer.as_ref().map(|o| &o.manifest);
         let want = decide(&Facts {
-            current: app.version,
+            current: core.version,
             settings,
             offered,
             failed: &failed,
@@ -768,7 +788,7 @@ impl Updater {
         report.state = UpdateState::Downloading;
         if let Some(st) = sup_status {
             return self
-                .turn_supervised(app, now, l, report, &offer, &version, &want, target, &st)
+                .turn_supervised(core, now, l, report, &offer, &version, &want, target, &st)
                 .await;
         }
         if !stage::staged_root(program)
@@ -777,7 +797,7 @@ impl Updater {
             .exists()
         {
             // Show the download while it runs.
-            let _ = app.spaces.put(DEPLOYMENT, &*report).await;
+            let _ = core.spaces.put(DEPLOYMENT, &*report).await;
             l.reported = None;
         }
         let staged = stage::stage(&self.client, &offer, target, program, self.exe).await?;
@@ -786,7 +806,7 @@ impl Updater {
             return Ok(());
         }
         report.state = UpdateState::Applying;
-        let running = crate::runner::running_count(app);
+        let running = self.running.load(Ordering::SeqCst);
         if running > 0 {
             self.draining.store(true, Ordering::SeqCst);
             let since = *l.wait_since.get_or_insert(now);
@@ -795,13 +815,13 @@ impl Updater {
                 return Ok(());
             }
         }
-        let lease = app
+        let lease = core
             .spaces
             .write(
                 DEPLOYMENT,
                 Cmd::Lease {
                     id: LEASE_ID.into(),
-                    node: app.node_id.clone(),
+                    node: core.node_id.clone(),
                     now,
                     ttl: LEASE_TTL_MS,
                 },
@@ -816,15 +836,15 @@ impl Updater {
             Err(e) => return Err(e.to_string()),
         }
         self.draining.store(true, Ordering::SeqCst);
-        if let Err(e) = swap::apply(program, &staged, self.exe, app.version, &version) {
+        if let Err(e) = swap::apply(program, &staged, self.exe, core.version, &version) {
             self.draining.store(false, Ordering::SeqCst);
-            let _ = app
+            let _ = core
                 .spaces
                 .write(
                     DEPLOYMENT,
                     Cmd::Lease {
                         id: LEASE_ID.into(),
-                        node: app.node_id.clone(),
+                        node: core.node_id.clone(),
                         now,
                         ttl: 0,
                     },
@@ -835,7 +855,7 @@ impl Updater {
         report.detail = Some(format!("restarting into {version}"));
         // Publish "applying" while the node is whole: once the stop begins,
         // a write would wait for a ship that no longer comes.
-        if app.spaces.put(DEPLOYMENT, &*report).await.is_ok() {
+        if core.spaces.put(DEPLOYMENT, &*report).await.is_ok() {
             l.reported = Some(report.clone());
         }
         self.request_restart(&version);
@@ -846,12 +866,12 @@ impl Updater {
     /// over). False (with the reason in the report) if the node waits.
     async fn lease(
         &self,
-        app: &App,
+        core: &Core,
         now: u64,
         l: &mut Local,
         report: &mut NodeUpdate,
     ) -> Result<bool, String> {
-        let running = crate::runner::running_count(app);
+        let running = self.running.load(Ordering::SeqCst);
         if running > 0 {
             self.draining.store(true, Ordering::SeqCst);
             let since = *l.wait_since.get_or_insert(now);
@@ -860,13 +880,13 @@ impl Updater {
                 return Ok(false);
             }
         }
-        let lease = app
+        let lease = core
             .spaces
             .write(
                 DEPLOYMENT,
                 Cmd::Lease {
                     id: LEASE_ID.into(),
-                    node: app.node_id.clone(),
+                    node: core.node_id.clone(),
                     now,
                     ttl: LEASE_TTL_MS,
                 },
@@ -882,15 +902,15 @@ impl Updater {
         }
     }
 
-    async fn release_lease(&self, app: &App, now: u64) {
+    async fn release_lease(&self, core: &Core, now: u64) {
         self.draining.store(false, Ordering::SeqCst);
-        let _ = app
+        let _ = core
             .spaces
             .write(
                 DEPLOYMENT,
                 Cmd::Lease {
                     id: LEASE_ID.into(),
-                    node: app.node_id.clone(),
+                    node: core.node_id.clone(),
                     now,
                     ttl: 0,
                 },
@@ -907,7 +927,7 @@ impl Updater {
     #[allow(clippy::too_many_arguments)]
     async fn turn_supervised(
         &self,
-        app: &App,
+        core: &Core,
         now: u64,
         l: &mut Local,
         report: &mut NodeUpdate,
@@ -919,10 +939,10 @@ impl Updater {
     ) -> Result<(), String> {
         if !st.versions.iter().any(|v| v == version) {
             // Show the download while it runs.
-            let _ = app.spaces.put(DEPLOYMENT, &*report).await;
+            let _ = core.spaces.put(DEPLOYMENT, &*report).await;
             l.reported = None;
             let a = stage::select(offer, target)?;
-            let dir = app.data_dir.join("update");
+            let dir = core.data_dir.join("update");
             std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             let archive = dir.join(release::archive_name(version, target));
             stage::download(&self.client, &offer.locate(&a.url), &archive, a).await?;
@@ -936,18 +956,18 @@ impl Updater {
             return Ok(());
         }
         report.state = UpdateState::Applying;
-        if !self.lease(app, now, l, report).await? {
+        if !self.lease(core, now, l, report).await? {
             return Ok(());
         }
         self.draining.store(true, Ordering::SeqCst);
         report.detail = Some(format!("restarting into {version}"));
         // Publish "applying" while the node is whole (see `turn`).
-        if app.spaces.put(DEPLOYMENT, &*report).await.is_ok() {
+        if core.spaces.put(DEPLOYMENT, &*report).await.is_ok() {
             l.reported = Some(report.clone());
         }
         let v = version.to_string();
         if let Err(e) = crate::supervised::call(move |c| c.switch(&v)).await {
-            self.release_lease(app, now).await;
+            self.release_lease(core, now).await;
             return Err(format!("the supervisor did not switch to {version}: {e}"));
         }
         self.request_restart(version);
@@ -1291,7 +1311,14 @@ mod tests {
 
     #[test]
     fn a_restart_request_carries_the_version() {
-        let u = Updater::new(None, Supervisor::None, None, 0);
+        let u = Updater::new(
+            None,
+            Supervisor::None,
+            None,
+            0,
+            ServiceKind::Web,
+            Arc::default(),
+        );
         let mut rx = u.restart_requested();
         assert_eq!(u.restarting(), None);
         u.request_restart("9.9.9");
@@ -1306,12 +1333,19 @@ mod tests {
     fn a_node_in_a_container_never_updates_itself() {
         assert_eq!("image".parse::<Supervisor>(), Ok(Supervisor::Image));
         let tmp = tempfile::tempdir().unwrap();
-        let u = Updater::new(Some(tmp.path().to_path_buf()), Supervisor::Image, None, 0);
+        let u = Updater::new(
+            Some(tmp.path().to_path_buf()),
+            Supervisor::Image,
+            None,
+            0,
+            ServiceKind::Web,
+            Arc::default(),
+        );
         assert_eq!(u.program, None);
-        let mut cfg = crate::NodeConfig::new(
+        let mut cfg = ether_config::NodeConfig::new(
             tmp.path().join("referee"),
             vec![],
-            crate::NetworkKind::Direct,
+            ether_config::NetworkKind::Direct,
         );
         cfg.update_program = Some(tmp.path().to_path_buf());
         assert!(!startup(&cfg, Supervisor::Image));

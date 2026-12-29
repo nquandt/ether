@@ -1029,6 +1029,7 @@ dependencies = [
  "ether-core",
  "ether-data",
  "ether-git",
+ "ether-install",
  "ether-lease",
  "ether-mesh",
  "ether-os",
@@ -1209,6 +1210,34 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+ "utoipa",
+]
+
+[[package]]
+name = "ether-install"
+version = "0.1.37"
+dependencies = [
+ "ether-bucket",
+ "ether-client",
+ "ether-config",
+ "ether-core",
+ "ether-data",
+ "ether-mesh",
+ "ether-os",
+ "ether-release",
+ "ether-sandbox",
+ "ether-supervisor",
+ "ether-trust",
+ "futures-util",
+ "getrandom 0.3.4",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
  "tokio",
  "utoipa",
 ]

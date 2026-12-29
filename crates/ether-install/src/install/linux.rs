@@ -17,7 +17,7 @@ use super::{
     Env, Layout, Options, Plan, SERVICE_NAME, Scope, Step, cmd, data_steps, msb_source,
     supervised_program_steps, supervisor_path,
 };
-use crate::sandbox_image::reference;
+use ether_sandbox::sandbox_image::reference;
 
 /// Quotes one argument for a systemd `ExecStart=` line.
 pub fn systemd_quote(arg: &str) -> String {
@@ -64,7 +64,7 @@ pub fn unit(env: &Env, layout: &Layout) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     // Above the node's own stop bound, so a stop ends by itself first.
-    let stop_timeout = crate::node::SERVICE_STOP_TIMEOUT.as_secs();
+    let stop_timeout = crate::folder::SERVICE_STOP_TIMEOUT.as_secs();
     // `RestartSec=5` is only the back-off of a crash loop. A self-update
     // does not exit: the process replaces itself with the new program
     // (`exec`, same process ID), so systemd sees no restart and the update

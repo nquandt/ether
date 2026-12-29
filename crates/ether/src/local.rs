@@ -9,6 +9,8 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use ether_install::folder::LocalInfo;
+pub use ether_install::folder::node_running;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
@@ -103,12 +105,6 @@ struct Envelope {
     req: LocalRequest,
 }
 
-/// Where the running node listens, kept in `local.json` in the data folder.
-#[derive(Serialize, Deserialize)]
-pub(crate) struct LocalInfo {
-    pub socket: String,
-}
-
 /// The socket name of the node in `dir`.
 pub(crate) fn socket_name(dir: &Path, node_id: &str) -> String {
     ether_os::socket::address(dir, "ether.sock", &format!("ether-{}", &node_id[..16]))
@@ -136,38 +132,6 @@ pub async fn call(dir: &Path, req: LocalRequest) -> io::Result<LocalResponse> {
         .await
         .map_err(not_running)?;
     exchange(stream, &line).await
-}
-
-/// Why a node seems to run on the data folder `dir`, or `None` when none
-/// does. It checks the lock of the data folder (`node.lock`), then the local
-/// socket that `local.json` names: an older node takes no lock, and a
-/// crashed node leaves a `local.json` whose socket is gone.
-pub async fn node_running(dir: &Path) -> io::Result<Option<String>> {
-    if crate::node::data_dir_locked(dir)? {
-        return Ok(Some(format!(
-            "a node holds the lock of {}",
-            dir.join(crate::node::LOCK_FILE).display()
-        )));
-    }
-    let info: LocalInfo = match fs::read(dir.join("local.json")) {
-        Ok(raw) => serde_json::from_slice(&raw).map_err(io::Error::other)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let open = ether_os::socket::connect(&info.socket).await.map(drop);
-    match open {
-        Ok(()) => Ok(Some(format!("a node answers on {}", info.socket))),
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            Ok(None)
-        }
-        // Busy or not allowed: the pipe or socket is there, so a node runs.
-        Err(e) => Ok(Some(format!("the socket {} is in use ({e})", info.socket))),
-    }
 }
 
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(

@@ -10,7 +10,8 @@ use futures_util::StreamExt;
 use tokio::io::AsyncWriteExt;
 
 use super::{MsbSource, Os, Plan, Step, edit_config, msb};
-use crate::{Error, NetworkKind, NodeConfig};
+use crate::Error;
+use ether_config::{NetworkKind, NodeConfig};
 
 /// Applies the steps in order and stops at the first one that fails (a
 /// command marked `may_fail` only warns).
@@ -64,7 +65,7 @@ async fn apply_step(step: &Step, quiet: bool) -> Result<(), Error> {
     };
     match step {
         Step::RefuseIfRunning(dir) => {
-            if let Some(why) = crate::local::node_running(dir).await? {
+            if let Some(why) = crate::folder::node_running(dir).await? {
                 return Err(format!(
                     "a node runs on {} ({why}); stop it first, and keep it from starting again",
                     dir.display()
@@ -219,7 +220,7 @@ fn bootstrap(data: &Path) -> Result<(), Error> {
     ether_os::files::write_private_new(&owner.join("owner.key"), &key.to_bytes())?;
     fs::write(owner.join("trust.json"), serde_json::to_vec_pretty(&trust)?)?;
     let id = ether_mesh::node_id(data)?;
-    let host = crate::node::node_name(None, |k| std::env::var(k).ok());
+    let host = crate::folder::node_name(None, |k| std::env::var(k).ok());
     let body = CertBody::new(
         &trust.deployment,
         &id.to_string(),
@@ -236,7 +237,7 @@ fn bootstrap(data: &Path) -> Result<(), Error> {
     let deployment = trust.deployment.clone();
     let text = Recovery::new(trust, &recovery).to_string();
     let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
-    for line in crate::node::show_recovery(&text, &deployment, data, terminal)?.lines() {
+    for line in crate::folder::show_recovery(&text, &deployment, data, terminal)?.lines() {
         println!("    {line}");
     }
     Ok(())
@@ -461,7 +462,7 @@ mod tests {
             .create(true)
             .truncate(false)
             .write(true)
-            .open(tmp.path().join(crate::node::LOCK_FILE))
+            .open(tmp.path().join(crate::folder::LOCK_FILE))
             .unwrap();
         lock.try_lock().unwrap();
         let lock = ether_os::files::Locked::new(lock);

@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::app::App;
-use crate::config::Roles;
 use crate::model::DEPLOYMENT;
 use crate::sandbox::Capacity;
 use crate::update::NodeUpdate;
@@ -20,27 +19,7 @@ use crate::update::NodeUpdate;
 /// The certificate of a service shows as a problem this long before its end.
 const CERT_WARN_MS: u64 = 30 * 86_400_000;
 
-/// What a service of the deployment does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ServiceKind {
-    /// Serves the web app and the API.
-    Web,
-    /// Runs the agents.
-    Gateway,
-    /// One service that does both.
-    WebAndGateway,
-}
-
-impl From<Roles> for ServiceKind {
-    fn from(r: Roles) -> Self {
-        match (r.control, r.gateway) {
-            (true, true) => ServiceKind::WebAndGateway,
-            (false, true) => ServiceKind::Gateway,
-            _ => ServiceKind::Web,
-        }
-    }
-}
+pub use ether_config::config::ServiceKind;
 
 /// One service of the deployment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

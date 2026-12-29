@@ -21,7 +21,7 @@ use super::{
     Account, Env, Layout, Options, Plan, SERVICE_NAME, Scope, Step, TASK_NAME, cmd, data_steps,
     msb_source, supervised_program_steps, supervisor_path,
 };
-use crate::sandbox_image::reference;
+use ether_sandbox::sandbox_image::reference;
 
 /// The well-known SIDs, so the commands work in every language of Windows.
 const ADMINS_SID: &str = "*S-1-5-32-544";

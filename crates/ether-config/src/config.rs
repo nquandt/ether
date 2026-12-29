@@ -237,6 +237,28 @@ pub struct Roles {
     pub gateway: bool,
 }
 
+/// What a service of the deployment does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceKind {
+    /// Serves the web app and the API.
+    Web,
+    /// Runs the agents.
+    Gateway,
+    /// One service that does both.
+    WebAndGateway,
+}
+
+impl From<Roles> for ServiceKind {
+    fn from(r: Roles) -> Self {
+        match (r.control, r.gateway) {
+            (true, true) => ServiceKind::WebAndGateway,
+            (false, true) => ServiceKind::Gateway,
+            _ => ServiceKind::Web,
+        }
+    }
+}
+
 impl Default for Roles {
     fn default() -> Self {
         Roles::BOTH

@@ -39,7 +39,7 @@ dscl . -create /Users/_ether NFSHomeDirectory /var/empty
 dscl . -create /Users/_ether RealName "Ether app"
 dscl . -create /Users/_ether IsHidden 1
 "#;
-use crate::sandbox_image::reference;
+use ether_sandbox::sandbox_image::reference;
 
 fn xml(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -101,7 +101,7 @@ pub fn plist(env: &Env, layout: &Layout) -> String {
     //
     // Above the node's own stop bound, so a stop ends by itself first
     // (launchd's default is 20 s).
-    let exit_timeout = crate::node::SERVICE_STOP_TIMEOUT.as_secs();
+    let exit_timeout = crate::folder::SERVICE_STOP_TIMEOUT.as_secs();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

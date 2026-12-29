@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use super::{Env, Layout, Options, Os, SERVICE_NAME, Scope, TASK_NAME, layout, linux, macos, msb};
 use crate::reach::{self, Reach};
-use crate::sandbox_image::reference;
+use ether_sandbox::sandbox_image::reference;
 
 /// What the doctor found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -87,7 +87,7 @@ pub async fn gather(env: &Env, scope: Option<Scope>, data: Option<PathBuf>) -> F
     opts.data = data;
     let Layout { data, msb_home, .. } = layout(env, &opts);
     let config = match std::fs::read(data.join("config.json")) {
-        Ok(raw) => serde_json::from_slice::<crate::NodeConfig>(&raw).ok(),
+        Ok(raw) => serde_json::from_slice::<ether_config::NodeConfig>(&raw).ok(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => None,
     };
@@ -114,9 +114,9 @@ pub async fn gather(env: &Env, scope: Option<Scope>, data: Option<PathBuf>) -> F
         .and_then(|c| c.msb_home.clone())
         .or(msb_home);
     let home = msb_home.as_deref();
-    let msb_bin = crate::harness::msb_bin(home);
+    let msb_bin = ether_sandbox::harness::msb_bin(home);
     let version = quiet(
-        crate::harness::msb_command(home)
+        ether_sandbox::harness::msb_command(home)
             .as_std_mut()
             .arg("--version"),
     )
@@ -129,7 +129,7 @@ pub async fn gather(env: &Env, scope: Option<Scope>, data: Option<PathBuf>) -> F
             .to_string()
     });
     let (msb_ready, image) = if version.is_some() {
-        match crate::harness::msb_state(home).await {
+        match ether_sandbox::harness::msb_state(home).await {
             Ok(image) => (Some(true), Some(image)),
             Err(_) => (Some(false), None),
         }
@@ -157,7 +157,7 @@ pub async fn gather(env: &Env, scope: Option<Scope>, data: Option<PathBuf>) -> F
         user_installed,
         system_installed,
         scope: Some(scope),
-        running: crate::local::node_running(&data).await.ok().flatten(),
+        running: crate::folder::node_running(&data).await.ok().flatten(),
         data,
         config: config_state,
         msb_home,

@@ -85,7 +85,7 @@ pub struct Env {
     pub user: String,
     /// The person's numeric user ID (macOS: the GUI domain of launchctl).
     pub uid: Option<u32>,
-    /// The user-scope data folder ([`crate::default_data_dir`]).
+    /// The user-scope data folder ([`ether_config::config::default_data_dir`]).
     pub user_data: PathBuf,
     /// Windows: `%ProgramData%`.
     pub program_data: PathBuf,
@@ -136,11 +136,11 @@ impl Env {
             home,
             user,
             uid,
-            user_data: crate::default_data_dir(),
+            user_data: ether_config::config::default_data_dir(),
             program_data: var("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()),
             program_files: var("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into()),
             exe,
-            web: crate::node::find_web(),
+            web: crate::folder::find_web(),
             msb_home: var("MSB_HOME"),
             arch: std::env::consts::ARCH.to_string(),
             version: env!("CARGO_PKG_VERSION").into(),

@@ -1,5 +1,5 @@
 //! The starter of `ether chat` at a person's sign-in
-//! ([`crate::chat_starter`]): a scheduled task of that person (Windows), a
+//! ([`ether_client::chat_starter`]): a scheduled task of that person (Windows), a
 //! LaunchAgent (macOS), a systemd user unit (Linux). No admin rights, and
 //! nothing of the node.
 //!

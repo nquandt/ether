@@ -22,7 +22,7 @@ pub struct App {
     /// (see [`crate::sandbox_image`]).
     pub image_missing: std::sync::atomic::AtomicBool,
     /// The runs that run on this node now.
-    pub running: std::sync::atomic::AtomicUsize,
+    pub running: Arc<std::sync::atomic::AtomicUsize>,
     /// The folder of the built web client, if any.
     pub web_dir: Option<PathBuf>,
     /// Where the Git hosts are.

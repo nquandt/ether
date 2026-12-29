@@ -2,19 +2,20 @@
 //!
 //! A node updates itself ([`crate::update`]). A computer that only runs
 //! `ether chat` gets the version of the Ether where it is signed in, from
-//! there ([`crate::get`]). The keys in this program check the signature, so
+//! there (`get.rs` of the crate `ether`). The keys in this program check the signature, so
 //! a server cannot give it another program. It never goes to an older
 //! version: a server could offer an old one with a known fault.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::app::random_hex;
-use crate::client::Api;
 use crate::release::{self, PublicKey};
 use crate::update::swap::{supervisor_exe, with_suffix};
 use crate::update::{exe_name, source, stage};
-use crate::{NodeConfig, chat_starter};
+use ether_client::chat_starter;
+use ether_client::client::Api;
+use ether_config::NodeConfig;
+use ether_data::util::random_hex;
 
 /// This version, and the one of the server when that is newer.
 pub fn newer(server: &str) -> bool {
@@ -26,7 +27,7 @@ pub fn newer(server: &str) -> bool {
 pub fn notice(base: &str, server: Option<&str>) -> Option<String> {
     let server = server.filter(|v| newer(v))?;
     let dir = own_dir().ok()?;
-    node_here(&dir, &crate::default_data_dir()).ok()?;
+    node_here(&dir, &ether_config::config::default_data_dir()).ok()?;
     Some(format!(
         "{base} has Ether {server}, and this computer has {}. To get it: ether update",
         env!("CARGO_PKG_VERSION")
@@ -51,7 +52,7 @@ fn node_here(dir: &Path, data: &Path) -> Result<(), String> {
 /// `ether update`.
 pub async fn run(api: &Api) -> Result<(), String> {
     let dir = own_dir()?;
-    node_here(&dir, &crate::default_data_dir())?;
+    node_here(&dir, &ether_config::config::default_data_dir())?;
     let server = api.version().await.map_err(|e| e.to_string())?.version;
     if !newer(&server) {
         println!(
@@ -121,7 +122,7 @@ async fn runs(exe: &Path) -> Result<(), String> {
 
 /// `ether update --into`: the install script runs it with the new program.
 pub async fn into(dir: &Path, from: &str) -> Result<(), String> {
-    node_here(dir, &crate::default_data_dir())?;
+    node_here(dir, &ether_config::config::default_data_dir())?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dir = &ether_os::files::real_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     place(&own_dir()?, dir).await?;
