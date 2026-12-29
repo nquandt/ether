@@ -121,6 +121,14 @@ pub fn month_of(ms: u64) -> String {
     format!("{y:04}-{m:02}")
 }
 
+/// A color as `#rrggbb` in small letters; none if it is not one. The colors go
+/// into SVG text, so nothing else may pass.
+pub fn hex_color(color: &str) -> Option<String> {
+    let c = color.trim().to_ascii_lowercase();
+    let digits = c.strip_prefix('#')?;
+    (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then_some(c)
+}
+
 /// A time in ms as RFC 3339 in UTC, for example `2026-12-20T10:00:00Z`.
 pub fn iso_of(ms: u64) -> String {
     let secs = ms / 1000;
@@ -237,6 +245,20 @@ mod tests {
     #[test]
     fn a_day_reads_as_a_date() {
         assert_eq!(day_of(1_800_000_000_000), "2027-01-15");
+    }
+
+    #[test]
+    fn pair_codes_have_the_short_shape() {
+        for _ in 0..50 {
+            let c = new_pair_code();
+            assert_eq!(c.len(), 7);
+            assert_eq!(&c[3..4], "-");
+            assert!(
+                c.chars()
+                    .filter(|x| *x != '-')
+                    .all(|x| "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(x))
+            );
+        }
     }
 
     #[test]

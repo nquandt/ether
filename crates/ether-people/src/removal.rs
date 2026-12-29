@@ -2,9 +2,10 @@
 //!
 //! The first write says that the person is removed. From then on nobody signs
 //! in as them ([`ether_http::Me`]), and no new work starts for them
-//! ([`crate::runner`], [`crate::triggers`]). The other steps take away what
+//! (the runs and the triggers look at [`Person::removed`]). The other steps take away what
 //! the person has: sessions, waiting sign-ins, running work, memberships,
-//! model logins and Git accounts, with their secrets.
+//! model logins and Git accounts, with their secrets. What only a different
+//! feature can do goes through [`Leaving`](crate::Leaving).
 //!
 //! Each step can run again and changes nothing the second time. The person
 //! has [`Person::cleared`] only after a pass that found nothing left to do.
@@ -15,21 +16,30 @@
 //! What stays: the threads, the work items and who did what, with the
 //! person's name; and their personal space, which nobody else can read.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Serialize;
-use serde_json::json;
-use utoipa::ToSchema;
-
-use crate::app::App;
-use ether_core::facts::Core;
+use axum::Json;
+use axum::extract::{Path, State};
+use ether_api::setup::ApiError;
+use ether_core::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{CHANGED, Cmd, DEPLOYMENT, Obj};
 use ether_data::types::{
-    ActsAs, Backend, Deployment, GitConn, GithubSignIn, MsAccount, OidcLogin, PairState, Pairing,
-    Person, Project, Run, Schedule, Secret, Session, Thread, Trigger,
+    ActsAs, Backend, Deployment, GitConn, GithubSignIn, MsAccount, PairState, Pairing, Person,
+    Project, Run, Schedule, Secret, Session, Thread, Trigger,
 };
 use ether_data::util::is_seed;
+use ether_http::{Fail, Me, R, bad, forbidden, not_found};
+use serde::Serialize;
+use serde_json::json;
+use utoipa::ToSchema;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::oidc::OidcLogin;
+use crate::{People, S};
+use ether_identity::microsoft;
 
 /// One removal (or one return) at a time on the leader of the deployment
 /// space: so two owners cannot remove each other, and a return does not
@@ -175,7 +185,7 @@ async fn team(app: &Core) -> Res<String> {
 
 /// Removes `person`: `by` is the owner who asks. The answer comes after one
 /// whole pass; what that pass could not do goes on in [`resume`].
-pub async fn remove(app: &App, by: &Person, person: &str) -> Result<Person, No> {
+pub async fn remove(app: &People, by: &Person, person: &str) -> Result<Person, No> {
     let _one = ONE.lock().await;
     let people = app.spaces.every::<Person>(DEPLOYMENT, None).await?;
     // Read again: another owner can have removed them a moment ago.
@@ -211,7 +221,7 @@ pub async fn remove(app: &App, by: &Person, person: &str) -> Result<Person, No> 
 
 /// Lets a removed person back in. They get no membership and no account
 /// back. With Entra they stay inactive until a sign-in finds them in a group.
-pub async fn restore(app: &App, person: &str) -> Result<Person, No> {
+pub async fn restore(app: &People, person: &str) -> Result<Person, No> {
     let _one = ONE.lock().await;
     let p = read(app, person).await?.ok_or(No::NotFound)?;
     if !p.removed {
@@ -223,7 +233,7 @@ pub async fn restore(app: &App, person: &str) -> Result<Person, No> {
             touch(
                 &p.id,
                 json!({
-                    "removed": false, "inactive": app.entra.is_some(),
+                    "removed": false, "inactive": app.credentials.entra.is_some(),
                     "removed_at": null, "removed_by": null, "cleared": null,
                 }),
             ),
@@ -234,7 +244,7 @@ pub async fn restore(app: &App, person: &str) -> Result<Person, No> {
 
 /// Goes on with the removals that are not complete, on the node that leads
 /// the deployment space.
-pub async fn resume(app: &App) {
+pub async fn resume(app: &People) {
     if !app.spaces.leads(DEPLOYMENT) {
         return;
     }
@@ -257,7 +267,7 @@ pub async fn resume(app: &App) {
 }
 
 /// [`resume`] in the background until the node stops.
-pub async fn run(app: std::sync::Arc<App>, mut stop: tokio::sync::watch::Receiver<bool>) {
+pub async fn run(app: Arc<People>, mut stop: tokio::sync::watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(RESUME_EVERY);
     loop {
         tokio::select! {
@@ -293,7 +303,7 @@ fn touch(person: &str, patch: serde_json::Value) -> Cmd {
 
 /// Passes until one finds nothing left to do; at most two here, since a run
 /// that works needs some time to stop.
-async fn finish(app: &App, p: &Person) {
+async fn finish(app: &People, p: &Person) {
     for _ in 0..2 {
         match pass(app, p).await {
             Ok(false) => {}
@@ -316,7 +326,7 @@ async fn finish(app: &App, p: &Person) {
 
 /// One pass over all the steps. A step that fails does not hold up the
 /// others. True if nothing was left to do.
-async fn pass(app: &App, p: &Person) -> Res<bool> {
+async fn pass(app: &People, p: &Person) -> Res<bool> {
     let mut clean = true;
     let mut failed = None;
     let mut note = |r: Res<bool>| match r {
@@ -442,9 +452,8 @@ async fn end_sign_ins(app: &Core, p: &Person) -> Res<bool> {
 
 /// Deletes the person's own models, Git accounts and Microsoft account, each
 /// with its secret in the same write.
-async fn drop_accounts(app: &App, p: &Person) -> Res<bool> {
-    app.models.copilot.cancel(&p.id);
-    app.models.copilot.forget(&p.id);
+async fn drop_accounts(app: &People, p: &Person) -> Res<bool> {
+    app.leaving.forget_model_sign_in(&p.id);
     let has = Has::read(app, p).await?;
     let mut cmds = Vec::new();
     for b in &has.backends {
@@ -457,7 +466,7 @@ async fn drop_accounts(app: &App, p: &Person) -> Res<bool> {
         cmds.push(delete::<GithubSignIn>(&p.id));
     }
     let clean = all(app, cmds).await?;
-    ether_identity::microsoft::forget_all(&app.credentials, p).await?;
+    microsoft::forget_all(&app.credentials, p).await?;
     Ok(clean && !has.microsoft)
 }
 
@@ -486,11 +495,11 @@ async fn active_runs(app: &Core, space: &str, p: &Person) -> Res<Vec<Run>> {
 
 /// Asks the person's runs to stop. True once none of them is left. It asks
 /// again in each pass: a node can have died before it did the request.
-async fn stop_runs(app: &App, space: &str, p: &Person) -> Res<bool> {
+async fn stop_runs(app: &People, space: &str, p: &Person) -> Res<bool> {
     let runs = active_runs(app, space, p).await?;
     let clean = runs.is_empty();
     for r in runs {
-        match crate::runner::request_stop(app, space, &r.id).await {
+        match app.leaving.stop_run(space, &r.id).await {
             // It ended just now.
             Ok(()) | Err(SpaceError::Refused(_)) => {}
             Err(e) => return Err(e),
@@ -501,10 +510,10 @@ async fn stop_runs(app: &App, space: &str, p: &Person) -> Res<bool> {
 
 /// Takes the person out of all projects. A project keeps at least one
 /// member: where they are the only one, the owner who removed them comes in.
-async fn leave_projects(app: &Core, team: &str, p: &Person) -> Res<bool> {
+async fn leave_projects(app: &People, team: &str, p: &Person) -> Res<bool> {
     let mut clean = true;
     for pr in app.spaces.every::<Project>(team, None).await? {
-        crate::directory::close(app, team, &pr.id, &p.id, false).await?;
+        app.leaving.close_join_request(team, &pr.id, &p.id).await?;
         if !pr.members.contains(&p.id) {
             continue;
         }
@@ -529,4 +538,65 @@ async fn leave_projects(app: &Core, team: &str, p: &Person) -> Res<bool> {
         }
     }
     Ok(clean)
+}
+
+// ---- The routes ----
+
+impl From<No> for Fail {
+    fn from(n: No) -> Self {
+        match n {
+            No::NotOwner => forbidden("only an owner can remove people"),
+            No::Yourself => bad("you cannot remove yourself: another owner does it"),
+            No::LastOwner => bad(
+                "this person is the last owner, and an Ether keeps at least one: make another person an owner first",
+            ),
+            No::NotFound => not_found("person"),
+            No::Space(e) => e.into(),
+        }
+    }
+}
+
+/// What the removal of a person would do now (owners only), for the dialog
+/// before it.
+#[utoipa::path(get, path = "/people/{id}/removal", tag = "setup",
+    params(("id" = String, Path, description = "The person's ID")),
+    responses((status = 200, body = RemovalPlan), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
+async fn removal_plan(State(app): S, me: Me, Path(id): Path<String>) -> R<RemovalPlan> {
+    if !me.owner {
+        return Err(forbidden("only an owner can remove people"));
+    }
+    Ok(Json(plan(&app, &id).await?))
+}
+
+/// Removes a person in one step (owners only). All their sessions and
+/// waiting sign-ins end, their work stops, they leave every project, and
+/// Ether deletes their own models, Git accounts and Microsoft account with
+/// the secrets. They cannot sign in, whatever their Entra groups say, until
+/// an owner lets them back in. What they made stays, with their name.
+/// `cleared` in the answer says that nothing is left to do; without it Ether
+/// goes on by itself. The same call again is safe.
+#[utoipa::path(delete, path = "/people/{id}/access", tag = "setup",
+    params(("id" = String, Path, description = "The person's ID")),
+    responses((status = 200, body = Person), (status = 400, body = ApiError), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
+async fn remove_person(State(app): S, me: Me, Path(id): Path<String>) -> R<Person> {
+    Ok(Json(remove(&app, &me, &id).await?))
+}
+
+/// Lets a removed person back in (owners only): they can sign in again. With
+/// Entra sign-in their groups still decide. Memberships and accounts do not
+/// come back.
+#[utoipa::path(put, path = "/people/{id}/access", tag = "setup",
+    params(("id" = String, Path, description = "The person's ID")),
+    responses((status = 200, body = Person), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
+async fn restore_person(State(app): S, me: Me, Path(id): Path<String>) -> R<Person> {
+    if !me.owner {
+        return Err(forbidden("only an owner can let people back in"));
+    }
+    Ok(Json(restore(&app, &id).await?))
+}
+
+pub(crate) fn routes() -> OpenApiRouter<Arc<People>> {
+    OpenApiRouter::new()
+        .routes(routes!(remove_person, restore_person))
+        .routes(routes!(removal_plan))
 }

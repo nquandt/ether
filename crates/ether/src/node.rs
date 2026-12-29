@@ -275,7 +275,7 @@ impl Node {
             refusals: Default::default(),
         });
         let sign_in = match &entra {
-            Some(entra) => ether_http::SignIn::Company(Arc::new(crate::api::EntraGroups {
+            Some(entra) => ether_http::SignIn::Company(Arc::new(ether_people::EntraGroups {
                 core: core.clone(),
                 entra: entra.clone(),
             })),
@@ -323,7 +323,14 @@ impl Node {
             }
         };
         let problems = ether_problems::Problems::new(core.clone(), Arc::new(ending));
-        let app = Arc::new(App {
+        // What a removal of a person asks of the other features is in the app too.
+        let app = Arc::new_cyclic(|app| App {
+            people: ether_people::People::new(
+                core.clone(),
+                gate.clone(),
+                credentials.clone(),
+                Arc::new(crate::people::Leavers(app.clone())),
+            ),
             core,
             gate,
             audit_days: cfg.audit_days,
@@ -628,7 +635,7 @@ impl Node {
         // Removals of people that did not come to their end.
         tasks.push((
             "the removed people",
-            tokio::spawn(crate::offboard::run(app.clone(), stopped.clone())),
+            tokio::spawn(ether_people::run(app.people.clone(), stopped.clone())),
         ));
         // The audit records that are too old.
         tasks.push((
@@ -1786,7 +1793,7 @@ impl Inner {
                     Err(e) => LocalResponse::Error(e.to_string()),
                 },
             },
-            LocalRequest::Claim => match self.app.new_claim(true).await {
+            LocalRequest::Claim => match self.app.people.new_claim(true).await {
                 Ok((code, link)) => LocalResponse::Claim {
                     // After the first claim the code signs the owner in.
                     sign_in: matches!(self.app.deployment().await, Ok(Some(_))),
