@@ -4,8 +4,10 @@
 
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{Backend, BackendKind};
+use ether_http::{Runs, rule};
+use ether_people::FORWARD;
 use ether_testkit::Client;
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::world::Site;
@@ -345,4 +347,44 @@ async fn only_an_owner_changes_the_deployment() {
     assert_eq!(d["logo"]["background"], "#cc0033");
     let setup = site.client().ok("GET", "/setup", None).await;
     assert_eq!(setup["logo"]["mark"], "#ffffff");
+}
+
+/// The leader of the deployment answers for a person. What needs the cookie of
+/// the browser runs on the node that gets it.
+#[test]
+fn a_change_of_a_person_goes_to_the_leader_and_a_sign_in_stays() {
+    let runs = |method: &Method, path: &str| rule(FORWARD, method, path).map(|r| r.runs);
+    for (method, path) in [
+        (Method::GET, "/me"),
+        (Method::PATCH, "/me"),
+        (Method::PUT, "/me/space-nodes/n-1"),
+        (Method::DELETE, "/me/space-nodes/n-1"),
+        (Method::GET, "/people"),
+        (Method::GET, "/people/p-1/removal"),
+        (Method::DELETE, "/people/p-1/access"),
+        (Method::PUT, "/people/p-1/access"),
+    ] {
+        let leader = matches!(runs(&method, path), Some(Runs::Leader { cap: None }));
+        assert!(leader, "{method} {path}");
+    }
+    for (method, path) in [
+        (Method::GET, "/setup"),
+        (Method::POST, "/claim"),
+        (Method::POST, "/claim/check"),
+        (Method::PATCH, "/deployment"),
+        (Method::POST, "/invites"),
+        (Method::POST, "/sign-out"),
+        (Method::DELETE, "/me/microsoft"),
+        (Method::GET, "/me/devices"),
+        (Method::DELETE, "/me/devices/d-1"),
+        (Method::POST, "/me/devices/sign-out-others"),
+        (Method::POST, "/pair"),
+        (Method::POST, "/pair/status"),
+        (Method::POST, "/pairings/pa-1"),
+        (Method::PUT, "/oidc"),
+        (Method::GET, "/oidc/start"),
+        (Method::GET, "/oidc/callback"),
+    ] {
+        assert!(runs(&method, path).is_none(), "{method} {path}");
+    }
 }

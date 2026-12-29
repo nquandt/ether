@@ -133,10 +133,18 @@ async fn only_an_owner_removes_and_never_the_last_one_or_themselves() {
         .await
         .unwrap();
     let (a, b) = (read(&site, &ana_id).await, read(&site, &ben_id).await);
-    let (x, y) = tokio::join!(
-        remove(&site.people, &a, &ben_id),
-        remove(&site.people, &b, &ana_id)
-    );
+    // A store that moves lets reads through and no write: so each removal has
+    // read the people, if it may, before the other one writes.
+    let moves = sp.gate.write().await;
+    let mut both = std::pin::pin!(async {
+        tokio::join!(
+            remove(&site.people, &a, &ben_id),
+            remove(&site.people, &b, &ana_id)
+        )
+    });
+    assert!(futures_util::poll!(both.as_mut()).is_pending());
+    drop(moves);
+    let (x, y) = both.await;
     assert_eq!(
         usize::from(x.is_ok()) + usize::from(y.is_ok()),
         1,
