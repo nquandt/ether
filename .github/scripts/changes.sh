@@ -18,9 +18,9 @@
 # - A file in the folder of a crate selects this crate and each crate that
 #   depends on it, also through other crates and for tests only. Cargo gives the
 #   folders and the dependencies, so no list here needs care.
-# - Docs, the web app, deploy files, some scripts of the sandbox and new version
-#   numbers in Cargo.toml, Cargo.lock and web/openapi.json (a release) select no
-#   crate.
+# - Docs, the web app, deploy files and some scripts of the sandbox select no
+#   crate. The new version of a release neither: the same one in the root
+#   Cargo.toml, Cargo.lock and web/openapi.json, with no other change in them.
 # - Every other file selects all crates: also a file or a folder that this
 #   script does not know, and the files in `hidden` below.
 # - A pull request runs on Linux only. Windows and macOS take more than twice as
@@ -31,15 +31,16 @@
 #   also tests these crates on Windows and macOS (job `os`).
 #
 # changes.test.sh gives the changed files in CHANGES_FILES, and the diff of the
-# files with a version in CHANGES_DIFF, in place of a base.
+# files of a release in CHANGES_DIFF, in place of a base.
 set -euo pipefail
 base="${1:-}"
 linux='["ubuntu-latest"]'
 all='["ubuntu-latest","windows-latest","macos-latest"]'
 
 # Files outside the crates that a crate embeds (`include_str!`) or that a Rust
-# test reads: a pattern, then the crates that read it. Each one selects all
-# crates. changes.test.sh finds an embedded file that is missing here.
+# test reads. Each one selects all crates. changes.test.sh finds an embedded
+# file that is missing here. The names after a pattern are only a note of who
+# reads it: nothing checks or uses them.
 hidden='
 runner/package.json      ether-sandbox
 runner/src/*             ether-sandbox ether-client ether
@@ -74,21 +75,28 @@ if [ -n "${CHANGES_FILES+x}" ]; then
   versions_diff=${CHANGES_DIFF:-}
 else
   files=$(git -c core.quotePath=false diff --name-only --no-renames "$base...HEAD")
-  versions_diff=$(git diff -U0 --no-renames "$base...HEAD" -- '*Cargo.toml' Cargo.lock web/openapi.json)
+  versions_diff=$(git diff -U0 --no-renames "$base...HEAD" -- Cargo.toml Cargo.lock web/openapi.json)
 fi
 cd "$(dirname "$0")/../.."
 
-# The files with new versions and no other change. In Cargo.lock, a new version
-# of a dependency changes its checksum line too, so it counts.
-only_version=$(awk '
-  /^diff --git /                { head = 1; next }
-  /^@@ /                        { head = 0; next }
+# The three files with the version, if this is a release. One of them alone, or
+# with another version, is a normal change: a test compares them.
+release_files=$(awk '
+  /^diff --git /                 { head = 1; next }
+  /^@@ /                         { head = 0; next }
   head && /^(---|\+\+\+) [ab]\// { file = substr($0, 7); next }
-  head                          { next }
-  /^[+-]version = "[^"]*"$/     { version[file] = 1; next }
-  /^[+-] *"version": "[^"]*",?$/ { version[file] = 1; next }
-  /^[+-]/                       { other[file] = 1 }
-  END { for (f in version) if (!(f in other)) print f }' <<< "$versions_diff")
+  head || !/^[+-]/               { next }
+  file != "Cargo.toml" && file != "Cargo.lock" && file != "web/openapi.json" { next }
+  /^[+-]version = "[^"]*"$/ || /^[+-] *"version": "[^"]*",?$/ {
+    if (/^\+/) { split($0, part, /version"?[ :=]+"/); sub(/".*/, "", part[2]); new[part[2]]; has[file] }
+    next
+  }
+  { other = 1 }
+  END {
+    for (v in new) versions++
+    for (f in has) files++
+    if (!other && versions == 1 && files == 3) for (f in has) print f
+  }' <<< "$versions_diff")
 
 is_hidden() {
   local pattern readers
@@ -108,7 +116,7 @@ while IFS= read -r file; do
   [ -n "$file" ] || continue
   case $file in web/* | .github/*) web=true ;; esac
   case $file in crates/ether-os/* | crates/ether-supervisor/* | crates/ether-release/*) os_crates=true ;; esac
-  if grep -qxF -- "$file" <<< "$only_version"; then continue; fi
+  if grep -qxF -- "$file" <<< "$release_files"; then continue; fi
   if is_hidden "$file"; then
     everything=true
     continue

@@ -819,10 +819,10 @@ The CI job `changes` looks at the changed files ([changes.sh](../.github/scripts
 | Changed | Crates that CI checks |
 | --- | --- |
 | A file in the folder of a crate | This crate and all crates that depend on it |
-| Only docs, the web app, deploy files or version numbers | None |
+| Only docs, the web app, deploy files or the version of a release (the same one in `Cargo.toml`, `Cargo.lock` and `web/openapi.json`) | None |
 | A dependency in `Cargo.lock`, the root `Cargo.toml`, the Rust version, CI, scripts, the runner, or a file that is not known | All |
 
-- **Files outside the crates.** Some crates embed or read files from other folders, such as `runner/src/` or `web/openapi.json`. Each of these files selects all crates. The list is `hidden` in changes.sh, and its test ([changes.test.sh](../.github/scripts/changes.test.sh)) fails when an embedded file is missing there. A file that a test reads while it runs is not found by the test: add it by hand.
+- **Files outside the crates.** Some crates embed or read files from other folders, such as `runner/src/` or `web/openapi.json`. Each of these files selects all crates. The list is `hidden` in changes.sh, and its test ([changes.test.sh](../.github/scripts/changes.test.sh)) fails when an embedded file is missing there. The test covers `include_str!`, `include_bytes!`, `include!` and `#[path]`, and it fails when the path of an `include` is not plain text. It does not find a file that Rust code reads while it runs: add such a file by hand.
 - **End to end.** The job `end-to-end` runs when the change affects `ether` or `ether-bucket`. Today each crate is part of `ether`, so it runs for each change of a crate.
 - **After the merge.** On `main`, for a release and for a run by hand, all crates are tested on every OS.
 
