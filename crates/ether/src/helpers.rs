@@ -302,7 +302,7 @@ pub async fn allowed(
     };
     let of = match project {
         Some(id) => match app.spaces.get::<Project>(&d.team_space, id).await? {
-            Some(p) if p.archived.is_some() => return no(ether_http::ARCHIVED),
+            Some(p) if p.archived.is_some() => return no(ether_data::parts::ARCHIVED),
             Some(p) if p.helpers.on => p.helpers.at_once,
             _ => return no(OFF),
         },
@@ -502,7 +502,7 @@ async fn may_start(app: &Core, c: &Caller, thread: &Thread) -> Out<()> {
         None => None,
     };
     let backend = Some(c.run.backend.clone());
-    crate::runner::actor(app, starter.as_ref(), &c.run.space, thread, backend, None).await?;
+    ether_runs::actor(app, starter.as_ref(), &c.run.space, thread, backend, None).await?;
     Ok(())
 }
 
@@ -725,7 +725,7 @@ async fn start(
         let folders: Vec<String> = parent
             .repos
             .iter()
-            .filter(|r| crate::step_files::change_of(&state, &r.key()))
+            .filter(|r| ether_runs::change_of(&state, &r.key()))
             .map(|r| r.folder.clone())
             .collect();
         match crate::step_files::for_helper(app, &from, &to, &state, &folders).await {
@@ -734,7 +734,7 @@ async fn start(
                 // A commit of the parent came between, and took a piece away.
                 let new = object(app, space, "runstate", &parent.id).await?;
                 if new["files"] == state["files"] {
-                    let _ = crate::step_files::forget(app, space, &id).await;
+                    let _ = ether_core::pieces::forget(app, space, &id).await;
                     return Err(No::Error(format!(
                         "the files for the helper could not be copied: {e}"
                     )));
@@ -759,7 +759,7 @@ async fn start(
         if app.spaces.get::<Thread>(space, &id).await?.is_some() {
             return Ok(said);
         }
-        let _ = crate::step_files::forget(app, space, &id).await;
+        let _ = ether_core::pieces::forget(app, space, &id).await;
         return Err(e);
     }
     app.wake_runs.notify_one();
@@ -818,7 +818,7 @@ async fn message(app: &App, c: &Caller, call: &str, args: &Value) -> Out<String>
     let run = Run {
         repos: last.repos.clone(),
         seen_message: last.seen_message,
-        prefer_node: crate::kept::idle_of(app, space, &t.id)
+        prefer_node: ether_runs::idle_of(app, space, &t.id)
             .await
             .map(|k| k.node)
             .or_else(|| c.run.prefer_node.clone()),
@@ -827,7 +827,7 @@ async fn message(app: &App, c: &Caller, call: &str, args: &Value) -> Out<String>
     place(app, c, || {
         let mut cmds = vec![insert_cmd(&msg), insert_cmd(&run)];
         if !state.is_null() {
-            let files = crate::step_files::carried(&state, &[]);
+            let files = ether_runs::carried(&state, &[]);
             let new = json!({"session": state["session"], "from": last.id, "fresh": true, "files": files});
             cmds.push(runstate(&run.id, new));
         }
@@ -989,7 +989,7 @@ async fn stop(app: &App, c: &Caller, args: &Value) -> Out<String> {
     let t = named(app, &c.run, word(args, "helper", 200)?).await?;
     match run_of(app, &t).await? {
         Some(r) if r.state.active() => {
-            crate::runner::request_stop(app, &c.run.space, &r.id).await?;
+            ether_runs::request_stop(app, &app.wake_runs, &c.run.space, &r.id).await?;
             Ok(format!("The helper \"{}\" stops.", t.title))
         }
         _ => Ok(format!(
@@ -1347,21 +1347,6 @@ fn outcome(t: &Thread, run: Option<&Run>, last: Option<&str>) -> String {
 
 // ---- The end of the parent ----
 
-/// The run of a parent ended, or the person closed the local session: its
-/// helpers that still work stop.
-pub async fn parent_ended(app: &App, run: &Run) -> Res<()> {
-    if run.helper.is_some() {
-        return Ok(());
-    }
-    for t in helpers_of(app, &run.space, &run.thread).await? {
-        let mine = t.helper.as_ref().is_some_and(|h| h.parent_run == run.id);
-        if let Some(r) = run_of(app, &t).await?.filter(|r| mine && r.state.active()) {
-            Box::pin(crate::runner::request_stop(app, &t.space, &r.id)).await?;
-        }
-    }
-    Ok(())
-}
-
 /// The run of a local session is `done` all the time: its parent works until
 /// the person closes the session. One whose terminal is silent is still open.
 async fn parent_works(app: &Core, run: Option<Run>) -> Res<bool> {
@@ -1374,7 +1359,7 @@ async fn parent_works(app: &Core, run: Option<Run>) -> Res<bool> {
 }
 
 /// Stops each helper whose parent does not work any more, in the spaces that
-/// this node leads. [`parent_ended`] does it at once; this finds the ones that
+/// this node leads. [`ether_runs::parent_ended`] does it at once; this finds the ones that
 /// a stop of a node left. One with a request too: its node can have died
 /// before it did it.
 pub async fn tick(app: &App, spaces: &[String]) -> Res<()> {
@@ -1397,7 +1382,7 @@ pub async fn tick(app: &App, spaces: &[String]) -> Res<()> {
                 None => None,
             };
             if !parent_works(app, parent).await? {
-                crate::runner::request_stop(app, space, &r.id).await?;
+                ether_runs::request_stop(app, &app.wake_runs, space, &r.id).await?;
             }
         }
     }

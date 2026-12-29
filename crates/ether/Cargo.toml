@@ -40,6 +40,7 @@ data-encoding = "2.11.1"
 ether-release = { path = "../ether-release", features = ["schema"] }
 flate2 = "1.1.11"
 ether-api = { path = "../ether-api" }
+ether-audit = { path = "../ether-audit" }
 ether-bucket = { path = "../ether-bucket" }
 ether-client = { path = "../ether-client" }
 ether-config = { path = "../ether-config" }
@@ -61,6 +62,7 @@ ether-operations = { path = "../ether-operations" }
 ether-people = { path = "../ether-people" }
 ether-os = { path = "../ether-os" }
 ether-problems = { path = "../ether-problems" }
+ether-runs = { path = "../ether-runs" }
 ether-sandbox = { path = "../ether-sandbox" }
 ether-sign-in = { path = "../ether-sign-in" }
 ether-trust = { version = "0.1.0", path = "../ether-trust" }

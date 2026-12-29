@@ -24,7 +24,7 @@ mod sessions;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-pub use orders::{IN_THE_TERMINAL, Terminal};
+pub use orders::Terminal;
 
 use std::sync::Arc;
 use std::time::Duration;

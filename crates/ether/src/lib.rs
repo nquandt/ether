@@ -3,7 +3,6 @@
 
 pub mod api;
 pub mod app;
-pub mod audit;
 pub mod checkpoint_key;
 pub mod cli;
 pub mod directory;

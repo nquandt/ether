@@ -69,7 +69,7 @@ async fn typing(
             let closed = t.read_only().is_some()
                 || t.local.is_some()
                 || run.is_some_and(|r| r.state.active());
-            let sandbox = kept::idle_of(&app, space, id).await;
+            let sandbox = ether_runs::idle_of(&app, space, id).await;
             if closed || sandbox.is_none() {
                 return done;
             }
@@ -107,7 +107,7 @@ async fn typing(
         return done;
     }
     if let Some(rec) = sandbox {
-        crate::runner::may_start(&app, &p, &thread).await?;
+        ether_runs::may_start(&app, &p, &thread).await?;
         let (keeper, app, p) = (app.keeper.clone(), app.clone(), p.clone());
         tokio::spawn(async move {
             keeper.wake(&app, &rec, &p.id).await;
@@ -192,7 +192,7 @@ async fn end_elsewhere(app: &Core, p: &Person) {
         spaces.push(d.team_space);
     }
     for s in spaces {
-        for r in kept::waiting_for(app, &s, &p.id).await {
+        for r in ether_runs::waiting_for(app, &s, &p.id).await {
             if r.node != app.node_id {
                 let _ = kept::delete(app, &r).await;
             }

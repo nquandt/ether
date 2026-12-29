@@ -31,7 +31,10 @@ impl Leaving for Leavers {
     }
 
     fn stop_run<'a>(&'a self, space: &'a str, run: &'a str) -> BoxFuture<'a, Res<()>> {
-        Box::pin(async move { crate::runner::request_stop(&*self.app()?, space, run).await })
+        Box::pin(async move {
+            let app = self.app()?;
+            ether_runs::request_stop(&app, &app.wake_runs, space, run).await
+        })
     }
 
     fn close_join_request<'a>(

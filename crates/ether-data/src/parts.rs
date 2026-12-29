@@ -156,6 +156,14 @@ pub fn most() -> u32 {
     MOST
 }
 
+/// Why nobody writes in the thread of a local session from the web app now.
+pub const IN_THE_TERMINAL: &str =
+    "this session runs in a terminal: write there, or resume it with `ether chat --resume`";
+
+/// The answer to a write in an archived project.
+pub const ARCHIVED: &str =
+    "this project is archived, so it is read-only: unarchive it to change it";
+
 /// Why a person cannot write to a helper.
 pub const FOR_ITS_PARENT: &str =
     "this agent helps another one: write in the thread of the agent that started it";
