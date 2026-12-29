@@ -26,12 +26,15 @@ ether-client = { path = "../ether-client" }
 ether-config = { path = "../ether-config" }
 ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
+ether-dictation = { path = "../ether-dictation", features = ["testing"] }
 ether-git = { path = "../ether-git" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-nodekit = { path = "../ether-nodekit" }
 ether-os = { path = "../ether-os" }
 ether-sandbox = { path = "../ether-sandbox" }
+ether-speech = { path = "../ether-speech", features = ["fake"] }
+ether-testkit = { path = "../ether-testkit" }
 ether-trust = { path = "../ether-trust" }
 futures-util = "0.3.34"
 getrandom = "0.3"

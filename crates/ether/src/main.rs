@@ -727,7 +727,7 @@ fn main() {
     let cli = Cli::parse_from(with_node_group(std::env::args_os().collect()));
     if let Cmd::SpeechEngine { dir, threads } = &cli.cmd {
         // The node reads why from the output.
-        let ok = ether::speech::run_engine(dir, *threads).is_ok();
+        let ok = ether_dictation::run_engine(dir, *threads).is_ok();
         std::process::exit(if ok { 0 } else { 1 });
     }
     let command = std::thread::Builder::new()

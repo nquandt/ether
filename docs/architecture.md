@@ -493,12 +493,12 @@ sequenceDiagram
 
 A person speaks into a message box, and a model on one node turns the speech (English) into text. It is off until an owner picks a node ([decisions.md](decisions.md#voice-to-text-2026-12-26)).
 
-- **The setting** is `speech_node` in the deployment. The chosen node downloads the engine and the model, each with a pinned version, size and SHA-256 ([speech/files.rs](../crates/ether/src/speech/files.rs)), into `speech` in its data folder. Off stops the engine and deletes the files.
+- **The setting** is `speech_node` in the deployment. The chosen node downloads the engine and the model, each with a pinned version, size and SHA-256 ([files.rs](../crates/ether-dictation/src/files.rs)), into `speech` in its data folder. Off stops the engine and deletes the files.
 - **The engine is a process of its own,** `ether speech-engine`, a child of the node that talks over its pipes only ([ether-speech](../crates/ether-speech/src/lib.rs)). It starts with the first dictation and stops after 5 minutes with none. When it crashes, the node goes on.
 - **The browser** ([dictation.ts](../web/src/lib/dictation.ts), [mic.ts](../web/src/lib/mic.ts)) makes 16 kHz mono sound, and sends it in numbered parts of half a second: `POST /speech/dictations`, `.../{id}/audio?seq=&have=`, `.../{id}/end`. A part that comes twice counts once. Each answer has the new text. The browser keeps the audio that is not text yet (2 minutes at most), so a lost answer or a new start of the engine loses no word.
 - **The engine** finds the pauses with a small second model. A phrase between two pauses becomes text. A phrase of 16 seconds with no pause is cut in a gap between two words; the next reading begins a little before the cut and counts only the words after it, so no word is lost or doubled ([segment.rs](../crates/ether-speech/src/segment.rs)). While a person speaks, a guess of the open phrase goes out too.
 - **Limits:** 2 dictations at once for a person and 8 for a node, 64 KB for a part, 2 minutes of audio that is not text yet. The length of a dictation has no limit.
-- **Several nodes:** the node that takes the request passes it to `speech_node`, with the person's own credential ([forward.rs](../crates/ether/src/forward.rs) `to_node`). A node that can run the engine says `speech/1` in its capabilities; a node in a container does not. When the node does not answer, the web app shows no microphone. A company's deployment has no voice to text.
+- **Several nodes:** the node that takes the request passes it to `speech_node`, with the person's own credential ([forward.rs](../crates/ether/src/forward.rs) `to_node`). For the setting, [ether-dictation](../crates/ether-dictation/src/nodes.rs) asks that node (`Nodes`). A node that can run the engine says `speech/1` in its capabilities; a node in a container does not. When the node does not answer, the web app shows no microphone. A company's deployment has no voice to text.
 - **Nothing is kept.** Audio and text are in the memory of the node and the engine only, not in the store, a log or the audit.
 
 ### Files that an agent shows
@@ -557,7 +557,7 @@ Each operation that needs a person takes `Me`, and `Me` asks the gate of the nod
 - **The gate** looks up the session of the request, renews it when it is due, and only then reads the person. In a company, a session renews only while the person is in one of the groups. If the gate cannot look the session up, the answer is 503, never 401: a 401 signs a person out in the app.
 - **One gate for a node.** Only [node.rs](../crates/ether/src/node.rs) makes one, with `Gate::new`. It fails if a company has no check of its groups, or if a different deployment has one, and then the node does not start. The gate has the same `Core`, with the same clock, and the same Entra client as the features.
 - **A forwarded request** has the person's own session credential as its proof (`ForwardedFor`). Then only the proof counts, never the cookie. Only [forward.rs](../crates/ether/src/forward.rs) sets it.
-- **One place for all routes.** `router_and_doc` merges the router of each feature. So each route has the check for requests of other sites and goes to the leader, and it is in the API document, whose test asks each operation with no session ([tests/gate.rs](../crates/ether/tests/gate.rs)). A route that is added in another place has none of this.
+- **One place for all routes.** `router_and_doc` merges the router of each feature, also of a feature crate. So each route has the check for requests of other sites and goes to the leader, and it is in the API document, whose test asks each operation with no session ([tests/gate.rs](../crates/ether/tests/gate.rs)). A route that is added in another place has none of this.
 - **What CI refuses.** [crate-boundary.sh](../.github/scripts/crate-boundary.sh) fails on a second `Gate::new`, a `Me` made by hand, a handler with `Result<Me, _>`, and a request marked as forwarded outside of `forward.rs`. `Option<Me>` does not compile.
 
 ## 6. Failover
@@ -803,7 +803,7 @@ sequenceDiagram
 | The directory of the projects and the requests to join (`directory/1`) | [crates/ether/src/directory.rs](../crates/ether/src/directory.rs) |
 | Work items from Azure DevOps (`work-source/1`) | [crates/ether/src/work_source.rs](../crates/ether/src/work_source.rs), [html_text.rs](../crates/ether-git/src/html_text.rs) (their HTML to Markdown) |
 | Notifications (Web Push) | [crates/ether/src/push.rs](../crates/ether/src/push.rs), [notice.rs](../crates/ether/src/notice.rs), [web/sw.js](../web/sw.js), [web/src/pwa/push.ts](../web/src/pwa/push.ts) |
-| Voice to text: the engine process; its files, limits and routes (`speech/1`); the microphone, the parts, the message box | [crates/ether-speech/](../crates/ether-speech/src/lib.rs); [crates/ether/src/speech/](../crates/ether/src/speech/mod.rs), tests in [tests/speech.rs](../crates/ether/tests/speech.rs); [web/src/lib/dictation.ts](../web/src/lib/dictation.ts), [web/src/lib/mic.ts](../web/src/lib/mic.ts), [web/src/ui/dictate.tsx](../web/src/ui/dictate.tsx) |
+| Voice to text: the engine process; its files, limits and routes (`speech/1`); the microphone, the parts, the message box | [crates/ether-speech/](../crates/ether-speech/src/lib.rs); [crates/ether-dictation/](../crates/ether-dictation/src/lib.rs), and with two nodes [tests/dictation.rs](../crates/ether-e2e/tests/dictation.rs); [web/src/lib/dictation.ts](../web/src/lib/dictation.ts), [web/src/lib/mic.ts](../web/src/lib/mic.ts), [web/src/ui/dictate.tsx](../web/src/ui/dictate.tsx) |
 | Import from another tool: the bundle, the cleaner, the Claude Code converter, the review, apply; the routes (`import/1`); the thread page | [crates/ether-client/src/import/](../crates/ether-client/src/import/); [crates/ether/src/import/server.rs](../crates/ether/src/import/server.rs); [web/src/lib/feed.ts](../web/src/lib/feed.ts) (`importedFeed`), [import.md](import.md) |
 | Cards in the web app | [web/src/ui/ToolCards.tsx](../web/src/ui/ToolCards.tsx), [web/src/lib/cards.ts](../web/src/lib/cards.ts) |
 | Schedules and triggers | [crates/ether/src/triggers.rs](../crates/ether/src/triggers.rs) |
@@ -832,12 +832,42 @@ A crate depends only on crates of its own layer or of an earlier one. So a chang
 | --- | --- | --- |
 | 1. Base | `ether-data`, `ether-core`, `ether-api`, `ether-os`, `ether-lease`, `ether-store`, `ether-bucket`, `ether-trust`, `ether-mesh`, `ether-http` | The data, the spaces and what all the others share |
 | 2. Adapters | `ether-git`, `ether-sandbox`, `ether-aca`, `ether-sign-in`, `ether-speech`, `ether-release`, `ether-supervisor` | One outside system each; they know no feature |
-| 3. Slices (**Planned**) | None today: the features are modules of `ether` | One crate for each feature; a slice never depends on a different slice, on `ether` or on `ether-config` ([decisions.md](decisions.md#the-crates-owner-2026-12-28)) |
+| 3. Slices | `ether-dictation`. **Planned:** the other features, which are modules of `ether` today | One crate for each feature ([how to add one](#how-to-add-or-change-a-slice)); a slice never depends on a different slice, on `ether` or on `ether-config` ([decisions.md](decisions.md#the-crates-owner-2026-12-28)) |
 | 4. Assembly | `ether-config`, `ether-install`, `ether-client`, `ether` | The settings, the installer, the client and the node |
 | 5. End to end | `ether-e2e` | The tests of the whole node. Nothing depends on it |
 
 - **No re-exports.** A crate names the crate that has the item. A crate can re-export its own modules at its root. Today `ether`, `ether-config`, `ether-install` and `ether-client` have no item of a different crate under their own name. A few lower crates still have one.
-- **The check.** The CI job `lint` runs [crate-boundary.sh](../.github/scripts/crate-boundary.sh). It checks the layers of all crates and the re-exports of the four crates above and of `ether-http`, and who may use the gate ([Who may ask](#who-may-ask)). A new crate needs a place in its list of layers. Its list of exceptions has one entry today, for the tests of `ether-http`, and can only become shorter.
+- **The check.** The CI job `lint` runs [crate-boundary.sh](../.github/scripts/crate-boundary.sh). It checks the layers of all crates and the re-exports of the four crates above, of `ether-http` and of each slice, and who may use the gate ([Who may ask](#who-may-ask)). A new crate needs a place in its list of layers. Its list of exceptions has one entry today, for the tests of `ether-http`, and can only become shorter.
+
+### How to add or change a slice
+
+A slice is one feature in one crate: its routes, its state, its background work, its types and its tests. The example is [ether-dictation](../crates/ether-dictation/src/lib.rs) (voice to text). A pull request that changes only a slice tests the slice, and `ether` with it.
+
+**What the crate has**
+
+1. **`Cargo.toml`.** It uses only base crates and adapters, and never `ether`, `ether-config` or a different slice. `ether-testkit` is only a dev-dependency.
+2. **The state.** One struct, here `Dictations`. `new` takes the `Arc<Core>`, the `Arc<Gate>` of the node, and only the values that the feature needs, not the config. The crate never sees `App`. The struct implements `HasGate`, so a handler can take `Me`.
+3. **The routes.** `routes()` gives an `OpenApiRouter<Arc<Dictations>>`, with its limit of a body. It takes no state, because the API document is made with no node. Its type says which state it needs. If the feature has loops, one more function starts them. Voice to text has none: its engine starts with the first dictation. It has no setting in the config of a node either.
+4. **What it needs from other parts.** The crate declares a small trait, here [`Nodes`](../crates/ether-dictation/src/nodes.rs), and its comment says what each implementation promises. First look if the base has it already: the answers of the other nodes come from `Core`, so they need no trait.
+5. **The proof of the trait.** One function checks each promise, here `nodes_contract` in [testing.rs](../crates/ether-dictation/src/testing.rs). It is behind the feature `testing`, because the tests of two crates call it and a folder `tests` cannot be shared. It runs for the fake in the tests of the slice, and for the real implementation where that has what it needs: here with real nodes, in `ether-e2e`.
+6. **The tests.** They are one program, `tests/it/main.rs`. It makes a `Core`, people and a `Client::direct` with `ether-testkit`, and a gate with `Gate::new`. Only a test that needs real nodes goes to `ether-e2e`.
+
+**What `ether` gets**
+
+1. **`Cargo.toml`:** the crate.
+2. **[app.rs](../crates/ether/src/app.rs):** one field with the state.
+3. **[node.rs](../crates/ether/src/node.rs):** it makes the state, after the gate. If other nodes must know that this node has the feature, it adds the capability of the slice to `caps`.
+4. **[api.rs](../crates/ether/src/api.rs), `router_and_doc`:** one `.merge(slice(...))` with the routes and the state. This is the only right place ([Who may ask](#who-may-ask)).
+5. **The trait:** its implementation is next to the code that does the work, here `SpeechNodes` in [forward.rs](../crates/ether/src/forward.rs).
+
+**What the lists get**
+
+1. **[crate-boundary.sh](../.github/scripts/crate-boundary.sh):** the name in the line `slice`.
+2. **[groups.txt](../crates/ether-e2e/groups.txt):** the end-to-end tests that a change of the slice needs.
+3. **[tests/gate.rs](../crates/ether/tests/gate.rs):** one route in `a_gateway_that_leads_has_the_routes_of_each_feature`, and one in `each_router_keeps_its_limit_of_a_body`. The test of each operation with no session needs no change. If it fails, the router is in the wrong place.
+4. This page (the layers and the code map) and [decisions.md](decisions.md#the-crates-owner-2026-12-28).
+
+**When you change a slice,** run `cargo test -p ether-dictation`: it compiles neither `ether` nor a different slice. If you change a promise of a trait, change its comment, its check and both implementations. When you move a type into a slice, keep its name: the name is in the API document, and `web/openapi.json` must stay the same.
 
 ### Code for one OS
 

@@ -53,8 +53,8 @@ pub struct App {
     pub problems: Arc<crate::problems::Ctl>,
     /// The private package feeds (see [`crate::private_feeds`]).
     pub private_feeds: crate::private_feeds::PrivateFeeds,
-    /// Voice to text (see [`crate::speech`]).
-    pub speech: Arc<crate::speech::Speech>,
+    /// Voice to text (see [`ether_dictation`]).
+    pub dictations: Arc<ether_dictation::Dictations>,
     /// Wakes the PR loop at once, for example after a PR event.
     pub wake_prs: tokio::sync::Notify,
     /// The sandbox capacities of this node and the others, for dispatch.

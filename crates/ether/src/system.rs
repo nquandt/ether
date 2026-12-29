@@ -70,7 +70,7 @@ pub struct SystemView {
 }
 
 /// The state now. A service that is off holds the answer for
-/// [`crate::node::PEER_PING_LIMIT`].
+/// [`ether_mesh::PEER_PING_LIMIT`].
 pub async fn view(app: &App) -> SystemView {
     let mesh = app.spaces.mesh();
     let mut problems = Vec::new();
@@ -88,7 +88,7 @@ pub async fn view(app: &App) -> SystemView {
         online: true,
         cert_expires: Some(mesh.cert().expires * 1000),
     }];
-    for (p, r) in mesh.ping_peers(crate::node::PEER_PING_LIMIT).await {
+    for (p, r) in mesh.ping_peers(ether_mesh::PEER_PING_LIMIT).await {
         let id = p.id.to_string();
         let report = reports.iter().find(|x| x.id == id);
         services.push(SystemService {

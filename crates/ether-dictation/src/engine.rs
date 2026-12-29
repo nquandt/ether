@@ -43,7 +43,7 @@ impl Engine {
             (Some(i), Some(o)) => (i, o),
             _ => return Err(std::io::Error::other("no pipes")),
         };
-        // Its size has a limit: see `super::AHEAD`.
+        // Its size has a limit: see `crate::AHEAD`.
         let (input, mut frames) = mpsc::unbounded_channel::<Vec<u8>>();
         let stop = Arc::new(Notify::new());
         let stopped = stop.clone();

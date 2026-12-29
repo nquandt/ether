@@ -24,7 +24,7 @@ layers='
 base     ether-data ether-core ether-api ether-os ether-lease ether-store ether-bucket ether-trust ether-mesh ether-http
 adapter  ether-git ether-sandbox ether-aca ether-sign-in ether-speech ether-release ether-supervisor
 testkit  ether-testkit
-slice
+slice    ether-dictation
 assembly ether-config ether-nodekit ether-install ether-client ether
 end      ether-e2e
 '
@@ -32,6 +32,7 @@ end      ether-e2e
 # These crates give nobody the items of another crate: a second path to an
 # item hides which crate a file really needs.
 no_reexports='crates/ether/src crates/ether-config/src crates/ether-install/src crates/ether-client/src crates/ether-http/src'
+for slice in $(sed -n 's/^slice//p' <<< "$layers"); do no_reexports+=" crates/$slice/src"; done
 
 # <finding> <reason>. A finding is what the script prints in [ ].
 # A dev-dependency on a higher layer is a finding too: with it, the tests of

@@ -28,6 +28,12 @@ pub use mesh::{
 pub use peers::Peer;
 pub use ticket::{BadTicket, Ticket};
 
+/// How long a page or `ether status` waits for the peers, with
+/// [`Mesh::ping_peers`]. The calls go at the same time, so a peer that is off
+/// costs this once. A move of the store waits longer: it must not miss a slow
+/// peer.
+pub const PEER_PING_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Calls between member nodes, one call per connection (the first form).
 /// A node still answers it, for nodes of earlier versions.
 pub const NODE_ALPN: &[u8] = b"ether/node/1";

@@ -65,6 +65,23 @@ impl Client {
         path: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        let json = |b: Value| ("application/json", b.to_string().into_bytes());
+        self.call(method, path, body.map(json)).await
+    }
+
+    /// [`Client::send`] with a body that is no JSON, such as audio.
+    pub async fn bytes(&mut self, method: &str, path: &str, body: Vec<u8>) -> (StatusCode, Value) {
+        let body = ("application/octet-stream", body);
+        self.call(method, path, Some(body)).await
+    }
+
+    /// `body`: its content type and its bytes.
+    async fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<(&str, Vec<u8>)>,
+    ) -> (StatusCode, Value) {
         let (status, headers, text) = match &self.to {
             To::Socket(http, base) => {
                 let method = method.parse().expect("a method");
@@ -72,8 +89,8 @@ impl Client {
                 if let Some(c) = self.cookie() {
                     req = req.header(header::COOKIE, c);
                 }
-                if let Some(b) = &body {
-                    req = req.json(b);
+                if let Some((kind, b)) = body {
+                    req = req.header(header::CONTENT_TYPE, kind).body(b);
                 }
                 let r = req.send().await.expect("an answer");
                 let (status, headers) = (r.status(), r.headers().clone());
@@ -84,10 +101,8 @@ impl Client {
                 if let Some(c) = self.cookie() {
                     req = req.header(header::COOKIE, c);
                 }
-                let req = match &body {
-                    Some(b) => req
-                        .header(header::CONTENT_TYPE, "application/json")
-                        .body(Body::from(b.to_string())),
+                let req = match body {
+                    Some((kind, b)) => req.header(header::CONTENT_TYPE, kind).body(Body::from(b)),
                     None => req.body(Body::empty()),
                 };
                 let r = router.clone().oneshot(req.expect("a request")).await;

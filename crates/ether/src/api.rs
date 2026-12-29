@@ -5458,7 +5458,7 @@ pub(crate) async fn nodes_of(app: &App) -> Result<NodesView, Fail> {
     let reports: Vec<ether_install::update::NodeUpdate> =
         app.spaces.list(DEPLOYMENT, None).await.unwrap_or_default();
     let gateways = app.board.live(ether_data::util::now_ms());
-    for (p, r) in mesh.ping_peers(crate::node::PEER_PING_LIMIT).await {
+    for (p, r) in mesh.ping_peers(ether_mesh::PEER_PING_LIMIT).await {
         let problem = r.err().map(|e| e.to_string());
         let id = p.id.to_string();
         let report = reports.iter().find(|x| x.id == id);
@@ -5630,7 +5630,21 @@ where
 )]
 struct ApiDoc;
 
-pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
+/// The router of a feature crate, with the state of that crate. Without an
+/// `app` there is no state, and only its part of the document counts.
+fn slice<S: Clone + Send + Sync + 'static>(
+    routes: OpenApiRouter<S>,
+    state: Option<S>,
+) -> OpenApiRouter<Arc<App>> {
+    match state {
+        Some(state) => routes.with_state(state),
+        None => OpenApiRouter::with_openapi(routes.into_openapi()),
+    }
+}
+
+/// All routes under `/api/v1`, and their document. For the document alone,
+/// `app` is `None`: it needs no node.
+fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(version))
         .routes(routes!(setup_state))
@@ -5679,7 +5693,10 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .merge(crate::local_session::routes())
         .merge(crate::computers::routes())
         .merge(crate::push::routes())
-        .merge(crate::speech::routes())
+        .merge(slice(
+            ether_dictation::routes(),
+            app.map(|a| a.dictations.clone()),
+        ))
         .routes(routes!(projects, add_project))
         .routes(routes!(patch_project))
         .routes(routes!(archive_project))
@@ -5734,7 +5751,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
 
 /// The OpenAPI document as JSON (for `ether openapi` and the client build).
 pub fn openapi_json() -> String {
-    router_and_doc()
+    router_and_doc(None)
         .1
         .to_pretty_json()
         .expect("the document serializes")
@@ -5773,7 +5790,7 @@ async fn same_origin(req: axum::extract::Request, next: axum::middleware::Next) 
 /// The whole HTTP service: `/api/v1`, `/api/openapi.json`, and the web
 /// client. The model gateway is not part of it (see [`crate::gateway::service`]).
 pub fn service(app: Arc<App>) -> axum::Router {
-    let (api, doc) = router_and_doc();
+    let (api, doc) = router_and_doc(Some(&app));
     let doc = Arc::new(doc.to_pretty_json().expect("the document serializes"));
     // A request for a space that another node leads goes there whole.
     let api = api.layer(axum::middleware::from_fn_with_state(

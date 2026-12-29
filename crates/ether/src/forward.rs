@@ -32,6 +32,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use ether_mesh::{BodyStream, CAP_HTTP, CertBody, EndpointId, HttpAnswer, HttpHandler, MeshError};
 use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
@@ -161,7 +162,7 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     if req.extensions().get::<ForwardedFor>().is_some() {
         return next.run(req).await;
     }
-    if let Some(node) = crate::speech::elsewhere(&app, req.uri().path()).await {
+    if let Some(node) = ether_dictation::elsewhere(&app, req.uri().path()).await {
         return to_node(&app, &node, req).await;
     }
     let Some(space) = target(req.method(), req.uri().path()) else {
@@ -386,7 +387,7 @@ impl Leader {
         };
         // A hint and a dictation are for this node, whoever leads (see
         // [`tell`] and [`to_node`]).
-        let here = env.uri == HINT || crate::speech::forwards(&env.uri);
+        let here = env.uri == HINT || ether_dictation::forwards(&env.uri);
         if !here && !self.app.spaces.leads(&env.space) {
             return Ok(moved());
         }
@@ -462,19 +463,15 @@ async fn node_with(app: &Core, node: &str, cap: &str) -> Option<EndpointId> {
     caps.iter().any(|c| c == cap).then_some(id)
 }
 
-pub async fn can(app: &Core, node: &str, cap: &str) -> bool {
-    node_with(app, node, cap).await.is_some()
-}
-
 /// Sends one request to `node`, which need not lead the deployment space
-/// ([`crate::speech`]). Its answer, or why there is none.
+/// ([`ether_dictation`]). Its answer, or why there is none.
 async fn send_to(
     app: &Core,
     node: &str,
     env: &Envelope,
     again: bool,
 ) -> Result<(Head, BodyStream), String> {
-    let id = node_with(app, node, crate::speech::CAP_SPEECH)
+    let id = node_with(app, node, ether_dictation::CAP_SPEECH)
         .await
         .ok_or("it does not answer")?;
     let raw = serde_json::to_vec(env).expect("envelopes serialize");
@@ -490,15 +487,37 @@ async fn send_to(
     Ok((head, body))
 }
 
-/// Asks `node` for a JSON object, as the person of `proof`.
-pub async fn ask<T: serde::de::DeserializeOwned>(
+/// The way of voice to text to the other nodes.
+pub struct SpeechNodes(pub Arc<Core>);
+
+impl ether_dictation::Nodes for SpeechNodes {
+    fn can<'a>(&'a self, node: &'a str) -> BoxFuture<'a, bool> {
+        let there = node_with(&self.0, node, ether_dictation::CAP_SPEECH);
+        Box::pin(async { there.await.is_some() })
+    }
+
+    fn ask<'a>(
+        &'a self,
+        node: &'a str,
+        method: Method,
+        path: &'a str,
+        body: Vec<u8>,
+        proof: String,
+    ) -> BoxFuture<'a, Option<Vec<u8>>> {
+        Box::pin(ask(&self.0, node, method, path, body, proof))
+    }
+}
+
+/// Asks `node` as the person of `proof`. The body of its answer, if that is
+/// a 200.
+async fn ask(
     app: &Core,
     node: &str,
     method: Method,
     uri: &str,
     body: Vec<u8>,
     proof: String,
-) -> Option<T> {
+) -> Option<Vec<u8>> {
     let again = method == Method::GET;
     let env = Envelope {
         space: DEPLOYMENT.into(),
@@ -513,13 +532,13 @@ pub async fn ask<T: serde::de::DeserializeOwned>(
     while let Some(c) = stream.next().await {
         all.extend(c.ok()?);
     }
-    (head.status == 200).then(|| serde_json::from_slice(&all).ok())?
+    (head.status == 200).then_some(all)
 }
 
 /// Passes the request of a dictation to `node`, which has the engine.
 async fn to_node(app: &Core, node: &str, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    let body = match axum::body::to_bytes(body, crate::speech::MAX_PART).await {
+    let body = match axum::body::to_bytes(body, ether_dictation::MAX_PART).await {
         Ok(b) => b,
         Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response(),
     };
