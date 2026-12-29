@@ -49,6 +49,8 @@ pub async fn serve(router: Router) -> String {
 pub struct Client {
     to: To,
     cookies: BTreeMap<String, String>,
+    /// Of the last answer.
+    headers: HeaderMap,
 }
 
 enum To {
@@ -72,6 +74,7 @@ impl Client {
         Client {
             to,
             cookies: BTreeMap::new(),
+            headers: HeaderMap::new(),
         }
     }
 
@@ -136,6 +139,7 @@ impl Client {
             }
         };
         self.keep_all(&headers);
+        self.headers = headers;
         (status, serde_json::from_slice(&text).unwrap_or(Value::Null))
     }
 
@@ -144,6 +148,12 @@ impl Client {
         let (status, v) = self.send(method, path, body).await;
         assert!(status.is_success(), "{method} {path}: {status} {v}");
         v
+    }
+
+    /// A header of the last answer.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let value = self.headers.get(name)?;
+        Some(value.to_str().expect("a header in text"))
     }
 
     fn cookie(&self) -> Option<String> {

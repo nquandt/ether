@@ -13,8 +13,11 @@ use ether_core::Core;
 use ether_core::facts::wall_clock;
 use ether_core::people::SESSION_LIFE_MS;
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::Session;
-use ether_http::{Fail, Gate, Groups, HasGate, Me, R, Recheck, SignIn, WrongGate, bad};
+use ether_data::types::{Person, Session};
+use ether_data::util::sha256_hex;
+use ether_http::{
+    Fail, Gate, Groups, HasGate, Me, R, Recheck, SignIn, WrongGate, bad, session_ended,
+};
 use ether_testkit::{Client, Someone, TestCore, core, forwarded, gate, person};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -121,6 +124,115 @@ async fn only_the_proof_of_a_forwarded_request_counts() {
         let mut c = Client::direct(forwarded(personal(&core), proof)).signed_in(&kim);
         let got = c.send("GET", "/who", None).await;
         assert_eq!(got, sign_in_first(), "{proof:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_was_used_in_the_future_only_waits() {
+    // The clock of this leader is behind the one of the leader before it.
+    let core = core("http-behind").await;
+    let now = clock(&core);
+    let sam = person(&core, "Sam", true).await;
+    let mut c = Client::direct(personal(&core)).signed_in(&sam);
+    let used = Some((T0, T0 + SESSION_LIFE_MS));
+    for behind in [1, DAY_MS, 2 * DAY_MS, SESSION_LIFE_MS, T0] {
+        now.store(T0 - behind, Ordering::SeqCst);
+        assert_eq!(c.send("GET", "/who", None).await, is(&sam), "{behind}");
+        assert_eq!(session(&core).await, used, "{behind}");
+    }
+}
+
+#[tokio::test]
+async fn a_stream_ends_for_a_person_who_was_removed() {
+    let core = core("http-removed").await;
+    let sam = person(&core, "Sam", true).await;
+    let kim = person(&core, "Kim", false).await;
+    let id = |who: &Someone| sha256_hex(who.token());
+    let ended = async |who: &Someone| session_ended(&core, &id(who), &who.id).await;
+    assert!(!ended(&kim).await);
+    let removed = json!({ "removed": true });
+    let spaces = &core.spaces;
+    spaces
+        .patch::<Person>(DEPLOYMENT, &kim.id, removed)
+        .await
+        .unwrap();
+    // The removal did not reach the session yet.
+    let left = spaces.get::<Session>(DEPLOYMENT, &id(&kim)).await.unwrap();
+    assert!(left.is_some());
+    assert!(ended(&kim).await);
+    assert!(!ended(&sam).await);
+}
+
+// ---- A store that fails ----
+
+/// Asks as `who`, by cookie or by proof, while the store does not answer. A 401
+/// would sign the person out in the app.
+async fn is_unavailable(router: Router, who: &Someone, what: &str) {
+    let mut c = Client::direct(router).signed_in(who);
+    let (status, body) = c.send("GET", "/who", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{what}: {body}");
+    assert_eq!(body["code"], "unavailable", "{what}");
+    assert_eq!(c.header("retry-after"), Some("2"), "{what}");
+}
+
+#[tokio::test]
+async fn a_failed_read_signs_nobody_out() {
+    let core = core("http-read").await;
+    let sam = person(&core, "Sam", true).await;
+    let both = [
+        ("cookie", personal(&core)),
+        ("proof", forwarded(personal(&core), sam.token())),
+    ];
+    // The session is there, and the person after it cannot be read.
+    let broken = json!({ "owner": "not a bool" });
+    let spaces = &core.spaces;
+    spaces
+        .patch::<Person>(DEPLOYMENT, &sam.id, broken)
+        .await
+        .unwrap();
+    spaces.get::<Person>(DEPLOYMENT, &sam.id).await.unwrap_err();
+    for (how, router) in &both {
+        is_unavailable(router.clone(), &sam, &format!("the person, {how}")).await;
+    }
+    spaces.forget(DEPLOYMENT);
+    for (how, router) in &both {
+        is_unavailable(router.clone(), &sam, &format!("the session, {how}")).await;
+    }
+}
+
+/// The node loses the deployment space while the groups are read: the session was
+/// read, and the write after the answer fails.
+struct Lost {
+    core: Arc<Core>,
+    answer: Groups,
+}
+
+impl Recheck for Lost {
+    fn recheck<'a>(&'a self, _: &'a str, _: u64) -> BoxFuture<'a, Result<Groups, Fail>> {
+        self.core.spaces.forget(DEPLOYMENT);
+        let answer = self.answer;
+        Box::pin(async move { Ok(answer) })
+    }
+}
+
+#[tokio::test]
+async fn a_failed_write_signs_nobody_out() {
+    for (name, answer) in [
+        ("renewal", Groups::In),
+        ("wait", Groups::LastKnown),
+        ("end", Groups::Out),
+    ] {
+        let test = core(&format!("http-write-{name}")).await;
+        let core = company(&test);
+        let now = clock(&core);
+        let sam = person(&core, "Sam", true).await;
+        let lost = Lost {
+            core: core.clone(),
+            answer,
+        };
+        let gate = new_gate(&core, SignIn::Company(Arc::new(lost))).unwrap();
+        now.store(T0 + DAY_MS, Ordering::SeqCst);
+        is_unavailable(router(gate), &sam, name).await;
     }
 }
 
