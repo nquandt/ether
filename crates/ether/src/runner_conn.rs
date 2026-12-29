@@ -39,7 +39,7 @@
 //!   `/gw` call ([`crate::gateway::serve`]): the path allowlist, the limits
 //!   and the `gwcall` audit. The answer streams back in parts.
 //! - **Git calls** on the connection go through the same Git route code as a
-//!   `/git` call ([`crate::git_route::serve_as`]): only the run's repository,
+//!   `/git` call (`crate::git_route::serve_as`): only the run's repository,
 //!   the push policy, the caps and the `gitcall` audit. The request body
 //!   streams up in parts, the answer streams back as a model call's does.
 //!

@@ -4,7 +4,7 @@
 //! with several installations, a second app, tokens, and several Azure DevOps
 //! organizations. The owner of the repository of each call chooses:
 //!
-//! 1. Who acts says which connections it may use ([`scope`]). A person uses
+//! 1. Who acts says which connections it may use (`scope`). A person uses
 //!    their own ones, and an owner of the deployment the shared ones too. A
 //!    shared Microsoft Entra connection is for everyone, because it acts as
 //!    them. An agent uses the shared ones only.

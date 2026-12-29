@@ -14,7 +14,7 @@
 //! lets through, because an Azure DevOps token cannot be narrowed to one
 //! repository or branch and the route enforces that.
 //!
-//! Azure DevOps with Microsoft Entra ([`GitAuth::Entra`]):
+//! Azure DevOps with Microsoft Entra ([`ether_data::types::GitAuth::Entra`]):
 //!
 //! - An agent: its agent user's token, from [`ether_sign_in::agent_id`]. No Agent ID
 //!   set up: the run stops, "set up the agent".

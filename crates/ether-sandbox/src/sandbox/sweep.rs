@@ -152,7 +152,7 @@ where
 /// At node start: deletes every sandbox of `deployment` that `node` made in
 /// this machine's group. The node runs nothing yet, so none of them serves
 /// a run, except the current sandbox of a live run (`lookup`, as for
-/// [`sweep`]): that one outlived the node's restart, and the node adopts it.
+/// [`sweep()`]): that one outlived the node's restart, and the node adopts it.
 pub async fn sweep_own<L, F>(
     group: &dyn SandboxGroup,
     deployment: &str,

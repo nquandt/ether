@@ -17,7 +17,7 @@ pub enum Access {
     Owner,
     /// System scope: the service accounts of the app. On Windows these are
     /// the slot services' virtual accounts; on Unix the group of the app's
-    /// account (the socket is 0660 root:<group>).
+    /// account (the socket is 0660 `root:<group>`).
     App {
         #[cfg(windows)]
         services: Vec<String>,

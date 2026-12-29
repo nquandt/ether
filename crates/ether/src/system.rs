@@ -2,7 +2,7 @@
 //! app, the gateway), the sandboxes, the store and the problems, in those
 //! words (`GET /system`, Settings, "System").
 //!
-//! A deployment with Microsoft Entra sign-in ([`App::company`]) has no Nodes
+//! A deployment with Microsoft Entra sign-in ([`ether_core::Core::company`]) has no Nodes
 //! page: its nodes are the services that the company deployed. Nothing here
 //! is stored or measured for this view alone: the services are the mesh's
 //! peers with their update records, and the sandbox numbers are in the

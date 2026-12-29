@@ -4,7 +4,7 @@
 //!
 //! - **It starts at the first use.** The runner dials `GET /docker` on the
 //!   sandbox listener with its runner token. If the sandbox has no services
-//!   VM, the node makes one ([`Site::ready`]); a thread that never uses
+//!   VM, the node makes one (`Site::ready`); a thread that never uses
 //!   Docker never has one.
 //! - **It lives with its sandbox.** [`ether_sandbox::sandbox::LocalGroup`] suspends,
 //!   wakes and removes the two together, and the sweep gives it the verdict

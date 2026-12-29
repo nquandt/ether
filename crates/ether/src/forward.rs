@@ -41,7 +41,7 @@ use ether_core::spaces::FORWARD_LIMIT;
 use ether_data::model::DEPLOYMENT;
 
 /// The capability of a node that takes whole requests with the person's
-/// proof (see [`Envelope::proof`]).
+/// proof (see `Envelope::proof`).
 pub const CAP_PROOF: &str = "proof/1";
 
 /// The proof of the person, on a request that came from another node: the

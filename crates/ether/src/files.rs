@@ -7,8 +7,8 @@
 //! step files of the thread (see [`crate::step_files`]).
 //!
 //! What a run saves is untrusted. The node looks at the bytes to say what a
-//! file is, and [`content`] serves it so that nothing in it runs as Ether:
-//! see [`policy`].
+//! file is, and `content` serves it so that nothing in it runs as Ether:
+//! see `policy`.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -99,7 +99,7 @@ pub struct ThreadFile {
 pub struct SavedFile {
     #[serde(flatten)]
     pub file: ThreadFile,
-    /// Where the bytes are (see [`step_files::read_out`]).
+    /// Where the bytes are (see `step_files::read_out`).
     #[serde(default)]
     pub pieces: Vec<String>,
     /// The tool call that saved it.

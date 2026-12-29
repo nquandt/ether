@@ -6,7 +6,7 @@
 //! slower, it does not fail. This holds for every backend kind.
 //!
 //! All runs of one backend and model share one quota, so they share one
-//! [`Gate`]: after a refusal nobody calls until the pause is over, then one
+//! `Gate`: after a refusal nobody calls until the pause is over, then one
 //! call goes, and each answer lets one more call at a time through. The gate
 //! goes away when the service keeps up again. The state is in memory, per
 //! node: two nodes find the limit each for itself.
