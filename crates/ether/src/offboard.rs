@@ -278,15 +278,6 @@ fn waits(p: &Person) -> bool {
     p.removed && p.removed_at.is_some() && p.cleared.is_none()
 }
 
-/// An error if an owner removed `person`: Ether keeps no new account of them.
-pub async fn still_here(app: &Core, person: &str) -> Result<(), String> {
-    match read(app, person).await {
-        Ok(Some(p)) if p.removed => Err("this person has no access to this Ether any more".into()),
-        Ok(_) => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
 async fn read(app: &Core, person: &str) -> Res<Option<Person>> {
     app.spaces.get::<Person>(DEPLOYMENT, person).await
 }
@@ -452,8 +443,8 @@ async fn end_sign_ins(app: &Core, p: &Person) -> Res<bool> {
 /// Deletes the person's own models, Git accounts and Microsoft account, each
 /// with its secret in the same write.
 async fn drop_accounts(app: &App, p: &Person) -> Res<bool> {
-    app.copilot.cancel(&p.id);
-    app.copilot.forget(&p.id);
+    app.models.copilot.cancel(&p.id);
+    app.models.copilot.forget(&p.id);
     let has = Has::read(app, p).await?;
     let mut cmds = Vec::new();
     for b in &has.backends {

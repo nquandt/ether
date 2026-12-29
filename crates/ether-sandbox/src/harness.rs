@@ -42,7 +42,7 @@ pub struct Spec {
     pub token: String,
     pub api: String,
     pub model: String,
-    /// The model in Pi's `models.json` (see `ether::pi_models::entry`).
+    /// The model in Pi's `models.json` (see `ether_models::pi_models::entry`).
     pub model_entry: Value,
     /// The system prompt addition (the persona and the rules of the run).
     pub instructions: String,
@@ -88,7 +88,7 @@ pub fn models_json(spec: &Spec) -> Value {
 }
 
 /// Ether as the one model provider of Pi, in a sandbox and in a terminal
-/// (`ether chat`). `entry` is of `ether::pi_models::entry`.
+/// (`ether chat`). `entry` is of `ether_models::pi_models::entry`.
 pub fn provider(base: &str, key: &str, api: &str, entry: &Value) -> Value {
     json!({
         "name": "Ether gateway",

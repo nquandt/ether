@@ -222,7 +222,7 @@ impl World {
     /// The feeds with an open problem, in the Inbox of Ana and of Ben.
     async fn problems(&self) -> (Vec<String>, Vec<String>) {
         let app = self.node.app();
-        ether::problems::keep(app).await.unwrap();
+        ether::problems::keep(app, &app.problems).await.unwrap();
         ether::problems::reconcile(app).await.unwrap();
         let of = async |p: &Person| {
             let all = p.ok("GET", "/inbox", Value::Null).await;

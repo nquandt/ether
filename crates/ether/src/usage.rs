@@ -160,7 +160,7 @@ impl Prices {
     fn cost(&self, model: &str) -> Value {
         let name = self.catalog.get(model).map_or(model, String::as_str);
         let provider = self.provider.as_deref();
-        crate::pi_models::entry(self.kind, provider, "", model, name)["cost"].take()
+        ether_models::pi_models::entry(self.kind, provider, "", model, name)["cost"].take()
     }
 }
 

@@ -83,4 +83,15 @@ impl Core {
         self.spaces.put(DEPLOYMENT, &s).await?;
         Ok(token)
     }
+
+    /// An error if an owner removed `person`: Ether keeps no new account of them.
+    pub async fn still_here(&self, person: &str) -> Result<(), String> {
+        match self.spaces.get::<Person>(DEPLOYMENT, person).await {
+            Ok(Some(p)) if p.removed => {
+                Err("this person has no access to this Ether any more".into())
+            }
+            Ok(_) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
 }

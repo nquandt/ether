@@ -1342,7 +1342,7 @@ async fn azure_schedule(backend: Value, audience: &str, trouble: Vec<Trouble>, e
     };
     let node = start_node(tmp.path(), hosts).await;
     let az =
-        Azure::start(|e, id, now, url| node.app().azure_models.set_fake(e, id, now, url)).await;
+        Azure::start(|e, id, now, url| node.app().models.azure.set_fake(e, id, now, url)).await;
     let mut c = Client {
         http: reqwest::Client::new(),
         base: format!("http://{}", node.http()),

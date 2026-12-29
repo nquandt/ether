@@ -214,7 +214,9 @@ impl World {
 
     /// The node keeps what it heard and looks for problems, now.
     async fn look(&self) {
-        ether::problems::keep(self.app()).await.unwrap();
+        ether::problems::keep(self.app(), &self.app().problems)
+            .await
+            .unwrap();
         reconcile(self.app()).await.unwrap();
     }
 

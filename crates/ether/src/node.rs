@@ -288,12 +288,22 @@ impl Node {
             Arc::new(ether_http::MeshNodes(core.clone())),
             container,
         );
+        let problems = Arc::new(crate::problems::Ctl::default());
+        let models = ether_models::Models::new(
+            core.clone(),
+            gate.clone(),
+            Arc::new(crate::problems::ModelKeys {
+                core: core.clone(),
+                ctl: problems.clone(),
+            }),
+            cfg.copilot_hosts.clone(),
+            crate::gateway::SILENCE,
+        );
         let notifications = ether_notifications::Notifications::new(
             core.clone(),
             gate.clone(),
             Arc::new(crate::notifications::Inbox(core.clone())),
         );
-        let problems = Arc::new(crate::problems::Ctl::default());
         let private_feeds = ether_feeds::PrivateFeeds::new(
             core.clone(),
             gate.clone(),
@@ -309,12 +319,11 @@ impl Node {
             web_dir,
             running: running.clone(),
             git_hosts: cfg.git_hosts.clone(),
-            copilot: crate::copilot::Copilot::new(cfg.copilot_hosts.clone()),
             github_device: Arc::new(ether_git::device_flow::DeviceFlow::new(
                 cfg.git_hosts.github_git(),
                 "ether-node",
             )),
-            azure_models: Default::default(),
+            models,
             throttle: Default::default(),
             gateway_limits: cfg.gateway_limits,
             shelf: crate::get::Shelf::default(),

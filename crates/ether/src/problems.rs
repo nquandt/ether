@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::watch;
@@ -125,6 +126,11 @@ impl Ctl {
         self.wake();
     }
 
+    /// Waits until something woke the look, since the last time.
+    pub async fn woken(&self) {
+        self.wake.notified().await;
+    }
+
     fn not_kept(&self) -> Vec<(String, bool, u64)> {
         let heard = self.heard.lock().expect("lock");
         heard
@@ -170,21 +176,21 @@ impl Ear {
 }
 
 /// Keeps what this node heard, so the leader sees it.
-pub async fn keep(app: &App) -> Res<()> {
-    for (subject, good, at) in app.problems.not_kept() {
-        let old = app.spaces.get::<Fault>(DEPLOYMENT, &subject).await?;
+pub async fn keep(core: &Core, ctl: &Ctl) -> Res<()> {
+    for (subject, good, at) in ctl.not_kept() {
+        let old = core.spaces.get::<Fault>(DEPLOYMENT, &subject).await?;
         match (good, old) {
-            (true, Some(_)) => app.spaces.delete::<Fault>(DEPLOYMENT, &subject).await?,
+            (true, Some(_)) => core.spaces.delete::<Fault>(DEPLOYMENT, &subject).await?,
             (true, None) => {}
             (false, _) => {
                 let f = Fault {
                     id: subject.clone(),
                     at,
                 };
-                app.spaces.put(DEPLOYMENT, &f).await?;
+                core.spaces.put(DEPLOYMENT, &f).await?;
             }
         }
-        app.problems.kept(&subject, at);
+        ctl.kept(&subject, at);
     }
     Ok(())
 }
@@ -214,6 +220,29 @@ async fn faulty(app: &Core, faults: &[Fault], subject: &str) -> Res<bool> {
     Ok(secret.is_none_or(|s| s.created <= f.at))
 }
 
+/// What `ether-models` asks of the refused keys.
+pub struct ModelKeys {
+    pub core: Arc<Core>,
+    pub ctl: Arc<Ctl>,
+}
+
+impl ether_models::Refusals for ModelKeys {
+    fn refused<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Res<bool>> {
+        Box::pin(async move {
+            let fault = self.core.spaces.get::<Fault>(DEPLOYMENT, id).await?;
+            faulty(&self.core, fault.as_slice(), id).await
+        })
+    }
+
+    fn renewed(&self, id: &str) {
+        self.ctl.renewed(id);
+    }
+
+    fn removed(&self) {
+        self.ctl.wake();
+    }
+}
+
 /// The connection whose refused credential `new` replaces: the same account
 /// of the same person on the same host. The caller keeps its ID, so the
 /// problem closes and nothing points to a dead connection.
@@ -234,27 +263,6 @@ pub async fn replaced_git(app: &Core, new: &GitConn) -> Res<Option<String>> {
         }
     }
     Ok(None)
-}
-
-/// The model whose refused key `new` replaces: the same service and person,
-/// and the same name if several were refused. The caller keeps its ID, so
-/// the agents and threads that use it go on.
-pub async fn replaced_backend(app: &Core, new: &Backend) -> Res<Option<Backend>> {
-    let faults = app.spaces.list::<Fault>(DEPLOYMENT, None).await?;
-    let mut refused = Vec::new();
-    for b in app.spaces.list::<Backend>(DEPLOYMENT, None).await? {
-        let same = (b.kind, &b.person, &b.base_url, &b.provider)
-            == (new.kind, &new.person, &new.base_url, &new.provider);
-        if same && b.has_secret && faulty(app, &faults, &b.id).await? {
-            refused.push(b);
-        }
-    }
-    let named = refused.iter().position(|b| b.name == new.name);
-    Ok(match (named, refused.len()) {
-        (Some(i), _) => Some(refused.swap_remove(i)),
-        (None, 1) => refused.pop(),
-        _ => None,
-    })
 }
 
 fn git_problem(c: &GitConn) -> Problem {
@@ -571,11 +579,11 @@ pub async fn run(app: Arc<App>, mut stopped: watch::Receiver<bool>) {
     loop {
         tokio::select! {
             _ = timer.tick() => {}
-            _ = app.problems.wake.notified() => {}
+            _ = app.problems.woken() => {}
             _ = stopped.changed() => return,
         }
         let work = async {
-            keep(&app).await?;
+            keep(&app, &app.problems).await?;
             if app.spaces.leads(DEPLOYMENT) {
                 reconcile(&app).await?;
             }

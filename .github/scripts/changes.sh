@@ -27,8 +27,10 @@
 #   folders and the dependencies, so no list here needs care.
 # - A change of only slices (the line `slice` in crate-boundary.sh) selects
 #   `ether` too, but only its tests in crates/ether/tests/wiring.txt: a slice
-#   cannot reach the other features. A change of any other crate that `ether`
-#   depends on selects all tests of `ether`.
+#   cannot reach the other features. `ether-config` has the settings types of
+#   some slices, so it and what depends on it are selected too, with all their
+#   tests. A change of any other crate that `ether` depends on selects all tests
+#   of `ether`.
 # - A group of end-to-end tests runs only for the crates that
 #   crates/ether-e2e/groups.txt gives it. Every group runs after the merge.
 # - Docs, the web app, deploy files and some scripts of the sandbox select no
@@ -196,8 +198,7 @@ elif [ -n "$in_crates" ]; then
         | .found) as $found
         | ($changed | unique | join(" ")),
         ($found | map("-p " + .) | join(" ")),
-        (all($changed[]; . != "ether")
-          and $found - ($slices | split(" ")) - ["ether-e2e"] == ["ether"])
+        ($changed - ($slices | split(" ")) - ["ether-e2e"] == [] and any($found[]; . == "ether"))
       end')
   { read -r changed; read -r crates; read -r only_wiring; } <<< "$selected"
 fi
