@@ -8,12 +8,13 @@ use ether::Node;
 use ether::certs;
 use ether::problems::reconcile;
 use ether_api::certs::NodeCert;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_mesh::{Cert, node_id};
 use ether_trust::{CertBody, DAY, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -108,12 +109,7 @@ impl World {
     /// Starts `name` with its first membership, as a container does it each
     /// time from its secret.
     async fn start(&self, name: &str) -> Result<Node, String> {
-        let mut cfg = NodeConfig::new(
-            self.tmp.path().join("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(self.tmp.path().join("referee"), vec!["default".into()]);
         cfg.slots = 0;
         Node::start(
             &self.dir(name),

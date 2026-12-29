@@ -30,7 +30,7 @@ use axum::response::{IntoResponse, Response};
 use ether::Node;
 use ether::egress_gw::{self, Credential, CredentialSource, NodeEgress, Purpose, RuledSandbox};
 use ether::gateway::{self, Route as GwRoute, RunAudit};
-use ether_config::config::{EgressConfig, FeedHost, GatewayLimits, NetworkKind, NodeConfig};
+use ether_config::config::{EgressConfig, FeedHost, GatewayLimits};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, Agent, AgentIdSetup, BackendKind, GitAuth, GitConn, GitHost};
 use ether_git::hosts::GitHosts;
@@ -42,6 +42,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use crate::fake_entra;
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const PKGS: &str = "pkgs.dev.azure.com";
@@ -242,12 +243,7 @@ async fn start(tmp: &TempDir, hosts: GitHosts, entra: Option<&fake_entra::F>) ->
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.git_hosts = hosts;
     cfg.entra = entra.map(fake_entra::config);

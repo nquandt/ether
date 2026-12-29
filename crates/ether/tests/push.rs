@@ -22,7 +22,6 @@ use ether::notice::Notice;
 use ether::push::{DELAY_MS, tick};
 use ether::runner::start_run_once;
 use ether_api::local::LATE_MS;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::model::{Cmd, NewEffect, Obj};
 use ether_data::tool_types::{CardState, ToolCard};
 use ether_data::types::{
@@ -33,6 +32,8 @@ use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -192,12 +193,7 @@ impl World {
             trust,
             cert: owner.certify(&body),
         };
-        let mut cfg = NodeConfig::new(
-            tmp.path().join("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
         cfg.slots = 0;
         // The test sends when it wants.
         cfg.scheduler = false;

@@ -6,7 +6,6 @@
 use std::path::{Path, PathBuf};
 
 use ether::Node;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_config::updates::{UpdateSettings, UpdateSource};
 use ether_install::update::source::{self, Upstream};
 use ether_install::update::{mirror, stage};
@@ -16,6 +15,8 @@ use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot}
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const TARGET: &str = "x86_64-unknown-linux-gnu";
@@ -143,12 +144,7 @@ pub async fn start(tmp: &TempDir) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.update_program = Some(program(tmp));
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))

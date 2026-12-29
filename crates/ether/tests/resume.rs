@@ -23,7 +23,6 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ether::Node;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::model::{DEPLOYMENT, Query};
 use ether_mesh::node_id;
 use ether_sandbox::harness::SandboxKind;
@@ -31,6 +30,8 @@ use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot}
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 /// A guard only: no wait in these tests should come near it.
@@ -109,12 +110,7 @@ impl World {
             cert: self.owner.certify(&body),
         };
         // One referee folder, which is also the bucket of both nodes.
-        let mut cfg = NodeConfig::new(
-            self.tmp.path().join("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(self.tmp.path().join("referee"), vec!["default".into()]);
         cfg.slots = 1;
         cfg.sandbox = SandboxKind::Host;
         cfg.space_lease_ms = 6_000;

@@ -7,12 +7,13 @@
 //! manual wall clock for certificates.
 
 use ether::Node;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -101,12 +102,7 @@ impl World {
             trust: self.trust.clone(),
             cert: self.owner.certify(&body),
         };
-        let mut cfg = NodeConfig::new(
-            self.tmp.path().join("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(self.tmp.path().join("referee"), vec!["default".into()]);
         cfg.slots = 0;
         Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
             .await
@@ -180,6 +176,7 @@ async fn a_second_node_joins_with_no_ticket_and_sends_whole_requests_to_the_lead
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_is_answered_once_it_is_in_the_bucket() {
+    let _grouped = test_node::grouped();
     let w = World::new();
     let a = w.start("node-a").await;
     let mut ana = Client::new(&a);

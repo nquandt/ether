@@ -24,6 +24,7 @@
 //! skipped when `git` is missing.
 
 use crate::fake_entra;
+use crate::test_node;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,7 +38,7 @@ use ether::Node;
 use ether::gateway::{self, Route, RunAudit};
 use ether::git_route::{GitCred, GitRoute};
 use ether_bucket::token::{BoxFut, Clock};
-use ether_config::config::{GatewayLimits, NetworkKind, NodeConfig};
+use ether_config::config::GatewayLimits;
 use ether_data::model::DEPLOYMENT;
 use ether_data::parts::GitLimits;
 use ether_data::types::{
@@ -331,12 +332,7 @@ async fn start(tmp: &TempDir, hosts: GitHosts, f: &fake_entra::F) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.git_hosts = hosts;
     cfg.entra = Some(fake_entra::config(f));

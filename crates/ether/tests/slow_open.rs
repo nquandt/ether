@@ -24,7 +24,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ether::Node;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_lease::{FolderStore, LeaseRecord, ObjectStore};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -32,6 +31,8 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const LEASE: Duration = Duration::from_secs(2);
@@ -136,12 +137,7 @@ async fn an_open_longer_than_the_lease_costs_no_lease() {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.space_lease_ms = LEASE.as_millis() as u64;
     let referee = FolderStore::new(tmp.path().join("referee")).unwrap();

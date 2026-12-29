@@ -18,7 +18,7 @@ use ether::egress_gw::{self, NodeEgress};
 use ether::gateway::{self, Route as GwRoute};
 use ether::remote::{Acks, Listener, Remote, RemoteSpec, SandboxEgress, Trust};
 use ether::runner_protocol::{Stage, StageSetup};
-use ether_config::config::{EgressConfig, FeedHost, NetworkKind, NodeConfig};
+use ether_config::config::{EgressConfig, FeedHost};
 use ether_data::types::BackendKind;
 use ether_mesh::node_id;
 use ether_sandbox::harness::SandboxKind;
@@ -34,6 +34,8 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error, Message};
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 /// The guard of a wait that must end.
@@ -54,12 +56,7 @@ async fn start(tmp: &TempDir) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await

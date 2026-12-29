@@ -38,7 +38,7 @@ use ether::runner::CONTINUE_MOVED;
 use ether::runner_protocol::{Checkpoint, CheckpointFiles, CkptReason, Up};
 use ether::runner_token::{self, Claims};
 use ether_config::checkpoint::CheckpointKey;
-use ether_config::config::{NetworkKind, NodeConfig, Roles};
+use ether_config::config::{NodeConfig, Roles};
 use ether_data::model::{DEPLOYMENT, Query};
 use ether_data::types::{
     AuthorKind, Message as ThreadMessage, Person, Run, RunState, Step, StepKind, Thread,
@@ -61,6 +61,8 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+use crate::test_node;
 
 /// The sandboxes that stay between turns, with the same nodes and runner.
 #[path = "kept.rs"]
@@ -412,12 +414,7 @@ impl World {
         // The host kind runs the runner by this command; the test plays the
         // runner, so the command only turns the runner path on.
         std::fs::write(dir.join("host-runner.json"), r#"["test-runner"]"#).unwrap();
-        let mut cfg = NodeConfig::new(
-            self.tmp.path().join("referee"),
-            vec![SPACE.into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(self.tmp.path().join("referee"), vec![SPACE.into()]);
         cfg.slots = 1;
         cfg.sandbox = SandboxKind::Host;
         cfg.space_lease_ms = 3_000;
@@ -1180,6 +1177,7 @@ async fn a_message_that_the_agent_did_not_read_starts_the_next_run() {
 /// for a late message.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tick_finds_a_late_message_and_starts_one_run() {
+    let _grouped = test_node::grouped();
     let (w, _creates) = World::new(shared_group(SandboxKind::Host));
     // It takes no runs, so nothing else moves.
     let c = w.start("node-c", Roles::CONTROL).await;
@@ -1479,6 +1477,8 @@ async fn the_files_of_a_step_come_to_the_next_node_with_its_session() {
     assert_eq!(stage["session"]["data"], S2);
     assert_eq!(stage["files"]["manifest"], json!([m2]));
     assert_eq!(stage["files"]["change"], true);
+    // Before the files: a wait for a file drops the other frames.
+    until_frame(&mut ws, "turn", &mut log).await;
     assert_eq!(get(&mut ws, &m2).await.unwrap(), manifest(&[&secret]));
     assert_eq!(get(&mut ws, &secret).await.unwrap(), b"TOKEN=s3cret");
     assert_eq!(get(&mut ws, &orphan).await, Err("missing".into()));
@@ -1486,7 +1486,6 @@ async fn the_files_of_a_step_come_to_the_next_node_with_its_session() {
         get(&mut ws, "../../spaces/default").await,
         Err("missing".into())
     );
-    until_frame(&mut ws, "turn", &mut log).await;
 
     // An answer with no files (an older runner in the image): the run ends
     // well, and its session counts without them.

@@ -30,7 +30,7 @@ use axum::http::{HeaderMap, StatusCode as AxStatus};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use ether::Node;
-use ether_config::config::{CopilotHosts, NetworkKind, NodeConfig};
+use ether_config::config::CopilotHosts;
 use ether_data::types::{ActsAs, Backend};
 use ether_git::device_flow::SignInState;
 use ether_mesh::node_id;
@@ -38,6 +38,8 @@ use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot}
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 /// The test clock starts here (ms); Copilot tokens of the fake expire 30
@@ -231,12 +233,7 @@ async fn start(tmp: &TempDir, github: &str) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.copilot_hosts = CopilotHosts {
         github: Some(github.into()),

@@ -7,7 +7,6 @@
 
 use ether::Node;
 use ether::offboard;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::*;
 use ether_mesh::node_id;
@@ -15,6 +14,8 @@ use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot}
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -107,12 +108,7 @@ impl World {
             trust: self.trust.clone(),
             cert: self.owner.certify(&body),
         };
-        let mut cfg = NodeConfig::new(
-            self.tmp.path().join("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(self.tmp.path().join("referee"), vec!["default".into()]);
         cfg.slots = 0;
         Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
             .await
@@ -484,6 +480,7 @@ async fn a_removal_ends_all_that_the_person_has_and_keeps_the_history() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_owner_removes_and_never_the_last_one_or_themselves() {
+    let _grouped = test_node::grouped();
     let w = World::new();
     let node = w.start("node-a").await;
     let (mut ana, mut ben, _) = team(&node).await;

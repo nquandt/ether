@@ -16,12 +16,13 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use ether::Node;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const SUBJECT: &str = "ether:dep-1:storage";
@@ -53,12 +54,7 @@ async fn start(tmp: &TempDir) -> (Setup, Node) {
     };
     let dir = tmp.path().join("node-1");
     let m = member(&s, &dir, "node-1");
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     let node = Node::start(&dir, &cfg, Some(m), ManualWall::new(T0))
         .await

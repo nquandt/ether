@@ -20,7 +20,6 @@ use ether::Node;
 use ether::app::App;
 use ether::identity::{ado_authorization, bind, public_read_token};
 use ether::runner::git_conn;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, GitAuth, GitConn, GitHost, GitOwner, TokenRenewal};
 use ether_data::util::sha256_hex;
@@ -30,6 +29,8 @@ use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot}
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -356,12 +357,7 @@ impl World {
             trust,
             cert: owner.certify(&body),
         };
-        let mut cfg = NodeConfig::new(
-            tmp.path().join("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
         cfg.slots = 0;
         let hub = serve(github(fake.clone())).await;
         cfg.git_hosts = GitHosts {
@@ -907,6 +903,7 @@ async fn a_person_signs_in_with_the_app_for_their_own_runs_only() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_github_sign_in_renews_its_tokens_one_time_for_all_callers() {
+    let _grouped = test_node::grouped();
     let mut w = with_app().await;
     let id = ben_signs_in(&mut w).await;
     let t0 = w.app().now();

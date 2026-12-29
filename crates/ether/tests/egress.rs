@@ -32,7 +32,7 @@ use ether::egress_gw::{self, NodeEgress};
 use ether::egress_gw::{Credential, CredentialSource, Purpose, RuledSandbox};
 use ether::gateway::{self, Route as GwRoute, RunAudit};
 use ether::git_route::{GitCred, GitRoute, Guard};
-use ether_config::config::{EgressConfig, FeedHost, GatewayLimits, NetworkKind, NodeConfig};
+use ether_config::config::{EgressConfig, FeedHost, GatewayLimits};
 use ether_config::github_public::PublicGithub;
 use ether_data::parts::GitLimits;
 use ether_data::types::{BackendKind, EgressCall, GitCall, GitHost};
@@ -47,6 +47,8 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const SECRET: &str = "sekrit-egress-token-7d2a";
@@ -82,12 +84,7 @@ async fn start_with(tmp: &TempDir, hosts: GitHosts) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.git_hosts = hosts;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))

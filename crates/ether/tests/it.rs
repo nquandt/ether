@@ -7,12 +7,16 @@
 //! program of its own (seed.rs, container_copy.rs, supervised_update.rs; see
 //! Cargo.toml).
 //!
+//! A node of a test takes its settings from `test_node::config`.
+//!
 //! One file: `cargo test -p ether --test it runpath::`.
 
 #[path = "support/fake_azure.rs"]
 mod fake_azure;
 #[path = "support/fake_entra.rs"]
 mod fake_entra;
+#[path = "support/test_node.rs"]
+mod test_node;
 
 mod aca_group;
 mod access;

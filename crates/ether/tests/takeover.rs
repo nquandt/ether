@@ -11,13 +11,14 @@
 //! in `spaces::tests`.)
 
 use ether::Node;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_lease::{Cond, FolderStore, LeaseRecord, ObjectStore};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::Value;
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -36,12 +37,7 @@ async fn a_request_during_the_takeover_waits_and_is_never_refused() {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.space_lease_ms = 1000;
 

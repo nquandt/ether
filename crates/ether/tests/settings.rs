@@ -7,7 +7,6 @@
 
 use ether::Node;
 use ether::runner::git_conn;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, Backend, BackendKind, GitAuth, GitConn, GitHost};
 use ether_mesh::node_id;
@@ -15,6 +14,8 @@ use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot}
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -77,12 +78,7 @@ async fn start_with(tmp: &TempDir, web: Option<std::path::PathBuf>) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.web = web;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))

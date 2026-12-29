@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, Uri};
 use axum::response::IntoResponse;
 use ether::Node;
 use ether::gateway::{self, Route, RunAudit};
-use ether_config::config::{GatewayLimits, NetworkKind, NodeConfig};
+use ether_config::config::GatewayLimits;
 use ether_data::types::{BackendKind, GatewayCall};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -22,6 +22,8 @@ use reqwest::StatusCode;
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -47,12 +49,7 @@ async fn start(tmp: &TempDir) -> Node {
         "<!doctype html><title>Ether</title>",
     )
     .unwrap();
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.web = Some(web);
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))

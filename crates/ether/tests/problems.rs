@@ -14,7 +14,6 @@ use ether::Node;
 use ether::app::App;
 use ether::problems::{Ear, reconcile};
 use ether::runner::git_conn;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, Agent, GitHost, InboxItem, Person};
 use ether_git::hosts::{GitHosts, Host};
@@ -23,6 +22,8 @@ use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot}
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -141,12 +142,7 @@ impl World {
             trust,
             cert: owner.certify(&body),
         };
-        let mut cfg = NodeConfig::new(
-            tmp.path().join("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
         cfg.slots = 0;
         cfg.git_hosts = GitHosts {
             github_api: Some(hub.clone()),
