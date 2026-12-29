@@ -1,0 +1,37 @@
+[package]
+name = "ether-local-sessions"
+description = "The node's side of a local session: an agent on a person's own computer, and the computers where one can start"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[features]
+# For tests, also those of ether-e2e: the fakes of `Gateway` and `Helpers`, and
+# the checks of their promises.
+testing = []
+
+[dependencies]
+axum = "0.8"
+axum-extra = { version = "0.12.6", features = ["cookie"] }
+ether-api = { path = "../ether-api" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-http = { path = "../ether-http" }
+flate2 = "1.1.11"
+futures-util = "0.3.34"
+percent-encoding = "2"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream = "0.1.19"
+utoipa = { version = "6", features = ["axum_extras"] }
+utoipa-axum = "0.3.0"
+
+[dev-dependencies]
+ether-local-sessions = { path = ".", features = ["testing"] }
+ether-testkit = { path = "../ether-testkit" }
+tower = { version = "0.5.3", features = ["util"] }
+
+[lints]
+workspace = true
