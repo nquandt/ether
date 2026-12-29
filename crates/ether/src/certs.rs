@@ -196,7 +196,7 @@ pub async fn store(app: &App, cert: &Cert) -> Result<bool, Fail> {
         mesh.renew(cert).map_err(|e| bad(e.to_string()))?;
         app.updater.wake.notify_one();
     }
-    app.problems.wake();
+    app.refusals.wake();
     Ok(true)
 }
 

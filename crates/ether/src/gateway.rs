@@ -1082,7 +1082,7 @@ async fn model(
                 }
             }
         };
-        let ear = crate::problems::Ear::new(app, &a.route.backend);
+        let ear = ether_core::refusals::Ear::new(&app.refusals, &a.route.backend);
         let mut resp = match ask(app, a, rest, &headers, body.clone()).await {
             Ok(r) => r,
             Err(r) => {

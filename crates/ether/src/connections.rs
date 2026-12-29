@@ -23,8 +23,8 @@ use std::sync::{LazyLock, Mutex};
 use serde_json::json;
 
 use crate::app::App;
-use crate::problems::Ear;
 use ether_core::facts::{Core, refused};
+use ether_core::refusals::Ear;
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::*;
@@ -97,7 +97,7 @@ pub async fn git_conn(
 ) -> Res<(GitConn, String, Host)> {
     let conn = pick(app, host_kind, acts_as, repo).await?;
     let token = conn_token(app, &conn, acts_as, repo).await?;
-    let ear = Ear::new(app, &conn.id);
+    let ear = Ear::new(&app.refusals, &conn.id);
     let host = match conn.host {
         GitHost::Github => Host::Github(
             Github::new(&app.git_hosts, &token)
@@ -497,7 +497,7 @@ pub(crate) async fn conn_token(
     .inspect_err(|e| {
         // The app itself: its key was removed, or the app is gone.
         if e.0.starts_with("401") {
-            Ear::new(app, &conn.id).status(401);
+            Ear::new(&app.refusals, &conn.id).status(401);
         }
     })
     .map_err(|e| refused(format!("GitHub App token: {e}")))

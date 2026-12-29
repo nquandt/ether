@@ -12,8 +12,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use ether::Node;
 use ether::app::App;
-use ether::problems::{Ear, reconcile};
+use ether::problems::reconcile;
 use ether::runner::git_conn;
+use ether_core::refusals::keep;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, Agent, GitHost, InboxItem, Person};
 use ether_git::hosts::{GitHosts, Host};
@@ -214,9 +215,7 @@ impl World {
 
     /// The node keeps what it heard and looks for problems, now.
     async fn look(&self) {
-        ether::problems::keep(self.app(), &self.app().problems)
-            .await
-            .unwrap();
+        keep(self.app()).await.unwrap();
         reconcile(self.app()).await.unwrap();
     }
 
@@ -342,10 +341,10 @@ async fn a_new_key_goes_to_the_model_whose_key_was_refused() {
     let two = w.ben.ok("POST", "/backends", key("Claude", "k-2")).await;
     assert_ne!(two["id"], *id);
 
-    Ear::new(w.app(), &id).status(403);
+    w.app().refusals.status(&id, 403);
     w.look().await;
     assert!(w.ben.problems().await.is_empty(), "403 is not the key");
-    Ear::new(w.app(), &id).status(401);
+    w.app().refusals.status(&id, 401);
     w.look().await;
     assert_eq!(w.ben.problems().await, one("model_sign_in", &id));
     assert!(w.ana.problems().await.is_empty());

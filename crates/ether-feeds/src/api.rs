@@ -278,7 +278,7 @@ async fn change_private_feed(
     }
     feeds.core.spaces.put(DEPLOYMENT, &f).await?;
     feeds.forget();
-    feeds.problems.changed();
+    feeds.core.refusals.wake();
     Ok(Json(f))
 }
 
@@ -310,7 +310,7 @@ async fn remove_private_feed(
         feeds.core.spaces.write(DEPLOYMENT, cmd).await?;
     }
     feeds.forget();
-    feeds.problems.changed();
+    feeds.core.refusals.wake();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -345,7 +345,7 @@ async fn check_private_feed(State(feeds): S, p: Me, Path(id): Path<String>) -> R
     }
     let status = said.expect("a feed was called");
     if o.credential.is_some() {
-        feeds.problems.answered(&o.feed.id, status.as_u16());
+        feeds.core.refusals.status(&o.feed.id, status.as_u16());
     }
     let (result, text) = match refused(&o, status) {
         Some(_) if o.credential.is_none() => (

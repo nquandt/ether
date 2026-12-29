@@ -47,8 +47,8 @@ pub struct App {
     pub outbox: crate::outbox::Ctl,
     /// What the Git hosts said about authors (see [`crate::authors`]).
     pub authors: crate::authors::Cache,
-    /// The problems that a person must correct (see [`crate::problems`]).
-    pub problems: Arc<crate::problems::Ctl>,
+    /// The look for the problems that a person must correct (see [`crate::problems`]).
+    pub problems: crate::problems::Ctl,
     /// The private package feeds (see [`ether_feeds`]).
     pub private_feeds: Arc<ether_feeds::PrivateFeeds>,
     /// Voice to text (see [`ether_dictation`]).

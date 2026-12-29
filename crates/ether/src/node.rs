@@ -272,6 +272,7 @@ impl Node {
             stopped: stopped.clone(),
             deployment_id: mesh.cert().deployment.clone(),
             company: entra.is_some(),
+            refusals: Default::default(),
         });
         let sign_in = match &entra {
             Some(entra) => ether_http::SignIn::Company(Arc::new(crate::api::EntraGroups {
@@ -288,14 +289,9 @@ impl Node {
             Arc::new(ether_http::MeshNodes(core.clone())),
             container,
         );
-        let problems = Arc::new(crate::problems::Ctl::default());
         let models = ether_models::Models::new(
             core.clone(),
             gate.clone(),
-            Arc::new(crate::problems::ModelKeys {
-                core: core.clone(),
-                ctl: problems.clone(),
-            }),
             cfg.copilot_hosts.clone(),
             crate::gateway::SILENCE,
         );
@@ -304,12 +300,8 @@ impl Node {
             gate.clone(),
             Arc::new(crate::notifications::Inbox(core.clone())),
         );
-        let private_feeds = ether_feeds::PrivateFeeds::new(
-            core.clone(),
-            gate.clone(),
-            problems.clone(),
-            cfg.egress.resolve.clone(),
-        );
+        let private_feeds =
+            ether_feeds::PrivateFeeds::new(core.clone(), gate.clone(), cfg.egress.resolve.clone());
         let app = Arc::new(App {
             core,
             gate,
@@ -340,7 +332,7 @@ impl Node {
             storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
             certs: crate::certs::Ctl::new(referee.clone()),
             outbox: Default::default(),
-            problems,
+            problems: Default::default(),
             private_feeds,
             notifications,
             dictations,

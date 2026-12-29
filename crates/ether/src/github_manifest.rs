@@ -709,7 +709,7 @@ async fn keep_installation(
     owners.retain(|o| !o.name.eq_ignore_ascii_case(&owner.name));
     owners.push(owner);
     crate::connections::keep_owners(app, &conn, owners).await?;
-    app.problems.wake();
+    app.refusals.wake();
     Ok(Note::Installed)
 }
 

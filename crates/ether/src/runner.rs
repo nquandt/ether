@@ -4257,7 +4257,7 @@ impl Job {
                 .patch::<Agent>(&a.space, &a.id, json!({"stopped": true}))
                 .await;
             // The owners get an Inbox item (see `crate::problems`).
-            app.problems.wake();
+            app.refusals.wake();
         } else if spent * 100 >= fresh.budget_cents * 80 && fresh.warned.as_deref() != Some(&month)
         {
             let _ = app

@@ -7,6 +7,7 @@
 
 pub mod facts;
 pub mod people;
+pub mod refusals;
 pub mod seal;
 pub mod spaces;
 

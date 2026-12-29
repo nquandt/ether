@@ -10,8 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use ether_core::refusals::keep;
+use ether_data::util::now_ms;
 use ether_models::copilot::CopilotHosts;
-use ether_models::testing::FakeRefusals;
 use ether_models::{Models, routes};
 use ether_testkit::{Client, Someone, TestCore, core, gate, person};
 
@@ -19,7 +20,6 @@ use ether_testkit::{Client, Someone, TestCore, core, gate, person};
 struct World {
     core: TestCore,
     models: Arc<Models>,
-    refusals: Arc<FakeRefusals>,
     router: Router,
     ana: Someone,
     ben: Someone,
@@ -32,22 +32,20 @@ impl World {
 
     async fn with(name: &str, copilot: CopilotHosts) -> World {
         let core = core(name).await;
-        let refusals = FakeRefusals::new(core.clone());
-        let models = Models::new(
-            core.clone(),
-            gate(&core),
-            refusals.clone(),
-            copilot,
-            Duration::from_secs(60),
-        );
+        let models = Models::new(core.clone(), gate(&core), copilot, Duration::from_secs(60));
         World {
             router: routes().with_state(models.clone()).split_for_parts().0,
             ana: person(&core, "Ana", true).await,
             ben: person(&core, "Ben", false).await,
             core,
             models,
-            refusals,
         }
+    }
+
+    /// The service refuses the key of the model `id`, and the node stores it.
+    async fn refuse(&self, id: &str) {
+        self.core.refusals.hear(id, false, now_ms());
+        keep(&self.core).await.unwrap();
     }
 
     fn client(&self, who: &Someone) -> Client {

@@ -2180,7 +2180,7 @@ async fn keep_git(app: &App, conn: &mut GitConn, secret: &str) -> Result<(), Fai
     }
     app.set_secret(&conn.id, secret).await?;
     app.spaces.put(DEPLOYMENT, conn).await?;
-    app.problems.renewed(&conn.id);
+    app.refusals.renewed(&conn.id);
     Ok(())
 }
 
@@ -2428,7 +2428,7 @@ async fn delete_git(State(app): S, p: Me, Path(id): Path<String>) -> Result<Stat
             )
             .await?;
     }
-    app.problems.wake();
+    app.refusals.wake();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3232,7 +3232,7 @@ async fn patch_agent(
         a.stopped = x;
     }
     let saved = save_edit(&app, &t, &before, &a, b.version).await?;
-    app.problems.wake();
+    app.refusals.wake();
     Ok(Json(saved))
 }
 

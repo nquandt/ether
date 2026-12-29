@@ -95,6 +95,7 @@ pub async fn core_on(name: &str, bucket: Bucket) -> TestCore {
         stopped,
         deployment_id: mesh.cert().deployment.clone(),
         company: false,
+        refusals: Default::default(),
     };
     TestCore {
         core: Arc::new(core),

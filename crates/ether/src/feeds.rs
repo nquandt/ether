@@ -1,17 +1,6 @@
-//! What `ether-feeds` needs from the other features.
+//! What `ether-feeds` needs from the run.
 
 use crate::egress_gw::GitConnections;
-use crate::problems::Ctl;
-
-impl ether_feeds::Problems for Ctl {
-    fn answered(&self, feed: &str, status: u16) {
-        self.status(feed, status);
-    }
-
-    fn changed(&self) {
-        self.wake();
-    }
-}
 
 #[async_trait::async_trait]
 impl ether_feeds::AdoIdentity for GitConnections {
