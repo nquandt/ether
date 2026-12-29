@@ -1,7 +1,7 @@
 //! `POST /typing`: the web app says once that a person begins to write a
 //! message. The node then starts the sandbox of a new chat, or wakes the
 //! suspended one of the thread, with no rights (see
-//! [`crate::runner::waiting`] and [`crate::kept`]). Nothing waits for the
+//! `crate::runner::waiting` and [`crate::kept`]). Nothing waits for the
 //! answer, and a node that does nothing is as good.
 
 use std::sync::Arc;

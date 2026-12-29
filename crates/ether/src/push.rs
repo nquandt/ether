@@ -9,7 +9,7 @@
 //!
 //! **What goes out.** The text is encrypted for the browser; the push service
 //! sees only that something came, and when. The node sends only to the known
-//! push services ([`service`]): a person gives the address, and the node must
+//! push services (`service`): a person gives the address, and the node must
 //! not call other addresses for them.
 //!
 //! **When.** The leader of a space looks at its open Inbox items ([`tick`]).

@@ -24,7 +24,7 @@
 //!   result, never a header or a body.
 //!
 //! A fetch from another repository, a public one on GitHub, comes only from
-//! the egress layer ([`serve_public`]): with no credential
+//! the egress layer (`serve_public`): with no credential
 //! ([`GitCred::Anonymous`]) and with the limits and the audit of the run.
 //!
 //! The optional mirror cache keeps one bare mirror per repository on the

@@ -3,7 +3,7 @@
 //! comes from this deployment, and the proxy in front passes an event stream
 //! on at once.
 //!
-//! - [`stream`] is the node's side, `GET /reach`: an event stream that needs
+//! - `stream` is the node's side, `GET /reach`: an event stream that needs
 //!   no session. It gives an answer to the caller's random value that only a
 //!   node of the deployment can give ([`answer`]); the deployment's ID itself
 //!   is not in it. Then it stays open. So a proxy that keeps an answer back

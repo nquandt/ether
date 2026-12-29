@@ -9,12 +9,12 @@
 //!   (connected, kept awake), then suspended for the keep window. It holds
 //!   no rights: the run's token and egress key are dead before it is idle.
 //! - **Reuse.** [`Keeper::pick`] hands an idle sandbox to the next run of
-//!   its thread, if the run would make the same one ([`print`]).
+//!   its thread, if the run would make the same one ([`print()`]).
 //! - **While a person types.** A new sandbox can wait for the first message
 //!   ([`Keeper::wait_for`]), and a suspended one is woken early
 //!   ([`Keeper::wake`]). Both have no rights, a person has one at most, and
 //!   any run takes their slot. With no free slot, the person's own idle
-//!   sandbox is suspended for it. [`crate::runner::waiting`] starts them.
+//!   sandbox is suspended for it. `crate::runner::waiting` starts them.
 //! - **The end.** [`Keeper::tick`] ends the windows; [`Keeper::check`] gives
 //!   up what lost its thread, project or access, and takes over what a
 //!   stopped gateway left; [`Keeper::make_room`] and

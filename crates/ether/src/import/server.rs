@@ -32,7 +32,7 @@ use ether_data::util::{key_id, now_ms};
 
 /// The capability of a node that knows these paths.
 pub const CAP_IMPORT: &str = "import/1";
-/// The largest file: with base64 it must go through [`MAX_BODY`].
+/// The largest file: with base64 it must go through `MAX_BODY`.
 pub const MAX_FILE: usize = 5 << 20;
 /// A request may go on to the leader, which takes no more.
 const MAX_BODY: usize = 8 << 20;

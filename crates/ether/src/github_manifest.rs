@@ -1,15 +1,15 @@
 //! Makes the deployment's GitHub App with one click: GitHub's App manifest
 //! flow. An owner no longer copies an App ID and a private key by hand.
 //!
-//! 1. The owner selects "Create the GitHub App". [`start`] gives the web
+//! 1. The owner selects "Create the GitHub App". `start` gives the web
 //!    client the form that it posts to GitHub: the manifest (the name, the
 //!    permissions, the return addresses) and a `state`.
 //! 2. The owner confirms on GitHub. GitHub sends the browser back to
-//!    [`created`] with a temporary code. The node changes the code for the
+//!    `created` with a temporary code. The node changes the code for the
 //!    app's ID and secrets, keeps them, and sends the browser on to the page
 //!    of GitHub that installs the app, with a new `state`.
 //! 3. After the installation, GitHub sends the browser back to
-//!    [`installed`]. The node asks GitHub, as the app, which account that
+//!    `installed`. The node asks GitHub, as the app, which account that
 //!    installation is on: the number in the address proves nothing.
 //!
 //! - **`state`.** 32 random bytes, for one use, for one hour (GitHub's own
@@ -20,7 +20,7 @@
 //!   nothing.
 //! - **The secrets.** The private key is the connection's secret, as a pasted
 //!   one is. The client secret and the webhook secret are a second secret
-//!   ([`extra_secret`]). The browser and the log get none of them.
+//!   (`extra_secret`). The browser and the log get none of them.
 //! - **GitHub does not have to reach this Ether.** Only the browser follows
 //!   the return addresses, so they may be `http://localhost`. The manifest
 //!   names no webhook: Ether polls, and GitHub refuses a webhook address that

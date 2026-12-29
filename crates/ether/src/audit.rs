@@ -12,7 +12,7 @@
 //! the leader of each space deletes those that are older ([`run`]).
 //!
 //! To add a record kind (a log of tool calls, for example): one row in
-//! [`KINDS`], one `case` in [`entry`] and one value in [`AuditKind`].
+//! [`KINDS`], one `case` in `entry` and one value in [`AuditKind`].
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
