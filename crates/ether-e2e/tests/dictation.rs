@@ -129,8 +129,12 @@ async fn another_node_passes_the_dictation_to_the_engine() {
     // The node with the engine is gone: no microphone, and no error page.
     turn_on(&mut ana, &b).await;
     b.stop().await;
-    assert_eq!(ben.ok("GET", "/speech", None).await["state"], "away");
-    let (st, _) = ben.send("POST", "/speech/dictations", None).await;
+    // Each of the two waits for B as long as a node does, so they go at once.
+    let (v, (st, _)) = tokio::join!(
+        ben.ok("GET", "/speech", None),
+        ana.send("POST", "/speech/dictations", None),
+    );
+    assert_eq!(v["state"], "away");
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
     a.stop().await;
 }
