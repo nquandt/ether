@@ -12,8 +12,6 @@ use serde_json::Value;
 use ether_api::file_names::clean;
 
 use super::input;
-use crate::api;
-use ether_automation::{NewSchedule, NewTrigger, make_schedule, make_trigger};
 use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::effects::source_comment;
@@ -26,6 +24,7 @@ use ether_data::work_source::{outside_text, source_ref};
 use ether_git::html_text::escape;
 use ether_http::projects::{member_project, readable_project, team};
 use ether_recall::{Actor, Caller, No, Out, no};
+use ether_work::{NewSchedule, NewTrigger, make_schedule, make_trigger};
 
 /// A write as the node keeps it in a card and runs it. IDs, not names: what
 /// the person approves is what runs, also when a name changed since.
@@ -519,12 +518,12 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
             repos,
             agent,
         } => {
-            let new = api::NewProject {
+            let new = ether_work::NewProject {
                 name: name.clone(),
                 key: short.clone(),
                 repos: repos
                     .iter()
-                    .map(|(host, name, branch)| api::NewRepo {
+                    .map(|(host, name, branch)| ether_work::NewRepo {
                         host: *host,
                         name: name.clone(),
                         default_branch: Some(branch.clone()),
@@ -535,7 +534,7 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
                 default_branch: None,
                 agent: agent.clone(),
             };
-            let p = api::make_project(app, by_card()?, new, key_id("pr", &[key])).await?;
+            let p = ether_work::make_project(app, by_card()?, new, key_id("pr", &[key])).await?;
             let link = format!("/projects/{}", p.id);
             Ok(Did::new(
                 "Made the project",
@@ -546,7 +545,7 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
             ))
         }
         Action::ProjectArchive { project } => {
-            let p = api::archive(app, by_card()?, project).await?;
+            let p = ether_work::archive(app, by_card()?, project).await?;
             let link = format!("/projects/{}", p.id);
             Ok(Did::new(
                 "Archived the project",
@@ -562,7 +561,7 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
             body,
         } => {
             let (team, pr) = writable_project(app, who, project).await?;
-            let new = api::ItemText {
+            let new = ether_work::ItemText {
                 title: title.clone(),
                 body: body.clone(),
                 assignee: None,
@@ -572,7 +571,7 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
                 },
             };
             let id = key_id("wi", &[key]);
-            let i = api::make_item(app, &team, pr, new, id).await?;
+            let i = ether_work::make_item(app, &team, pr, new, id).await?;
             let link = item_link(&i);
             Ok(Did::new("Made work item", &i.key, link, &i.title, i.body))
         }

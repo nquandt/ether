@@ -38,7 +38,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::Automation;
-use crate::triggers::{GitHosts, Source, assigned, thread_id};
+use crate::triggers::{GitHosts, Source, thread_id};
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
@@ -51,6 +51,7 @@ use ether_git::events::one_line;
 use ether_git::hosts::Host;
 use ether_http::projects::{admin_of, readable_item, readable_project};
 use ether_http::{Fail, Me, R, bad, forbidden, writable};
+use ether_work::assigned;
 
 type S = State<Arc<Automation>>;
 

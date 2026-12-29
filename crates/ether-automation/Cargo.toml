@@ -20,6 +20,7 @@ ether-git = { path = "../ether-git" }
 ether-http = { path = "../ether-http" }
 ether-identity = { path = "../ether-identity" }
 ether-runs = { path = "../ether-runs" }
+ether-work = { path = "../ether-work" }
 futures-util = "0.3.34"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
