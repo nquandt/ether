@@ -102,7 +102,7 @@ Built on 2026-12-26 (issue #265). A session that lost its process comes back on 
 
 `ether chat startup off` removes it. Then the sessions wait for the next `ether chat`. `ether uninstall` removes it too, and stops the starter. After an update of `ether`, the starter starts itself again as the new version.
 
-The code: [chat_starter.rs](../../crates/ether-client/src/chat_starter.rs), [chat_kept.rs](../../crates/ether-client/src/chat_kept.rs), [chat_startup.rs](../../crates/ether-client/src/chat_startup.rs), [install/startup.rs](../../crates/ether/src/install/startup.rs).
+The code: [chat_starter.rs](../../crates/ether-client/src/chat_starter.rs), [chat_kept.rs](../../crates/ether-client/src/chat_kept.rs), [chat_startup.rs](../../crates/ether-client/src/chat_startup.rs), [install/startup.rs](../../crates/ether-install/src/install/startup.rs).
 
 Limits:
 
