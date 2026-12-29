@@ -288,6 +288,11 @@ impl Node {
             Arc::new(ether_http::MeshNodes(core.clone())),
             container,
         );
+        let notifications = ether_notifications::Notifications::new(
+            core.clone(),
+            gate.clone(),
+            Arc::new(crate::notifications::Inbox(core.clone())),
+        );
         let problems = Arc::new(crate::problems::Ctl::default());
         let private_feeds = ether_feeds::PrivateFeeds::new(
             core.clone(),
@@ -328,7 +333,7 @@ impl Node {
             outbox: Default::default(),
             problems,
             private_feeds,
-            push: Default::default(),
+            notifications,
             dictations,
             wake_prs: Default::default(),
             authors: Default::default(),

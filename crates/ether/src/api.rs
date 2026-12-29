@@ -5738,7 +5738,10 @@ fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi
         .merge(crate::work_source::routes())
         .merge(crate::local_session::routes())
         .merge(crate::computers::routes())
-        .merge(crate::push::routes())
+        .merge(slice(
+            ether_notifications::routes(),
+            app.map(|a| a.notifications.clone()),
+        ))
         .merge(slice(
             ether_dictation::routes(),
             app.map(|a| a.dictations.clone()),

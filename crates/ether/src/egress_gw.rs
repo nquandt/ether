@@ -294,15 +294,6 @@ impl CredentialSource for GitConnections {
     }
 }
 
-#[async_trait::async_trait]
-impl AdoIdentity for GitConnections {
-    async fn authorization(&self, sandbox: &str, org: &str) -> Result<String, String> {
-        crate::identity::ado_authorization(&self.app, sandbox, org)
-            .await
-            .map_err(|e| e.to_string())
-    }
-}
-
 /// The credential of `sandbox` for its run's Git host (also the Git
 /// route's), as the identity bound to the sandbox acts.
 pub(crate) async fn conn_credential(

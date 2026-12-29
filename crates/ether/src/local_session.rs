@@ -44,10 +44,10 @@ use crate::api::S;
 use crate::app::App;
 use crate::gateway;
 use crate::helpers;
-use crate::notice::Notice;
 use crate::tools::registry::{self, Who};
 use ether_core::facts::Core;
 use ether_data::model::{Cmd, DEPLOYMENT, Obj};
+use ether_data::notice::Notice;
 use ether_data::types::{
     ActsAs, AuthorKind, Backend, GatewayCall, LocalQuestion, LocalSession, Message, Mode, Person,
     Run, RunState, Thread, ThreadState,

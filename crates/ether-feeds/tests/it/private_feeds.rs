@@ -4,12 +4,13 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::http::response::Parts;
+use axum::http::{Method, response::Parts};
 use ether_data::types::{ActsAs, Project, Run};
 use ether_feeds::testing::{
     BASIC, FEED, FILES, FakeCompany, FakeProblems, PUBLIC, TOKEN, problems_contract, tgz,
 };
-use ether_feeds::{Found, PrivateFeeds, Reader, closed, routes};
+use ether_feeds::{CAP_PRIVATE_FEEDS, FORWARD, Found, PrivateFeeds, Reader, closed, routes};
+use ether_http::{Runs, rule};
 use ether_testkit::{Client, Someone, TestCore, core, gate, person};
 use serde_json::{Value, json};
 
@@ -338,4 +339,21 @@ async fn the_fake_problems_keep_the_promises() {
     let problems = FakeProblems::default();
     let open = async || problems.open(&core).await;
     problems_contract(&problems, &core, "pf_contract", open).await;
+}
+
+/// The leader keeps the feeds. The check runs on the node that got the request.
+#[test]
+fn the_leader_changes_a_feed_and_each_node_checks_it() {
+    for (method, path) in [
+        (Method::GET, "/private-feeds"),
+        (Method::POST, "/private-feeds"),
+        (Method::PATCH, "/private-feeds/pf_1"),
+        (Method::DELETE, "/private-feeds/pf_1"),
+    ] {
+        let runs = rule(FORWARD, &method, path).unwrap().runs;
+        let leader = matches!(runs, Runs::Leader { cap: Some(c) } if c == CAP_PRIVATE_FEEDS);
+        assert!(leader, "{method} {path}");
+    }
+    let check = rule(FORWARD, &Method::POST, "/private-feeds/pf_1/check");
+    assert!(matches!(check.unwrap().runs, Runs::Here));
 }

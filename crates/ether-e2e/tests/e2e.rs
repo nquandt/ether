@@ -25,6 +25,7 @@ mod githost;
 mod local;
 mod local_session;
 mod nodeloss;
+mod notifications;
 mod owner;
 mod private_feeds;
 mod reconcile;

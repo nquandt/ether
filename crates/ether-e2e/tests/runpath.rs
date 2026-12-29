@@ -55,13 +55,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use data_encoding::BASE64;
 use ether::Node;
-use ether::notice::{About, Notice};
 use ether::outbox::OPEN_PR;
 use ether::runner_protocol::Down;
 use ether::step_files::Scope;
 use ether_config::checkpoint::CheckpointKey;
 use ether_config::config::NodeConfig;
 use ether_data::model::Query;
+use ether_data::notice::{About, Notice};
 use ether_data::types::{AuthorKind, EgressCall, GatewayCall, GitCall, Run, Thread, ThreadState};
 use ether_git::hosts::GitHosts;
 use ether_lease::ObjectStore;
@@ -1280,7 +1280,7 @@ async fn stop_while_the_runner_waits_on_a_question() {
 }
 
 /// A turn that ends well leaves a notice for the person who started it (see
-/// push.rs for what comes of it), a turn that they stopped leaves none.
+/// notifications.rs for what comes of it), a turn that they stopped leaves none.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_turn_that_ends_well_leaves_a_notice() {
     if !enabled() {

@@ -41,7 +41,6 @@ mod oidc;
 mod outbox;
 mod pairing;
 mod problems;
-mod push;
 mod quick;
 mod reach;
 mod recall;

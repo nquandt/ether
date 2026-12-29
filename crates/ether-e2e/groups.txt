@@ -53,6 +53,10 @@ aca_group      ether-sandbox ether-aca
 # and the engine of ether-speech, is in the tests of ether-dictation.
 dictation      ether-dictation
 
+# Notifications: what writes a notice, and the loop of the node. The rest is in
+# the tests of ether-notifications.
+notifications  ether-notifications
+
 # Private feeds through the egress gateway, with the identity of a run, the Inbox
 # and the real npm and dotnet. The rest is in the tests of ether-feeds.
 ado_feeds      ether-feeds ether-sandbox ether-git ether-sign-in
