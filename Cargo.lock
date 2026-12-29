@@ -1024,6 +1024,7 @@ dependencies = [
  "ether-aca",
  "ether-api",
  "ether-bucket",
+ "ether-client",
  "ether-core",
  "ether-data",
  "ether-git",
@@ -1112,6 +1113,29 @@ dependencies = [
  "sha2",
  "tempfile",
  "time",
+ "tokio",
+]
+
+[[package]]
+name = "ether-client"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "data-encoding",
+ "ether-api",
+ "ether-data",
+ "ether-mesh",
+ "ether-os",
+ "ether-sandbox",
+ "flate2",
+ "futures-util",
+ "percent-encoding",
+ "portable-pty",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
  "tokio",
 ]
 

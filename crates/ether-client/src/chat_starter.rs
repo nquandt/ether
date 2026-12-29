@@ -38,9 +38,10 @@ use crate::chat_holder::{ToHold, Wake, spawn_with};
 use crate::chat_kept::{self as kept, Kept};
 use crate::chat_wire::{self as wire, End, Frame, Record, Status, What, Why};
 use crate::client::ClientError;
-use crate::local_session::{LocalEvents, Order};
-use crate::types::LocalQuestion;
+use crate::program::Program;
 use crate::{chat_startup, chat_web};
+use ether_api::local::{LocalEvents, Order};
+use ether_data::types::LocalQuestion;
 
 /// The name of its record, in the folder of `ether chat`.
 const NAME: &str = "starter";
@@ -154,8 +155,8 @@ pub async fn stop() {
 
 /// The first `ether chat` in a terminal: the starter runs from now on, and
 /// again at each sign-in to this computer.
-pub async fn at_first_use() {
-    chat_startup::at_first_use().await;
+pub async fn at_first_use(program: &Program) {
+    chat_startup::at_first_use(program).await;
     ensure().await;
 }
 

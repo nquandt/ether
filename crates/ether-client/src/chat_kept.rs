@@ -22,7 +22,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::chat::Place;
 use crate::client::host_name;
-use crate::local_session::LocalStarted;
+use ether_api::local::LocalStarted;
 
 /// After so many starts that failed, one after the other, a person has to
 /// look.
@@ -312,7 +312,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_pi_waits_for_the_end_of_the_old_one() {
         let tmp = tempfile::tempdir().unwrap();
-        let pipe = format!("ether-kept-test-{}", crate::app::random_hex(8));
+        let pipe = format!("ether-kept-test-{}", ether_data::util::random_hex(8));
         let at = ether_os::socket::address(tmp.path(), "pi.sock", &pipe);
         let k = Kept {
             pi: Some(at.clone()),

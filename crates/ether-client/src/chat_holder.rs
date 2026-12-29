@@ -31,12 +31,12 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::app::{now_ms, random_hex};
 use crate::chat::{self, Chat, First, FromPi, Held, NoStart, PiStart, ScreenOrder, Start};
 use crate::chat_kept::{self as kept, Kept};
 use crate::chat_starter;
 use crate::chat_wire::{self as wire, Ask, End, Frame, Record, Status, VERSION, What, Why};
-use crate::computers::WebStartWhat;
+use ether_api::computers::WebStartWhat;
+use ether_data::util::{now_ms, random_hex};
 
 /// A session with no window that does nothing and asks nothing ends after
 /// this time.

@@ -656,6 +656,23 @@ pub fn secure_dir(dir: &Path) -> io::Result<Option<String>> {
     )))
 }
 
+/// The address of the node of a config: its public address, else its
+/// listen address (a wildcard address as the loopback one).
+pub fn url_of_config(cfg: &NodeConfig) -> String {
+    if let Some(b) = &cfg.base_url {
+        return crate::client::normalize_url(b);
+    }
+    let http = cfg.http.trim();
+    let http = if let Some(port) = http.strip_prefix("0.0.0.0:") {
+        format!("127.0.0.1:{port}")
+    } else if let Some(port) = http.strip_prefix("[::]:") {
+        format!("[::1]:{port}")
+    } else {
+        http.to_string()
+    };
+    crate::client::normalize_url(&http)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -667,6 +684,20 @@ mod tests {
 
     /// The gateway is on loopback at its own port by default, never on the
     /// address of the web app and the API.
+    #[test]
+    fn the_url_of_a_config_prefers_the_public_address() {
+        let mut cfg = NodeConfig::new(
+            PathBuf::from("referee"),
+            vec!["default".into()],
+            NetworkKind::Public,
+        );
+        assert_eq!(url_of_config(&cfg), "http://127.0.0.1:4747");
+        cfg.http = "0.0.0.0:4850".into();
+        assert_eq!(url_of_config(&cfg), "http://127.0.0.1:4850");
+        cfg.base_url = Some("https://ether.example.com/".into());
+        assert_eq!(url_of_config(&cfg), "https://ether.example.com");
+    }
+
     #[test]
     fn the_gateway_listens_on_loopback_by_default() {
         let c = cfg();

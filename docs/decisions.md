@@ -759,7 +759,7 @@ All steps are in: the terminal and its thread, the web app, and a resume on anot
 - **Always a thread in the own space.** The session uses the person's models through Ether, and the web app shows it from its first moment. It is never in a project.
 - **The same session as in a sandbox, on another computer and folder.** The two share what they can. Each Ether tool of the Assistant is there in both, with the same rules.
 - **Pi with its own TUI,** the same version as in the sandboxes. The sandbox path (Pi in RPC mode) stays as it is.
-- **Node.js: the person's own, or from mise** (owner, 2026-12-28; [chat_node.rs](../crates/ether/src/chat_node.rs)). Pi needs Node.js 22.19 or later. Ether takes the `node` of the computer when it is new enough, else mise gets Node.js 24, else nothing is installed and nothing starts. Ether has no copy of its own: each security fix of Node.js would then need a release of Ether.
+- **Node.js: the person's own, or from mise** (owner, 2026-12-28; [chat_node.rs](../crates/ether-client/src/chat_node.rs)). Pi needs Node.js 22.19 or later. Ether takes the `node` of the computer when it is new enough, else mise gets Node.js 24, else nothing is installed and nothing starts. Ether has no copy of its own: each security fix of Node.js would then need a release of Ether.
 - **Started by hand, in a terminal.** No node takes it over. The web app controls it only while the session runs or sleeps ([changed on 2026-12-26](#a-session-comes-back-after-a-restart-owner-2026-12-26): before, only a person resumed it). What a person writes there acts at once or is refused, never later. A person can also start one [from the web app](#a-start-from-the-web-app-owner-2026-12-26), on a computer where they turned that on.
 - **Another computer may resume it,** with a clear warning that files and tools may be missing. Ether does not block it.
 - **No files are saved.** The start folder can be anything, with or without Git. Ether keeps the conversation, not the tree: no step files, no diff, no restore, no "Open PR".
@@ -1121,12 +1121,15 @@ A laptop that only runs `ether chat` got `ether` from GitHub by hand, and no upd
 
 New features wait while the crate `ether` becomes several crates. Before this, 95 of its modules were in one dependency circle, so each change compiled and tested all of it.
 
-- **The order.** First the data and the small helpers (`ether-data`). Then each feature keeps its own routes, settings and state. Then the features get their own crates: the sandbox first, then the Git hosts, install and update, and the terminal chat.
+- **The order.** First the data and the small helpers (`ether-data`). Then each feature keeps its own routes, settings and state. Then the features get their own crates: the sandbox first, then the Git hosts, the terminal chat, and install and update.
 - **A split changes nothing for a user.** Each step is a pull request of its own.
 - **`ether-data` has no network, no node and no HTTP.** Code that needs one of them stays out of it.
 - **`ether-sandbox` knows no node and no space.** It gets plain values; `node_group.rs` in `ether` reads the settings of the node for it.
 - **`ether-git` knows no node and no space.** Who acts, and with which connection, stays in `ether`.
 - **`ether-core` has the spaces and no feature.** It has no HTTP, no Git host and no sandbox. A feature crate reads and writes the data through it. Where a node gets its keys stays in `ether`.
+- **`Core` is what each feature uses.** It has the spaces, the clock, the secrets and the messages. `App` holds a `Core` and the features, and gives the `Core` to a feature that needs no other one.
+- **`ether-api` has only what the server and a client share.** A type that only the web app uses stays with its route.
+- **`ether-client` knows no node.** It is the client of the HTTP API and `ether chat`. How the program installs and updates itself comes to it as functions (`Program`), because the installer also knows the node.
 - **The old paths stay.** `ether::types`, `ether::model` and the others are the same items under their old names.
 
 ## Open questions
