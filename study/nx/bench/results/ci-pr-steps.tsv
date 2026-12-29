@@ -1,0 +1,1249 @@
+52161329327	changes	Set up job	1
+52161329327	changes	Run actions/checkout@v5	3
+52161329327	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52161329327	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52161329327	changes	Post Run actions/checkout@v5	0
+52161329327	changes	Complete job	0
+52161329327	changes	TOTAL	9
+52161329327	end-to-end	Set up job	1
+52161329327	end-to-end	Run actions/checkout@v5	1
+52161329327	end-to-end	Run actions/setup-node@v5	2
+52161329327	end-to-end	Run npm ci	0
+52161329327	end-to-end	Run npm run typecheck	2
+52161329327	end-to-end	Run npm test	10
+52161329327	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	5
+52161329327	end-to-end	Run rustup toolchain install	8
+52161329327	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	7
+52161329327	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	75
+52161329327	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	189
+52161329327	end-to-end	Run cargo test --locked -p ether --test it resume::	18
+52161329327	end-to-end	Run cargo test --locked -p ether --test it githost::	62
+52161329327	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	81
+52161329327	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52161329327	end-to-end	Run actions/cache@v4	2
+52161329327	end-to-end	Run actions/setup-go@v5	0
+52161329327	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52161329327	end-to-end	Start Azurite and MinIO	11
+52161329327	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	11
+52161329327	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	15
+52161329327	end-to-end	Run docker logs azurite | tail -50	0
+52161329327	end-to-end	Post Run actions/cache@v4	0
+52161329327	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52161329327	end-to-end	Post Run actions/setup-node@v5	0
+52161329327	end-to-end	Post Run actions/checkout@v5	0
+52161329327	end-to-end	Complete job	0
+52161329327	end-to-end	TOTAL	503
+52161329327	rust (ubuntu-latest)	Set up job	1
+52161329327	rust (ubuntu-latest)	Run actions/checkout@v5	1
+52161329327	rust (ubuntu-latest)	Run rustup toolchain install	7
+52161329327	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52161329327	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52161329327	rust (ubuntu-latest)	Run cargo test --locked	644
+52161329327	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52161329327	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52161329327	rust (ubuntu-latest)	Complete job	0
+52161329327	rust (ubuntu-latest)	TOTAL	662
+52161329327	web	Set up job	1
+52161329327	web	Run actions/checkout@v5	1
+52161329327	web	Run actions/setup-node@v5	1
+52161329327	web	Run npm ci	2
+52161329327	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	0
+52161329327	web	Run npm run build	8
+52161329327	web	Run npm test	4
+52161329327	web	Post Run actions/setup-node@v5	0
+52161329327	web	Post Run actions/checkout@v5	0
+52161329327	web	Complete job	0
+52161329327	web	TOTAL	20
+52161329327	lint (ubuntu-latest)	Set up job	1
+52161329327	lint (ubuntu-latest)	Run actions/checkout@v5	1
+52161329327	lint (ubuntu-latest)	Run rustup toolchain install	8
+52161329327	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	9
+52161329327	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	1
+52161329327	lint (ubuntu-latest)	Run cargo fmt --all --check	2
+52161329327	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	48
+52161329327	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52161329327	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52161329327	lint (ubuntu-latest)	Complete job	0
+52161329327	lint (ubuntu-latest)	TOTAL	73
+52161619180	changes	Set up job	0
+52161619180	changes	Run actions/checkout@v5	3
+52161619180	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52161619180	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52161619180	changes	Post Run actions/checkout@v5	0
+52161619180	changes	Complete job	0
+52161619180	changes	TOTAL	9
+52161619180	web	Set up job	2
+52161619180	web	Run actions/checkout@v5	1
+52161619180	web	Run actions/setup-node@v5	7
+52161619180	web	Run npm ci	2
+52161619180	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	1
+52161619180	web	Run npm run build	9
+52161619180	web	Run npm test	4
+52161619180	web	Post Run actions/setup-node@v5	0
+52161619180	web	Post Run actions/checkout@v5	0
+52161619180	web	Complete job	0
+52161619180	web	TOTAL	29
+52164120324	changes	Set up job	1
+52164120324	changes	Run actions/checkout@v5	2
+52164120324	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52164120324	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52164120324	changes	Post Run actions/checkout@v5	0
+52164120324	changes	Complete job	0
+52164120324	changes	TOTAL	9
+52164120324	web	Set up job	1
+52164120324	web	Run actions/checkout@v5	1
+52164120324	web	Run actions/setup-node@v5	2
+52164120324	web	Run npm ci	3
+52164120324	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	1
+52164120324	web	Run npm run build	12
+52164120324	web	Run npm test	6
+52164120324	web	Post Run actions/setup-node@v5	0
+52164120324	web	Post Run actions/checkout@v5	0
+52164120324	web	Complete job	0
+52164120324	web	TOTAL	31
+52164564755	changes	Set up job	1
+52164564755	changes	Run actions/checkout@v5	2
+52164564755	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52164564755	changes	Run bash deploy/azure/agent-id-setup.test.sh	4
+52164564755	changes	Post Run actions/checkout@v5	0
+52164564755	changes	Complete job	0
+52164564755	changes	TOTAL	8
+52164564755	web	Set up job	1
+52164564755	web	Run actions/checkout@v5	1
+52164564755	web	Run actions/setup-node@v5	4
+52164564755	web	Run npm ci	2
+52164564755	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	1
+52164564755	web	Run npm run build	7
+52164564755	web	Run npm test	4
+52164564755	web	Post Run actions/setup-node@v5	0
+52164564755	web	Post Run actions/checkout@v5	0
+52164564755	web	Complete job	0
+52164564755	web	TOTAL	23
+52170288745	changes	Set up job	1
+52170288745	changes	Run actions/checkout@v5	1
+52170288745	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52170288745	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52170288745	changes	Post Run actions/checkout@v5	0
+52170288745	changes	Complete job	0
+52170288745	changes	TOTAL	8
+52170288745	rust (ubuntu-latest)	Set up job	1
+52170288745	rust (ubuntu-latest)	Run actions/checkout@v5	2
+52170288745	rust (ubuntu-latest)	Run rustup toolchain install	8
+52170288745	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	8
+52170288745	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52170288745	rust (ubuntu-latest)	Run cargo test --locked	657
+52170288745	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52170288745	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52170288745	rust (ubuntu-latest)	Complete job	0
+52170288745	rust (ubuntu-latest)	TOTAL	680
+52170288745	end-to-end	Set up job	2
+52170288745	end-to-end	Run actions/checkout@v5	1
+52170288745	end-to-end	Run actions/setup-node@v5	4
+52170288745	end-to-end	Run npm ci	2
+52170288745	end-to-end	Run npm run typecheck	2
+52170288745	end-to-end	Run npm test	13
+52170288745	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	8
+52170288745	end-to-end	Run rustup toolchain install	9
+52170288745	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	5
+52170288745	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	114
+52170288745	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	197
+52170288745	end-to-end	Run cargo test --locked -p ether --test it resume::	19
+52170288745	end-to-end	Run cargo test --locked -p ether --test it githost::	64
+52170288745	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	84
+52170288745	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	1
+52170288745	end-to-end	Run actions/cache@v4	1
+52170288745	end-to-end	Run actions/setup-go@v5	0
+52170288745	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52170288745	end-to-end	Start Azurite and MinIO	18
+52170288745	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	17
+52170288745	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	16
+52170288745	end-to-end	Run docker logs azurite | tail -50	0
+52170288745	end-to-end	Post Run actions/cache@v4	0
+52170288745	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52170288745	end-to-end	Post Run actions/setup-node@v5	0
+52170288745	end-to-end	Post Run actions/checkout@v5	0
+52170288745	end-to-end	Complete job	0
+52170288745	end-to-end	TOTAL	579
+52170288745	lint (ubuntu-latest)	Set up job	1
+52170288745	lint (ubuntu-latest)	Run actions/checkout@v5	2
+52170288745	lint (ubuntu-latest)	Run rustup toolchain install	8
+52170288745	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	9
+52170288745	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	0
+52170288745	lint (ubuntu-latest)	Run cargo fmt --all --check	1
+52170288745	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	42
+52170288745	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52170288745	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52170288745	lint (ubuntu-latest)	Complete job	0
+52170288745	lint (ubuntu-latest)	TOTAL	66
+52183106988	changes	Set up job	1
+52183106988	changes	Run actions/checkout@v5	2
+52183106988	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52183106988	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52183106988	changes	Post Run actions/checkout@v5	0
+52183106988	changes	Complete job	0
+52183106988	changes	TOTAL	8
+52183106988	rust (ubuntu-latest)	Set up job	2
+52183106988	rust (ubuntu-latest)	Run actions/checkout@v5	2
+52183106988	rust (ubuntu-latest)	Run rustup toolchain install	9
+52183106988	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	9
+52183106988	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52183106988	rust (ubuntu-latest)	Run cargo test --locked	615
+52183106988	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52183106988	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52183106988	rust (ubuntu-latest)	Complete job	1
+52183106988	rust (ubuntu-latest)	TOTAL	642
+52183106988	web	Set up job	0
+52183106988	web	Run actions/checkout@v5	1
+52183106988	web	Run actions/setup-node@v5	1
+52183106988	web	Run npm ci	2
+52183106988	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	0
+52183106988	web	Run npm run build	8
+52183106988	web	Run npm test	4
+52183106988	web	Post Run actions/setup-node@v5	0
+52183106988	web	Post Run actions/checkout@v5	0
+52183106988	web	Complete job	0
+52183106988	web	TOTAL	19
+52183106988	lint (ubuntu-latest)	Set up job	1
+52183106988	lint (ubuntu-latest)	Run actions/checkout@v5	1
+52183106988	lint (ubuntu-latest)	Run rustup toolchain install	9
+52183106988	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	10
+52183106988	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	1
+52183106988	lint (ubuntu-latest)	Run cargo fmt --all --check	1
+52183106988	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	41
+52183106988	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52183106988	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52183106988	lint (ubuntu-latest)	Complete job	0
+52183106988	lint (ubuntu-latest)	TOTAL	68
+52183106988	end-to-end	Set up job	2
+52183106988	end-to-end	Run actions/checkout@v5	1
+52183106988	end-to-end	Run actions/setup-node@v5	2
+52183106988	end-to-end	Run npm ci	1
+52183106988	end-to-end	Run npm run typecheck	2
+52183106988	end-to-end	Run npm test	11
+52183106988	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	5
+52183106988	end-to-end	Run rustup toolchain install	8
+52183106988	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	9
+52183106988	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	85
+52183106988	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	187
+52183106988	end-to-end	Run cargo test --locked -p ether --test it resume::	18
+52183106988	end-to-end	Run cargo test --locked -p ether --test it githost::	63
+52183106988	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	83
+52183106988	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52183106988	end-to-end	Run actions/cache@v4	2
+52183106988	end-to-end	Run actions/setup-go@v5	0
+52183106988	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52183106988	end-to-end	Start Azurite and MinIO	13
+52183106988	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	12
+52183106988	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	15
+52183106988	end-to-end	Run docker logs azurite | tail -50	0
+52183106988	end-to-end	Post Run actions/cache@v4	0
+52183106988	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	1
+52183106988	end-to-end	Post Run actions/setup-node@v5	0
+52183106988	end-to-end	Post Run actions/checkout@v5	0
+52183106988	end-to-end	Complete job	0
+52183106988	end-to-end	TOTAL	524
+52187677490	changes	Set up job	1
+52187677490	changes	Run actions/checkout@v5	1
+52187677490	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52187677490	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52187677490	changes	Post Run actions/checkout@v5	1
+52187677490	changes	Complete job	0
+52187677490	changes	TOTAL	8
+52187677490	rust (ubuntu-latest)	Set up job	1
+52187677490	rust (ubuntu-latest)	Run actions/checkout@v5	1
+52187677490	rust (ubuntu-latest)	Run rustup toolchain install	9
+52187677490	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52187677490	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52187677490	rust (ubuntu-latest)	Run cargo test --locked	663
+52187677490	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52187677490	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52187677490	rust (ubuntu-latest)	Complete job	0
+52187677490	rust (ubuntu-latest)	TOTAL	682
+52187677490	end-to-end	Set up job	2
+52187677490	end-to-end	Run actions/checkout@v5	2
+52187677490	end-to-end	Run actions/setup-node@v5	2
+52187677490	end-to-end	Run npm ci	0
+52187677490	end-to-end	Run npm run typecheck	3
+52187677490	end-to-end	Run npm test	11
+52187677490	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	7
+52187677490	end-to-end	Run rustup toolchain install	9
+52187677490	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52187677490	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	102
+52187677490	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	187
+52187677490	end-to-end	Run cargo test --locked -p ether --test it resume::	19
+52187677490	end-to-end	Run cargo test --locked -p ether --test it githost::	64
+52187677490	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	84
+52187677490	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52187677490	end-to-end	Run actions/cache@v4	2
+52187677490	end-to-end	Run actions/setup-go@v5	0
+52187677490	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52187677490	end-to-end	Start Azurite and MinIO	14
+52187677490	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	15
+52187677490	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	15
+52187677490	end-to-end	Run docker logs azurite | tail -50	0
+52187677490	end-to-end	Post Run actions/cache@v4	0
+52187677490	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	1
+52187677490	end-to-end	Post Run actions/setup-node@v5	0
+52187677490	end-to-end	Post Run actions/checkout@v5	0
+52187677490	end-to-end	Complete job	0
+52187677490	end-to-end	TOTAL	549
+52187677490	lint (ubuntu-latest)	Set up job	1
+52187677490	lint (ubuntu-latest)	Run actions/checkout@v5	2
+52187677490	lint (ubuntu-latest)	Run rustup toolchain install	9
+52187677490	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	5
+52187677490	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	2
+52187677490	lint (ubuntu-latest)	Run cargo fmt --all --check	1
+52187677490	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	50
+52187677490	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52187677490	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52187677490	lint (ubuntu-latest)	Complete job	0
+52187677490	lint (ubuntu-latest)	TOTAL	73
+52187677490	web	Set up job	1
+52187677490	web	Run actions/checkout@v5	1
+52187677490	web	Run actions/setup-node@v5	2
+52187677490	web	Run npm ci	1
+52187677490	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	1
+52187677490	web	Run npm run build	7
+52187677490	web	Run npm test	3
+52187677490	web	Post Run actions/setup-node@v5	0
+52187677490	web	Post Run actions/checkout@v5	0
+52187677490	web	Complete job	0
+52187677490	web	TOTAL	20
+52189058461	changes	Set up job	1
+52189058461	changes	Run actions/checkout@v5	2
+52189058461	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52189058461	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52189058461	changes	Post Run actions/checkout@v5	0
+52189058461	changes	Complete job	0
+52189058461	changes	TOTAL	7
+52189058461	rust (ubuntu-latest)	Set up job	2
+52189058461	rust (ubuntu-latest)	Run actions/checkout@v5	2
+52189058461	rust (ubuntu-latest)	Run rustup toolchain install	9
+52189058461	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	10
+52189058461	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52189058461	rust (ubuntu-latest)	Run cargo test --locked	599
+52189058461	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52189058461	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52189058461	rust (ubuntu-latest)	Complete job	0
+52189058461	rust (ubuntu-latest)	TOTAL	626
+52189058461	lint (ubuntu-latest)	Set up job	2
+52189058461	lint (ubuntu-latest)	Run actions/checkout@v5	2
+52189058461	lint (ubuntu-latest)	Run rustup toolchain install	8
+52189058461	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	9
+52189058461	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	1
+52189058461	lint (ubuntu-latest)	Run cargo fmt --all --check	1
+52189058461	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	38
+52189058461	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52189058461	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52189058461	lint (ubuntu-latest)	Complete job	0
+52189058461	lint (ubuntu-latest)	TOTAL	63
+52189058461	end-to-end	Set up job	2
+52189058461	end-to-end	Run actions/checkout@v5	1
+52189058461	end-to-end	Run actions/setup-node@v5	1
+52189058461	end-to-end	Run npm ci	1
+52189058461	end-to-end	Run npm run typecheck	2
+52189058461	end-to-end	Run npm test	11
+52189058461	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	5
+52189058461	end-to-end	Run rustup toolchain install	8
+52189058461	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52189058461	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	75
+52189058461	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	187
+52189058461	end-to-end	Run cargo test --locked -p ether --test it resume::	16
+52189058461	end-to-end	Run cargo test --locked -p ether --test it githost::	63
+52189058461	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	83
+52189058461	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52189058461	end-to-end	Run actions/cache@v4	1
+52189058461	end-to-end	Run actions/setup-go@v5	0
+52189058461	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52189058461	end-to-end	Start Azurite and MinIO	15
+52189058461	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	11
+52189058461	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	15
+52189058461	end-to-end	Run docker logs azurite | tail -50	0
+52189058461	end-to-end	Post Run actions/cache@v4	0
+52189058461	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52189058461	end-to-end	Post Run actions/setup-node@v5	0
+52189058461	end-to-end	Post Run actions/checkout@v5	0
+52189058461	end-to-end	Complete job	0
+52189058461	end-to-end	TOTAL	505
+52197337191	changes	Set up job	1
+52197337191	changes	Run actions/checkout@v5	2
+52197337191	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52197337191	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52197337191	changes	Post Run actions/checkout@v5	0
+52197337191	changes	Complete job	1
+52197337191	changes	TOTAL	9
+52197337191	lint (ubuntu-latest)	Set up job	1
+52197337191	lint (ubuntu-latest)	Run actions/checkout@v5	1
+52197337191	lint (ubuntu-latest)	Run rustup toolchain install	9
+52197337191	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52197337191	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	1
+52197337191	lint (ubuntu-latest)	Run cargo fmt --all --check	2
+52197337191	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	55
+52197337191	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52197337191	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52197337191	lint (ubuntu-latest)	Complete job	0
+52197337191	lint (ubuntu-latest)	TOTAL	76
+52197337191	end-to-end	Set up job	2
+52197337191	end-to-end	Run actions/checkout@v5	2
+52197337191	end-to-end	Run actions/setup-node@v5	7
+52197337191	end-to-end	Run npm ci	2
+52197337191	end-to-end	Run npm run typecheck	2
+52197337191	end-to-end	Run npm test	9
+52197337191	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	4
+52197337191	end-to-end	Run rustup toolchain install	8
+52197337191	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	10
+52197337191	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	84
+52197337191	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	182
+52197337191	end-to-end	Run cargo test --locked -p ether --test it resume::	18
+52197337191	end-to-end	Run cargo test --locked -p ether --test it githost::	61
+52197337191	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	82
+52197337191	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52197337191	end-to-end	Run actions/cache@v4	4
+52197337191	end-to-end	Run actions/setup-go@v5	0
+52197337191	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52197337191	end-to-end	Start Azurite and MinIO	16
+52197337191	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	11
+52197337191	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	15
+52197337191	end-to-end	Run docker logs azurite | tail -50	0
+52197337191	end-to-end	Post Run actions/cache@v4	0
+52197337191	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52197337191	end-to-end	Post Run actions/setup-node@v5	1
+52197337191	end-to-end	Post Run actions/checkout@v5	0
+52197337191	end-to-end	Complete job	0
+52197337191	end-to-end	TOTAL	524
+52197337191	rust (ubuntu-latest)	Set up job	1
+52197337191	rust (ubuntu-latest)	Run actions/checkout@v5	1
+52197337191	rust (ubuntu-latest)	Run rustup toolchain install	8
+52197337191	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	5
+52197337191	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52197337191	rust (ubuntu-latest)	Run cargo test --locked	620
+52197337191	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52197337191	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52197337191	rust (ubuntu-latest)	Complete job	0
+52197337191	rust (ubuntu-latest)	TOTAL	637
+52197337191	web	Set up job	0
+52197337191	web	Run actions/checkout@v5	2
+52197337191	web	Run actions/setup-node@v5	11
+52197337191	web	Run npm ci	1
+52197337191	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	1
+52197337191	web	Run npm run build	7
+52197337191	web	Run npm test	3
+52197337191	web	Post Run actions/setup-node@v5	0
+52197337191	web	Post Run actions/checkout@v5	1
+52197337191	web	Complete job	0
+52197337191	web	TOTAL	28
+52201282137	changes	Set up job	1
+52201282137	changes	Run actions/checkout@v5	2
+52201282137	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52201282137	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52201282137	changes	Post Run actions/checkout@v5	0
+52201282137	changes	Complete job	0
+52201282137	changes	TOTAL	10
+52201282137	web	Set up job	0
+52201282137	web	Run actions/checkout@v5	2
+52201282137	web	Run actions/setup-node@v5	2
+52201282137	web	Run npm ci	2
+52201282137	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	1
+52201282137	web	Run npm run build	12
+52201282137	web	Run npm test	5
+52201282137	web	Post Run actions/setup-node@v5	0
+52201282137	web	Post Run actions/checkout@v5	0
+52201282137	web	Complete job	1
+52201282137	web	TOTAL	28
+52202845677	changes	Set up job	0
+52202845677	changes	Run actions/checkout@v5	3
+52202845677	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52202845677	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52202845677	changes	Post Run actions/checkout@v5	0
+52202845677	changes	Complete job	0
+52202845677	changes	TOTAL	9
+52202845677	end-to-end	Set up job	2
+52202845677	end-to-end	Run actions/checkout@v5	2
+52202845677	end-to-end	Run actions/setup-node@v5	8
+52202845677	end-to-end	Run npm ci	2
+52202845677	end-to-end	Run npm run typecheck	2
+52202845677	end-to-end	Run npm test	8
+52202845677	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	4
+52202845677	end-to-end	Run rustup toolchain install	9
+52202845677	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	11
+52202845677	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	83
+52202845677	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	182
+52202845677	end-to-end	Run cargo test --locked -p ether --test it resume::	18
+52202845677	end-to-end	Run cargo test --locked -p ether --test it githost::	60
+52202845677	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	83
+52202845677	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52202845677	end-to-end	Run actions/cache@v4	3
+52202845677	end-to-end	Run actions/setup-go@v5	0
+52202845677	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52202845677	end-to-end	Start Azurite and MinIO	16
+52202845677	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	12
+52202845677	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	14
+52202845677	end-to-end	Run docker logs azurite | tail -50	0
+52202845677	end-to-end	Post Run actions/cache@v4	0
+52202845677	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	1
+52202845677	end-to-end	Post Run actions/setup-node@v5	0
+52202845677	end-to-end	Post Run actions/checkout@v5	0
+52202845677	end-to-end	Complete job	0
+52202845677	end-to-end	TOTAL	525
+52202845677	rust (ubuntu-latest)	Set up job	1
+52202845677	rust (ubuntu-latest)	Run actions/checkout@v5	1
+52202845677	rust (ubuntu-latest)	Run rustup toolchain install	7
+52202845677	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	9
+52202845677	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52202845677	rust (ubuntu-latest)	Run cargo test --locked	609
+52202845677	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	1
+52202845677	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52202845677	rust (ubuntu-latest)	Complete job	0
+52202845677	rust (ubuntu-latest)	TOTAL	632
+52202845677	lint (ubuntu-latest)	Set up job	1
+52202845677	lint (ubuntu-latest)	Run actions/checkout@v5	2
+52202845677	lint (ubuntu-latest)	Run rustup toolchain install	43
+52202845677	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	76
+52202845677	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	1
+52202845677	lint (ubuntu-latest)	Run cargo fmt --all --check	2
+52202845677	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	54
+52202845677	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52202845677	lint (ubuntu-latest)	Post Run actions/checkout@v5	1
+52202845677	lint (ubuntu-latest)	Complete job	0
+52202845677	lint (ubuntu-latest)	TOTAL	181
+52205064245	changes	Set up job	1
+52205064245	changes	Run actions/checkout@v5	2
+52205064245	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52205064245	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52205064245	changes	Post Run actions/checkout@v5	0
+52205064245	changes	Complete job	0
+52205064245	changes	TOTAL	9
+52205064245	end-to-end	Set up job	2
+52205064245	end-to-end	Run actions/checkout@v5	1
+52205064245	end-to-end	Run actions/setup-node@v5	1
+52205064245	end-to-end	Run npm ci	1
+52205064245	end-to-end	Run npm run typecheck	3
+52205064245	end-to-end	Run npm test	14
+52205064245	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	8
+52205064245	end-to-end	Run rustup toolchain install	8
+52205064245	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52205064245	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	103
+52205064245	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	191
+52205064245	end-to-end	Run cargo test --locked -p ether --test it resume::	19
+52205064245	end-to-end	Run cargo test --locked -p ether --test it githost::	62
+52205064245	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	87
+52205064245	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52205064245	end-to-end	Run actions/cache@v4	2
+52205064245	end-to-end	Run actions/setup-go@v5	0
+52205064245	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52205064245	end-to-end	Start Azurite and MinIO	12
+52205064245	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	17
+52205064245	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	16
+52205064245	end-to-end	Run docker logs azurite | tail -50	0
+52205064245	end-to-end	Post Run actions/cache@v4	0
+52205064245	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52205064245	end-to-end	Post Run actions/setup-node@v5	0
+52205064245	end-to-end	Post Run actions/checkout@v5	0
+52205064245	end-to-end	Complete job	0
+52205064245	end-to-end	TOTAL	556
+52205064245	lint (ubuntu-latest)	Set up job	1
+52205064245	lint (ubuntu-latest)	Run actions/checkout@v5	1
+52205064245	lint (ubuntu-latest)	Run rustup toolchain install	7
+52205064245	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	7
+52205064245	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	0
+52205064245	lint (ubuntu-latest)	Run cargo fmt --all --check	1
+52205064245	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	35
+52205064245	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52205064245	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52205064245	lint (ubuntu-latest)	Complete job	0
+52205064245	lint (ubuntu-latest)	TOTAL	54
+52205064245	rust (ubuntu-latest)	Set up job	0
+52205064245	rust (ubuntu-latest)	Run actions/checkout@v5	1
+52205064245	rust (ubuntu-latest)	Run rustup toolchain install	8
+52205064245	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52205064245	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52205064245	rust (ubuntu-latest)	Run cargo test --locked	650
+52205064245	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52205064245	rust (ubuntu-latest)	Post Run actions/checkout@v5	1
+52205064245	rust (ubuntu-latest)	Complete job	0
+52205064245	rust (ubuntu-latest)	TOTAL	669
+52346204987	changes	Set up job	0
+52346204987	changes	Run actions/checkout@v5	3
+52346204987	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52346204987	changes	Run bash deploy/azure/agent-id-setup.test.sh	2
+52346204987	changes	Post Run actions/checkout@v5	0
+52346204987	changes	Complete job	0
+52346204987	changes	TOTAL	8
+52346204987	os (windows-latest)	Set up job	1
+52346204987	os (windows-latest)	Run actions/checkout@v5	6
+52346204987	os (windows-latest)	Run rustup toolchain install	12
+52346204987	os (windows-latest)	Run cargo clippy $CRATES --all-targets --locked -- -D warnings	79
+52346204987	os (windows-latest)	Run cargo test $CRATES --locked	31
+52346204987	os (windows-latest)	Post Run actions/checkout@v5	2
+52346204987	os (windows-latest)	Complete job	0
+52346204987	os (windows-latest)	TOTAL	133
+52346204987	lint (ubuntu-latest)	Set up job	1
+52346204987	lint (ubuntu-latest)	Run actions/checkout@v5	2
+52346204987	lint (ubuntu-latest)	Run rustup toolchain install	9
+52346204987	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	7
+52346204987	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	1
+52346204987	lint (ubuntu-latest)	Run cargo fmt --all --check	1
+52346204987	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	48
+52346204987	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52346204987	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52346204987	lint (ubuntu-latest)	Complete job	0
+52346204987	lint (ubuntu-latest)	TOTAL	71
+52346204987	rust (ubuntu-latest)	Set up job	1
+52346204987	rust (ubuntu-latest)	Run actions/checkout@v5	1
+52346204987	rust (ubuntu-latest)	Run rustup toolchain install	8
+52346204987	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	7
+52346204987	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52346204987	rust (ubuntu-latest)	Run cargo test --locked	592
+52346204987	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	1
+52346204987	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52346204987	rust (ubuntu-latest)	Complete job	0
+52346204987	rust (ubuntu-latest)	TOTAL	613
+52346204987	web	Set up job	1
+52346204987	web	Run actions/checkout@v5	1
+52346204987	web	Run actions/setup-node@v5	1
+52346204987	web	Run npm ci	1
+52346204987	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	1
+52346204987	web	Run npm run build	7
+52346204987	web	Run npm test	4
+52346204987	web	Post Run actions/setup-node@v5	0
+52346204987	web	Post Run actions/checkout@v5	0
+52346204987	web	Complete job	0
+52346204987	web	TOTAL	17
+52346204987	os (macos-latest)	Set up job	1
+52346204987	os (macos-latest)	Run actions/checkout@v5	3
+52346204987	os (macos-latest)	Run rustup toolchain install	8
+52346204987	os (macos-latest)	Run cargo clippy $CRATES --all-targets --locked -- -D warnings	44
+52346204987	os (macos-latest)	Run cargo test $CRATES --locked	19
+52346204987	os (macos-latest)	Post Run actions/checkout@v5	1
+52346204987	os (macos-latest)	Complete job	0
+52346204987	os (macos-latest)	TOTAL	78
+52346204987	end-to-end	Set up job	3
+52346204987	end-to-end	Run actions/checkout@v5	1
+52346204987	end-to-end	Run actions/setup-node@v5	1
+52346204987	end-to-end	Run npm ci	1
+52346204987	end-to-end	Run npm run typecheck	2
+52346204987	end-to-end	Run npm test	11
+52346204987	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	6
+52346204987	end-to-end	Run rustup toolchain install	8
+52346204987	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	7
+52346204987	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	84
+52346204987	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	188
+52346204987	end-to-end	Run cargo test --locked -p ether --test it resume::	18
+52346204987	end-to-end	Run cargo test --locked -p ether --test it githost::	61
+52346204987	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	85
+52346204987	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52346204987	end-to-end	Run actions/cache@v4	2
+52346204987	end-to-end	Run actions/setup-go@v5	0
+52346204987	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52346204987	end-to-end	Start Azurite and MinIO	15
+52346204987	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	13
+52346204987	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	15
+52346204987	end-to-end	Run docker logs azurite | tail -50	0
+52346204987	end-to-end	Post Run actions/cache@v4	0
+52346204987	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52346204987	end-to-end	Post Run actions/setup-node@v5	0
+52346204987	end-to-end	Post Run actions/checkout@v5	0
+52346204987	end-to-end	Complete job	0
+52346204987	end-to-end	TOTAL	524
+52361178049	changes	Set up job	1
+52361178049	changes	Run actions/checkout@v5	2
+52361178049	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52361178049	changes	Run bash deploy/azure/agent-id-setup.test.sh	2
+52361178049	changes	Post Run actions/checkout@v5	0
+52361178049	changes	Complete job	0
+52361178049	changes	TOTAL	8
+52361178049	web	Set up job	1
+52361178049	web	Run actions/checkout@v5	2
+52361178049	web	Run actions/setup-node@v5	2
+52361178049	web	Run npm ci	2
+52361178049	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	1
+52361178049	web	Run npm run build	9
+52361178049	web	Run npm test	5
+52361178049	web	Post Run actions/setup-node@v5	0
+52361178049	web	Post Run actions/checkout@v5	0
+52361178049	web	Complete job	0
+52361178049	web	TOTAL	26
+52362564556	changes	Set up job	0
+52362564556	changes	Run actions/checkout@v5	2
+52362564556	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52362564556	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52362564556	changes	Post Run actions/checkout@v5	1
+52362564556	changes	Complete job	0
+52362564556	changes	TOTAL	7
+52362564556	lint (ubuntu-latest)	Set up job	1
+52362564556	lint (ubuntu-latest)	Run actions/checkout@v5	1
+52362564556	lint (ubuntu-latest)	Run rustup toolchain install	9
+52362564556	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	9
+52362564556	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	1
+52362564556	lint (ubuntu-latest)	Run cargo fmt --all --check	1
+52362564556	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	44
+52362564556	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52362564556	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52362564556	lint (ubuntu-latest)	Complete job	0
+52362564556	lint (ubuntu-latest)	TOTAL	70
+52362564556	end-to-end	Set up job	2
+52362564556	end-to-end	Run actions/checkout@v5	1
+52362564556	end-to-end	Run actions/setup-node@v5	2
+52362564556	end-to-end	Run npm ci	1
+52362564556	end-to-end	Run npm run typecheck	3
+52362564556	end-to-end	Run npm test	13
+52362564556	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	8
+52362564556	end-to-end	Run rustup toolchain install	9
+52362564556	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52362564556	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	110
+52362564556	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	191
+52362564556	end-to-end	Run cargo test --locked -p ether --test it resume::	19
+52362564556	end-to-end	Run cargo test --locked -p ether --test it githost::	62
+52362564556	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	87
+52362564556	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52362564556	end-to-end	Run actions/cache@v4	2
+52362564556	end-to-end	Run actions/setup-go@v5	0
+52362564556	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52362564556	end-to-end	Start Azurite and MinIO	14
+52362564556	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	17
+52362564556	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	16
+52362564556	end-to-end	Run docker logs azurite | tail -50	0
+52362564556	end-to-end	Post Run actions/cache@v4	0
+52362564556	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52362564556	end-to-end	Post Run actions/setup-node@v5	0
+52362564556	end-to-end	Post Run actions/checkout@v5	0
+52362564556	end-to-end	Complete job	0
+52362564556	end-to-end	TOTAL	566
+52362564556	rust (ubuntu-latest)	Set up job	1
+52362564556	rust (ubuntu-latest)	Run actions/checkout@v5	1
+52362564556	rust (ubuntu-latest)	Run rustup toolchain install	10
+52362564556	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	7
+52362564556	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52362564556	rust (ubuntu-latest)	Run cargo test --locked	631
+52362564556	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52362564556	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52362564556	rust (ubuntu-latest)	Complete job	0
+52362564556	rust (ubuntu-latest)	TOTAL	653
+52366976874	changes	Set up job	0
+52366976874	changes	Run actions/checkout@v5	2
+52366976874	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52366976874	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52366976874	changes	Post Run actions/checkout@v5	0
+52366976874	changes	Complete job	0
+52366976874	changes	TOTAL	8
+52366976874	web	Set up job	0
+52366976874	web	Run actions/checkout@v5	2
+52366976874	web	Run actions/setup-node@v5	1
+52366976874	web	Run npm ci	2
+52366976874	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	2
+52366976874	web	Run npm run build	12
+52366976874	web	Run npm test	6
+52366976874	web	Post Run actions/setup-node@v5	0
+52366976874	web	Post Run actions/checkout@v5	1
+52366976874	web	Complete job	0
+52366976874	web	TOTAL	28
+52388953445	changes	Set up job	1
+52388953445	changes	Run actions/checkout@v5	2
+52388953445	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	1
+52388953445	changes	Run bash deploy/azure/agent-id-setup.test.sh	2
+52388953445	changes	Post Run actions/checkout@v5	0
+52388953445	changes	Complete job	0
+52388953445	changes	TOTAL	8
+52388953445	end-to-end	Set up job	2
+52388953445	end-to-end	Run actions/checkout@v5	2
+52388953445	end-to-end	Run actions/setup-node@v5	2
+52388953445	end-to-end	Run npm ci	1
+52388953445	end-to-end	Run npm run typecheck	2
+52388953445	end-to-end	Run npm test	11
+52388953445	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	7
+52388953445	end-to-end	Run rustup toolchain install	10
+52388953445	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	7
+52388953445	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	107
+52388953445	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	186
+52388953445	end-to-end	Run cargo test --locked -p ether --test it resume::	19
+52388953445	end-to-end	Run cargo test --locked -p ether --test it githost::	62
+52388953445	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	85
+52388953445	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	1
+52388953445	end-to-end	Run actions/cache@v4	2
+52388953445	end-to-end	Run actions/setup-go@v5	0
+52388953445	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52388953445	end-to-end	Start Azurite and MinIO	11
+52388953445	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	16
+52388953445	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	15
+52388953445	end-to-end	Run docker logs azurite | tail -50	0
+52388953445	end-to-end	Post Run actions/cache@v4	0
+52388953445	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52388953445	end-to-end	Post Run actions/setup-node@v5	0
+52388953445	end-to-end	Post Run actions/checkout@v5	1
+52388953445	end-to-end	Complete job	0
+52388953445	end-to-end	TOTAL	553
+52388953445	web	Set up job	1
+52388953445	web	Run actions/checkout@v5	1
+52388953445	web	Run actions/setup-node@v5	2
+52388953445	web	Run npm ci	3
+52388953445	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	1
+52388953445	web	Run npm run build	10
+52388953445	web	Run npm test	4
+52388953445	web	Post Run actions/setup-node@v5	0
+52388953445	web	Post Run actions/checkout@v5	0
+52388953445	web	Complete job	0
+52388953445	web	TOTAL	24
+52388953445	rust (ubuntu-latest)	Set up job	1
+52388953445	rust (ubuntu-latest)	Run actions/checkout@v5	2
+52388953445	rust (ubuntu-latest)	Run rustup toolchain install	9
+52388953445	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52388953445	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52388953445	rust (ubuntu-latest)	Run cargo test --locked	668
+52388953445	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52388953445	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52388953445	rust (ubuntu-latest)	Complete job	0
+52388953445	rust (ubuntu-latest)	TOTAL	688
+52388953445	lint (ubuntu-latest)	Set up job	2
+52388953445	lint (ubuntu-latest)	Run actions/checkout@v5	1
+52388953445	lint (ubuntu-latest)	Run rustup toolchain install	11
+52388953445	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	9
+52388953445	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	1
+52388953445	lint (ubuntu-latest)	Run cargo fmt --all --check	1
+52388953445	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	49
+52388953445	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52388953445	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52388953445	lint (ubuntu-latest)	Complete job	0
+52388953445	lint (ubuntu-latest)	TOTAL	77
+52391080098	changes	Set up job	1
+52391080098	changes	Run actions/checkout@v5	3
+52391080098	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52391080098	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52391080098	changes	Post Run actions/checkout@v5	0
+52391080098	changes	Complete job	0
+52391080098	changes	TOTAL	10
+52391080098	web	Set up job	1
+52391080098	web	Run actions/checkout@v5	1
+52391080098	web	Run actions/setup-node@v5	2
+52391080098	web	Run npm ci	2
+52391080098	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	1
+52391080098	web	Run npm run build	13
+52391080098	web	Run npm test	6
+52391080098	web	Post Run actions/setup-node@v5	0
+52391080098	web	Post Run actions/checkout@v5	1
+52391080098	web	Complete job	0
+52391080098	web	TOTAL	28
+52398327501	changes	Set up job	0
+52398327501	changes	Run actions/checkout@v5	2
+52398327501	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52398327501	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52398327501	changes	Post Run actions/checkout@v5	0
+52398327501	changes	Complete job	0
+52398327501	changes	TOTAL	8
+52398327501	rust (ubuntu-latest)	Set up job	2
+52398327501	rust (ubuntu-latest)	Run actions/checkout@v5	1
+52398327501	rust (ubuntu-latest)	Run rustup toolchain install	9
+52398327501	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	7
+52398327501	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52398327501	rust (ubuntu-latest)	Run cargo test --locked	625
+52398327501	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	1
+52398327501	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52398327501	rust (ubuntu-latest)	Complete job	0
+52398327501	rust (ubuntu-latest)	TOTAL	648
+52398327501	end-to-end	Set up job	3
+52398327501	end-to-end	Run actions/checkout@v5	2
+52398327501	end-to-end	Run actions/setup-node@v5	6
+52398327501	end-to-end	Run npm ci	3
+52398327501	end-to-end	Run npm run typecheck	2
+52398327501	end-to-end	Run npm test	7
+52398327501	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	5
+52398327501	end-to-end	Run rustup toolchain install	8
+52398327501	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	11
+52398327501	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	83
+52398327501	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	183
+52398327501	end-to-end	Run cargo test --locked -p ether --test it resume::	18
+52398327501	end-to-end	Run cargo test --locked -p ether --test it githost::	61
+52398327501	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	84
+52398327501	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52398327501	end-to-end	Run actions/cache@v4	3
+52398327501	end-to-end	Run actions/setup-go@v5	0
+52398327501	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52398327501	end-to-end	Start Azurite and MinIO	12
+52398327501	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	11
+52398327501	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	15
+52398327501	end-to-end	Run docker logs azurite | tail -50	0
+52398327501	end-to-end	Post Run actions/cache@v4	0
+52398327501	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52398327501	end-to-end	Post Run actions/setup-node@v5	0
+52398327501	end-to-end	Post Run actions/checkout@v5	1
+52398327501	end-to-end	Complete job	0
+52398327501	end-to-end	TOTAL	521
+52398327501	web	Set up job	0
+52398327501	web	Run actions/checkout@v5	2
+52398327501	web	Run actions/setup-node@v5	1
+52398327501	web	Run npm ci	1
+52398327501	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	1
+52398327501	web	Run npm run build	7
+52398327501	web	Run npm test	4
+52398327501	web	Post Run actions/setup-node@v5	0
+52398327501	web	Post Run actions/checkout@v5	0
+52398327501	web	Complete job	0
+52398327501	web	TOTAL	19
+52398327501	lint (ubuntu-latest)	Set up job	0
+52398327501	lint (ubuntu-latest)	Run actions/checkout@v5	2
+52398327501	lint (ubuntu-latest)	Run rustup toolchain install	9
+52398327501	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52398327501	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	1
+52398327501	lint (ubuntu-latest)	Run cargo fmt --all --check	2
+52398327501	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	51
+52398327501	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52398327501	lint (ubuntu-latest)	Post Run actions/checkout@v5	1
+52398327501	lint (ubuntu-latest)	Complete job	0
+52398327501	lint (ubuntu-latest)	TOTAL	75
+52402630841	changes	Set up job	1
+52402630841	changes	Run actions/checkout@v5	2
+52402630841	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52402630841	changes	Run bash deploy/azure/agent-id-setup.test.sh	2
+52402630841	changes	Post Run actions/checkout@v5	0
+52402630841	changes	Complete job	0
+52402630841	changes	TOTAL	8
+52402630841	end-to-end	Set up job	2
+52402630841	end-to-end	Run actions/checkout@v5	1
+52402630841	end-to-end	Run actions/setup-node@v5	5
+52402630841	end-to-end	Run npm ci	1
+52402630841	end-to-end	Run npm run typecheck	2
+52402630841	end-to-end	Run npm test	10
+52402630841	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	5
+52402630841	end-to-end	Run rustup toolchain install	9
+52402630841	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	7
+52402630841	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	71
+52402630841	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	184
+52402630841	end-to-end	Run cargo test --locked -p ether --test it resume::	17
+52402630841	end-to-end	Run cargo test --locked -p ether --test it githost::	60
+52402630841	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	84
+52402630841	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52402630841	end-to-end	Run actions/cache@v4	2
+52402630841	end-to-end	Run actions/setup-go@v5	0
+52402630841	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52402630841	end-to-end	Start Azurite and MinIO	15
+52402630841	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	11
+52402630841	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	15
+52402630841	end-to-end	Run docker logs azurite | tail -50	0
+52402630841	end-to-end	Post Run actions/cache@v4	0
+52402630841	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52402630841	end-to-end	Post Run actions/setup-node@v5	0
+52402630841	end-to-end	Post Run actions/checkout@v5	0
+52402630841	end-to-end	Complete job	0
+52402630841	end-to-end	TOTAL	504
+52402630841	lint (ubuntu-latest)	Set up job	1
+52402630841	lint (ubuntu-latest)	Run actions/checkout@v5	1
+52402630841	lint (ubuntu-latest)	Run rustup toolchain install	11
+52402630841	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	7
+52402630841	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	1
+52402630841	lint (ubuntu-latest)	Run cargo fmt --all --check	2
+52402630841	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	50
+52402630841	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52402630841	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52402630841	lint (ubuntu-latest)	Complete job	0
+52402630841	lint (ubuntu-latest)	TOTAL	76
+52402630841	rust (ubuntu-latest)	Set up job	1
+52402630841	rust (ubuntu-latest)	Run actions/checkout@v5	1
+52402630841	rust (ubuntu-latest)	Run rustup toolchain install	9
+52402630841	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52402630841	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52402630841	rust (ubuntu-latest)	Run cargo test --locked	627
+52402630841	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52402630841	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52402630841	rust (ubuntu-latest)	Complete job	0
+52402630841	rust (ubuntu-latest)	TOTAL	647
+52411766394	changes	Set up job	1
+52411766394	changes	Run actions/checkout@v5	2
+52411766394	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52411766394	changes	Run bash deploy/azure/agent-id-setup.test.sh	2
+52411766394	changes	Post Run actions/checkout@v5	1
+52411766394	changes	Complete job	0
+52411766394	changes	TOTAL	8
+52411766394	rust (ubuntu-latest)	Set up job	2
+52411766394	rust (ubuntu-latest)	Run actions/checkout@v5	1
+52411766394	rust (ubuntu-latest)	Run rustup toolchain install	9
+52411766394	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	10
+52411766394	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52411766394	rust (ubuntu-latest)	Run cargo test --locked	607
+52411766394	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52411766394	rust (ubuntu-latest)	Post Run actions/checkout@v5	1
+52411766394	rust (ubuntu-latest)	Complete job	0
+52411766394	rust (ubuntu-latest)	TOTAL	634
+52411766394	lint (ubuntu-latest)	Set up job	1
+52411766394	lint (ubuntu-latest)	Run actions/checkout@v5	1
+52411766394	lint (ubuntu-latest)	Run rustup toolchain install	9
+52411766394	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	7
+52411766394	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	1
+52411766394	lint (ubuntu-latest)	Run cargo fmt --all --check	1
+52411766394	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	55
+52411766394	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52411766394	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52411766394	lint (ubuntu-latest)	Complete job	0
+52411766394	lint (ubuntu-latest)	TOTAL	78
+52411766394	end-to-end	Set up job	1
+52411766394	end-to-end	Run actions/checkout@v5	2
+52411766394	end-to-end	Run actions/setup-node@v5	1
+52411766394	end-to-end	Run npm ci	1
+52411766394	end-to-end	Run npm run typecheck	2
+52411766394	end-to-end	Run npm test	11
+52411766394	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	7
+52411766394	end-to-end	Run rustup toolchain install	10
+52411766394	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	5
+52411766394	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	100
+52411766394	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	189
+52411766394	end-to-end	Run cargo test --locked -p ether --test it resume::	19
+52411766394	end-to-end	Run cargo test --locked -p ether --test it githost::	61
+52411766394	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	86
+52411766394	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52411766394	end-to-end	Run actions/cache@v4	1
+52411766394	end-to-end	Run actions/setup-go@v5	0
+52411766394	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52411766394	end-to-end	Start Azurite and MinIO	13
+52411766394	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	15
+52411766394	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	15
+52411766394	end-to-end	Run docker logs azurite | tail -50	0
+52411766394	end-to-end	Post Run actions/cache@v4	0
+52411766394	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52411766394	end-to-end	Post Run actions/setup-node@v5	1
+52411766394	end-to-end	Post Run actions/checkout@v5	0
+52411766394	end-to-end	Complete job	0
+52411766394	end-to-end	TOTAL	541
+52418176563	changes	Set up job	1
+52418176563	changes	Run actions/checkout@v5	2
+52418176563	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52418176563	changes	Run bash deploy/azure/agent-id-setup.test.sh	4
+52418176563	changes	Post Run actions/checkout@v5	1
+52418176563	changes	Complete job	0
+52418176563	changes	TOTAL	10
+52418176563	lint (ubuntu-latest)	Set up job	1
+52418176563	lint (ubuntu-latest)	Run actions/checkout@v5	2
+52418176563	lint (ubuntu-latest)	Run rustup toolchain install	9
+52418176563	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	10
+52418176563	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	1
+52418176563	lint (ubuntu-latest)	Run cargo fmt --all --check	1
+52418176563	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	43
+52418176563	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52418176563	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52418176563	lint (ubuntu-latest)	Complete job	0
+52418176563	lint (ubuntu-latest)	TOTAL	70
+52418176563	web	Set up job	2
+52418176563	web	Run actions/checkout@v5	2
+52418176563	web	Run actions/setup-node@v5	7
+52418176563	web	Run npm ci	2
+52418176563	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	1
+52418176563	web	Run npm run build	9
+52418176563	web	Run npm test	3
+52418176563	web	Post Run actions/setup-node@v5	1
+52418176563	web	Post Run actions/checkout@v5	0
+52418176563	web	Complete job	0
+52418176563	web	TOTAL	30
+52418176563	end-to-end	Set up job	2
+52418176563	end-to-end	Run actions/checkout@v5	1
+52418176563	end-to-end	Run actions/setup-node@v5	4
+52418176563	end-to-end	Run npm ci	1
+52418176563	end-to-end	Run npm run typecheck	2
+52418176563	end-to-end	Run npm test	13
+52418176563	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	6
+52418176563	end-to-end	Run rustup toolchain install	9
+52418176563	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52418176563	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	87
+52418176563	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	183
+52418176563	end-to-end	Run cargo test --locked -p ether --test it resume::	18
+52418176563	end-to-end	Run cargo test --locked -p ether --test it githost::	60
+52418176563	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	85
+52418176563	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	1
+52418176563	end-to-end	Run actions/cache@v4	1
+52418176563	end-to-end	Run actions/setup-go@v5	0
+52418176563	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52418176563	end-to-end	Start Azurite and MinIO	15
+52418176563	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	14
+52418176563	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	16
+52418176563	end-to-end	Run docker logs azurite | tail -50	0
+52418176563	end-to-end	Post Run actions/cache@v4	0
+52418176563	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52418176563	end-to-end	Post Run actions/setup-node@v5	0
+52418176563	end-to-end	Post Run actions/checkout@v5	0
+52418176563	end-to-end	Complete job	0
+52418176563	end-to-end	TOTAL	528
+52418176563	rust (ubuntu-latest)	Set up job	1
+52418176563	rust (ubuntu-latest)	Run actions/checkout@v5	1
+52418176563	rust (ubuntu-latest)	Run rustup toolchain install	10
+52418176563	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	7
+52418176563	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52418176563	rust (ubuntu-latest)	Run cargo test --locked	652
+52418176563	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52418176563	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52418176563	rust (ubuntu-latest)	Complete job	0
+52418176563	rust (ubuntu-latest)	TOTAL	673
+52419861406	changes	Set up job	1
+52419861406	changes	Run actions/checkout@v5	2
+52419861406	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52419861406	changes	Run bash deploy/azure/agent-id-setup.test.sh	2
+52419861406	changes	Post Run actions/checkout@v5	1
+52419861406	changes	Complete job	0
+52419861406	changes	TOTAL	8
+52419861406	rust (ubuntu-latest)	Set up job	2
+52419861406	rust (ubuntu-latest)	Run actions/checkout@v5	1
+52419861406	rust (ubuntu-latest)	Run rustup toolchain install	9
+52419861406	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	9
+52419861406	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52419861406	rust (ubuntu-latest)	Run cargo test --locked	662
+52419861406	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52419861406	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52419861406	rust (ubuntu-latest)	Complete job	0
+52419861406	rust (ubuntu-latest)	TOTAL	688
+52419861406	web	Set up job	1
+52419861406	web	Run actions/checkout@v5	3
+52419861406	web	Run actions/setup-node@v5	2
+52419861406	web	Run npm ci	3
+52419861406	web	Run npm run gen && git diff --exit-code src/api/schema.d.ts	0
+52419861406	web	Run npm run build	10
+52419861406	web	Run npm test	5
+52419861406	web	Post Run actions/setup-node@v5	0
+52419861406	web	Post Run actions/checkout@v5	0
+52419861406	web	Complete job	0
+52419861406	web	TOTAL	28
+52419861406	end-to-end	Set up job	1
+52419861406	end-to-end	Run actions/checkout@v5	1
+52419861406	end-to-end	Run actions/setup-node@v5	1
+52419861406	end-to-end	Run npm ci	1
+52419861406	end-to-end	Run npm run typecheck	2
+52419861406	end-to-end	Run npm test	10
+52419861406	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	6
+52419861406	end-to-end	Run rustup toolchain install	8
+52419861406	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52419861406	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	86
+52419861406	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	192
+52419861406	end-to-end	Run cargo test --locked -p ether --test it resume::	18
+52419861406	end-to-end	Run cargo test --locked -p ether --test it githost::	61
+52419861406	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	86
+52419861406	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52419861406	end-to-end	Run actions/cache@v4	1
+52419861406	end-to-end	Run actions/setup-go@v5	0
+52419861406	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52419861406	end-to-end	Start Azurite and MinIO	16
+52419861406	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	13
+52419861406	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	15
+52419861406	end-to-end	Run docker logs azurite | tail -50	0
+52419861406	end-to-end	Post Run actions/cache@v4	0
+52419861406	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52419861406	end-to-end	Post Run actions/setup-node@v5	0
+52419861406	end-to-end	Post Run actions/checkout@v5	1
+52419861406	end-to-end	Complete job	0
+52419861406	end-to-end	TOTAL	527
+52419861406	lint (ubuntu-latest)	Set up job	0
+52419861406	lint (ubuntu-latest)	Run actions/checkout@v5	2
+52419861406	lint (ubuntu-latest)	Run rustup toolchain install	8
+52419861406	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52419861406	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	0
+52419861406	lint (ubuntu-latest)	Run cargo fmt --all --check	2
+52419861406	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	47
+52419861406	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	1
+52419861406	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52419861406	lint (ubuntu-latest)	Complete job	0
+52419861406	lint (ubuntu-latest)	TOTAL	68
+52421562624	changes	Set up job	1
+52421562624	changes	Run actions/checkout@v5	2
+52421562624	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	1
+52421562624	changes	Run bash deploy/azure/agent-id-setup.test.sh	2
+52421562624	changes	Post Run actions/checkout@v5	0
+52421562624	changes	Complete job	0
+52421562624	changes	TOTAL	7
+52421562624	lint (ubuntu-latest)	Set up job	1
+52421562624	lint (ubuntu-latest)	Run actions/checkout@v5	2
+52421562624	lint (ubuntu-latest)	Run rustup toolchain install	10
+52421562624	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	7
+52421562624	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	2
+52421562624	lint (ubuntu-latest)	Run cargo fmt --all --check	2
+52421562624	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	57
+52421562624	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	1
+52421562624	lint (ubuntu-latest)	Post Run actions/checkout@v5	0
+52421562624	lint (ubuntu-latest)	Complete job	0
+52421562624	lint (ubuntu-latest)	TOTAL	84
+52421562624	rust (ubuntu-latest)	Set up job	1
+52421562624	rust (ubuntu-latest)	Run actions/checkout@v5	2
+52421562624	rust (ubuntu-latest)	Run rustup toolchain install	10
+52421562624	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	8
+52421562624	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52421562624	rust (ubuntu-latest)	Run cargo test --locked	652
+52421562624	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52421562624	rust (ubuntu-latest)	Post Run actions/checkout@v5	0
+52421562624	rust (ubuntu-latest)	Complete job	0
+52421562624	rust (ubuntu-latest)	TOTAL	677
+52421562624	end-to-end	Set up job	3
+52421562624	end-to-end	Run actions/checkout@v5	1
+52421562624	end-to-end	Run actions/setup-node@v5	2
+52421562624	end-to-end	Run npm ci	2
+52421562624	end-to-end	Run npm run typecheck	2
+52421562624	end-to-end	Run npm test	10
+52421562624	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	6
+52421562624	end-to-end	Run rustup toolchain install	8
+52421562624	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	8
+52421562624	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	81
+52421562624	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	194
+52421562624	end-to-end	Run cargo test --locked -p ether --test it resume::	18
+52421562624	end-to-end	Run cargo test --locked -p ether --test it githost::	62
+52421562624	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	86
+52421562624	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	0
+52421562624	end-to-end	Run actions/cache@v4	2
+52421562624	end-to-end	Run actions/setup-go@v5	0
+52421562624	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52421562624	end-to-end	Start Azurite and MinIO	13
+52421562624	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	13
+52421562624	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	15
+52421562624	end-to-end	Run docker logs azurite | tail -50	0
+52421562624	end-to-end	Post Run actions/cache@v4	0
+52421562624	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52421562624	end-to-end	Post Run actions/setup-node@v5	0
+52421562624	end-to-end	Post Run actions/checkout@v5	0
+52421562624	end-to-end	Complete job	0
+52421562624	end-to-end	TOTAL	530
+52428346870	changes	Set up job	1
+52428346870	changes	Run actions/checkout@v5	2
+52428346870	changes	Run bash .github/scripts/changes.sh "$BASE" > needs.txt	0
+52428346870	changes	Run bash deploy/azure/agent-id-setup.test.sh	3
+52428346870	changes	Post Run actions/checkout@v5	0
+52428346870	changes	Complete job	0
+52428346870	changes	TOTAL	8
+52428346870	end-to-end	Set up job	2
+52428346870	end-to-end	Run actions/checkout@v5	2
+52428346870	end-to-end	Run actions/setup-node@v5	5
+52428346870	end-to-end	Run npm ci	2
+52428346870	end-to-end	Run npm run typecheck	2
+52428346870	end-to-end	Run npm test	8
+52428346870	end-to-end	Run npm i -g @earendil-works/pi-coding-agent@1.5.2	4
+52428346870	end-to-end	Run rustup toolchain install	9
+52428346870	end-to-end	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	10
+52428346870	end-to-end	Run cargo test --locked -p ether --test it runner:: -- --nocapture	75
+52428346870	end-to-end	Run cargo test --locked -p ether --test it runpath:: -- --nocapture	183
+52428346870	end-to-end	Run cargo test --locked -p ether --test it resume::	16
+52428346870	end-to-end	Run cargo test --locked -p ether --test it githost::	61
+52428346870	end-to-end	Run ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture	83
+52428346870	end-to-end	Run cargo test --locked -p ether --test it sandbox_group:: -- --nocapture	1
+52428346870	end-to-end	Run actions/cache@v4	3
+52428346870	end-to-end	Run actions/setup-go@v5	0
+52428346870	end-to-end	Run git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"	0
+52428346870	end-to-end	Start Azurite and MinIO	14
+52428346870	end-to-end	Run cargo test --locked -p ether-bucket --test contract -- --nocapture	11
+52428346870	end-to-end	Run cargo test --locked -p ether --test it storage:: -- --nocapture	15
+52428346870	end-to-end	Run docker logs azurite | tail -50	0
+52428346870	end-to-end	Post Run actions/cache@v4	0
+52428346870	end-to-end	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52428346870	end-to-end	Post Run actions/setup-node@v5	0
+52428346870	end-to-end	Post Run actions/checkout@v5	0
+52428346870	end-to-end	Complete job	1
+52428346870	end-to-end	TOTAL	511
+52428346870	rust (ubuntu-latest)	Set up job	2
+52428346870	rust (ubuntu-latest)	Run actions/checkout@v5	1
+52428346870	rust (ubuntu-latest)	Run rustup toolchain install	9
+52428346870	rust (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	12
+52428346870	rust (ubuntu-latest)	Run echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"	0
+52428346870	rust (ubuntu-latest)	Run cargo test --locked	595
+52428346870	rust (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52428346870	rust (ubuntu-latest)	Post Run actions/checkout@v5	1
+52428346870	rust (ubuntu-latest)	Complete job	0
+52428346870	rust (ubuntu-latest)	TOTAL	624
+52428346870	lint (ubuntu-latest)	Set up job	1
+52428346870	lint (ubuntu-latest)	Run actions/checkout@v5	2
+52428346870	lint (ubuntu-latest)	Run rustup toolchain install	9
+52428346870	lint (ubuntu-latest)	Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	6
+52428346870	lint (ubuntu-latest)	Run bash .github/scripts/os-boundary.sh	1
+52428346870	lint (ubuntu-latest)	Run cargo fmt --all --check	2
+52428346870	lint (ubuntu-latest)	Run cargo clippy --all-targets --locked -- -D warnings	49
+52428346870	lint (ubuntu-latest)	Post Run Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0	0
+52428346870	lint (ubuntu-latest)	Post Run actions/checkout@v5	1
+52428346870	lint (ubuntu-latest)	Complete job	0
+52428346870	lint (ubuntu-latest)	TOTAL	74

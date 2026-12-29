@@ -1,0 +1,20 @@
+{
+  "$schema": "./.nx/installation/node_modules/nx/schemas/nx-schema.json",
+  "installation": { "version": "24.1.1" },
+  "defaultBase": "origin/main",
+  "analytics": false,
+  "neverConnectToCloud": true,
+  "plugins": ["./.nx/ether.mjs"],
+  "namedInputs": {
+    "default": ["{projectRoot}/**/*"],
+    "rust": [
+      "default",
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/rust-toolchain.toml",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/scripts/clean-env.sh",
+      "{workspaceRoot}/.nx/ether.mjs"
+    ]
+  }
+}
