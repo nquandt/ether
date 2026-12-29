@@ -1024,12 +1024,14 @@ dependencies = [
  "ether-bucket",
  "ether-client",
  "ether-config",
+ "ether-connections",
  "ether-core",
  "ether-data",
  "ether-dictation",
  "ether-feeds",
  "ether-git",
  "ether-http",
+ "ether-identity",
  "ether-install",
  "ether-lease",
  "ether-mesh",
@@ -1167,6 +1169,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-connections"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "axum-extra",
+ "data-encoding",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-http",
+ "ether-identity",
+ "ether-testkit",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
 name = "ether-core"
 version = "0.1.37"
 dependencies = [
@@ -1248,6 +1274,7 @@ dependencies = [
  "ether-feeds",
  "ether-git",
  "ether-http",
+ "ether-identity",
  "ether-install",
  "ether-lease",
  "ether-mesh",
@@ -1344,6 +1371,20 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "utoipa",
+]
+
+[[package]]
+name = "ether-identity"
+version = "0.1.37"
+dependencies = [
+ "ether-bucket",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-sign-in",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

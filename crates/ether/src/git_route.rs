@@ -114,7 +114,7 @@ pub enum GitCred {
     /// A fixed `Authorization` header value (tests, tools).
     Header(String),
     /// The identity that the run's sandbox acts as, and its Git connection,
-    /// looked up at each call ([`crate::identity::token_for_sandbox`]), so a
+    /// looked up at each call ([`ether_identity::sandbox::token_for_sandbox`]), so a
     /// token is renewed (an Entra token five minutes before it expires), a
     /// removed connection ends the route, and any node of the deployment
     /// can serve the call.
@@ -883,10 +883,14 @@ async fn guard(app: &App, st: &GitState) -> Result<Guard, String> {
                         repo,
                     },
                 ) => {
-                    let (_, _, h) =
-                        crate::identity::token_for_sandbox(app, sandbox, *host, Some(repo))
-                            .await
-                            .map_err(|e| e.to_string())?;
+                    let (_, _, h) = ether_identity::sandbox::token_for_sandbox(
+                        &app.credentials,
+                        sandbox,
+                        *host,
+                        Some(repo),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
                     match h {
                         ether_git::hosts::Host::Github(gh) => Guard {
                             default_branch: gh
@@ -999,7 +1003,8 @@ async fn forward(
             repo,
         } = &call.st.route.cred
         && let Ok((conn, _, _)) =
-            crate::identity::token_for_sandbox(app, sandbox, *host, Some(repo)).await
+            ether_identity::sandbox::token_for_sandbox(&app.credentials, sandbox, *host, Some(repo))
+                .await
         && conn.auth != ether_data::types::GitAuth::Entra
     {
         ether_core::refusals::Ear::new(&app.refusals, &conn.id).status(status);

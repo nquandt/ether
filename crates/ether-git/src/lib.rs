@@ -2,8 +2,8 @@
 //! work items of Azure DevOps and the device sign-in.
 //!
 //! A client gets a token and an address, and knows no node and no space. Who
-//! acts, and which connection a repository uses: `ether::connections` and
-//! `ether::identity`.
+//! acts, and which connection a repository uses, is in
+//! `ether_identity`.
 
 pub mod ado;
 pub mod ado_feeds;

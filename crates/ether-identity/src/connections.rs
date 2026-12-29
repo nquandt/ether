@@ -22,35 +22,14 @@ use std::sync::{LazyLock, Mutex};
 
 use serde_json::json;
 
-use crate::app::App;
+use crate::Credentials;
 use ether_core::facts::{Core, refused};
-use ether_core::refusals::{Ear, Fault, faulty};
+use ether_core::refusals::Ear;
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::*;
 use ether_data::util::now_ms;
 
-/// The connection whose refused credential `new` replaces: the same account
-/// of the same person on the same host. The caller keeps its ID, so the
-/// problem closes and nothing points to a dead connection.
-pub async fn replaced_git(app: &Core, new: &GitConn) -> Res<Option<String>> {
-    let faults = app.spaces.list::<Fault>(DEPLOYMENT, None).await?;
-    for c in app.spaces.list::<GitConn>(DEPLOYMENT, None).await? {
-        let same = (c.host, c.auth, &c.login, &c.org, &c.person, &c.app_id)
-            == (
-                new.host,
-                new.auth,
-                &new.login,
-                &new.org,
-                &new.person,
-                &new.app_id,
-            );
-        if same && faulty(app, &faults, &c.id).await? {
-            return Ok(Some(c.id));
-        }
-    }
-    Ok(None)
-}
 use ether_git::github::{GhError, Github};
 use ether_git::github_app::{AppAuth, AppKey, TOKENS};
 use ether_git::hosts::{Host, Repo};
@@ -77,12 +56,12 @@ impl Scope {
     }
 }
 
-async fn scope(app: &Core, host: GitHost, acts_as: &ActsAs) -> Res<Scope> {
+async fn scope(core: &Core, host: GitHost, acts_as: &ActsAs) -> Res<Scope> {
     let (key, owner) = match acts_as {
         ActsAs::Agent { .. } => (String::new(), true),
         ActsAs::Owner { person } => (
             person.clone(),
-            app.spaces
+            core.spaces
                 .get::<Person>(DEPLOYMENT, person)
                 .await?
                 .is_some_and(|p| p.owner),
@@ -94,7 +73,7 @@ async fn scope(app: &Core, host: GitHost, acts_as: &ActsAs) -> Res<Scope> {
         closed: Vec::new(),
         key,
     };
-    for c in app.spaces.list::<GitConn>(DEPLOYMENT, None).await? {
+    for c in core.spaces.list::<GitConn>(DEPLOYMENT, None).await? {
         if c.host != host {
             continue;
         }
@@ -112,22 +91,22 @@ async fn scope(app: &Core, host: GitHost, acts_as: &ActsAs) -> Res<Scope> {
 /// its token, and the adapter. `repo` narrows a GitHub App token to one
 /// repository. With no `repo`, the first connection that it may use.
 pub async fn git_conn(
-    app: &App,
+    creds: &Credentials,
     host_kind: GitHost,
     acts_as: &ActsAs,
     repo: Option<&str>,
 ) -> Res<(GitConn, String, Host)> {
-    let conn = pick(app, host_kind, acts_as, repo).await?;
-    let token = conn_token(app, &conn, acts_as, repo).await?;
-    let ear = Ear::new(&app.refusals, &conn.id);
+    let conn = pick(creds, host_kind, acts_as, repo).await?;
+    let token = conn_token(creds, &conn, acts_as, repo).await?;
+    let ear = Ear::new(&creds.core.refusals, &conn.id);
     let host = match conn.host {
         GitHost::Github => Host::Github(
-            Github::new(&app.git_hosts, &token)
+            Github::new(&creds.git_hosts, &token)
                 .acting_as(&conn.login)
                 .heard_by(ear.hears()),
         ),
         GitHost::AzureDevops => {
-            let ado = ether_git::ado::Ado::for_conn(&app.git_hosts, &conn, &token);
+            let ado = ether_git::ado::Ado::for_conn(&creds.git_hosts, &conn, &token);
             // With Microsoft Entra each run has its own identity: a refusal
             // says nothing about the connection.
             Host::Ado(match conn.auth {
@@ -139,8 +118,13 @@ pub async fn git_conn(
     Ok((conn, token, host))
 }
 
-async fn pick(app: &App, host: GitHost, acts_as: &ActsAs, repo: Option<&str>) -> Res<GitConn> {
-    let s = scope(app, host, acts_as).await?;
+async fn pick(
+    creds: &Credentials,
+    host: GitHost,
+    acts_as: &ActsAs,
+    repo: Option<&str>,
+) -> Res<GitConn> {
+    let s = scope(&creds.core, host, acts_as).await?;
     let Some(first) = s.all().next() else {
         return Err(refused(match host {
             GitHost::Github => "connect GitHub first: Settings, My accounts or Shared Git",
@@ -155,11 +139,11 @@ async fn pick(app: &App, host: GitHost, acts_as: &ActsAs, repo: Option<&str>) ->
         return Ok(s.all().find(on).unwrap_or(first).clone());
     };
     match host {
-        GitHost::Github => github(app, &s, acts_as, repo).await,
+        GitHost::Github => github(creds, &s, acts_as, repo).await,
         GitHost::AzureDevops => {
             let org = match ether_git::ado::org_in(repo) {
                 Some(o) => o.to_string(),
-                None => short_org(app, &s).await?.unwrap_or_default(),
+                None => short_org(&creds.core, &s).await?.unwrap_or_default(),
             };
             in_org(&s, &org).cloned().ok_or_else(|| {
                 refused(format!(
@@ -188,17 +172,17 @@ fn whose(acts_as: &ActsAs) -> &'static str {
 
 // ---- GitHub ----
 
-async fn github(app: &App, s: &Scope, acts_as: &ActsAs, repo: &str) -> Res<GitConn> {
+async fn github(creds: &Credentials, s: &Scope, acts_as: &ActsAs, repo: &str) -> Res<GitConn> {
     let owner = repo.split('/').next().unwrap_or_default();
     // Why Ether could not read what a connection covers.
     let mut fault = None;
     let mut found = Vec::new();
     for c in s.all() {
-        match with_owners(app, c).await {
+        match with_owners(creds, c).await {
             Ok(c) if owner_in(&c, owner).is_some() => found.push(c),
             // Not known what the token covers: the repository itself says it,
             // so a person's own token still comes before a shared one.
-            Ok(c) if c.owners.is_none() && sees(app, &c, repo).await.unwrap_or(false) => {
+            Ok(c) if c.owners.is_none() && sees(creds, &c, repo).await.unwrap_or(false) => {
                 found.push(c)
             }
             Ok(_) => {}
@@ -209,7 +193,7 @@ async fn github(app: &App, s: &Scope, acts_as: &ActsAs, repo: &str) -> Res<GitCo
     // this repository (a fine-grained one, or selected repositories).
     if found.len() > 1 {
         for c in &found {
-            if c.auth == GitAuth::App || sees(app, c, repo).await.unwrap_or(false) {
+            if c.auth == GitAuth::App || sees(creds, c, repo).await.unwrap_or(false) {
                 return Ok(c.clone());
             }
         }
@@ -220,7 +204,7 @@ async fn github(app: &App, s: &Scope, acts_as: &ActsAs, repo: &str) -> Res<GitCo
     // A token that the host cannot answer for now: its call says why.
     let mut unsure = None;
     for c in s.all().filter(|c| c.auth != GitAuth::App) {
-        match sees(app, c, repo).await {
+        match sees(creds, c, repo).await {
             Ok(true) => return Ok(c.clone()),
             Ok(false) => {}
             Err(_) => unsure = unsure.or(Some(c)),
@@ -256,12 +240,12 @@ fn owner_in<'a>(c: &'a GitConn, owner: &str) -> Option<&'a GitOwner> {
 /// `c` with its owners. A connection of an older version has none: Ether
 /// reads them now and keeps them. A token that cannot list its repositories
 /// covers no owner by itself; [`sees`] decides for each repository.
-async fn with_owners(app: &App, c: &GitConn) -> Res<GitConn> {
+async fn with_owners(creds: &Credentials, c: &GitConn) -> Res<GitConn> {
     if c.owners.is_some() {
         return Ok(c.clone());
     }
-    match read_owners(app, c, false).await {
-        Ok(o) => Ok(match keep_owners(app, c, o.clone()).await {
+    match read_owners(creds, c, false).await {
+        Ok(o) => Ok(match keep_owners(&creds.core, c, o.clone()).await {
             Ok(c) => c,
             // The space takes no write now: the next use reads them again.
             Err(_) => GitConn {
@@ -278,7 +262,7 @@ async fn with_owners(app: &App, c: &GitConn) -> Res<GitConn> {
 }
 
 /// Saves the owners of `c`.
-pub(crate) async fn keep_owners(app: &Core, c: &GitConn, owners: Vec<GitOwner>) -> Res<GitConn> {
+pub async fn keep_owners(core: &Core, c: &GitConn, owners: Vec<GitOwner>) -> Res<GitConn> {
     let mut c = c.clone();
     let owners = Some(owners);
     if c.owners == owners {
@@ -289,7 +273,7 @@ pub(crate) async fn keep_owners(app: &Core, c: &GitConn, owners: Vec<GitOwner>) 
     if let (GitAuth::App, Some(first)) = (c.auth, c.owners.iter().flatten().next()) {
         c.installation_id = first.installation;
     }
-    app.spaces
+    core.spaces
         .patch::<GitConn>(
             DEPLOYMENT,
             &c.id,
@@ -302,8 +286,8 @@ pub(crate) async fn keep_owners(app: &Core, c: &GitConn, owners: Vec<GitOwner>) 
 /// Asks the host which owners `c` covers. For a GitHub App: the
 /// installations that the connection has, or with `all` each one that the
 /// app has now.
-pub(crate) async fn read_owners(
-    app: &App,
+pub async fn read_owners(
+    creds: &Credentials,
     c: &GitConn,
     all: bool,
 ) -> Result<Vec<GitOwner>, GhError> {
@@ -311,30 +295,35 @@ pub(crate) async fn read_owners(
     match (c.host, c.auth) {
         (GitHost::AzureDevops, _) => Ok(org_owner(c.org.as_deref().unwrap_or_default())),
         (GitHost::Github, GitAuth::App) => {
-            let key = app.secret(&c.id).await.map_err(said)?.unwrap_or_default();
+            let key = creds
+                .core
+                .secret(&c.id)
+                .await
+                .map_err(said)?
+                .unwrap_or_default();
             let jwt = AppKey::from_pem(c.app_id.as_deref().unwrap_or_default(), &key)?
                 .jwt(now_ms() / 1000)?;
-            let gh = Github::new(&app.git_hosts, &jwt);
+            let gh = Github::new(&creds.git_hosts, &jwt);
             match c.installation_id {
                 Some(id) if !all => Ok(vec![gh.installation(id).await?]),
                 _ => gh.app_installations().await,
             }
         }
         (GitHost::Github, GitAuth::User) => {
-            let token = secret(app, c).await.map_err(said)?;
-            let gh = Github::new(&app.git_hosts, &token);
+            let token = secret(creds, c).await.map_err(said)?;
+            let gh = Github::new(&creds.git_hosts, &token);
             Ok(repo_owners(&gh.user_app_repos().await?))
         }
         (GitHost::Github, _) => {
-            let token = secret(app, c).await.map_err(said)?;
-            let repos = Github::new(&app.git_hosts, &token).repos().await?;
+            let token = secret(creds, c).await.map_err(said)?;
+            let repos = Github::new(&creds.git_hosts, &token).repos().await?;
             Ok(token_owners(&c.login, &repos))
         }
     }
 }
 
 /// The owner of an Azure DevOps connection: its organization.
-pub(crate) fn org_owner(org: &str) -> Vec<GitOwner> {
+pub fn org_owner(org: &str) -> Vec<GitOwner> {
     vec![GitOwner {
         name: ether_git::ado::org_name(org),
         installation: None,
@@ -343,7 +332,7 @@ pub(crate) fn org_owner(org: &str) -> Vec<GitOwner> {
 
 /// The owners that a GitHub token reaches: its account, and the owners of the
 /// repositories that it lists.
-pub(crate) fn token_owners(login: &str, repos: &[Repo]) -> Vec<GitOwner> {
+pub fn token_owners(login: &str, repos: &[Repo]) -> Vec<GitOwner> {
     names_of(std::iter::once(login).chain(owner_names(repos)))
 }
 
@@ -374,9 +363,9 @@ fn names_of<'a>(names: impl Iterator<Item = &'a str>) -> Vec<GitOwner> {
 static SEEN: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
 
 /// The token of `c` can see `repo`.
-async fn sees(app: &App, c: &GitConn, repo: &str) -> Result<bool, GhError> {
+async fn sees(creds: &Credentials, c: &GitConn, repo: &str) -> Result<bool, GhError> {
     let key = format!("{} {}", c.id, repo.to_lowercase());
-    let now = app.now();
+    let now = creds.core.now();
     {
         let mut seen = SEEN.lock().expect("the lock of the seen repositories");
         seen.retain(|_, until| now < *until);
@@ -384,8 +373,8 @@ async fn sees(app: &App, c: &GitConn, repo: &str) -> Result<bool, GhError> {
             return Ok(true);
         }
     }
-    let token = secret(app, c).await.map_err(|e| GhError(e.to_string()))?;
-    let yes = Github::new(&app.git_hosts, &token).sees(repo).await?;
+    let token = secret(creds, c).await.map_err(|e| GhError(e.to_string()))?;
+    let yes = Github::new(&creds.git_hosts, &token).sees(repo).await?;
     if yes {
         SEEN.lock()
             .expect("the lock of the seen repositories")
@@ -405,15 +394,15 @@ fn in_org<'a>(s: &'a Scope, org: &str) -> Option<&'a GitConn> {
 }
 
 /// The connection to the organization `org` that `acts_as` may use.
-pub(crate) async fn of_org(app: &Core, acts_as: &ActsAs, org: &str) -> Res<Option<GitConn>> {
-    let s = scope(app, GitHost::AzureDevops, acts_as).await?;
+pub(crate) async fn of_org(core: &Core, acts_as: &ActsAs, org: &str) -> Res<Option<GitConn>> {
+    let s = scope(core, GitHost::AzureDevops, acts_as).await?;
     Ok(in_org(&s, org).cloned())
 }
 
 /// The organization of a name with none (`project/repo`): the kept one, else
 /// that of the first connection, the person's own ones first.
-async fn short_org(app: &Core, s: &Scope) -> Res<Option<String>> {
-    let kept = app
+async fn short_org(core: &Core, s: &Scope) -> Res<Option<String>> {
+    let kept = core
         .deployment()
         .await?
         .map(|d| d.ado_short)
@@ -440,15 +429,15 @@ async fn short_org(app: &Core, s: &Scope) -> Res<Option<String>> {
 /// organization that comes, or None for a removal. So a project from the time
 /// with one organization stays in it, also when its connection is removed and
 /// made again. With one organization before and after, nothing is kept.
-pub(crate) async fn keep_short(app: &Core, person: Option<&str>, new: Option<&str>) -> Res<()> {
+pub async fn keep_short(core: &Core, person: Option<&str>, new: Option<&str>) -> Res<()> {
     let acts_as = match person {
         Some(p) => ActsAs::Owner { person: p.into() },
         None => ActsAs::Agent {
             agent: String::new(),
         },
     };
-    let s = scope(app, GitHost::AzureDevops, &acts_as).await?;
-    let Some(now) = short_org(app, &s).await? else {
+    let s = scope(core, GitHost::AzureDevops, &acts_as).await?;
+    let Some(now) = short_org(core, &s).await? else {
         return Ok(());
     };
     let other = s
@@ -456,7 +445,7 @@ pub(crate) async fn keep_short(app: &Core, person: Option<&str>, new: Option<&st
         .map(org_of)
         .chain(new.map(ether_git::ado::org_name))
         .any(|o| !o.eq_ignore_ascii_case(&now));
-    let Some(d) = app.deployment().await? else {
+    let Some(d) = core.deployment().await? else {
         return Ok(());
     };
     if !other || d.ado_short.contains_key(&s.key) {
@@ -464,15 +453,15 @@ pub(crate) async fn keep_short(app: &Core, person: Option<&str>, new: Option<&st
     }
     let mut kept = d.ado_short;
     kept.insert(s.key, now);
-    app.spaces
+    core.spaces
         .patch::<Deployment>(DEPLOYMENT, &d.id, json!({ "ado_short": kept }))
         .await
 }
 
 /// The deployment has connections to more than one Azure DevOps organization:
 /// a list then names the organization of each repository.
-pub(crate) async fn several_orgs(app: &Core) -> Res<bool> {
-    let mut orgs: Vec<String> = app
+async fn several_orgs(core: &Core) -> Res<bool> {
+    let mut orgs: Vec<String> = core
         .spaces
         .list::<GitConn>(DEPLOYMENT, None)
         .await?
@@ -491,9 +480,9 @@ pub(crate) async fn several_orgs(app: &Core) -> Res<bool> {
 /// token; for a GitHub App connection a token of the installation that covers
 /// the owner of `repo`, narrowed to `repo`, which makes commits pushed and
 /// PRs opened show as the app's bot; for a Microsoft Entra connection the
-/// acting identity's Entra token (see [`crate::identity`]).
+/// acting identity's Entra token (see [`crate::microsoft`]).
 pub(crate) async fn conn_token(
-    app: &App,
+    creds: &Credentials,
     conn: &GitConn,
     acts_as: &ActsAs,
     repo: Option<&str>,
@@ -501,14 +490,14 @@ pub(crate) async fn conn_token(
     if conn.auth == GitAuth::Entra {
         // No stored secret: the acting identity's token, never the
         // deployment's own.
-        return crate::identity::entra_token(app, acts_as, &ether_git::ado::ado_scope()).await;
+        return crate::microsoft::entra_token(creds, acts_as, &ether_git::ado::ado_scope()).await;
     }
     if conn.auth != GitAuth::App {
-        return secret(app, conn).await;
+        return secret(creds, conn).await;
     }
-    let auth = app_auth(app, conn, installation_for(conn, repo)?).await?;
+    let auth = app_auth(creds, conn, installation_for(conn, repo)?).await?;
     ether_git::github_app::installation_token(
-        &app.git_hosts,
+        &creds.git_hosts,
         &TOKENS,
         &conn.id,
         &auth,
@@ -519,7 +508,7 @@ pub(crate) async fn conn_token(
     .inspect_err(|e| {
         // The app itself: its key was removed, or the app is gone.
         if e.0.starts_with("401") {
-            Ear::new(&app.refusals, &conn.id).status(401);
+            Ear::new(&creds.core.refusals, &conn.id).status(401);
         }
     })
     .map_err(|e| refused(format!("GitHub App token: {e}")))
@@ -527,11 +516,13 @@ pub(crate) async fn conn_token(
 
 /// The stored secret of a connection: a token, or the key of a GitHub App.
 /// Of a person's sign-in, the access token ([`crate::github_user`]).
-async fn secret(app: &App, conn: &GitConn) -> Res<String> {
+async fn secret(creds: &Credentials, conn: &GitConn) -> Res<String> {
     if conn.auth == GitAuth::User {
-        return crate::github_user::token(app, conn).await;
+        return crate::github_user::token(creds, conn).await;
     }
-    app.secret(&conn.id)
+    creds
+        .core
+        .secret(&conn.id)
         .await?
         .ok_or_else(|| refused("the Git token is gone"))
 }
@@ -552,10 +543,10 @@ fn installation_for(conn: &GitConn, repo: Option<&str>) -> Res<u64> {
     }
 }
 
-async fn app_auth(app: &App, conn: &GitConn, installation: u64) -> Res<AppAuth> {
+async fn app_auth(creds: &Credentials, conn: &GitConn, installation: u64) -> Res<AppAuth> {
     Ok(AppAuth {
         app_id: conn.app_id.clone().unwrap_or_default(),
-        pem: secret(app, conn).await?,
+        pem: secret(creds, conn).await?,
         installation,
     })
 }
@@ -565,19 +556,19 @@ async fn app_auth(app: &App, conn: &GitConn, installation: u64) -> Res<AppAuth> 
 /// repository but `repo` ([`ether_git::github_app::public_token`]). None for any
 /// other connection: a person's token could open their private repositories.
 pub(crate) async fn public_read_token(
-    app: &App,
+    creds: &Credentials,
     acts_as: &ActsAs,
     repo: &str,
 ) -> Res<Option<String>> {
-    let conn = pick(app, GitHost::Github, acts_as, Some(repo)).await?;
+    let conn = pick(creds, GitHost::Github, acts_as, Some(repo)).await?;
     if conn.auth != GitAuth::App {
         return Ok(None);
     }
     ether_git::github_app::public_token(
-        &app.git_hosts,
+        &creds.git_hosts,
         &TOKENS,
         &conn.id,
-        &app_auth(app, &conn, installation_for(&conn, Some(repo))?).await?,
+        &app_auth(creds, &conn, installation_for(&conn, Some(repo))?).await?,
         repo,
         now_ms() / 1000,
     )
@@ -591,15 +582,15 @@ pub(crate) async fn public_read_token(
 /// The repositories that `conn` reaches as `acts_as`: for a GitHub App those
 /// of every installation of the connection, for Microsoft Entra what the
 /// identity can see. Also keeps the owners that the list shows.
-pub(crate) async fn repos(app: &App, conn: &GitConn, acts_as: &ActsAs) -> Res<Vec<Repo>> {
+pub async fn repos(creds: &Credentials, conn: &GitConn, acts_as: &ActsAs) -> Res<Vec<Repo>> {
     let said = |e: GhError| refused(e.to_string());
     if conn.host == GitHost::AzureDevops {
-        let token = conn_token(app, conn, acts_as, None).await?;
-        let mut list = ether_git::ado::Ado::for_conn(&app.git_hosts, conn, &token)
+        let token = conn_token(creds, conn, acts_as, None).await?;
+        let mut list = ether_git::ado::Ado::for_conn(&creds.git_hosts, conn, &token)
             .repos()
             .await
             .map_err(said)?;
-        if several_orgs(app).await? {
+        if several_orgs(&creds.core).await? {
             let org = org_of(conn);
             for r in &mut list {
                 r.full_name = format!("{org}/{}", r.full_name);
@@ -608,7 +599,7 @@ pub(crate) async fn repos(app: &App, conn: &GitConn, acts_as: &ActsAs) -> Res<Ve
         return Ok(list);
     }
     if conn.auth != GitAuth::App {
-        let gh = Github::new(&app.git_hosts, &secret(app, conn).await?);
+        let gh = Github::new(&creds.git_hosts, &secret(creds, conn).await?);
         let (list, owners) = if conn.auth == GitAuth::User {
             let list = gh.user_app_repos().await.map_err(said)?;
             let owners = repo_owners(&list);
@@ -619,20 +610,20 @@ pub(crate) async fn repos(app: &App, conn: &GitConn, acts_as: &ActsAs) -> Res<Ve
             (list, owners)
         };
         // The list is the answer; a write that fails only leaves the old owners.
-        let _ = keep_owners(app, conn, owners).await;
+        let _ = keep_owners(&creds.core, conn, owners).await;
         return Ok(list);
     }
-    let conn = with_owners(app, conn).await?;
+    let conn = with_owners(creds, conn).await?;
     let (mut out, mut fault, mut any) = (Vec::new(), None, false);
     for o in conn.owners.iter().flatten() {
         let Some(installation) = o.installation else {
             continue;
         };
         let read = async {
-            let auth = app_auth(app, &conn, installation).await?;
+            let auth = app_auth(creds, &conn, installation).await?;
             let now = now_ms() / 1000;
             let token = ether_git::github_app::installation_token(
-                &app.git_hosts,
+                &creds.git_hosts,
                 &TOKENS,
                 &conn.id,
                 &auth,
@@ -641,7 +632,7 @@ pub(crate) async fn repos(app: &App, conn: &GitConn, acts_as: &ActsAs) -> Res<Ve
             )
             .await
             .map_err(said)?;
-            Github::new(&app.git_hosts, &token)
+            Github::new(&creds.git_hosts, &token)
                 .installation_repos()
                 .await
                 .map_err(said)

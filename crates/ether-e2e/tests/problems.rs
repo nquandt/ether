@@ -12,7 +12,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use ether::Node;
 use ether::app::App;
-use ether::runner::git_conn;
 use ether_core::refusals::keep;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, Agent, GitHost, InboxItem, Person};
@@ -205,8 +204,13 @@ impl World {
         let who = ActsAs::Owner {
             person: self.ids[person].clone(),
         };
-        if let Ok((_, _, Host::Github(gh))) =
-            git_conn(self.app(), GitHost::Github, &who, None).await
+        if let Ok((_, _, Host::Github(gh))) = ether_identity::connections::git_conn(
+            &self.app().credentials,
+            GitHost::Github,
+            &who,
+            None,
+        )
+        .await
         {
             let _ = gh.login().await;
         }

@@ -1,71 +1,32 @@
 //! Several Git connections in one deployment: the owner of a repository
 //! chooses the connection and, for a GitHub App, the installation. A fake
 //! GitHub and a fake Azure DevOps answer only for the owners that a token
-//! covers, as the real ones do. The node has no run slots; runpath.rs has the
-//! clone, the push, the PR and the comments with two owners.
+//! covers, as the real ones do. runpath.rs of ether-e2e has the clone, the push,
+//! the PR and the comments with two owners.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aws_lc_rs::encoding::AsDer;
-use aws_lc_rs::rsa::{KeyPair, KeySize};
 use axum::Router;
 use axum::extract::{Json, Path as UrlPath, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use data_encoding::{BASE64, BASE64URL_NOPAD};
-use ether::Node;
-use ether::app::App;
-use ether::identity::{ado_authorization, bind, public_read_token};
-use ether::runner::git_conn;
+use data_encoding::BASE64;
+use ether_connections::FORWARD;
+use ether_core::refusals;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, GitAuth, GitConn, GitHost, GitOwner, TokenRenewal};
-use ether_data::util::sha256_hex;
-use ether_git::hosts::{GitHosts, Host};
-use ether_mesh::node_id;
-use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
-use reqwest::StatusCode;
+use ether_data::util::{now_ms, sha256_hex};
+use ether_git::hosts::Host;
+use ether_http::{Runs, rule};
+use ether_identity::connections::git_conn;
+use ether_identity::sandbox::{ado_authorization, bind, public_read_token};
+use ether_testkit::{Client, TestCore, core, core_grouped, serve};
 use serde_json::{Value, json};
-use tempfile::TempDir;
 
-use crate::test_node;
-
-const T0: u64 = 1_800_000_000;
-
-struct Client {
-    http: reqwest::Client,
-    base: String,
-    cookie: Option<String>,
-}
-
-impl Client {
-    async fn send(&mut self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-        let url = format!("{}/api/v1{path}", self.base);
-        let mut req = self.http.request(method.parse().unwrap(), url);
-        if let Some(c) = &self.cookie {
-            req = req.header("cookie", c);
-        }
-        if let Some(b) = body {
-            req = req.json(&b);
-        }
-        let resp = req.send().await.unwrap();
-        if let Some(c) = resp.headers().get("set-cookie") {
-            let c = c.to_str().unwrap();
-            self.cookie = Some(c.split(';').next().unwrap().to_string());
-        }
-        let status = resp.status();
-        let text = resp.text().await.unwrap();
-        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
-    }
-
-    async fn ok(&mut self, method: &str, path: &str, body: Option<Value>) -> Value {
-        let (s, v) = self.send(method, path, body).await;
-        assert!(s.is_success(), "{method} {path}: {s} {v}");
-        v
-    }
-}
+use crate::{Parts, agent, app_of, bearer, parts, pem};
 
 // ---- The fake Git hosts ----
 
@@ -107,22 +68,6 @@ type FakeS = Arc<Mutex<Fake>>;
 
 fn no(code: StatusCode) -> Response {
     (code, Json(json!({"message": code.to_string()}))).into_response()
-}
-
-fn bearer(h: &HeaderMap) -> String {
-    let v = h.get("authorization").and_then(|v| v.to_str().ok());
-    v.and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or_default()
-        .to_string()
-}
-
-/// The app ID in an app JWT (githost.rs checks the signature).
-fn app_of(h: &HeaderMap) -> String {
-    let jwt = bearer(h);
-    let claims = jwt.split('.').nth(1).unwrap_or_default();
-    let claims = BASE64URL_NOPAD.decode(claims.as_bytes()).unwrap();
-    let claims: Value = serde_json::from_slice(&claims).unwrap();
-    claims["iss"].to_string()
 }
 
 fn installation((id, owner, suspended): &(u64, String, bool)) -> Value {
@@ -314,90 +259,41 @@ fn azure_devops() -> Router {
         .route("/{org}/_apis/git/repositories", get(repos))
 }
 
-async fn serve(router: Router) -> String {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
-    format!("http://{addr}")
-}
-
-// ---- The node ----
+// ---- The feature ----
 
 struct World {
-    _tmp: TempDir,
-    node: Node,
+    p: Parts,
     fake: FakeS,
     ado: String,
     ana: Client,
     ben: Client,
-    /// Ana is an owner of the deployment, Ben is a member.
     as_ana: ActsAs,
     as_ben: ActsAs,
 }
 
-fn agent() -> ActsAs {
-    ActsAs::Agent {
-        agent: "ag-1".into(),
-    }
-}
-
 impl World {
-    async fn new(fake: Fake) -> World {
-        let fake = Arc::new(Mutex::new(fake));
-        let tmp = TempDir::new().unwrap();
-        let owner = OwnerKey::generate();
-        let trust = TrustRoot {
-            deployment: "dep-1".into(),
-            owners: vec![owner.id()],
-        };
-        let dir = tmp.path().join("node-1");
-        let id = node_id(&dir).unwrap().to_string();
-        let body = CertBody::new("dep-1", &id, "node-1", Spaces::All, T0);
-        let member = Membership {
-            trust,
-            cert: owner.certify(&body),
-        };
-        let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
-        cfg.slots = 0;
-        let hub = serve(github(fake.clone())).await;
-        cfg.git_hosts = GitHosts {
-            github_api: Some(hub.clone()),
-            github_git: Some(hub),
-            ..Default::default()
-        };
-        let ado = serve(azure_devops()).await;
-        let node = Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
-            .await
-            .expect("node starts");
-        let client = || Client {
-            http: reqwest::Client::new(),
-            base: format!("http://{}", node.http()),
-            cookie: None,
-        };
-        let (mut ana, mut ben) = (client(), client());
-        let (code, _) = node.app().new_claim(true).await.unwrap();
-        let a = json!({"code": code, "name": "Ana"});
-        let a = ana.ok("POST", "/claim", Some(a)).await;
-        let inv = ana.ok("POST", "/invites", None).await;
-        let b = json!({"code": inv["code"], "name": "Ben"});
-        let b = ben.ok("POST", "/claim", Some(b)).await;
-        let person = |v: &Value| ActsAs::Owner {
-            person: v["id"].as_str().unwrap().into(),
-        };
-        World {
-            _tmp: tmp,
-            fake,
-            ado,
-            as_ana: person(&a),
-            as_ben: person(&b),
-            ana,
-            ben,
-            node,
-        }
+    /// `name` is the name of the node: one that no other test has.
+    async fn new(name: &str, fake: Fake) -> World {
+        World::on(core(name).await, fake).await
     }
 
-    fn app(&self) -> &App {
-        self.node.app()
+    async fn on(core: TestCore, fake: Fake) -> World {
+        let fake = Arc::new(Mutex::new(fake));
+        let p = parts(core, &serve(github(fake.clone())).await).await;
+        let client = |who| Client::direct(p.router.clone()).signed_in(who);
+        World {
+            fake,
+            ado: serve(azure_devops()).await,
+            ana: client(&p.ana),
+            ben: client(&p.ben),
+            as_ana: ActsAs::Owner {
+                person: p.ana.id.clone(),
+            },
+            as_ben: ActsAs::Owner {
+                person: p.ben.id.clone(),
+            },
+            p,
+        }
     }
 
     async fn connect(&mut self, body: Value) -> Value {
@@ -414,7 +310,7 @@ impl World {
     /// The token that a call on a GitHub repository gets, or why it gets
     /// none.
     async fn token(&self, who: &ActsAs, repo: &str) -> Result<String, String> {
-        git_conn(self.app(), GitHost::Github, who, Some(repo))
+        git_conn(&self.p.creds, GitHost::Github, who, Some(repo))
             .await
             .map(|(_, t, _)| t)
             .map_err(|e| e.to_string())
@@ -423,7 +319,7 @@ impl World {
     /// The name of the organization that a call on an Azure DevOps
     /// repository goes to.
     async fn org(&self, who: &ActsAs, repo: &str) -> Result<String, String> {
-        match git_conn(self.app(), GitHost::AzureDevops, who, Some(repo)).await {
+        match git_conn(&self.p.creds, GitHost::AzureDevops, who, Some(repo)).await {
             Ok((_, token, Host::Ado(a))) => {
                 let org = a.org_url().rsplit('/').next().unwrap().to_string();
                 assert!(
@@ -438,7 +334,8 @@ impl World {
     }
 
     async fn stored(&self, id: &str) -> GitConn {
-        self.app()
+        self.p
+            .core
             .spaces
             .get::<GitConn>(DEPLOYMENT, id)
             .await
@@ -465,22 +362,13 @@ impl World {
         let mut old = serde_json::to_value(&conn).unwrap();
         old.as_object_mut().unwrap().remove("owners");
         let conn: GitConn = serde_json::from_value(old).unwrap();
-        self.app().spaces.put(DEPLOYMENT, &conn).await.unwrap();
-        self.app().set_secret(id, secret).await.unwrap();
+        self.p.core.spaces.put(DEPLOYMENT, &conn).await.unwrap();
+        self.p.core.set_secret(id, secret).await.unwrap();
     }
 }
 
 fn id_of(v: &Value) -> String {
     v["id"].as_str().unwrap().to_string()
-}
-
-fn pem() -> String {
-    let key = KeyPair::generate(KeySize::Rsa2048).unwrap();
-    let der = key.as_der().unwrap();
-    format!(
-        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-        BASE64.encode(der.as_ref())
-    )
 }
 
 fn installed(list: &[(u64, &str)]) -> Vec<(u64, String, bool)> {
@@ -507,10 +395,13 @@ fn owners(conn: &Value) -> Vec<&str> {
 async fn one_app_takes_the_installation_of_the_repositorys_owner() {
     let mut on = installed(&[(11, "acme"), (22, "Globex")]);
     on.push((33, "asleep".into(), true));
-    let mut w = World::new(Fake {
-        apps: HashMap::from([("1".into(), on)]),
-        ..Default::default()
-    })
+    let mut w = World::new(
+        "conn-one-app",
+        Fake {
+            apps: HashMap::from([("1".into(), on)]),
+            ..Default::default()
+        },
+    )
     .await;
     let key = pem();
     let app = json!({"host": "github", "auth": "app", "app_id": "1", "private_key": key});
@@ -531,10 +422,10 @@ async fn one_app_takes_the_installation_of_the_repositorys_owner() {
         [(11, one.clone()), (22, one.clone())]
     );
     // The token for public reads is of that installation too.
-    bind(w.app(), "sb-1", "default", "run-1", &agent())
+    bind(&w.p.core, "sb-1", "default", "run-1", &agent())
         .await
         .unwrap();
-    let read = public_read_token(w.app(), "sb-1", "globex/app").await;
+    let read = public_read_token(&w.p.creds, "sb-1", "globex/app").await;
     assert_eq!(read.unwrap().as_deref(), Some("ghs_22"));
 
     // An owner that no connection covers: the text names it and says what to
@@ -572,19 +463,21 @@ async fn one_app_takes_the_installation_of_the_repositorys_owner() {
         owners(&w.ana.ok("GET", "/git", None).await[0]),
         ["acme", "Globex", "initech"]
     );
-    w.node.stop().await;
 }
 
 /// A person's own token that may not list its repositories still comes before
 /// the shared app, where it reaches the repository.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_own_token_that_lists_nothing_comes_before_the_shared_app() {
-    let mut w = World::new(Fake {
-        apps: HashMap::from([("1".into(), installed(&[(11, "acme"), (22, "globex")]))]),
-        tokens: HashMap::from([("closed".into(), vec!["acme".into()])]),
-        no_list: vec!["closed".into()],
-        ..Default::default()
-    })
+    let mut w = World::new(
+        "conn-own-token",
+        Fake {
+            apps: HashMap::from([("1".into(), installed(&[(11, "acme"), (22, "globex")]))]),
+            tokens: HashMap::from([("closed".into(), vec!["acme".into()])]),
+            no_list: vec!["closed".into()],
+            ..Default::default()
+        },
+    )
     .await;
     w.connect(json!({"host": "github", "auth": "app", "app_id": "1", "private_key": pem()}))
         .await;
@@ -593,15 +486,17 @@ async fn an_own_token_that_lists_nothing_comes_before_the_shared_app() {
     assert_eq!(w.token(&w.as_ana, "acme/app").await.unwrap(), "closed");
     assert_eq!(w.token(&w.as_ana, "globex/app").await.unwrap(), "ghs_22");
     assert_eq!(w.token(&agent(), "acme/app").await.unwrap(), "ghs_11");
-    w.node.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connection_with_one_installation_covers_only_that_one() {
-    let mut w = World::new(Fake {
-        apps: HashMap::from([("1".into(), installed(&[(11, "acme"), (22, "globex")]))]),
-        ..Default::default()
-    })
+    let mut w = World::new(
+        "conn-one-inst",
+        Fake {
+            apps: HashMap::from([("1".into(), installed(&[(11, "acme"), (22, "globex")]))]),
+            ..Default::default()
+        },
+    )
     .await;
     let conn = w
         .connect(json!({"host": "github", "auth": "app", "app_id": "1",
@@ -612,7 +507,6 @@ async fn a_connection_with_one_installation_covers_only_that_one() {
     // Not the token of globex for a repository of the same name.
     let e = w.token(&agent(), "acme/app").await.unwrap_err();
     assert!(e.contains("\"acme\""), "{e}");
-    w.node.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -621,15 +515,18 @@ async fn apps_and_tokens_together_each_take_their_owner() {
         ("ana".to_string(), vec!["acme".to_string()]),
         ("ben".to_string(), vec!["initech".to_string()]),
     ]);
-    let mut w = World::new(Fake {
-        apps: HashMap::from([
-            ("1".into(), installed(&[(11, "acme")])),
-            ("2".into(), installed(&[(22, "globex")])),
-        ]),
-        tokens,
-        public: vec!["world/tool".into()],
-        ..Default::default()
-    })
+    let mut w = World::new(
+        "conn-apps-tokens",
+        Fake {
+            apps: HashMap::from([
+                ("1".into(), installed(&[(11, "acme")])),
+                ("2".into(), installed(&[(22, "globex")])),
+            ]),
+            tokens,
+            public: vec!["world/tool".into()],
+            ..Default::default()
+        },
+    )
     .await;
     let key = pem();
     for app in ["1", "2"] {
@@ -668,7 +565,6 @@ async fn apps_and_tokens_together_each_take_their_owner() {
         owners(&w.ben.ok("POST", &path, None).await),
         ["user-ben", "initech"]
     );
-    w.node.stop().await;
 }
 
 /// Two tokens list one owner; only the second one reaches its repository.
@@ -678,10 +574,13 @@ async fn of_two_tokens_the_one_that_reaches_the_repository_is_used() {
         ("one".to_string(), vec!["acme".to_string()]),
         ("two".to_string(), vec!["acme".to_string()]),
     ]);
-    let mut w = World::new(Fake {
-        tokens,
-        ..Default::default()
-    })
+    let mut w = World::new(
+        "conn-two-tokens",
+        Fake {
+            tokens,
+            ..Default::default()
+        },
+    )
     .await;
     for t in ["one", "two"] {
         w.connect(json!({"host": "github", "token": t})).await;
@@ -694,7 +593,6 @@ async fn of_two_tokens_the_one_that_reaches_the_repository_is_used() {
         .tokens
         .insert("one".into(), elsewhere);
     assert_eq!(w.token(&agent(), "acme/other").await.unwrap(), "two");
-    w.node.stop().await;
 }
 
 /// Connections from a version that kept no owners: Ether reads them at the
@@ -705,13 +603,16 @@ async fn an_old_connection_gets_its_owners_at_the_first_use() {
         ("lists".to_string(), vec!["initech".to_string()]),
         ("closed".to_string(), vec!["umbrella".to_string()]),
     ]);
-    let w = World::new(Fake {
-        apps: HashMap::from([("1".into(), installed(&[(11, "acme"), (22, "globex")]))]),
-        tokens,
-        no_list: vec!["closed".into()],
-        down: true,
-        ..Default::default()
-    })
+    let w = World::new(
+        "conn-old",
+        Fake {
+            apps: HashMap::from([("1".into(), installed(&[(11, "acme"), (22, "globex")]))]),
+            tokens,
+            no_list: vec!["closed".into()],
+            down: true,
+            ..Default::default()
+        },
+    )
     .await;
     w.put_old("git-app", GitAuth::App, Some(22), &pem()).await;
 
@@ -738,14 +639,13 @@ async fn an_old_connection_gets_its_owners_at_the_first_use() {
     assert_eq!(w.token(&agent(), "umbrella/app").await.unwrap(), "closed");
     let of = w.stored("git-lists").await.owners.unwrap();
     assert_eq!(of[1].name, "initech");
-    w.node.stop().await;
 }
 
 // ---- Azure DevOps ----
 
 #[tokio::test(flavor = "multi_thread")]
 async fn azure_devops_goes_by_the_organization() {
-    let mut w = World::new(Fake::default()).await;
+    let mut w = World::new("conn-ado", Fake::default()).await;
     let acme = w.connect_ado("acme").await;
     // With one organization a name needs none.
     let list = w.ana.ok("GET", &format!("/git/{acme}/repos"), None).await;
@@ -770,7 +670,7 @@ async fn azure_devops_goes_by_the_organization() {
     assert!(e.contains("connect Azure DevOps first"), "{e}");
 
     // The credential of a package feed is of the feed's organization.
-    bind(w.app(), "sb-1", "default", "run-1", &agent())
+    bind(&w.p.core, "sb-1", "default", "run-1", &agent())
         .await
         .unwrap();
     let basic = |org: &str| {
@@ -778,10 +678,10 @@ async fn azure_devops_goes_by_the_organization() {
         format!("Basic {}", BASE64.encode(pair.as_bytes()))
     };
     for org in ["acme", "globex"] {
-        let a = ado_authorization(w.app(), "sb-1", org).await.unwrap();
+        let a = ado_authorization(&w.p.creds, "sb-1", org).await.unwrap();
         assert_eq!(a, basic(org));
     }
-    let e = ado_authorization(w.app(), "sb-1", "initech").await;
+    let e = ado_authorization(&w.p.creds, "sb-1", "initech").await;
     assert!(e.unwrap_err().to_string().contains("\"initech\""));
 
     // The connection of acme goes away: its old names do not move to the
@@ -791,20 +691,13 @@ async fn azure_devops_goes_by_the_organization() {
     assert!(e.contains("\"acme\" of shop/app"), "{e}");
     w.connect_ado("acme").await;
     assert_eq!(w.org(&agent(), "shop/app").await.unwrap(), "acme");
-
-    // A project takes both forms.
-    let repo = |n: &str| json!({"host": "azure_devops", "name": n});
-    let p = json!({"name": "Shop", "repos": [repo("shop/app"), repo("globex/shop/site")]});
-    let p = w.ana.ok("POST", "/projects", Some(p)).await;
-    assert_eq!(p["repos"][1]["name"], "globex/shop/site");
-    w.node.stop().await;
 }
 
 /// A replaced single organization keeps nothing: its projects follow it, as
 /// before.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_single_organization_can_be_replaced() {
-    let mut w = World::new(Fake::default()).await;
+    let mut w = World::new("conn-ado-single", Fake::default()).await;
     let acme = w.connect_ado("acme").await;
     w.ana.ok("DELETE", &format!("/git/{acme}"), None).await;
     w.connect_ado("globex").await;
@@ -821,28 +714,30 @@ async fn a_single_organization_can_be_replaced() {
         "initech"
     );
     assert!(w.org(&agent(), "initech/shop/app").await.is_err());
-    w.node.stop().await;
 }
 
 // ---- A person signs in to GitHub with the app ----
 
 /// A deployment with app 1 on two organizations; the person `octo` reaches
 /// the first one.
-async fn with_app() -> World {
+async fn with_app(core: TestCore) -> World {
     let mut on = installed(&[(11, "acme"), (22, "globex")]);
     on.push((33, "asleep".into(), true));
-    let mut w = World::new(Fake {
-        apps: HashMap::from([("1".into(), on)]),
-        people: People {
-            reach: vec![11, 33],
+    let mut w = World::on(
+        core,
+        Fake {
+            apps: HashMap::from([("1".into(), on)]),
+            people: People {
+                reach: vec![11, 33],
+                ..Default::default()
+            },
             ..Default::default()
         },
-        ..Default::default()
-    })
+    )
     .await;
     let app = json!({"host": "github", "auth": "app", "app_id": "1", "private_key": pem()});
     w.connect(app).await;
-    w.app().github_device.set_poll_unit(Duration::ZERO);
+    w.p.creds.github_device.set_poll_unit(Duration::ZERO);
     w
 }
 
@@ -870,7 +765,7 @@ async fn ben_signs_in(w: &mut World) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_person_signs_in_with_the_app_for_their_own_runs_only() {
-    let mut w = with_app().await;
+    let mut w = with_app(core("conn-sign-in").await).await;
     let id = ben_signs_in(&mut w).await;
 
     // Ben's own connection. It covers what both Ben and the app reach, and
@@ -897,24 +792,23 @@ async fn a_person_signs_in_with_the_app_for_their_own_runs_only() {
 
     // Sign out: the connection and its tokens are gone.
     w.ben.ok("DELETE", &format!("/git/{id}"), None).await;
-    assert_eq!(w.app().secret(&id).await.unwrap(), None);
+    assert_eq!(w.p.core.secret(&id).await.unwrap(), None);
     w.token(&w.as_ben, "acme/app").await.unwrap_err();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_github_sign_in_renews_its_tokens_one_time_for_all_callers() {
-    let _grouped = test_node::grouped();
-    let mut w = with_app().await;
+    let mut w = with_app(core_grouped("conn-renews").await).await;
     let id = ben_signs_in(&mut w).await;
-    let t0 = w.app().now();
+    let t0 = w.p.core.now();
     const MIN: u64 = 60 * 1000;
 
     // 8 hours of life: with an hour left the token stays.
-    w.app().set_clock(move || t0 + 7 * 60 * MIN);
+    w.p.core.set_clock(move || t0 + 7 * 60 * MIN);
     assert_eq!(w.token(&w.as_ben, "acme/app").await.unwrap(), "ghu_1");
 
     // Shortly before the end GitHub does not answer: the token still works.
-    w.app().set_clock(move || t0 + 475 * MIN);
+    w.p.core.set_clock(move || t0 + 475 * MIN);
     w.fake.lock().unwrap().people.down = true;
     assert_eq!(w.token(&w.as_ben, "acme/app").await.unwrap(), "ghu_1");
     w.fake.lock().unwrap().people.down = false;
@@ -929,24 +823,24 @@ async fn a_github_sign_in_renews_its_tokens_one_time_for_all_callers() {
 
     // A node that died in a renewal: its claim holds for 30 s, then the
     // next caller renews.
-    let stored = w.app().secret(&id).await.unwrap().unwrap();
+    let stored = w.p.core.secret(&id).await.unwrap().unwrap();
     let stored: Value = serde_json::from_str(&stored).unwrap();
     let rt = stored["refresh"].as_str().unwrap();
     let dead = TokenRenewal {
         id: format!("gh-{}-0", sha256_hex(rt)),
         created: t0 + 950 * MIN,
     };
-    w.app().spaces.insert(DEPLOYMENT, &dead).await.unwrap();
-    w.app().set_clock(move || t0 + 951 * MIN);
+    w.p.core.spaces.insert(DEPLOYMENT, &dead).await.unwrap();
+    w.p.core.set_clock(move || t0 + 951 * MIN);
     assert_eq!(w.token(&w.as_ben, "acme/app").await.unwrap(), "ghu_3");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revoked_github_sign_in_asks_for_a_new_one() {
-    let mut w = with_app().await;
+    let mut w = with_app(core("conn-revoked").await).await;
     let id = ben_signs_in(&mut w).await;
-    let t0 = w.app().now();
-    w.app().set_clock(move || t0 + 9 * 3600 * 1000);
+    let t0 = w.p.core.now();
+    w.p.core.set_clock(move || t0 + 9 * 3600 * 1000);
 
     // GitHub gives no answer: that says nothing about the sign-in.
     w.fake.lock().unwrap().people.down = true;
@@ -973,14 +867,14 @@ async fn a_revoked_github_sign_in_asks_for_a_new_one() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_github_sign_in_says_what_is_missing() {
     // No app: there is nothing to sign in with.
-    let mut w = World::new(Fake::default()).await;
+    let mut w = World::new("conn-missing", Fake::default()).await;
     let start = Some(json!({}));
     let (s, v) = w.ben.send("POST", "/git/sign-in", start.clone()).await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
     assert!(v.to_string().contains("no GitHub App"), "{v}");
 
     // The app does not allow the device flow: the text names the setting.
-    let mut w = with_app().await;
+    let mut w = with_app(core("conn-missing-2").await).await;
     w.fake.lock().unwrap().people.off = true;
     let (s, v) = w.ben.send("POST", "/git/sign-in", start.clone()).await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
@@ -995,12 +889,125 @@ async fn a_github_sign_in_says_what_is_missing() {
 
     // The node that polls is gone, or the person waits too long.
     w.ben.ok("POST", "/git/sign-in", start).await;
-    let t0 = w.app().now();
-    w.app().set_clock(move || t0 + 900 * 1000);
+    let t0 = w.p.core.now();
+    w.p.core.set_clock(move || t0 + 900 * 1000);
     assert_eq!(followed(&mut w).await["state"], "expired");
 
     // A token given as a sign-in is refused.
     let b = json!({"host": "github", "auth": "user", "token": "ghu_x"});
     let (s, _) = w.ben.send("POST", "/git", Some(b)).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+// ---- A refused credential, and who may add what ----
+
+/// GitHub refused the token: a new one of the same account takes its place, so
+/// nothing points to a dead connection. A token that works stays beside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_token_takes_the_place_of_a_refused_one() {
+    let tokens = HashMap::from([("bot".to_string(), vec!["acme".to_string()])]);
+    let mut w = World::new(
+        "conn-refused",
+        Fake {
+            tokens,
+            ..Default::default()
+        },
+    )
+    .await;
+    let token = json!({"host": "github", "token": "bot"});
+    let first = id_of(&w.connect(token.clone()).await);
+    let second = id_of(&w.connect(token.clone()).await);
+    assert_ne!(first, second);
+
+    let refusals = &w.p.core.refusals;
+    refusals.hear(&second, false, now_ms());
+    refusals::keep(&w.p.core).await.unwrap();
+    assert_eq!(id_of(&w.connect(token.clone()).await), second);
+    // It has a new secret, so it is not refused any more.
+    let third = id_of(&w.connect(token).await);
+    assert!(third != first && third != second);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_owner_adds_an_app_or_microsoft_entra() {
+    let mut w = World::new("conn-owner-only", Fake::default()).await;
+    let app = json!({"host": "github", "auth": "app", "app_id": "1", "private_key": "x"});
+    let entra = json!({"host": "azure_devops", "auth": "entra", "org": "acme"});
+    for body in [app, entra.clone()] {
+        let (s, v) = w.ben.send("POST", "/git", Some(body)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    }
+    let (s, v) = w.ana.send("POST", "/git", Some(entra)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(v.to_string().contains("needs Entra sign-in"), "{v}");
+    assert_eq!(w.ana.ok("GET", "/git", None).await, json!([]));
+}
+
+/// A shared connection is for the owners. A personal one is for its person
+/// only, also when somebody else is an owner.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_is_changed_only_by_who_it_belongs_to() {
+    let tokens = HashMap::from([("bot".to_string(), vec!["acme".to_string()])]);
+    let mut w = World::new(
+        "conn-whose",
+        Fake {
+            tokens,
+            ..Default::default()
+        },
+    )
+    .await;
+    let token = json!({"host": "github", "token": "bot"});
+    let shared = id_of(&w.connect(token.clone()).await);
+    let personal = id_of(&w.ben.ok("POST", "/git", Some(token)).await);
+
+    for (method, end) in [("DELETE", ""), ("POST", "/refresh"), ("GET", "/repos")] {
+        let (s, v) = w
+            .ben
+            .send(method, &format!("/git/{shared}{end}"), None)
+            .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {end}: {v}");
+    }
+    let (s, v) = w
+        .ana
+        .send("DELETE", &format!("/git/{personal}"), None)
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    for end in ["/refresh", "/repos"] {
+        let method = if end == "/repos" { "GET" } else { "POST" };
+        let (s, v) = w
+            .ana
+            .send(method, &format!("/git/{personal}{end}"), None)
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{end}: {v}");
+    }
+
+    w.ben.ok("DELETE", &format!("/git/{personal}"), None).await;
+    w.ana.ok("DELETE", &format!("/git/{shared}"), None).await;
+    assert_eq!(w.ana.ok("GET", "/git", None).await, json!([]));
+}
+
+/// The leader keeps the connections. The way to GitHub and back is of the node
+/// that has the browser.
+#[test]
+fn the_leader_keeps_the_connections_and_each_node_makes_an_app() {
+    let runs = |method: Method, path: &str| rule(FORWARD, &method, path).unwrap().runs;
+    for (method, path) in [
+        (Method::GET, "/git"),
+        (Method::POST, "/git"),
+        (Method::DELETE, "/git/git_1"),
+        (Method::GET, "/git/git_1/repos"),
+        (Method::POST, "/git/git_1/refresh"),
+        (Method::POST, "/git/sign-in"),
+    ] {
+        let leader = matches!(runs(method, path), Runs::Leader { cap: None });
+        assert!(leader, "{path}");
+    }
+    for (method, path) in [
+        (Method::POST, "/git/github-app"),
+        (Method::GET, "/git/github-app/created"),
+        (Method::GET, "/git/github-app/installed"),
+        (Method::POST, "/git/github-app/git_1/install"),
+    ] {
+        assert!(matches!(runs(method, path), Runs::Here), "{path}");
+    }
 }

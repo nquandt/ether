@@ -1,6 +1,6 @@
 //! The Azure DevOps adapter, behind the same calls as GitHub. A project's
 //! repository is `project/repo` in the connection's organization, or
-//! `organization/project/repo` (`ether::connections` chooses the connection
+//! `organization/project/repo` (`ether_identity::connections` chooses the connection
 //! by the organization).
 //!
 //! Two ways to sign in, the same for REST and for Git over HTTPS:
@@ -10,7 +10,7 @@
 //! - Microsoft Entra (`Bearer`, an Entra token for the Azure DevOps
 //!   resource), for a deployment with Entra sign-in: no secret is stored,
 //!   and the token is the run's acting identity's (an agent's Agent ID
-//!   agent user, or the person). See `ether::identity`.
+//!   agent user, or the person). See `ether_identity`.
 //!
 //! On the Git route a repository is `<org URL without the scheme>/<project>/<repo>`,
 //! for example `dev.azure.com/acme/web/app` for
@@ -700,7 +700,7 @@ impl Ado {
     }
 
     /// The comments of the PR threads, and the votes of the reviewers, from
-    /// anybody: `ether::authors::judge` keeps the trusted ones.
+    /// anybody: `ether_identity::authors::judge` keeps the trusted ones.
     pub async fn reviews(&self, repo: &str, number: u64) -> Res<Reviews> {
         let url = self.api(repo, &format!("pullrequests/{number}/threads?{V}"));
         let v = self.call(reqwest::Method::GET, &url, None).await?;

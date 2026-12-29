@@ -289,6 +289,13 @@ impl Node {
             Arc::new(ether_http::MeshNodes(core.clone())),
             container,
         );
+        let credentials = ether_identity::Credentials::new(
+            core.clone(),
+            cfg.git_hosts.clone(),
+            entra.clone(),
+            cfg.roles.gateway,
+        );
+        let connections = ether_connections::Connections::new(gate.clone(), credentials.clone());
         let models = ether_models::Models::new(
             core.clone(),
             gate.clone(),
@@ -324,11 +331,8 @@ impl Node {
             image_missing: cfg.sandbox_image_missing.into(),
             web_dir,
             running: running.clone(),
-            git_hosts: cfg.git_hosts.clone(),
-            github_device: Arc::new(ether_git::device_flow::DeviceFlow::new(
-                cfg.git_hosts.github_git(),
-                "ether-node",
-            )),
+            credentials,
+            connections,
             models,
             throttle: Default::default(),
             gateway_limits: cfg.gateway_limits,
@@ -351,7 +355,6 @@ impl Node {
             notifications,
             dictations,
             wake_prs: Default::default(),
-            authors: Default::default(),
             board: Default::default(),
             entra,
             checkpoint_keys,

@@ -91,7 +91,7 @@ impl Runner {
             space: rec.space.clone(),
             run: rec.origin.clone(),
             epoch: rec.since,
-            identity: crate::identity::label(&job.run.acts_as),
+            identity: ether_identity::sandbox::label(&job.run.acts_as),
             listener,
             token_in_env: kind == SandboxKind::Aca,
             gateway_token: String::new(),

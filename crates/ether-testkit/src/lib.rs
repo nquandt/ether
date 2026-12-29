@@ -12,7 +12,7 @@ pub mod fake_azure;
 mod http;
 mod nodes;
 
-pub use crate::core::{Someone, TestCore, core, core_on, membership, person};
+pub use crate::core::{Someone, TestCore, core, core_grouped, core_on, membership, person};
 pub use crate::http::{Client, forwarded, gate, serve};
 pub use crate::nodes::{FakeNodes, NodesWorld, nodes_contract};
 

@@ -1,0 +1,32 @@
+[package]
+name = "ether-connections"
+description = "How a person or an owner connects a Git host: tokens, the sign-in to GitHub, the GitHub App and Azure DevOps"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = "0.8"
+axum-extra = { version = "0.12.6", features = ["cookie"] }
+ether-api = { path = "../ether-api" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-git = { path = "../ether-git" }
+ether-http = { path = "../ether-http" }
+ether-identity = { path = "../ether-identity" }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio.workspace = true
+utoipa = { version = "6", features = ["axum_extras"] }
+utoipa-axum = "0.3.0"
+
+[dev-dependencies]
+aws-lc-rs = "1"
+data-encoding = "2.11.1"
+ether-testkit = { path = "../ether-testkit" }
+futures-util = "0.3.34"
+
+[lints]
+workspace = true

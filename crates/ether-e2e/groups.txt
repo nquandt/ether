@@ -22,13 +22,14 @@ none           ether-speech ether-supervisor
 
 # The run path.
 runner         ether-sandbox
-runpath        ether-sandbox ether-git ether-sign-in ether-client ether-usage
+runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage
 owner          ether-sandbox
-# ether-testkit has the fake Azure of githost and models.
-githost        ether-sandbox ether-git ether-models ether-testkit
-reconcile      ether-sandbox ether-git
+# ether-testkit has the fake Azure of githost and models. A connection of
+# ether-connections carries a whole run here; the rest is in its own tests.
+githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-testkit
+reconcile      ether-sandbox ether-git ether-identity
 services       ether-sandbox
-egress         ether-sandbox ether-git
+egress         ether-sandbox ether-git ether-identity
 stop           ether-sandbox ether-git
 
 # Failover and restore.
@@ -69,7 +70,7 @@ private_feeds  ether-feeds ether-problems ether-sandbox ether-git
 # Problems in the Inbox: the features that hear a refusal and that give a new
 # credential, and the Inbox of the API. The rest is in the tests of
 # ether-problems.
-problems       ether-problems ether-models ether-git
+problems       ether-problems ether-models ether-connections ether-identity ether-git
 
 # The program `ether` on a computer of a person, and where it comes from.
 local_session  ether-client ether-sandbox ether-git ether-install

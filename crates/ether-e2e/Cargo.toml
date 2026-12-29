@@ -31,6 +31,7 @@ ether-data = { path = "../ether-data" }
 ether-dictation = { path = "../ether-dictation", features = ["testing"] }
 ether-feeds = { path = "../ether-feeds", features = ["testing"] }
 ether-git = { path = "../ether-git" }
+ether-identity = { path = "../ether-identity" }
 ether-http = { path = "../ether-http" }
 ether-install = { path = "../ether-install" }
 ether-lease = { path = "../ether-lease" }
