@@ -202,9 +202,9 @@ pub struct NodeConfig {
     /// Default: the environment variable `ETHER_CHECKPOINT_KEY`, else a key
     /// derived from the Entra token key, else the Key Vault secret of a
     /// container, else the key that the nodes make and share. See
-    /// `ether::checkpoint_key`.
+    /// `ether_keys::checkpoint_key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checkpoint_key: Option<crate::checkpoint::CheckpointKey>,
+    pub checkpoint_key: Option<ether_core::checkpoint::CheckpointKey>,
     /// Make the key for secret files if the deployment has none. Default on.
     /// Off in a container, whose disk does not last: Key Vault has its key.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -212,7 +212,7 @@ pub struct NodeConfig {
     /// The key for secret files from Key Vault (container mode). It is never
     /// written to `config.json`.
     #[serde(skip)]
-    pub vault_checkpoint_key: Option<crate::checkpoint::CheckpointKey>,
+    pub vault_checkpoint_key: Option<ether_core::checkpoint::CheckpointKey>,
     /// This start found no sandbox image: the node gets it, and takes no
     /// runs until then. Set by `ether::node_group::check_slots`, never saved.
     #[serde(skip)]
@@ -222,7 +222,7 @@ pub struct NodeConfig {
     /// no if the nodes made it. `true` also takes a key that a node made:
     /// then keep a copy of `checkpoint.key`, without it all data is lost.
     /// `false` keeps a clear store clear; it does not decrypt one. See
-    /// `ether::store_key`.
+    /// `ether_keys::store_key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seal_store: Option<bool>,
     /// What this node does: `control` (the web app and the API), `gateway`

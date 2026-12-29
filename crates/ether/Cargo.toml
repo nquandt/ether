@@ -54,6 +54,7 @@ ether-dictation = { path = "../ether-dictation" }
 ether-feeds = { path = "../ether-feeds" }
 ether-git = { path = "../ether-git" }
 ether-identity = { path = "../ether-identity" }
+ether-keys = { path = "../ether-keys" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-local-sessions = { path = "../ether-local-sessions" }
@@ -63,6 +64,7 @@ ether-operations = { path = "../ether-operations" }
 ether-people = { path = "../ether-people" }
 ether-os = { path = "../ether-os" }
 ether-problems = { path = "../ether-problems" }
+ether-runner-protocol = { path = "../ether-runner-protocol" }
 ether-runs = { path = "../ether-runs" }
 ether-sandbox = { path = "../ether-sandbox" }
 ether-sign-in = { path = "../ether-sign-in" }

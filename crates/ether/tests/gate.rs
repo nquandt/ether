@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use data_encoding::BASE64;
 use ether::Node;
-use ether_config::checkpoint::CheckpointKey;
 use ether_config::config::{NetworkKind, NodeConfig, Roles};
+use ether_core::checkpoint::CheckpointKey;
 use ether_core::people::SESSION_COOKIE;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{Person, Session};

@@ -7,6 +7,10 @@
 //! Changes are additive only: a new frame type or a new optional field. A
 //! frame of a type that a side does not know gets `unknown`.
 
+mod schema;
+
+pub use schema::SCHEMA;
+
 use ether_api::tools::Tool;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,8 +20,6 @@ pub const VERSION: u64 = 2;
 /// The versions this node speaks; a connection uses the highest it shares
 /// with the runner. Version 2 adds `moved` and the epoch in `welcome`.
 pub const VERSIONS: &[u64] = &[1, 2];
-/// The schema, as the runner has it.
-pub const SCHEMA: &str = include_str!("../../../runner/protocol/v1.schema.json");
 
 /// Runner to node.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,7 +67,7 @@ pub enum Up {
         state: SetupState,
         title: String,
         detail: Option<String>,
-        /// Which part of the start it is (see [`ether_data::start_steps`]). None
+        /// Which part of the start it is (see `ether_data::start_steps`). None
         /// from a runner before 0.1.21: the tools.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         what: Option<String>,
@@ -149,7 +151,7 @@ pub enum Up {
     GitEnd {
         call: String,
     },
-    /// A piece of the step files for the store (see [`crate::step_files`]);
+    /// A piece of the step files for the store (see `ether::step_files`);
     /// answered with `file_ref`.
     FilePut {
         call: String,
@@ -442,7 +444,7 @@ pub struct Stage {
     pub work: String,
     pub instructions: String,
     pub model: String,
-    /// The model in Pi's `models.json` (see [`ether_models::pi_models::entry`]).
+    /// The model in Pi's `models.json` (see `ether_models::pi_models::entry`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_entry: Option<Value>,
     pub api: String,
@@ -530,7 +532,7 @@ pub struct GitAuthor {
 }
 
 /// The step files of a stage: the newest manifest, and what the node takes
-/// (see [`crate::step_files`]).
+/// (see `ether::step_files`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StageFiles {
     pub manifest: Option<Vec<String>>,

@@ -224,7 +224,7 @@ impl Node {
         let mut caps = vec![
             CAP_REQ.to_string(),
             crate::forward::CAP_PROOF.to_string(),
-            crate::store_key::CAP_SEAL.to_string(),
+            ether_keys::store_key::CAP_SEAL.to_string(),
             ether_audit::CAP_AUDIT.to_string(),
             crate::files::CAP_FILES.to_string(),
             ether_local_sessions::CAP_LOCAL.to_string(),
@@ -251,18 +251,22 @@ impl Node {
         let setting = match &cfg.checkpoint_key {
             Some(k) => Some(k.clone()),
             None => ether_config::container::process_env(ether_sandbox::names::ENV_KEY)
-                .map(ether_config::checkpoint::CheckpointKey::try_from)
+                .map(ether_core::checkpoint::CheckpointKey::try_from)
                 .transpose()
                 .map_err(|e| format!("{}: {e}", ether_sandbox::names::ENV_KEY))?,
         };
-        let from = crate::checkpoint_key::Sources {
+        let from = ether_keys::checkpoint_key::Sources {
             setting,
             entra: entra.clone(),
             vault: cfg.vault_checkpoint_key.clone(),
             make: cfg.make_checkpoint_key,
         };
-        let checkpoint_keys = Arc::new(crate::checkpoint_key::Keys::load(dir, &mesh.cert(), from)?);
-        mesh.set_app(Arc::new(crate::checkpoint_key::Handler {
+        let checkpoint_keys = Arc::new(ether_keys::checkpoint_key::Keys::load(
+            dir,
+            &mesh.cert(),
+            from,
+        )?);
+        mesh.set_app(Arc::new(ether_keys::checkpoint_key::Handler {
             keys: checkpoint_keys.clone(),
             next: Forwarded(spaces.clone()),
         }));
@@ -527,8 +531,8 @@ impl Node {
         // The key of the stores, before the first of them opens.
         let seal_store = match cfg.seal_store {
             Some(s) => Some(s),
-            None => ether_config::container::process_env(crate::store_key::ENV)
-                .map(|v| crate::store_key::parse_switch(&v))
+            None => ether_config::container::process_env(ether_keys::store_key::ENV)
+                .map(|v| ether_keys::store_key::parse_switch(&v))
                 .transpose()?,
         };
         inner.settle_store_key(seal_store, &cfg.spaces).await;
@@ -1423,7 +1427,7 @@ impl Inner {
         self.spaces.forget(space);
     }
 
-    /// One turn of [`crate::store_key::settle`]. A node that cannot open the
+    /// One turn of [`ether_keys::store_key::settle`]. A node that cannot open the
     /// stores leaves every lease, so that a node with the key leads; it
     /// joins those of its config again when it has the key.
     async fn settle_store_key(self: &Arc<Self>, want: Option<bool>, own: &[String]) {
@@ -1433,7 +1437,7 @@ impl Inner {
             let answers = self.mesh.ping_peers(ether_mesh::PEER_PING_LIMIT).await;
             let old = |id: &ether_mesh::EndpointId| {
                 let caps = self.mesh.caps(id).unwrap_or_default();
-                !caps.iter().any(|c| c == crate::store_key::CAP_SEAL)
+                !caps.iter().any(|c| c == ether_keys::store_key::CAP_SEAL)
             };
             answers
                 .into_iter()
@@ -1441,7 +1445,7 @@ impl Inner {
                 .map(|(p, _)| p.name)
                 .collect()
         };
-        let turn = crate::store_key::settle(
+        let turn = ether_keys::store_key::settle(
             &referee,
             &self.mesh.cert().deployment,
             &self.app.checkpoint_keys,

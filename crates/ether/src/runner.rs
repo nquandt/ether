@@ -16,7 +16,6 @@ use tokio::process::Command;
 use crate::app::*;
 use crate::gateway;
 use crate::remote::Remote;
-use crate::runner_protocol::{CheckpointRepo, StageSetup};
 use crate::throttle::Why as Limit;
 use crate::tools::registry::Who;
 use ether_api::tools::tool_title;
@@ -29,6 +28,7 @@ use ether_data::sandbox_settings::SandboxLimits;
 use ether_data::start_steps::{Start, StartState, StartWhat};
 use ether_data::types::*;
 use ether_data::util::{is_seed, key_id, month_of, new_id, now_ms, random_hex, title_of};
+use ether_runner_protocol::{CheckpointRepo, StageSetup};
 use ether_runs::{
     actor, change_of, diff_cmd, diff_entry, diff_key, diff_repos, finished_of, late_tick,
     parent_ended, read_late, repos_of, start_fix, stop_parked,
@@ -2148,12 +2148,12 @@ impl Job {
                 };
                 let key = g.repo.key();
                 let saved = self.diff.iter().find(|e| diff_key(e) == key);
-                stage_repos.push(crate::runner_protocol::StageRepo {
+                stage_repos.push(ether_runner_protocol::StageRepo {
                     folder: g.repo.folder.clone(),
                     remote,
                     base: g.repo.base.clone().unwrap_or_default(),
                     branch: g.repo.branch.clone().unwrap_or_default(),
-                    author: crate::runner_protocol::GitAuthor {
+                    author: ether_runner_protocol::GitAuthor {
                         name: g.ctx.author.0.clone(),
                         email: g.ctx.author.1.clone(),
                     },
@@ -2268,7 +2268,7 @@ impl Job {
                     files: Some(scope),
                     size: self.size,
                     docker: self.docker,
-                    stage: crate::runner_protocol::Stage {
+                    stage: ether_runner_protocol::Stage {
                         work: work.into(),
                         instructions,
                         model: self.run.model.clone(),
@@ -2689,7 +2689,7 @@ impl Job {
             at => format!("{at:?}"),
         };
         crate::kept::print(&json!({
-            "node": [env!("CARGO_PKG_VERSION"), crate::runner_protocol::VERSIONS],
+            "node": [env!("CARGO_PKG_VERSION"), ether_runner_protocol::VERSIONS],
             "deployment": self.r.deployment,
             "for": print_for(&self.run, &self.person, self.agent.as_ref(), project),
             "kind": kind,
@@ -2795,7 +2795,7 @@ impl Job {
             idle.sb.name
         ));
         self.forget_kept().await;
-        idle.conn.send(&crate::runner_protocol::Down::Stop);
+        idle.conn.send(&ether_runner_protocol::Down::Stop);
         if let Err(e) = idle.group.destroy(&idle.sb).await {
             eprintln!("[{}] the sandbox was not removed: {e}", idle.sb.name);
         }
@@ -3653,7 +3653,7 @@ impl Job {
                 Err(e) => Err(e),
             }
         } else if name == ether_api::helpers::TAKE {
-            let can = matches!(&*pi, Harness::Remote(r) if r.can(crate::runner_protocol::TAKE));
+            let can = matches!(&*pi, Harness::Remote(r) if r.can(ether_runner_protocol::TAKE));
             let to = &self.r.deployment;
             match crate::helpers::take(&app, to, &self.run, &call, &ev["args"], can).await {
                 Ok(crate::helpers::Taken::Nothing(t)) => Ok(t),

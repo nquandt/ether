@@ -3,7 +3,7 @@
 //!
 //! Real nodes of one deployment run in this process, on one shared referee
 //! and bucket folder and a loopback mesh. The races of the record itself are
-//! unit tests in `src/checkpoint_key.rs`.
+//! unit tests in `crates/ether-keys/src/checkpoint_key.rs`.
 //!
 //! Each wait is on observable state; its time limit is only a guard.
 
@@ -12,14 +12,14 @@ use std::time::{Duration, Instant};
 
 use data_encoding::{BASE64, HEXLOWER};
 use ether::Node;
-use ether::checkpoint_key::{FILE, RECORD};
-use ether::runner_protocol::Down;
 use ether::step_files::Scope;
-use ether_config::checkpoint::CheckpointKey;
 use ether_config::config::NodeConfig;
+use ether_core::checkpoint::CheckpointKey;
 use ether_core::seal::{Key, id_of};
 use ether_data::model::DEPLOYMENT;
+use ether_keys::checkpoint_key::{FILE, RECORD};
 use ether_mesh::node_id;
+use ether_runner_protocol::Down;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::{Value, json};
 use tempfile::TempDir;

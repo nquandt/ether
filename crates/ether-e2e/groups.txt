@@ -13,7 +13,7 @@
 # tests cannot prove alone. A crate that no group proves is in the line `none`,
 # with the reason.
 
-all            ether ether-e2e ether-nodekit ether-config ether-core ether-data ether-api ether-bucket ether-store ether-lease ether-trust ether-mesh ether-os ether-http ether-runs
+all            ether ether-e2e ether-nodekit ether-config ether-core ether-data ether-api ether-bucket ether-store ether-lease ether-trust ether-mesh ether-os ether-http ether-runs ether-runner-protocol
 
 # - ether-speech: no group uses the voice engine. The tests of `ether` do.
 # - ether-supervisor: no group runs under it. The program `supervised_update` of
@@ -24,7 +24,7 @@ none           ether-audit ether-speech ether-supervisor
 # The run path.
 runner         ether-sandbox
 runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-testkit
-owner          ether-sandbox
+owner          ether-sandbox ether-keys
 # ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
 # models, people and ado_feeds. A connection of ether-connections carries a
 # whole run in githost; the rest is in its own tests.
@@ -41,12 +41,12 @@ takeover
 slow_open
 nodeloss       ether-sandbox
 resume         ether-sandbox
-restore        ether-sandbox
+restore        ether-sandbox ether-keys
 
 # The stores and their keys.
 storage        ether-operations
-sealed_store
-checkpoint_key
+sealed_store   ether-keys
+checkpoint_key ether-keys
 
 # The sandbox groups.
 sandbox_group  ether-sandbox

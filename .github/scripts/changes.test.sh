@@ -113,7 +113,7 @@ check "a crate for one OS" crates/ether-release/src/lib.rs "" \
   +ether-release +ether-supervisor +ether -ether-git os_crates=true
 check "a crate and docs" $'docs/guide/README.md\ncrates/ether-git/src/hosts.rs' "" \
   +ether-git +ether -ether-core
-check "an embed in a crate" crates/ether/src/runner_protocol.rs "" +ether +ether-sandbox -ether-git
+check "an embed in a crate" crates/ether-runner-protocol/src/schema.rs "" +ether +ether-sandbox -ether-git
 check "docs only" $'docs/architecture.md\nREADME.md' "" "${none[@]}" web=false
 check "web only" web/src/router.tsx "" "${none[@]}" web=true
 check "deploy only" deploy/azure/main.bicep "" "${none[@]}" web=false

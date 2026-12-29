@@ -402,8 +402,8 @@ async fn starts_at_the_same_moment_keep_the_limit() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_change_of_the_parent_goes_along() {
     use data_encoding::BASE64;
-    use ether::runner_protocol::Down;
     use ether::step_files::{Scope, for_helper, from_helper};
+    use ether_runner_protocol::Down;
 
     async fn put(node: &Node, s: &Scope, data: &str) -> String {
         let data = BASE64.encode(data.as_bytes());

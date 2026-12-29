@@ -79,7 +79,7 @@ The key that seals is derived from 1, 2 and 3 with HMAC-SHA-256 and a label of i
 
 **A node that lacks a key of the record asks a node that has it, over the mesh**: at its start, then every 10 seconds until it has the key. The connection is encrypted between the two nodes. The node checks the ID of the key that it gets. So a node that joins, or that was away when the key was made, gets it while a node that has the key runs.
 
-**Who gets the key.** The node that is asked checks all of these ([mesh.rs](../../crates/ether-mesh/src/mesh.rs), [checkpoint_key.rs](../../crates/ether/src/checkpoint_key.rs)):
+**Who gets the key.** The node that is asked checks all of these ([mesh.rs](../../crates/ether-mesh/src/mesh.rs), [checkpoint_key.rs](../../crates/ether-keys/src/checkpoint_key.rs)):
 
 - the connection proves the node key of the caller;
 - the caller shows a certificate for that node key, signed by the deployment's owner and not expired;
