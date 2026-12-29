@@ -812,6 +812,20 @@ sequenceDiagram
 
 Code for one OS (`cfg(windows)`, `cfg(unix)`, `target_os`, `std::os::`) is only in `ether-os`, `ether-supervisor` and `ether-release`; the other crates call plain functions of `ether-os`. `ether-os` does not depend on the node. The CI job `lint` checks it, tests included ([os-boundary.sh](../.github/scripts/os-boundary.sh)). So a pull request runs on Linux, and also tests those three crates on Windows and macOS (job `os`) when it changes one of them ([changes.sh](../.github/scripts/changes.sh)). A release tag and a run by hand test every crate on every OS. The installer's plans for each OS ([crates/ether/src/install/](../crates/ether/src/install/mod.rs)) are data, not code for one OS: their tests check every OS's plan on Linux.
 
+### What a pull request tests
+
+The CI job `changes` looks at the changed files ([changes.sh](../.github/scripts/changes.sh)). The jobs `lint` and `rust` then run only for the changed crates and for each crate that depends on them. Cargo gives these dependencies, so a new crate needs no change in CI.
+
+| Changed | Crates that CI checks |
+| --- | --- |
+| A file in the folder of a crate | This crate and all crates that depend on it |
+| Only docs, the web app, deploy files or version numbers | None |
+| A dependency in `Cargo.lock`, the root `Cargo.toml`, the Rust version, CI, scripts, the runner, or a file that is not known | All |
+
+- **Files outside the crates.** Some crates embed or read files from other folders, such as `runner/src/` or `web/openapi.json`. Each of these files selects all crates. The list is `hidden` in changes.sh, and its test ([changes.test.sh](../.github/scripts/changes.test.sh)) fails when an embedded file is missing there. A file that a test reads while it runs is not found by the test: add it by hand.
+- **End to end.** The job `end-to-end` runs when the change affects `ether` or `ether-bucket`. Today each crate is part of `ether`, so it runs for each change of a crate.
+- **After the merge.** On `main`, for a release and for a run by hand, all crates are tested on every OS.
+
 ## Keep this page current
 
 A pull request that changes how a part works updates this page and [architecture-drift.md](architecture-drift.md) in the same pull request. See [CONTRIBUTING.md](../CONTRIBUTING.md#architecture-changes).
