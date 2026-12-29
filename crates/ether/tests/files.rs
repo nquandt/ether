@@ -4,7 +4,7 @@
 
 use data_encoding::BASE64;
 use ether::files::{self, SavedFile};
-use ether::types::{Person, Run, Thread};
+use ether_data::types::{Person, Run, Thread};
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use serde_json::{Value, json};

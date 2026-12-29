@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 
 use serde_json::{Map, Value, json};
 
-use crate::types::BackendKind;
+use ether_data::types::BackendKind;
 
 static TABLE: LazyLock<Map<String, Value>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("pi_models.json")).expect("pi_models.json is an object")

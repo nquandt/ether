@@ -19,19 +19,15 @@ use tokio::time::Instant;
 
 use crate::Error;
 use crate::app::App;
-use crate::config::{NetworkKind, NodeConfig};
 use crate::local::{
     LeaseStatus, LocalRequest, LocalResponse, PeerStatus, Status, serve_one, socket_name,
 };
-use crate::model::DEPLOYMENT;
 use crate::runner::Runner;
-pub use crate::spaces::describe;
-use crate::spaces::{CAP_REQ, Forwarded, Spaces};
-use crate::types::{ActsAs, Agent, Deployment, Person, Project};
-use ether_install::folder::LocalInfo;
-pub use ether_install::folder::{
-    LOCK_FILE, SERVICE_STOP_TIMEOUT, data_dir_locked, find_web, node_name, show_recovery,
-};
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_core::spaces::{CAP_REQ, Forwarded, Spaces, describe};
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::{ActsAs, Agent, Deployment, Person, Project};
+use ether_install::folder::{LOCK_FILE, LocalInfo, find_web};
 
 struct Inner {
     mesh: Arc<Mesh>,
@@ -127,7 +123,7 @@ impl Node {
         cfg: &NodeConfig,
         member: Option<Membership>,
         wall: impl Wall + Clone,
-        hook: crate::spaces::OpenHook,
+        hook: ether_core::spaces::OpenHook,
     ) -> Result<Self, Error> {
         Self::start_hooked(dir, cfg, member, wall, Some(hook), None).await
     }
@@ -141,7 +137,7 @@ impl Node {
         cfg: &NodeConfig,
         member: Option<Membership>,
         wall: impl Wall + Clone,
-        group: Arc<dyn crate::sandbox::SandboxGroup>,
+        group: Arc<dyn ether_sandbox::sandbox::SandboxGroup>,
     ) -> Result<Self, Error> {
         Self::start_hooked(dir, cfg, member, wall, None, Some(group)).await
     }
@@ -151,11 +147,11 @@ impl Node {
         cfg: &NodeConfig,
         member: Option<Membership>,
         wall: impl Wall + Clone,
-        hook: Option<crate::spaces::OpenHook>,
-        group: Option<Arc<dyn crate::sandbox::SandboxGroup>>,
+        hook: Option<ether_core::spaces::OpenHook>,
+        group: Option<Arc<dyn ether_sandbox::sandbox::SandboxGroup>>,
     ) -> Result<Self, Error> {
         let mut phases = Phases::new("start");
-        let began_ms = crate::app::now_ms();
+        let began_ms = ether_data::util::now_ms();
         if !cfg.roles.control && !cfg.roles.gateway {
             return Err("a node needs the control role, the gateway role or both".into());
         }
@@ -183,7 +179,7 @@ impl Node {
         // Under the supervisor the listener is its (it stays open while the
         // version changes); else the node binds it.
         let listener = match cfg.http.parse::<std::net::SocketAddr>() {
-            Ok(a) => crate::supervised::bind(a).await?,
+            Ok(a) => ether_install::supervised::bind(a).await?,
             Err(_) => tokio::net::TcpListener::bind(&cfg.http).await?,
         };
         let http = listener.local_addr()?;
@@ -218,7 +214,7 @@ impl Node {
         }
         let speech = Arc::new(crate::speech::Speech::new(
             dir.to_path_buf(),
-            crate::container::enabled(false, &crate::container::process_env),
+            ether_config::container::enabled(false, &ether_config::container::process_env),
         ));
         let mut caps = vec![
             CAP_REQ.to_string(),
@@ -243,14 +239,16 @@ impl Node {
             .or_else(find_web)
             .filter(|d| d.join("index.html").exists());
         let (stop, stopped) = watch::channel(false);
-        let entra =
-            crate::entra_sign_in::from_config(cfg.entra.as_ref(), &crate::container::process_env)?;
+        let entra = ether_sign_in::entra_sign_in::from_config(
+            cfg.entra.as_ref(),
+            &ether_config::container::process_env,
+        )?;
         let setting = match &cfg.checkpoint_key {
             Some(k) => Some(k.clone()),
-            None => crate::container::process_env(crate::step_files::ENV_KEY)
-                .map(crate::step_files::CheckpointKey::try_from)
+            None => ether_config::container::process_env(ether_sandbox::names::ENV_KEY)
+                .map(ether_config::checkpoint::CheckpointKey::try_from)
                 .transpose()
-                .map_err(|e| format!("{}: {e}", crate::step_files::ENV_KEY))?,
+                .map_err(|e| format!("{}: {e}", ether_sandbox::names::ENV_KEY))?,
         };
         let from = crate::checkpoint_key::Sources {
             setting,
@@ -265,7 +263,7 @@ impl Node {
         }));
         let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let app = Arc::new(App {
-            core: crate::app::Core {
+            core: ether_core::facts::Core {
                 spaces: spaces.clone(),
                 node_id: mesh.id().to_string(),
                 node_name: mesh.name().to_string(),
@@ -273,7 +271,7 @@ impl Node {
                 base_url,
                 base_url_set: cfg.base_url.is_some(),
                 version: env!("CARGO_PKG_VERSION"),
-                clock: crate::app::wall_clock(),
+                clock: ether_core::facts::wall_clock(),
                 stopped: stopped.clone(),
                 deployment_id: mesh.cert().deployment.clone(),
                 company: entra.is_some(),
@@ -285,7 +283,7 @@ impl Node {
             running: running.clone(),
             git_hosts: cfg.git_hosts.clone(),
             copilot: crate::copilot::Copilot::new(cfg.copilot_hosts.clone()),
-            github_device: Arc::new(crate::device_flow::DeviceFlow::new(
+            github_device: Arc::new(ether_git::device_flow::DeviceFlow::new(
                 cfg.git_hosts.github_git(),
                 "ether-node",
             )),
@@ -293,13 +291,13 @@ impl Node {
             throttle: Default::default(),
             gateway_limits: cfg.gateway_limits,
             shelf: crate::get::Shelf::default(),
-            updater: crate::update::Updater::new(
+            updater: ether_install::update::Updater::new(
                 cfg.update_program
                     .clone()
-                    .or_else(crate::update::program_dir),
-                crate::update::supervisor(),
+                    .or_else(ether_install::update::program_dir),
+                ether_install::update::supervisor(),
                 cfg.update_seed.clone(),
-                crate::app::now_ms(),
+                ether_data::util::now_ms(),
                 cfg.roles.into(),
                 running,
             ),
@@ -451,7 +449,7 @@ impl Node {
         // The key of the stores, before the first of them opens.
         let seal_store = match cfg.seal_store {
             Some(s) => Some(s),
-            None => crate::container::process_env(crate::store_key::ENV)
+            None => ether_config::container::process_env(crate::store_key::ENV)
                 .map(|v| crate::store_key::parse_switch(&v))
                 .transpose()?,
         };
@@ -462,7 +460,7 @@ impl Node {
             instance: ether_lease::process_instance().into(),
             started: began_ms,
         };
-        let listed = app.updater.supervisor == crate::update::Supervisor::Image;
+        let listed = app.updater.supervisor == ether_install::update::Supervisor::Image;
         if listed {
             let referee = inner.referee.lock().expect("lock").clone();
             let id = mesh.id().to_string();
@@ -470,7 +468,9 @@ impl Node {
                 Ok(elder) => inner
                     .elder
                     .store(elder, std::sync::atomic::Ordering::SeqCst),
-                Err(e) => crate::log_line(&format!("the list of the copies of this node: {e}")),
+                Err(e) => {
+                    ether_data::log::log_line(&format!("the list of the copies of this node: {e}"))
+                }
             }
         }
         phases.mark("node record");
@@ -633,13 +633,13 @@ impl Node {
         let local_group = match group {
             Some(g) => Some(g),
             None => {
-                let proxy = crate::sandbox::egress::EgressProxy::new();
+                let proxy = ether_sandbox::sandbox::egress::EgressProxy::new();
                 // Only a gateway node serves a sandbox (see `crate::egress_gw`).
                 if cfg.egress.intercept && cfg.roles.gateway {
                     egress_local = proxy.set_hooks(egress.clone());
                 }
                 crate::node_group::local_group(cfg, dir, proxy)
-                    .map(|g| g as Arc<dyn crate::sandbox::SandboxGroup>)
+                    .map(|g| g as Arc<dyn ether_sandbox::sandbox::SandboxGroup>)
             }
         };
         if let Some(group) = local_group.clone() {
@@ -689,7 +689,7 @@ impl Node {
             let runner = Arc::new(Runner {
                 app: app.clone(),
                 sandbox: cfg.sandbox,
-                gateway: crate::harness::gateway_base(cfg.sandbox, gateway.port()),
+                gateway: ether_sandbox::harness::gateway_base(cfg.sandbox, gateway.port()),
                 run_lease: Duration::from_millis(cfg.run_lease_ms),
                 scheduler: cfg.scheduler,
                 pr_poll: Duration::from_millis(cfg.pr_poll_ms),
@@ -741,7 +741,7 @@ impl Node {
                             _ = stopped.changed() => return,
                         }
                         tokio::select! {
-                            _ = app.updater.tick(&app, crate::app::now_ms()) => {}
+                            _ = app.updater.tick(&app, ether_data::util::now_ms()) => {}
                             _ = ending.wait_for(|s| *s) => return,
                         }
                     }
@@ -758,7 +758,7 @@ impl Node {
         })?;
         fs::write(dir.join("local.json"), info)?;
         phases.mark("tasks and socket");
-        crate::log_line(&phases.line());
+        ether_data::log::log_line(&phases.line());
         let _ = ready.send(());
         Ok(Node {
             inner,
@@ -803,7 +803,9 @@ impl Node {
         let id = self.inner.mesh.id().to_string();
         let referee = self.inner.referee.lock().expect("lock").clone();
         crate::handover::run(&referee, &id, &self.app().traffic, &self.me).await;
-        crate::log_line("a newer copy of this node has the traffic and asked for the leases");
+        ether_data::log::log_line(
+            "a newer copy of this node has the traffic and asked for the leases",
+        );
     }
 
     /// Takes part in the lease of each personal space that this node may
@@ -900,7 +902,7 @@ impl Node {
                 let id = self.inner.mesh.id().to_string();
                 let leave = crate::handover::leave(&referee, &id, &self.me);
                 if let Ok(Err(e)) = tokio::time::timeout(self.stop_drain, leave).await {
-                    crate::log_line(&format!("the list of the copies of this node: {e}"));
+                    ether_data::log::log_line(&format!("the list of the copies of this node: {e}"));
                 }
             }
         };
@@ -910,7 +912,7 @@ impl Node {
             eprintln!("stop: the mesh did not shut down in time; left it");
         }
         phases.mark("mesh");
-        crate::log_line(&phases.line());
+        ether_data::log::log_line(&phases.line());
     }
 }
 
@@ -1046,7 +1048,7 @@ struct NodeRecord {
     cert: ether_mesh::Cert,
     addr: ether_mesh::EndpointAddr,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    capacity: Option<crate::sandbox::Capacity>,
+    capacity: Option<ether_sandbox::sandbox::Capacity>,
 }
 
 fn record_key(id: &str) -> String {
@@ -1055,27 +1057,27 @@ fn record_key(id: &str) -> String {
 
 /// The sandbox capacity of this node now, with the free slots and the time
 /// of this moment.
-pub(crate) fn capacity_now(app: &App) -> Option<crate::sandbox::Capacity> {
+pub(crate) fn capacity_now(app: &App) -> Option<ether_sandbox::sandbox::Capacity> {
     let mut c = app.board.mine()?;
     c.image_missing = app.image_missing.load(std::sync::atomic::Ordering::SeqCst);
     c.free = crate::dispatch::free(&c, crate::runner::running_count(app));
     let (idle, suspended) = app.keeper.count();
     c.idle = idle as u32;
     c.suspended = suspended as u32;
-    c.at = crate::app::now_ms();
+    c.at = ether_data::util::now_ms();
     Some(c)
 }
 
 /// The sandbox group's background work (see `Node::start`).
 async fn sandbox_group_loop(
     inner: Arc<Inner>,
-    group: Arc<dyn crate::sandbox::SandboxGroup>,
-    kind: crate::harness::SandboxKind,
+    group: Arc<dyn ether_sandbox::sandbox::SandboxGroup>,
+    kind: ether_sandbox::harness::SandboxKind,
     deployment: String,
     node: String,
     stopped: &mut watch::Receiver<bool>,
 ) {
-    use crate::sandbox::sweep;
+    use ether_sandbox::sandbox::sweep;
     let lookup = {
         let app = inner.app.clone();
         move |space: String, run: String, sandbox: String| {
@@ -1084,7 +1086,7 @@ async fn sandbox_group_loop(
         }
     };
     match sweep::sweep_own(&*group, &deployment, &node, lookup.clone()).await {
-        Ok(gone) if !gone.is_empty() => crate::log_line(&format!(
+        Ok(gone) if !gone.is_empty() => ether_data::log::log_line(&format!(
             "sandboxes of an earlier start removed: {}",
             gone.len()
         )),
@@ -1139,7 +1141,7 @@ async fn sandbox_group_loop(
 async fn publish(
     referee: &Bucket,
     mesh: &Mesh,
-    capacity: Option<crate::sandbox::Capacity>,
+    capacity: Option<ether_sandbox::sandbox::Capacity>,
 ) -> Result<(), String> {
     let rec = NodeRecord {
         cert: mesh.signed_cert(),
@@ -1334,7 +1336,7 @@ impl Inner {
                 if let Err(e) = self.lease(p.space.clone()).await {
                     eprintln!("{}: lease failed: {e}", p.space);
                 }
-            } else if crate::spaces::is_personal(&p.space) {
+            } else if ether_core::spaces::is_personal(&p.space) {
                 // The opt-in is about personal spaces only. A space of the
                 // node's config stays: the next request would join it again,
                 // and the node would leave it again, without end.
@@ -1515,7 +1517,7 @@ impl Inner {
     async fn move_store(self: &Arc<Self>, job: crate::storage::Job) {
         let res = self.try_move(job).await;
         self.app.storage.update(|s| {
-            s.finished = Some(crate::app::now_ms());
+            s.finished = Some(ether_data::util::now_ms());
             match res {
                 Ok(()) => {
                     s.state = "done".into();
@@ -1674,8 +1676,8 @@ impl Inner {
         let dir = self.app.data_dir.clone();
         storage::save_keys(&dir, &job.keys).map_err(|e| format!("save the credential: {e}"))?;
         if dir.join("config.json").exists() {
-            let mut cfg =
-                crate::config::NodeConfig::load(&dir).map_err(|e| format!("read config: {e}"))?;
+            let mut cfg = ether_config::config::NodeConfig::load(&dir)
+                .map_err(|e| format!("read config: {e}"))?;
             cfg.referee = job.to.clone();
             cfg.bucket = None;
             cfg.save(&dir).map_err(|e| format!("save config: {e}"))?;
@@ -1734,7 +1736,7 @@ impl Inner {
             // A company's Ether pairs no computer: its services find each
             // other through the store.
             LocalRequest::Ticket | LocalRequest::Join(_) if self.app.company() => {
-                LocalResponse::Error(crate::entra_sign_in::JOIN_OFF.into())
+                LocalResponse::Error(ether_sign_in::entra_sign_in::JOIN_OFF.into())
             }
             LocalRequest::Ticket => LocalResponse::Ticket(self.mesh.ticket().to_string()),
             LocalRequest::Join(text) => match text.parse::<Ticket>() {
@@ -2120,7 +2122,7 @@ async fn sync_issuer(spaces: &Spaces, issuer: &crate::issuer::Issuer) {
 /// through each known peer (only the leader applies it), until one takes it.
 async fn publish_through_peers(mesh: &Mesh, issuer: &crate::issuer::Issuer) {
     let own = issuer.own().clone();
-    let ask = crate::spaces::Ask::Write(crate::model::put_cmd(&own));
+    let ask = ether_core::spaces::Ask::Write(ether_data::model::put_cmd(&own));
     let body = serde_json::to_vec(&ask).expect("asks serialize");
     for p in mesh.peers() {
         let call = mesh.app_call(p.id, DEPLOYMENT, body.clone());
@@ -2145,6 +2147,7 @@ async fn publish_through_peers(mesh: &Mesh, issuer: &crate::issuer::Issuer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_install::folder::SERVICE_STOP_TIMEOUT;
     use ether_lease::{Clock, FOLLOW_POLL, MemStore};
 
     /// A clock on tokio's time, so that the paused test clock moves it.
@@ -2157,10 +2160,10 @@ mod tests {
         }
     }
 
-    type TestStore = ether_store::SpaceStore<crate::model::Model, MemStore>;
+    type TestStore = ether_store::SpaceStore<ether_data::model::Model, MemStore>;
 
-    fn a_write(n: u64) -> crate::model::Cmd {
-        crate::model::Cmd::Lease {
+    fn a_write(n: u64) -> ether_data::model::Cmd {
+        ether_data::model::Cmd::Lease {
             id: format!("w{n}"),
             node: "x".into(),
             now: n,
@@ -2462,7 +2465,7 @@ mod tests {
         p.push("http", Duration::from_millis(3));
         p.push("mesh", Duration::from_millis(100));
         assert_eq!(p.line(), "stop: http 3 ms, mesh 100 ms (total 103 ms)");
-        assert!(MESH_ALONE < crate::config::STOP_DRAIN);
+        assert!(MESH_ALONE < ether_config::config::STOP_DRAIN);
     }
 
     /// The service managers wait longer than a stop with the default config
@@ -2518,7 +2521,10 @@ mod tests {
         let back: NodeRecord = serde_json::from_value(with).expect("a new record reads");
         let c = back.capacity.expect("capacity");
         assert_eq!((c.slots, c.free), (4, 3));
-        assert_eq!(c.kinds, vec![crate::harness::SandboxKind::Microsandbox]);
+        assert_eq!(
+            c.kinds,
+            vec![ether_sandbox::harness::SandboxKind::Microsandbox]
+        );
         assert_eq!(c.labels, vec!["gpu".to_string()]);
     }
 }

@@ -8,8 +8,6 @@
 //! newest manifest in the run's `runstate`. It encrypts the pieces of secret
 //! files, and removes what no manifest names any more.
 
-pub use ether_config::checkpoint::CheckpointKey;
-pub use ether_sandbox::names::ENV_KEY;
 use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,8 +23,8 @@ use tokio::sync::{Semaphore, mpsc};
 
 use crate::app::App;
 use crate::runner_protocol::{Down, StageFiles, TakeRepo};
-use crate::spaces::{Res, SpaceError};
-use crate::types::{Run, Thread};
+use ether_core::spaces::{Res, SpaceError};
+use ether_data::types::{Run, Thread};
 
 /// The largest saved file.
 pub const MAX_FILE: u64 = 20 << 20;
@@ -195,7 +193,7 @@ impl Scope {
             return Err("size");
         }
         let kind = if sealed { 's' } else { 'p' };
-        let r = format!("{kind}{}", crate::app::random_hex(16));
+        let r = format!("{kind}{}", ether_data::util::random_hex(16));
         let at = self
             .at(&r)
             .ok_or_else(|| self.log("no place for the thread"))?;
@@ -365,7 +363,7 @@ pub(crate) async fn save_out(
     let prefix = out_prefix(space, thread).ok_or("no place for the thread")?;
     let mut refs: Vec<String> = Vec::new();
     for piece in data.chunks(MAX_PIECE) {
-        let r = format!("p{}", crate::app::random_hex(16));
+        let r = format!("p{}", ether_data::util::random_hex(16));
         if let Err(e) = store_plain(app, space, &format!("{prefix}{r}"), piece).await {
             // The failed one too: its answer may be lost.
             refs.push(r);
@@ -454,7 +452,7 @@ pub async fn stage(app: &App, state: &Value, helper: bool) -> StageFiles {
 
 /// The `files` that the next run of a thread starts with.
 ///
-/// `finished` are the repositories ([`crate::types::RunRepo::key`]) whose
+/// `finished` are the repositories ([`ether_data::types::RunRepo::key`]) whose
 /// saved change and commits are finished work: their PR is merged or closed.
 pub fn carried(state: &Value, finished: &[String]) -> Value {
     match &state["files"] {
@@ -804,6 +802,7 @@ pub async fn forget(app: &App, space: &str, thread: &str) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_config::checkpoint::CheckpointKey;
 
     fn scope() -> Scope {
         Scope {

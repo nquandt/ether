@@ -17,19 +17,22 @@
 //! The decisions are pure functions of the time that the caller gives
 //! ([`due`], [`fate`]); [`tick`] takes the time as an argument too.
 
-pub use ether_data::util::{iso_of, ms_of_iso};
-pub use ether_git::events::HostEvent;
+use ether_data::util::iso_of;
+use ether_git::events::HostEvent;
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
 use crate::api::MayStart;
 use crate::app::*;
 use crate::authors::{Check, Verdict};
-use crate::model::DEPLOYMENT;
 use crate::outside;
-use crate::runner::{Host, git_conn, start_run_once, title_of};
-use crate::spaces::{Res, SpaceError};
-use crate::types::*;
+use crate::runner::{git_conn, start_run_once, title_of};
+use ether_core::facts::refused;
+use ether_core::spaces::{Res, SpaceError};
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::*;
+use ether_data::util::{key_id, now_ms, sha256_hex};
+use ether_git::hosts::Host;
 
 /// A gap longer than this is a pause, not a failover. A schedule time or an
 /// event that waited longer is "late" and shows in the Inbox.
@@ -639,6 +642,7 @@ pub(crate) async fn fire(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_data::util::ms_of_iso;
 
     const H: u64 = 3_600_000;
     const T: u64 = 4_102_444_800_000; // 2100-01-01T00:00:00Z

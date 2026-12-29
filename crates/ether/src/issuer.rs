@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
-use crate::model::Obj;
+use ether_data::model::Obj;
 
 /// The issuer key of the node, in the data folder.
 pub const KEY_FILE: &str = "issuer.key";
@@ -343,7 +343,7 @@ impl AssertionSigner for Issuer {
             "iat": now,
             "nbf": now,
             "exp": now + life,
-            "jti": crate::app::random_hex(16),
+            "jti": ether_data::util::random_hex(16),
         }))
     }
 }
@@ -378,7 +378,7 @@ pub async fn trust(app: &crate::app::App, text: &str) -> Result<NodeKey, String>
     let now = app.storage.wall();
     let key = offer.check(&ours, now, &mesh.removals())?;
     app.spaces
-        .put(crate::model::DEPLOYMENT, &key)
+        .put(ether_data::model::DEPLOYMENT, &key)
         .await
         .map_err(|e| e.to_string())?;
     if let Some(i) = app.storage.issuer() {

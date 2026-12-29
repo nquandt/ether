@@ -29,10 +29,11 @@ use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{ApiError, Fail, S, bad};
+use crate::api::{Fail, S, bad};
 use crate::app::App;
+use ether_api::setup::ApiError;
 
-pub use ether_install::reach::*;
+use ether_install::reach::*;
 
 /// How long the node keeps the stream open after the first event.
 const HOLD: Duration = Duration::from_secs(10);

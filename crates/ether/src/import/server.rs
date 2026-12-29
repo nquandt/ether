@@ -16,15 +16,18 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use super::{ImportMessage, ToolLine, sha};
-use crate::api::{ApiError, Fail, Me, R, bad, not_found, readable_project, writable};
-use crate::app::{App, key_id, now_ms};
+use super::{ImportMessage, sha};
+use crate::api::{Fail, Me, R, bad, not_found, readable_project, writable};
+use crate::app::App;
 use crate::files::{self, SavedFile, ThreadFile};
-use crate::model::{Cmd, insert_cmd, patch_cmd, put_cmd};
-use crate::spaces::SpaceError;
-use crate::types::{
+use ether_api::setup::ApiError;
+use ether_core::spaces::SpaceError;
+use ether_data::model::{Cmd, insert_cmd, patch_cmd, put_cmd};
+use ether_data::parts::ToolLine;
+use ether_data::types::{
     AuthorKind, Imported, ItemState, Message, Person, Project, Thread, ThreadState, WorkItem,
 };
+use ether_data::util::{key_id, now_ms};
 
 /// The capability of a node that knows these paths.
 pub const CAP_IMPORT: &str = "import/1";
@@ -303,7 +306,7 @@ async fn import_file(
     if all.iter().any(|f| f.file.id == fid) {
         return done(0, 1);
     }
-    let name = files::clean_name(&b.name);
+    let name = ether_api::file_names::clean_name(&b.name);
     let mine = || all.iter().filter(|f| f.file.name == name);
     let last = mine().max_by_key(|f| f.file.version);
     if last.is_some_and(|f| f.file.sha256 == b.sha256) {

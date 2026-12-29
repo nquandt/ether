@@ -22,12 +22,12 @@ use serde_json::Value;
 use tokio::sync::watch;
 use utoipa::ToSchema;
 
-use crate::app::{App, new_id, now_ms, sha256_hex};
-use crate::config::CopilotHosts;
-pub use crate::device_flow::SignInState;
-use crate::device_flow::{DeviceFlow, Poll};
-use crate::model::DEPLOYMENT;
-use crate::types::{Backend, BackendKind};
+use crate::app::App;
+use ether_config::config::CopilotHosts;
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::{Backend, BackendKind};
+use ether_data::util::{new_id, now_ms, sha256_hex};
+use ether_git::device_flow::{DeviceFlow, Poll, SignInState};
 
 /// The OAuth client ID of the device sign-in.
 const CLIENT_ID: &str = "Iv1.b507a08c87ecfe98";

@@ -2,8 +2,8 @@
 //! the deployment, and `ether setup`): the parts that it found, one line for
 //! each. No secret: a store shows as [`ether_bucket::Location::public`].
 
-use crate::NodeConfig;
-use crate::harness::SandboxKind;
+use ether_config::config::NodeConfig;
+use ether_sandbox::harness::SandboxKind;
 
 /// What each sandbox gets (see `harness::Pi::start`).
 const EACH: &str = "each with 2 cores and 4 GB of memory";
@@ -112,7 +112,7 @@ mod tests {
         let store: Location = "azure+https://example.blob.core.windows.net/ether?sig=hidden"
             .parse()
             .unwrap();
-        let mut cfg = NodeConfig::new(store, vec![], crate::NetworkKind::Direct);
+        let mut cfg = NodeConfig::new(store, vec![], ether_config::config::NetworkKind::Direct);
         let text = lines("1.0.0", &places(&cfg)).join("\n");
         assert_eq!(
             text,

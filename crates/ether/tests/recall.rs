@@ -4,9 +4,10 @@
 //! The node has no run slots, so no run starts and the test needs no Docker
 //! and no Pi.
 
+use ether::Node;
 use ether::gateway::{self, Route};
-use ether::types::BackendKind;
-use ether::{NetworkKind, Node, NodeConfig};
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_data::types::BackendKind;
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;

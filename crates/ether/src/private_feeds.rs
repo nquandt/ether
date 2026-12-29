@@ -36,12 +36,14 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::ado_feeds::{BACK, SENT, refuse};
-use crate::api::{ApiError, Fail, Me, R, S, bad, forbidden, not_found};
-use crate::app::{App, new_id, now_ms};
-use crate::model::{Cmd, DEPLOYMENT};
+use crate::api::{Fail, Me, R, S, bad, forbidden, not_found};
+use crate::app::App;
 use crate::problems::Ear;
-use crate::spaces::Res;
-use crate::types::{FeedAuth, Person, PrivateFeed, Project, Run};
+use ether_api::setup::ApiError;
+use ether_core::spaces::Res;
+use ether_data::model::{Cmd, DEPLOYMENT};
+use ether_data::types::{FeedAuth, Person, PrivateFeed, Project, Run};
+use ether_data::util::{new_id, now_ms};
 
 /// The capability of a node that knows the routes of this module.
 pub const CAP_PRIVATE_FEEDS: &str = "private-feeds/1";
@@ -543,7 +545,7 @@ fn checked_host(host: &str) -> Result<String, String> {
     if h.starts_with("*.") {
         return Err("a private feed has one full host name, with no *".into());
     }
-    crate::feeds::check_host(&h)?;
+    ether_config::feeds::check_host(&h)?;
     Ok(h)
 }
 

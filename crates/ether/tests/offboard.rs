@@ -5,10 +5,11 @@
 //! starts, so no Docker and no Pi). `offboard::resume` is called by the test
 //! where the order matters, so no test waits for a timer.
 
-use ether::model::DEPLOYMENT;
+use ether::Node;
 use ether::offboard;
-use ether::types::*;
-use ether::{NetworkKind, Node, NodeConfig};
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::*;
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -430,7 +431,7 @@ async fn a_removal_ends_all_that_the_person_has_and_keeps_the_history() {
     assert_eq!(members(&mine).await, [ana_id.as_str()]);
 
     // The schedule of the agent's project starts work; his own does not.
-    let far = ether::app::now_ms() + 90 * 60_000;
+    let far = ether_data::util::now_ms() + 90 * 60_000;
     let t = ether::triggers::tick(node.app(), far).await.unwrap();
     assert_eq!(t.threads.len(), 1, "{t:?}");
     let th = sp.get::<Thread>(&team_space, &t.threads[0]).await.unwrap();

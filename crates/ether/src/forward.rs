@@ -36,8 +36,8 @@ use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
 use crate::app::App;
-use crate::model::DEPLOYMENT;
-use crate::spaces::FORWARD_LIMIT;
+use ether_core::spaces::FORWARD_LIMIT;
+use ether_data::model::DEPLOYMENT;
 
 /// The capability of a node that takes whole requests with the person's
 /// proof (see [`Envelope::proof`]).
@@ -140,7 +140,7 @@ fn needs(path: &str) -> Option<&'static str> {
 }
 
 fn unavailable(msg: impl Into<String>) -> Response {
-    let body = crate::api::ApiError {
+    let body = ether_api::setup::ApiError {
         code: "unavailable".into(),
         message: msg.into(),
     };

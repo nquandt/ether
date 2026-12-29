@@ -13,16 +13,16 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use ether::sandbox::aca::{AcaGroup, AcaOpts, LABEL_NAME};
-use ether::sandbox::conformance::{self, Env};
-use ether::sandbox::{
-    EgressPolicy, GroupError, LABEL_DEPLOYMENT, Route, SandboxGroup, SandboxKind, SandboxRef,
-    SandboxSpec, SandboxState, Secret, Size, labels, sandbox_name,
-};
 use ether_aca::auth::StaticToken;
 use ether_aca::{AcaClient, GroupId, RetryPolicy};
 use ether_bucket::CachedToken;
 use ether_bucket::token::system_clock;
+use ether_sandbox::sandbox::aca::{AcaGroup, AcaOpts, LABEL_NAME};
+use ether_sandbox::sandbox::conformance::{self, Env};
+use ether_sandbox::sandbox::{
+    EgressPolicy, GroupError, LABEL_DEPLOYMENT, Route, SandboxGroup, SandboxKind, SandboxRef,
+    SandboxSpec, SandboxState, Secret, Size, labels, sandbox_name,
+};
 use serde_json::{Value, json};
 
 const GROUP: &str =
@@ -362,7 +362,7 @@ async fn start() -> (Arc<Fake>, AcaGroup) {
         AcaOpts {
             poll: Duration::from_millis(1),
             // What the node sets for the default keep window of 48 h.
-            delete_after: ether::kept::delete_after(48 * 3_600_000),
+            delete_after: ether_sandbox::names::delete_after(48 * 3_600_000),
             ..AcaOpts::default()
         },
     );
@@ -706,7 +706,7 @@ async fn set_egress_and_stage_file_send_what_the_service_reads() {
 async fn the_driver_passes_the_conformance_suite_on_the_fake() {
     let (_, g) = start().await;
     let e = Env {
-        deployment: format!("conf{}", ether::app::random_hex(6)),
+        deployment: format!("conf{}", ether_data::util::random_hex(6)),
         node: "node_conformance".into(),
         kind: SandboxKind::Aca,
         image: "public:ubuntu".into(),

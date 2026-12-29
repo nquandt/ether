@@ -2,9 +2,9 @@
 //! enter a sandbox; the sandbox is the point of identity.
 //!
 //! Every call from a sandbox goes out through a proxy: the node's egress
-//! proxy for a local group ([`crate::sandbox::egress`]), the platform's
+//! proxy for a local group ([`ether_sandbox::sandbox::egress`]), the platform's
 //! egress proxy for the ACA group. A call to a **ruled host** (GitHub,
-//! Azure DevOps, a configured package feed: [`ruled_hosts`]) comes here
+//! Azure DevOps, a configured package feed: [`ether_config::ruled::ruled_hosts`]) comes here
 //! decrypted, with the sandbox's egress key (never in the sandbox):
 //!
 //! - locally the proxy terminates TLS with a leaf of the deployment's egress
@@ -40,11 +40,11 @@
 //! - anything else on a ruled host: 403.
 //!
 //! Each sandbox connection leaves an `egresscall` record
-//! ([`crate::types::EgressCall`]).
+//! ([`ether_data::types::EgressCall`]).
 
-pub use ether_config::ruled::{ADO, ADO_OLD, RuledKind, kind_of, ruled_hosts};
-pub use ether_git::hosts::{GITHUB, GITHUB_API};
-pub use ether_sandbox::names::{HOST_HEADER, KEY_HEADER};
+use ether_config::ruled::{RuledKind, kind_of};
+use ether_git::hosts::{GITHUB, GITHUB_API};
+use ether_sandbox::names::{HOST_HEADER, KEY_HEADER};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -53,18 +53,19 @@ use axum::http::{HeaderMap, HeaderName, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use crate::app::App;
-use crate::config::{EgressConfig, FeedHost};
 use crate::egress_ca::DeploymentCa;
 use crate::git_route::GitCred;
-use crate::github_public::{self, FILE_HOSTS, Kind, SIGNING_HOSTS};
+use crate::github_public::{self, Kind};
 use crate::private_feeds::Found;
-use crate::sandbox::egress::{EgressHooks, EgressRecord, RuledCall, host_matches};
-use crate::types::GitHost;
+use ether_config::config::{EgressConfig, FeedHost};
+use ether_config::github_public::{FILE_HOSTS, SIGNING_HOSTS};
+use ether_data::types::GitHost;
+use ether_sandbox::sandbox::egress::{EgressHooks, EgressRecord, RuledCall, host_matches};
 
 /// What `host` is for a deployment. A file host of GitHub that is a feed too
 /// stays a feed. The signing roots are read like a feed, with public GitHub.
 fn kind_in(host: &str, cfg: &EgressConfig) -> Option<RuledKind> {
-    if !cfg.ado_feeds.is_empty() && crate::ado_feeds::is_host(host) {
+    if !cfg.ado_feeds.is_empty() && ether_config::ado_feeds::is_host(host) {
         return Some(RuledKind::AdoFeed);
     }
     kind_of(host, &cfg.feeds).or_else(|| {
@@ -185,7 +186,7 @@ pub fn rest_allowed(public: &str, host: &str, method: &Method, path: &str) -> Re
 
 /// The sandbox of a ruled call, its run's Git host and its repository. The
 /// identity is the sandbox's own: the one bound to it at its create
-/// ([`crate::types::SandboxIdentity`], found by
+/// ([`ether_data::types::SandboxIdentity`], found by
 /// [`crate::identity::token_for_sandbox`]); never the node's.
 #[derive(Clone, Debug)]
 pub struct RuledSandbox {
@@ -294,7 +295,7 @@ impl CredentialSource for GitConnections {
         crate::identity::public_read_token(&self.app, &sandbox.sandbox, &sandbox.repo)
             .await
             .unwrap_or_else(|e| {
-                crate::log_line(&format!("egress: no token for public reads: {e}"));
+                ether_data::log::log_line(&format!("egress: no token for public reads: {e}"));
                 None
             })
     }
@@ -325,7 +326,7 @@ pub(crate) async fn conn_credential(
             .unwrap_or_default()
     };
     Ok(match &h {
-        crate::runner::Host::Github(gh) => Credential {
+        ether_git::hosts::Host::Github(gh) => Credential {
             authorization: match purpose {
                 Purpose::Git => git_header(gh.git_auth(repo, &token).1),
                 Purpose::Rest => format!("Bearer {token}"),
@@ -333,10 +334,10 @@ pub(crate) async fn conn_credential(
             api: app.git_hosts.github_api(),
             public_api: format!("https://{GITHUB_API}"),
         },
-        crate::runner::Host::Ado(a) => Credential {
+        ether_git::hosts::Host::Ado(a) => Credential {
             authorization: git_header(a.git_auth(repo, &token).1),
             api: a.org_url().trim_end_matches('/').to_string(),
-            public_api: crate::ado::public_org(a.org_url()),
+            public_api: ether_git::ado::public_org(a.org_url()),
         },
     })
 }
@@ -464,7 +465,7 @@ impl NodeEgress {
         // refused a wrong name before.
         match cfg.all_feeds() {
             Ok(f) => cfg.feeds = f,
-            Err(e) => crate::log_line(&format!("egress.packages: {e}")),
+            Err(e) => ether_data::log::log_line(&format!("egress.packages: {e}")),
         }
         app.private_feeds.set_resolve(&cfg.resolve);
         let http =
@@ -495,19 +496,20 @@ impl NodeEgress {
     pub async fn ca(&self) -> Result<Arc<DeploymentCa>, String> {
         self.ca
             .get_or_try_init(|| async {
-                let vault =
-                    crate::container::KeyVaultSettings::from_env(&|k: &str| std::env::var(k).ok())?
-                        .map(|s| {
-                            crate::container::KeyVault::managed(&s.url, &|k: &str| {
-                                std::env::var(k).ok()
-                            })
-                        });
+                let vault = ether_config::container::KeyVaultSettings::from_env(&|k: &str| {
+                    std::env::var(k).ok()
+                })?
+                .map(|s| {
+                    ether_sign_in::key_vault::KeyVault::managed(&s.url, &|k: &str| {
+                        std::env::var(k).ok()
+                    })
+                });
                 let ca = crate::egress_ca::load(
                     &self.app,
                     &self.deployment,
                     vault
                         .as_ref()
-                        .map(|v| v as &dyn crate::container::SecretStore),
+                        .map(|v| v as &dyn ether_sign_in::key_vault::SecretStore),
                 )
                 .await?;
                 Ok::<_, String>(Arc::new(ca))
@@ -520,7 +522,7 @@ impl NodeEgress {
     /// egress key `call` holds.
     pub async fn serve_ruled(&self, call: RuledCall, req: Request) -> Response {
         let refuse = |status: StatusCode, why: String| {
-            crate::log_line(&format!("egress: {} refused: {why}", call.host));
+            ether_data::log::log_line(&format!("egress: {} refused: {why}", call.host));
             (status, format!("egress: {why}\n")).into_response()
         };
         let Some(key) = call.key.as_ref().map(|k| k.expose().to_string()) else {
@@ -854,7 +856,7 @@ impl NodeEgress {
     /// sandbox never writes to a feed.
     async fn feed(&self, host: &str, feed: &FeedHost, req: Request) -> Response {
         if req.method() != Method::GET && req.method() != Method::HEAD {
-            crate::log_line(&format!(
+            ether_data::log::log_line(&format!(
                 "egress: {host} refused: {} on a feed",
                 req.method()
             ));
@@ -878,7 +880,7 @@ impl NodeEgress {
         if let Some(only) = &feed.path
             && !under(&url, base.trim_end_matches('/'), only)
         {
-            crate::log_line(&format!("egress: {host} refused: a path not under {only}"));
+            ether_data::log::log_line(&format!("egress: {host} refused: a path not under {only}"));
             return (
                 StatusCode::FORBIDDEN,
                 format!("egress: only {only} is allowed on {host}\n"),
@@ -1017,7 +1019,7 @@ impl EgressHooks for NodeEgress {
 
     fn audit(&self, rec: EgressRecord) {
         if rec.result.starts_with("refused") {
-            crate::log_line(&format!(
+            ether_data::log::log_line(&format!(
                 "egress: {} {}:{} {}",
                 rec.sandbox, rec.host, rec.port, rec.result
             ));
@@ -1050,7 +1052,7 @@ pub fn rewritten(req: &Request) -> Option<RuledCall> {
             named
         } else {
             // The call is refused then: say what came.
-            crate::log_line(&format!(
+            ether_data::log::log_line(&format!(
                 "egress: a call on the rule {ruled} names the host {named:?}, which does not match"
             ));
             String::new()
@@ -1060,7 +1062,7 @@ pub fn rewritten(req: &Request) -> Option<RuledCall> {
     };
     Some(RuledCall {
         sandbox: String::new(),
-        key: Some(crate::sandbox::Secret::new(key)),
+        key: Some(ether_sandbox::sandbox::Secret::new(key)),
         host,
         plain: false,
     })
@@ -1088,7 +1090,7 @@ pub async fn middleware(
 
 /// A random egress key for a sandbox.
 pub fn new_key() -> String {
-    format!("egk_{}", crate::app::random_hex(24))
+    format!("egk_{}", ether_data::util::random_hex(24))
 }
 
 /// The CA certificate as the sandbox's environment carries it (base64 of
@@ -1101,6 +1103,7 @@ pub fn ca_env(pem: &str) -> String {
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+    use ether_config::ruled::ruled_hosts;
 
     #[test]
     fn the_ruled_hosts_and_their_kinds() {
@@ -1163,13 +1166,13 @@ mod tests {
         for h in crate::github_public::STORAGE {
             assert_eq!(kind_in(h, &cfg), None);
         }
-        cfg.github = crate::github_public::PublicGithub::Off;
+        cfg.github = ether_config::github_public::PublicGithub::Off;
         for h in FILE_HOSTS.into_iter().chain(SIGNING_HOSTS) {
             assert_eq!(kind_in(h, &cfg), None);
             assert!(!ruled_hosts(&cfg).iter().any(|r| r == h));
         }
         // A deployment that made it a feed keeps the feed.
-        cfg.feeds = crate::feeds::parse("raw.githubusercontent.com").unwrap();
+        cfg.feeds = ether_config::feeds::parse("raw.githubusercontent.com").unwrap();
         cfg.github = Default::default();
         assert!(matches!(
             kind_in("raw.githubusercontent.com", &cfg),

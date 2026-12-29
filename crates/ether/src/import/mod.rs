@@ -18,7 +18,7 @@ pub mod clean;
 pub mod review;
 pub mod server;
 
-pub use ether_data::parts::{READ_ONLY, ToolLine};
+use ether_data::parts::ToolLine;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
-use crate::types::{AuthorKind, GitHost, ItemState};
+use ether_data::types::{AuthorKind, GitHost, ItemState};
 
 /// The version of the bundle format that this program writes and reads.
 pub const FORMAT: u32 = 1;
@@ -183,7 +183,7 @@ impl Bundle {
     /// Adds a file of a thread, once for each content in a row.
     pub fn add_file(&mut self, id: &str, thread: &str, name: &str, created: u64, data: Vec<u8>) {
         let sha256 = sha(&data);
-        let name = crate::files::clean_name(name);
+        let name = ether_api::file_names::clean_name(name);
         let last = self
             .files
             .iter()
@@ -312,7 +312,7 @@ impl Bundle {
             write_json(&dir.join("work").join(file_of(&i.id, "json")), i)?;
         }
         for n in &self.notes {
-            let name = crate::files::clean_name(&n.name);
+            let name = ether_api::file_names::clean_name(&n.name);
             write(&dir.join("notes").join(name), &n.text)?;
         }
         for (k, v) in &self.bytes {

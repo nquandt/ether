@@ -14,11 +14,13 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use ether::gateway::{self, GatewayLimits, Route, RunAudit};
+use ether::Node;
+use ether::gateway::{self, Route, RunAudit};
 use ether::runner_conn::{self, Expect, Incoming, Pins, RunnerConn};
-use ether::runner_protocol::{Checkpoint, CkptReason, Down, Stage, Tool, Up};
-use ether::types::{BackendKind, GatewayCall};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::runner_protocol::{Checkpoint, CkptReason, Down, Stage, Up};
+use ether_api::tools::Tool;
+use ether_config::config::{GatewayLimits, NetworkKind, NodeConfig};
+use ether_data::types::{BackendKind, GatewayCall};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use futures_util::{SinkExt, StreamExt};
@@ -194,7 +196,7 @@ async fn a_run_over_the_runner_connection() {
     let mut runner = tokio::process::Command::new("node")
         .arg(root().join("runner/src/main.ts"))
         // Not the proxy of a sandbox that this test itself runs in.
-        .env_remove(ether::sandbox::EGRESS_ENV)
+        .env_remove(ether_sandbox::sandbox::EGRESS_ENV)
         .env("ETHER_RUNNER_URL", format!("ws://{gw}/runner"))
         .env("ETHER_RUNNER_TOKEN", runner_token)
         .env("ETHER_RUNNER_RUN", run)

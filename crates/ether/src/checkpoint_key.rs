@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::BASE64;
-pub use ether_core::seal::{Key, id_of};
+use ether_core::seal::{Key, id_of};
 use ether_data::util::hmac;
 use ether_lease::{Cond, ObjectStore, StoreError};
 use ether_mesh::{AppHandler, Mesh};
@@ -29,9 +29,9 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use serde::{Deserialize, Serialize};
 
-use crate::entra_sign_in::Entra;
-use crate::model::DEPLOYMENT;
-use crate::step_files::CheckpointKey;
+use ether_config::checkpoint::CheckpointKey;
+use ether_data::model::DEPLOYMENT;
+use ether_sign_in::entra_sign_in::Entra;
 
 /// The file in the data folder: one key per line, base64.
 pub const FILE: &str = "checkpoint.key";
@@ -271,7 +271,7 @@ impl Keys {
                     Err(e) => return Err(e.to_string()),
                 }
                 if let Some(k) = made {
-                    crate::log_line(&format!(
+                    ether_data::log::log_line(&format!(
                         "made the key that seals saved secret files (key {})",
                         id_of(&k)
                     ));
@@ -333,7 +333,7 @@ impl Keys {
             self.say(&e);
             return false;
         }
-        crate::log_line(&format!(
+        ether_data::log::log_line(&format!(
             "got the key that seals saved secret files from another node (key {})",
             ids.join(", ")
         ));
@@ -420,8 +420,8 @@ impl<H: AppHandler> AppHandler for Handler<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entra_sign_in::{EntraConfig, EntraCredential, TokenKeySource};
     use ether_lease::{MemStore, Version};
+    use ether_sign_in::entra_sign_in::{EntraConfig, EntraCredential, TokenKeySource};
     use tempfile::TempDir;
 
     fn cert(node: &str, spaces: Spaces) -> CertBody {
@@ -578,7 +578,7 @@ mod tests {
             agent_id_blueprint: None,
             token_key: Some(token_key),
         };
-        crate::entra_sign_in::from_config(Some(&cfg), &|_: &str| None).unwrap()
+        ether_sign_in::entra_sign_in::from_config(Some(&cfg), &|_: &str| None).unwrap()
     }
 
     #[tokio::test]

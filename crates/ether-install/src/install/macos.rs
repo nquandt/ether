@@ -13,9 +13,10 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    Env, LAUNCHD_LABEL, Layout, Options, Os, Plan, Scope, Step, cmd, data_steps, msb_source,
+    Env, LAUNCHD_LABEL, Layout, Options, Plan, Scope, Step, cmd, data_steps, msb_source,
     supervised_program_steps, supervisor_path,
 };
+use ether_os::Os;
 
 /// The app's account in system scope.
 pub const APP_USER: &str = "_ether";

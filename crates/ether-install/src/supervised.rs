@@ -9,8 +9,7 @@
 use std::net::SocketAddr;
 use std::sync::OnceLock;
 
-pub use ether_supervisor::Client;
-pub use ether_supervisor::proto::Status;
+use ether_supervisor::Client;
 
 static CLIENT: OnceLock<Client> = OnceLock::new();
 

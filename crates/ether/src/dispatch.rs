@@ -13,12 +13,12 @@
 //! that no node can place stays queued with its reason, which the leader of
 //! its space writes into the run.
 
-pub use ether_data::parts::Needs;
+use ether_data::parts::Needs;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::sandbox::Capacity;
+use ether_sandbox::sandbox::Capacity;
 
 /// How often a node writes its record (with its capacity).
 pub const RECORD_EVERY: Duration = Duration::from_secs(10);

@@ -26,9 +26,10 @@ use axum::http::{HeaderMap, StatusCode as AxStatus};
 use axum::response::IntoResponse;
 use axum::{Form, Json, Router};
 use data_encoding::{BASE64, BASE64URL_NOPAD};
-use ether::entra_sign_in::{EntraConfig, EntraCredential};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{NetworkKind, NodeConfig};
 use ether_mesh::node_id;
+use ether_sign_in::entra_sign_in::{EntraConfig, EntraCredential};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::StatusCode;
@@ -879,7 +880,8 @@ async fn entra_groups_make_owners_and_members_and_claims_are_off() {
     graph_groups(&fake, "oid-ana", &[USERS]);
     graph_groups(&fake, "oid-ben", &[]);
     let day = 25 * 3600 * 1000;
-    node.app().set_clock(move || ether::app::now_ms() + day);
+    node.app()
+        .set_clock(move || ether_data::util::now_ms() + day);
     let (s, me) = ana.api("GET", "/me", None).await;
     assert_eq!(s, StatusCode::OK, "{me}");
     assert_eq!(me["person"]["owner"], false);
@@ -911,7 +913,7 @@ async fn entra_groups_make_owners_and_members_and_claims_are_off() {
     fake.lock().unwrap().graph_granted = false;
     let two_days = 2 * day;
     node.app()
-        .set_clock(move || ether::app::now_ms() + two_days);
+        .set_clock(move || ether_data::util::now_ms() + two_days);
     let (s, _) = dee.api("GET", "/me", None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }

@@ -16,10 +16,10 @@
 
 use std::path::{Path, PathBuf};
 
-use super::UpdateSource;
 use super::source::{self, Offer, Upstream};
 use super::stage;
-use crate::release::{self, Channel, PublicKey, SigningKey};
+use ether_config::updates::UpdateSource;
+use ether_release::{Channel, PublicKey, SigningKey};
 
 /// What `mirror` did.
 #[derive(Debug)]
@@ -86,11 +86,15 @@ pub async fn mirror(
         }
         stage::download(client, &offer.locate(&a.url), &folder.join(name), a).await?;
     }
-    let bytes = source::fetch(client, &source::join(&folder_from, release::MANIFEST)).await?;
-    let sig = source::fetch(client, &source::join(&folder_from, release::SIGNATURE)).await?;
+    let bytes = source::fetch(client, &source::join(&folder_from, ether_release::MANIFEST)).await?;
+    let sig = source::fetch(
+        client,
+        &source::join(&folder_from, ether_release::SIGNATURE),
+    )
+    .await?;
     // Check the bytes fetched now: the folder may have changed since.
     let sig_text = String::from_utf8(sig.clone()).map_err(|_| "the signature is not text")?;
-    let again = release::verified(keys, &bytes, &sig_text).map_err(|e| e.to_string())?;
+    let again = ether_release::verified(keys, &bytes, &sig_text).map_err(|e| e.to_string())?;
     if again != *m {
         return Err(format!(
             "the manifest in {folder_from} changed while it was copied"
@@ -102,8 +106,8 @@ pub async fn mirror(
     let mut signed_by = None;
     let (raw, sig_out) = match sign_key {
         None => {
-            write(release::MANIFEST, &bytes)?;
-            write(release::SIGNATURE, &sig)?;
+            write(ether_release::MANIFEST, &bytes)?;
+            write(ether_release::SIGNATURE, &sig)?;
             (bytes.clone(), sig_text.clone())
         }
         Some(k) => {
@@ -113,13 +117,13 @@ pub async fn mirror(
                 a.url = file_name(&a.url)?.to_string();
             }
             let own_bytes = own.to_bytes();
-            write(release::MANIFEST, &own_bytes)?;
+            write(ether_release::MANIFEST, &own_bytes)?;
             write(
-                release::SIGNATURE,
+                ether_release::SIGNATURE,
                 format!("{}\n", k.sign(&own_bytes)).as_bytes(),
             )?;
-            write(&format!("{}.upstream", release::SIGNATURE), &sig)?;
-            write(&format!("{}.upstream", release::MANIFEST), &bytes)?;
+            write(&format!("{}.upstream", ether_release::SIGNATURE), &sig)?;
+            write(&format!("{}.upstream", ether_release::MANIFEST), &bytes)?;
             signed_by = Some(k.public());
             let own_sig = k.sign(&own_bytes);
             (own_bytes, own_sig)

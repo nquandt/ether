@@ -1,20 +1,18 @@
 //! The app state that the HTTP API and the runner share, and small helpers.
 
-pub use ether_core::facts::{Clock, Core, refused, wall_clock};
-pub use ether_data::util::{
-    key_id, new_code, new_id, new_pair_code, now_ms, random_hex, sha256_hex,
-};
+use ether_core::facts::Core;
+use ether_data::util::{new_code, now_ms, sha256_hex};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::model::DEPLOYMENT;
-use crate::spaces::{Res, SpaceError};
-use crate::types::*;
+use ether_core::spaces::{Res, SpaceError};
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::*;
 
 pub struct App {
     /// The facts of this node and its spaces; the features take this part.
     pub core: Core,
-    /// See [`crate::NodeConfig::audit_days`].
+    /// See [`ether_config::config::NodeConfig::audit_days`].
     pub audit_days: u32,
     /// Sandbox slots on this node.
     pub slots: usize,
@@ -26,19 +24,19 @@ pub struct App {
     /// The folder of the built web client, if any.
     pub web_dir: Option<PathBuf>,
     /// Where the Git hosts are.
-    pub git_hosts: crate::config::GitHosts,
+    pub git_hosts: ether_git::hosts::GitHosts,
     /// GitHub Copilot logins: sign-ins in progress and Copilot tokens.
     pub copilot: crate::copilot::Copilot,
     /// The sign-in to GitHub with the deployment's GitHub App.
-    pub github_device: Arc<crate::device_flow::DeviceFlow>,
+    pub github_device: Arc<ether_git::device_flow::DeviceFlow>,
     /// Azure OpenAI with the node's managed identity.
     pub azure_models: crate::azure_models::AzureModels,
     /// The model services that limit their calls now.
     pub throttle: crate::throttle::Throttle,
     /// The limits of the model calls of one run.
-    pub gateway_limits: crate::gateway::GatewayLimits,
+    pub gateway_limits: ether_config::config::GatewayLimits,
     /// Self-update of this node.
-    pub updater: crate::update::Updater,
+    pub updater: ether_install::update::Updater,
     /// The release that this node gives to computers (see [`crate::get`]).
     pub shelf: crate::get::Shelf,
     /// Where the store is, and a move of it.
@@ -61,12 +59,12 @@ pub struct App {
     pub board: crate::dispatch::Board,
     /// Enterprise sign-in with Microsoft Entra ID, if the deployment sets it:
     /// then claim codes and invites are off.
-    pub entra: Option<Arc<crate::entra_sign_in::Entra>>,
+    pub entra: Option<Arc<ether_sign_in::entra_sign_in::Entra>>,
     /// The keys that seal the secret files of checkpoints.
     pub checkpoint_keys: Arc<crate::checkpoint_key::Keys>,
     /// What this node does: control (web app, API), gateway (runs and the
     /// sandbox routes), or both.
-    pub roles: crate::config::Roles,
+    pub roles: ether_config::config::Roles,
     /// Wakes the run placement at once, for example when a runner of a
     /// sandbox that outlived its gateway connects here.
     pub wake_runs: tokio::sync::Notify,
@@ -108,7 +106,9 @@ impl App {
     /// With Entra sign-in there are no codes: refused.
     pub async fn new_claim(&self, owner: bool) -> Res<(String, String)> {
         if self.entra.is_some() {
-            return Err(SpaceError::Refused(crate::entra_sign_in::CLAIM_OFF.into()));
+            return Err(SpaceError::Refused(
+                ether_sign_in::entra_sign_in::CLAIM_OFF.into(),
+            ));
         }
         let code = new_code();
         let claim = Claim {
@@ -133,7 +133,7 @@ impl App {
 /// device"; a client that is not a browser keeps its first word.
 pub fn device_label(ua: &str) -> String {
     // The Ether CLI says `ether-cli/<version> (<host>)`: "CLI on <host>".
-    if let Some(rest) = ua.strip_prefix(crate::client::CLI_AGENT) {
+    if let Some(rest) = ua.strip_prefix(ether_client::client::CLI_AGENT) {
         let host: String = rest
             .split_once('(')
             .and_then(|(_, h)| h.split_once(')'))
@@ -202,6 +202,7 @@ pub fn device_label(ua: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_data::util::new_pair_code;
 
     #[test]
     fn device_labels() {

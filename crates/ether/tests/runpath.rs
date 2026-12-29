@@ -53,16 +53,19 @@ use axum::extract::{Json, Path as UrlPath, Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use data_encoding::BASE64;
-use ether::harness::SandboxKind;
-use ether::model::Query;
+use ether::Node;
 use ether::notice::{About, Notice};
 use ether::outbox::OPEN_PR;
 use ether::runner_protocol::Down;
-use ether::step_files::{CheckpointKey, Scope};
-use ether::types::{AuthorKind, EgressCall, GatewayCall, GitCall, Run, Thread, ThreadState};
-use ether::{GitHosts, NetworkKind, Node, NodeConfig};
+use ether::step_files::Scope;
+use ether_config::checkpoint::CheckpointKey;
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_data::model::Query;
+use ether_data::types::{AuthorKind, EgressCall, GatewayCall, GitCall, Run, Thread, ThreadState};
+use ether_git::hosts::GitHosts;
 use ether_lease::ObjectStore;
 use ether_mesh::node_id;
+use ether_sandbox::harness::SandboxKind;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -980,7 +983,7 @@ async fn world_with(on: On, set: impl FnOnce(&mut NodeConfig)) -> World {
 /// `space` (no run starts for it): history for recall.
 async fn past_thread(node: &Node, space: &str, id: &str, person: &str, text: &str) {
     let app = node.app();
-    let now = ether::app::now_ms();
+    let now = ether_data::util::now_ms();
     let t: Thread = serde_json::from_value(json!({
         "id": id, "space": space, "project": null, "repo": null, "title": text,
         "created_by": person, "worker": "Assistant", "state": "done", "run": null,
@@ -1107,7 +1110,7 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
     assert_eq!(w.gh.lock().unwrap().pulls.len(), 1);
     // The run's first checkpoint saved that file: it is in the store.
     let id = v["run"]["id"].as_str().unwrap();
-    let query = ether::model::Query::Get {
+    let query = ether_data::model::Query::Get {
         kind: "runstate".into(),
         id: id.into(),
     };
@@ -1208,11 +1211,11 @@ async fn a_run_on_azure_devops_pushes_and_opens_its_pr_as_the_agent_user() {
         a.calls.iter().map(|c| c.1.clone()).collect()
     };
     // The run's sandbox was bound to the agent, in the deployment's records.
-    let bound: Vec<ether::types::SandboxIdentity> = w
+    let bound: Vec<ether_data::types::SandboxIdentity> = w
         .node
         .app()
         .spaces
-        .list(ether::model::DEPLOYMENT, None)
+        .list(ether_data::model::DEPLOYMENT, None)
         .await
         .unwrap();
     let b = bound
@@ -1220,7 +1223,7 @@ async fn a_run_on_azure_devops_pushes_and_opens_its_pr_as_the_agent_user() {
         .find(|b| b.run == run)
         .expect("the sandbox's binding");
     assert!(
-        matches!(&b.acts_as, ether::types::ActsAs::Agent { .. }),
+        matches!(&b.acts_as, ether_data::types::ActsAs::Agent { .. }),
         "{:?}",
         b.acts_as
     );
@@ -1326,7 +1329,7 @@ const ENV_SECRET: &str = "only-in-the-env-file";
 /// sandbox, and node B, which is there already, takes its runs.
 async fn move_to_node_b(w: &mut World) {
     let b = start_node(w._tmp.path(), "node-b", &w.owner, &w.trust, &w.cfg).await;
-    for s in [ether::model::DEPLOYMENT, w.space.as_str()] {
+    for s in [ether_data::model::DEPLOYMENT, w.space.as_str()] {
         let app = w.node.app();
         let (now, _) = app.spaces.shipped(s).await.expect("led by node A");
         let end = Instant::now() + GUARD;
@@ -1338,7 +1341,9 @@ async fn move_to_node_b(w: &mut World) {
     let a = std::mem::replace(&mut w.node, b);
     a.abort().await;
     let skew = w.cfg.run_lease_ms + 60_000;
-    w.node.app().set_clock(move || ether::app::now_ms() + skew);
+    w.node
+        .app()
+        .set_clock(move || ether_data::util::now_ms() + skew);
     w.c.base = format!("http://{}", w.node.http());
 }
 
@@ -2178,7 +2183,7 @@ async fn an_empty_repository_is_said_in_plain_words_with_no_retry() {
         w.c.wait("the failed run", &path, |v| v["run"]["state"] == "failed")
             .await;
     let run = &v["run"];
-    assert_eq!(run["error"], ether::failure::empty_repo("team/blank"));
+    assert_eq!(run["error"], ether_data::failure::empty_repo("team/blank"));
     assert_eq!(run["failure"]["kind"], "empty_repo");
     assert_eq!(run["retries"], 0, "a second try changes nothing");
     w.node.stop().await;
@@ -2368,7 +2373,7 @@ async fn a_message_keeps_the_changes_of_every_repository() {
     // `app` is public: the comment there would name the private `site`. The
     // comments are made in one commit, so one on `app` would be in the
     // outbox too.
-    let all = ether::model::Query::Outbox {
+    let all = ether_data::model::Query::Outbox {
         due: None,
         state: None,
         key: None,

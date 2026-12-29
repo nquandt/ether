@@ -2,9 +2,9 @@
 //! stream, and the web client files.
 //!
 //! Every node serves the same API. A request for a space that another node
-//! leads goes to that node over iroh (see [`crate::spaces`]).
+//! leads goes to that node over iroh (see [`ether_core::spaces`]).
 
-pub use ether_git::hosts::Repo;
+use ether_git::hosts::Repo;
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -26,16 +26,18 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::*;
-use crate::audit::{self, AuditFilter, AuditFormat, AuditPage};
-use crate::model::{DEPLOYMENT, Obj, Query};
+use crate::audit::{self, AuditFormat, AuditPage};
 use crate::progress::{self, ListedAgent, ListedItem, Progress};
-use crate::spaces::SpaceError;
-use crate::types::*;
+use ether_core::spaces::SpaceError;
+use ether_data::audit::AuditFilter;
+use ether_data::model::{DEPLOYMENT, Obj, Query};
+use ether_data::types::*;
+use ether_data::util::{new_id, new_pair_code, now_ms, random_hex, sha256_hex};
 
 pub(crate) type S = State<Arc<App>>;
 const COOKIE: &str = "ether_session";
 
-pub use ether_api::setup::*;
+use ether_api::setup::*;
 
 // ---- Errors ----
 
@@ -103,14 +105,14 @@ fn changed_fields<T: Serialize>(before: &T, after: &T) -> Value {
 /// object's `version` goes up. With `version` (what the form opened at), an
 /// object that changed since is not saved: 409 `changed` with the current
 /// object. Without one (an older client) the last write wins.
-pub(crate) async fn save_edit<T: crate::model::Obj>(
+pub(crate) async fn save_edit<T: ether_data::model::Obj>(
     app: &App,
     space: &str,
     before: &T,
     after: &T,
     version: Option<u64>,
 ) -> Result<T, Fail> {
-    use crate::model::Cmd;
+    use ether_data::model::Cmd;
     let cmd = Cmd::Batch {
         cmds: vec![
             // An object that is not stored yet (its defaults) is stored first.
@@ -132,10 +134,10 @@ pub(crate) async fn save_edit<T: crate::model::Obj>(
     };
     match app.spaces.write(space, cmd).await {
         Ok(v) => serde_json::from_value(v[1].clone()).map_err(|e| bad(e.to_string())),
-        Err(SpaceError::Refused(w)) if w.contains(crate::model::CHANGED) => {
+        Err(SpaceError::Refused(w)) if w.contains(ether_data::model::CHANGED) => {
             let now = app
                 .spaces
-                .query(space, crate::model::get_q::<T>(before.id()))
+                .query(space, ether_data::model::get_q::<T>(before.id()))
                 .await?;
             Err(changed(now))
         }
@@ -332,7 +334,7 @@ async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> 
             // Entra gives no answer now: the session goes on, does not renew,
             // and asks again in a while.
             let patch = json!({ "last_used": now - SESSION_RENEW_MS + RECHECK_RETRY_MS });
-            let later = crate::model::Cmd::Touch {
+            let later = ether_data::model::Cmd::Touch {
                 kind: "session".into(),
                 id: s.id.clone(),
                 parent: Some(s.person.clone()),
@@ -350,7 +352,7 @@ async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> 
                 .spaces
                 .write(
                     DEPLOYMENT,
-                    crate::model::Cmd::Delete {
+                    ether_data::model::Cmd::Delete {
                         kind: "session".into(),
                         id: s.id.clone(),
                     },
@@ -363,7 +365,7 @@ async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> 
         }
         s.last_used = now;
         s.expires = now + SESSION_LIFE_MS;
-        let renew = crate::model::Cmd::Touch {
+        let renew = ether_data::model::Cmd::Touch {
             kind: "session".into(),
             id: s.id.clone(),
             // Sessions from before renewal have no parent: this adds it, so
@@ -522,7 +524,7 @@ async fn claim(
     Json(b): Json<ClaimBody>,
 ) -> Result<(CookieJar, Json<Person>), Fail> {
     if app.entra.is_some() {
-        return Err(bad(crate::entra_sign_in::CLAIM_OFF));
+        return Err(bad(ether_sign_in::entra_sign_in::CLAIM_OFF));
     }
     let name = b.name.trim();
     let code = b.code.trim().to_uppercase();
@@ -541,7 +543,7 @@ async fn claim(
     app.spaces
         .write(
             DEPLOYMENT,
-            crate::model::Cmd::UseClaim {
+            ether_data::model::Cmd::UseClaim {
                 code_hash: hash,
                 now: now_ms(),
             },
@@ -581,7 +583,7 @@ pub struct ClaimCheck {
     responses((status = 200, body = ClaimCheck), (status = 400, body = ApiError)))]
 async fn claim_check(State(app): S, Json(b): Json<ClaimCheckBody>) -> R<ClaimCheck> {
     if app.entra.is_some() {
-        return Err(bad(crate::entra_sign_in::CLAIM_OFF));
+        return Err(bad(ether_sign_in::entra_sign_in::CLAIM_OFF));
     }
     let hash = sha256_hex(&b.code.trim().to_uppercase());
     let Some(c) = app.spaces.get::<Claim>(DEPLOYMENT, &hash).await? else {
@@ -666,14 +668,14 @@ async fn new_person(
             id: "deployment".into(),
             name: "Ether".into(),
             mode: None,
-            team_space: crate::config::DEFAULT_SPACE.into(),
+            team_space: ether_config::config::DEFAULT_SPACE.into(),
             created: now_ms(),
             checklist_done: false,
             agents_assigned: true,
             ado_short: Default::default(),
             logo: None,
             sandbox_limits: Default::default(),
-            helpers_max: crate::helpers::MOST,
+            helpers_max: ether_data::parts::MOST,
             speech_node: None,
         };
         app.spaces.put(DEPLOYMENT, &d).await?;
@@ -688,7 +690,7 @@ async fn sign_out(State(app): S, jar: CookieJar) -> Result<(CookieJar, StatusCod
         app.spaces
             .write(
                 DEPLOYMENT,
-                crate::model::Cmd::Delete {
+                ether_data::model::Cmd::Delete {
                     kind: "session".into(),
                     id,
                 },
@@ -872,7 +874,7 @@ pub struct DeploymentPatch {
     pub logo: Option<LogoColors>,
     /// The most that a project may set for its sandboxes. Runs that start
     /// later keep to it, also in projects with a higher value.
-    pub sandbox_limits: Option<crate::sandbox_settings::SandboxLimits>,
+    pub sandbox_limits: Option<ether_data::sandbox_settings::SandboxLimits>,
     /// The most helpers that may work at the same time for one thread, 0 to
     /// 3. With 0, no agent starts one, also in projects that allow them.
     pub helpers_max: Option<u32>,
@@ -924,7 +926,7 @@ async fn patch_deployment(
         d.sandbox_limits = l;
     }
     if let Some(n) = b.helpers_max {
-        if n > crate::helpers::MOST {
+        if n > ether_data::parts::MOST {
             return Err(bad("at most 3 helpers can work at the same time"));
         }
         d.helpers_max = n;
@@ -948,7 +950,7 @@ async fn invite(State(app): S, Me(p): Me) -> R<Invite> {
         return Err(forbidden("only an owner can invite people"));
     }
     if app.entra.is_some() {
-        return Err(bad(crate::entra_sign_in::CLAIM_OFF));
+        return Err(bad(ether_sign_in::entra_sign_in::CLAIM_OFF));
     }
     let (code, link) = app.new_claim(false).await?;
     Ok(Json(Invite {
@@ -1064,7 +1066,7 @@ async fn delete_session(app: &App, id: &str) -> Result<(), Fail> {
     app.spaces
         .write(
             DEPLOYMENT,
-            crate::model::Cmd::Delete {
+            ether_data::model::Cmd::Delete {
                 kind: "session".into(),
                 id: id.into(),
             },
@@ -1133,7 +1135,7 @@ async fn name_device(
     app.spaces
         .write(
             DEPLOYMENT,
-            crate::model::Cmd::Touch {
+            ether_data::model::Cmd::Touch {
                 kind: "session".into(),
                 id,
                 parent: Some(p.id.clone()),
@@ -1252,7 +1254,7 @@ async fn delete_pairing(app: &App, id: &str) -> Result<(), Fail> {
     app.spaces
         .write(
             DEPLOYMENT,
-            crate::model::Cmd::Delete {
+            ether_data::model::Cmd::Delete {
                 kind: "pairing".into(),
                 id: id.into(),
             },
@@ -1273,7 +1275,7 @@ async fn pair_start(
     headers: HeaderMap,
 ) -> Result<(CookieJar, Json<PairStart>), Fail> {
     if app.entra.is_some() {
-        return Err(bad(crate::entra_sign_in::PAIR_OFF));
+        return Err(bad(ether_sign_in::entra_sign_in::PAIR_OFF));
     }
     if app.deployment().await?.is_none() {
         return Err(bad(
@@ -1428,7 +1430,7 @@ async fn pair_status(
         .spaces
         .write(
             DEPLOYMENT,
-            crate::model::Cmd::UsePairing {
+            ether_data::model::Cmd::UsePairing {
                 id,
                 secret_hash,
                 now: app.now(),
@@ -1503,13 +1505,13 @@ async fn answer_pairing(
     Json(b): Json<PairAnswer>,
 ) -> R<PairRequest> {
     if app.entra.is_some() {
-        return Err(bad(crate::entra_sign_in::PAIR_OFF));
+        return Err(bad(ether_sign_in::entra_sign_in::PAIR_OFF));
     }
     let x = app
         .spaces
         .write(
             DEPLOYMENT,
-            crate::model::Cmd::DecidePairing {
+            ether_data::model::Cmd::DecidePairing {
                 id,
                 person: p.id.clone(),
                 approve: b.approve,
@@ -1565,12 +1567,12 @@ async fn oidc_info(State(app): S) -> R<OidcInfo> {
     if let Some(e) = &app.entra {
         return Ok(Json(OidcInfo {
             configured: true,
-            name: Some(crate::entra_sign_in::BUTTON.into()),
+            name: Some(ether_sign_in::entra_sign_in::BUTTON.into()),
             issuer: Some(e.cfg.issuer.clone()),
             client_id: Some(e.cfg.client_id.clone()),
             has_secret: matches!(
                 e.cfg.credential,
-                crate::entra_sign_in::EntraCredential::KeyVaultSecret { .. }
+                ether_sign_in::entra_sign_in::EntraCredential::KeyVaultSecret { .. }
             ),
             redirect_url: oidc_redirect_url(&app),
             version: 0,
@@ -1642,7 +1644,7 @@ async fn set_oidc(State(app): S, Me(p): Me, Json(b): Json<OidcSettings>) -> R<Oi
     {
         return Err(changed(oidc_value(&app, o)));
     }
-    crate::oidc::discover(&crate::oidc::http(), issuer)
+    ether_sign_in::oidc::discover(&ether_sign_in::oidc::http(), issuer)
         .await
         .map_err(bad)?;
     let has_secret = match b.client_secret.as_deref().map(str::trim) {
@@ -1650,7 +1652,7 @@ async fn set_oidc(State(app): S, Me(p): Me, Json(b): Json<OidcSettings>) -> R<Oi
             app.spaces
                 .write(
                     DEPLOYMENT,
-                    crate::model::Cmd::Delete {
+                    ether_data::model::Cmd::Delete {
                         kind: "secret".into(),
                         id: OIDC_ID.into(),
                     },
@@ -1702,7 +1704,7 @@ async fn delete_oidc(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
         app.spaces
             .write(
                 DEPLOYMENT,
-                crate::model::Cmd::Delete {
+                ether_data::model::Cmd::Delete {
                     kind: kind.into(),
                     id: OIDC_ID.into(),
                 },
@@ -1742,8 +1744,11 @@ async fn sign_in_provider(app: &App) -> Result<SignInProvider, String> {
 }
 
 /// How this node proves itself at the provider's token endpoint.
-async fn client_auth(app: &App, p: &SignInProvider) -> Result<crate::oidc::ClientAuth, String> {
-    use crate::oidc::ClientAuth;
+async fn client_auth(
+    app: &App,
+    p: &SignInProvider,
+) -> Result<ether_sign_in::oidc::ClientAuth, String> {
+    use ether_sign_in::oidc::ClientAuth;
     if let Some(e) = &app.entra {
         return e.client_auth().await;
     }
@@ -1813,7 +1818,7 @@ async fn drop_expired_logins(app: &App) -> Result<(), SpaceError> {
         .await?
         .into_iter()
         .filter(|l| l.expires <= now)
-        .map(|l| crate::model::Cmd::Delete {
+        .map(|l| ether_data::model::Cmd::Delete {
             kind: "oidclogin".into(),
             id: l.id,
         })
@@ -1823,7 +1828,7 @@ async fn drop_expired_logins(app: &App) -> Result<(), SpaceError> {
     }
     let effects = Vec::new();
     app.spaces
-        .write(DEPLOYMENT, crate::model::Cmd::Batch { cmds, effects })
+        .write(DEPLOYMENT, ether_data::model::Cmd::Batch { cmds, effects })
         .await
         .map(|_| ())
 }
@@ -1843,7 +1848,7 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
     let claim = match q.code.as_deref().map(|c| c.trim().to_uppercase()) {
         Some(c) if !c.is_empty() => {
             if app.entra.is_some() {
-                return Err(crate::entra_sign_in::CLAIM_OFF.into());
+                return Err(ether_sign_in::entra_sign_in::CLAIM_OFF.into());
             }
             let hash = sha256_hex(&c);
             let ok = app
@@ -1859,15 +1864,15 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
         }
         _ => None,
     };
-    let d = crate::oidc::discover(&crate::oidc::http(), &p.issuer).await?;
-    let (verifier, challenge) = crate::oidc::pkce();
+    let d = ether_sign_in::oidc::discover(&ether_sign_in::oidc::http(), &p.issuer).await?;
+    let (verifier, challenge) = ether_sign_in::oidc::pkce();
     let state = random_hex(32);
     let nonce = random_hex(16);
     let scope = match &app.entra {
         Some(e) => e.cfg.sign_in_scope(),
-        None => crate::oidc::SIGN_IN_SCOPE.to_string(),
+        None => ether_sign_in::oidc::SIGN_IN_SCOPE.to_string(),
     };
-    let to = crate::oidc::authorize_url(
+    let to = ether_sign_in::oidc::authorize_url(
         &d,
         &p.client_id,
         &oidc_redirect_url(app),
@@ -1945,7 +1950,7 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
         .spaces
         .write(
             DEPLOYMENT,
-            crate::model::Cmd::UseOnce {
+            ether_data::model::Cmd::UseOnce {
                 kind: "oidclogin".into(),
                 id: sha256_hex(&state),
                 now: now_ms(),
@@ -1956,9 +1961,9 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
     let login: OidcLogin = serde_json::from_value(login).map_err(|e| e.to_string())?;
     let p = sign_in_provider(app).await?;
     let auth = client_auth(app, &p).await?;
-    let http = crate::oidc::http();
-    let d = crate::oidc::discover(&http, &p.issuer).await?;
-    let tokens = crate::oidc::exchange(
+    let http = ether_sign_in::oidc::http();
+    let d = ether_sign_in::oidc::discover(&http, &p.issuer).await?;
+    let tokens = ether_sign_in::oidc::exchange(
         &http,
         &d,
         &p.client_id,
@@ -1968,8 +1973,8 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
         &oidc_redirect_url(app),
     )
     .await?;
-    let keys = crate::oidc::jwks(&http, &d).await?;
-    let claims = crate::oidc::verify(
+    let keys = ether_sign_in::oidc::jwks(&http, &d).await?;
+    let claims = ether_sign_in::oidc::verify(
         &tokens.id_token,
         &keys,
         &p.issuer,
@@ -1990,7 +1995,7 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
         .await;
     }
 
-    let link_id = crate::oidc::link_id(&claims.iss, &claims.sub);
+    let link_id = ether_sign_in::oidc::link_id(&claims.iss, &claims.sub);
     if let Some(link) = app
         .spaces
         .get::<OidcLink>(DEPLOYMENT, &link_id)
@@ -2025,7 +2030,7 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
         app.spaces
             .write(
                 DEPLOYMENT,
-                crate::model::Cmd::UseClaim {
+                ether_data::model::Cmd::UseClaim {
                     code_hash: hash,
                     now: now_ms(),
                 },
@@ -2064,13 +2069,13 @@ const TOO_MANY_GROUPS: &str = "your account is in more groups than the sign-in t
 /// A new account in a group gets a new person, with no invite.
 async fn entra_login(
     app: &App,
-    entra: &crate::entra_sign_in::Entra,
-    d: &crate::oidc::Discovery,
-    claims: &crate::oidc::IdClaims,
+    entra: &ether_sign_in::entra_sign_in::Entra,
+    d: &ether_sign_in::oidc::Discovery,
+    claims: &ether_sign_in::oidc::IdClaims,
     link_person: Option<String>,
     refresh_token: Option<&str>,
 ) -> Result<String, String> {
-    use crate::entra_sign_in::role_of;
+    use ether_sign_in::entra_sign_in::role_of;
     let fail = |e: SpaceError| Fail::from(e).2;
     let groups = match &claims.groups {
         Some(g) if !claims.groups_overage() => g.clone(),
@@ -2101,7 +2106,7 @@ async fn entra_login(
         }
     };
     let role = role_of(&entra.cfg, &groups).ok_or(NOT_IN_GROUPS)?;
-    let link_id = crate::oidc::link_id(&claims.iss, &claims.sub);
+    let link_id = ether_sign_in::oidc::link_id(&claims.iss, &claims.sub);
     let link = app
         .spaces
         .get::<OidcLink>(DEPLOYMENT, &link_id)
@@ -2125,7 +2130,7 @@ async fn entra_login(
             .ok_or("you were signed out: sign in again")?,
         (None, None) => new_person(
             app,
-            role == crate::entra_sign_in::Role::Owner,
+            role == ether_sign_in::entra_sign_in::Role::Owner,
             &claims.display_name(),
             claims.email_guess(),
         )
@@ -2170,16 +2175,16 @@ async fn entra_login(
 async fn set_role(
     app: &App,
     person: &Person,
-    role: crate::entra_sign_in::Role,
+    role: ether_sign_in::entra_sign_in::Role,
 ) -> Result<(), SpaceError> {
-    let owner = role == crate::entra_sign_in::Role::Owner;
+    let owner = role == ether_sign_in::entra_sign_in::Role::Owner;
     if person.owner == owner && !person.inactive {
         return Ok(());
     }
     app.spaces
         .write(
             DEPLOYMENT,
-            crate::model::Cmd::Touch {
+            ether_data::model::Cmd::Touch {
                 kind: "person".into(),
                 id: person.id.clone(),
                 parent: None,
@@ -2198,7 +2203,7 @@ enum Groups {
     /// In neither group, or no longer let in by Entra or an owner.
     Out,
     /// No answer now, and the last one is not older than
-    /// [`crate::entra_sign_in::GRACE_MS`]: it counts.
+    /// [`ether_sign_in::entra_sign_in::GRACE_MS`]: it counts.
     LastKnown,
     /// No Entra account, the person must sign in again, or no answer for
     /// too long.
@@ -2218,7 +2223,7 @@ async fn checked_now(app: &App, link: &str, person: &str) -> Result<(), SpaceErr
     app.spaces
         .write(
             DEPLOYMENT,
-            crate::model::Cmd::Touch {
+            ether_data::model::Cmd::Touch {
                 kind: "oidclink".into(),
                 id: link.into(),
                 parent: Some(person.into()),
@@ -2260,7 +2265,7 @@ pub async fn may_start(app: &App, person: &str) -> MayStart {
 /// The person's link to their Entra account.
 async fn entra_link(
     app: &App,
-    entra: &crate::entra_sign_in::Entra,
+    entra: &ether_sign_in::entra_sign_in::Entra,
     person: &str,
 ) -> Result<Option<OidcLink>, SpaceError> {
     Ok(app
@@ -2274,7 +2279,7 @@ async fn entra_link(
 /// The last answer of Entra about the person still counts. A link from
 /// before the record of it counts from when it was made.
 fn in_grace(app: &App, l: &OidcLink) -> bool {
-    app.now().saturating_sub(l.checked.max(l.created)) <= crate::entra_sign_in::GRACE_MS
+    app.now().saturating_sub(l.checked.max(l.created)) <= ether_sign_in::entra_sign_in::GRACE_MS
 }
 
 /// The person left both Entra groups: nothing starts for them any more,
@@ -2286,7 +2291,7 @@ async fn deactivate(app: &App, p: &Person) -> Result<(), Fail> {
 /// Patches the person (first, so that nothing new starts), ends all their
 /// sessions and forgets their Microsoft account.
 async fn end_access(app: &App, p: &Person, patch: Value) -> Result<(), Fail> {
-    use crate::model::Cmd;
+    use ether_data::model::Cmd;
     app.spaces
         .write(
             DEPLOYMENT,
@@ -2320,12 +2325,12 @@ async fn end_access(app: &App, p: &Person, patch: Value) -> Result<(), Fail> {
 /// token. A deployment that turned Graph on asks Graph instead.
 async fn entra_recheck(
     app: &App,
-    entra: &crate::entra_sign_in::Entra,
+    entra: &ether_sign_in::entra_sign_in::Entra,
     person: &str,
     fresh_ms: u64,
 ) -> Result<Groups, Fail> {
-    use crate::entra_sign_in::{GraphError, role_of};
     use crate::identity::NoClaims;
+    use ether_sign_in::entra_sign_in::{GraphError, role_of};
     let mut no_answer = entra.recheck.lock().await;
     let Some(link) = entra_link(app, entra, person).await? else {
         return Ok(Groups::Unknown);
@@ -2410,7 +2415,7 @@ async fn link_subject(
         app.spaces
             .write(
                 DEPLOYMENT,
-                crate::model::Cmd::Delete {
+                ether_data::model::Cmd::Delete {
                     kind: "oidclink".into(),
                     id: old.id,
                 },
@@ -2418,7 +2423,7 @@ async fn link_subject(
             .await?;
     }
     let link = OidcLink {
-        id: crate::oidc::link_id(issuer, subject),
+        id: ether_sign_in::oidc::link_id(issuer, subject),
         person: person.into(),
         issuer: issuer.into(),
         subject: subject.into(),
@@ -2572,7 +2577,7 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
         let Some(provider) = b.provider.as_deref() else {
             return Err(bad("choose the Pi provider"));
         };
-        if !crate::harness::pi_ready(provider).await {
+        if !ether_sandbox::harness::pi_ready(provider).await {
             return Err(bad(format!(
                 "Pi on this node has no ready login for {provider}: run `pi auth login {provider}` on the node, then add it again"
             )));
@@ -2643,7 +2648,7 @@ async fn remove_backend(app: &App, id: &str) -> Result<(), Fail> {
         app.spaces
             .write(
                 DEPLOYMENT,
-                crate::model::Cmd::Delete {
+                ether_data::model::Cmd::Delete {
                     kind: kind.into(),
                     id: id.into(),
                 },
@@ -2778,7 +2783,7 @@ async fn pi_logins(_me: Me) -> Json<Vec<PiLogin>> {
         "openai-codex",
         "google-gemini-cli",
     ] {
-        let ready = crate::harness::pi_ready(p).await;
+        let ready = ether_sandbox::harness::pi_ready(p).await;
         out.push(PiLogin {
             provider: p.into(),
             ready,
@@ -2862,7 +2867,7 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
     }
     let mut account = None;
     let login = match b.host {
-        GitHost::Github => crate::github::Github::new(&app.git_hosts, &token)
+        GitHost::Github => ether_git::github::Github::new(&app.git_hosts, &token)
             .login()
             .await
             .map_err(|e| bad(format!("GitHub refused the token: {e}")))?,
@@ -2871,7 +2876,7 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
                 .org
                 .clone()
                 .ok_or_else(|| bad("enter the organization URL"))?;
-            let ado = crate::ado::Ado::new(&app.git_hosts, &org, &token);
+            let ado = ether_git::ado::Ado::new(&app.git_hosts, &org, &token);
             let login = ado
                 .login()
                 .await
@@ -2884,7 +2889,7 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
     let owners = match b.host {
         // A token that cannot list its repositories still works: Ether asks
         // for each repository then.
-        GitHost::Github => crate::github::Github::new(&app.git_hosts, &token)
+        GitHost::Github => ether_git::github::Github::new(&app.git_hosts, &token)
             .repos()
             .await
             .ok()
@@ -2958,10 +2963,10 @@ async fn add_ado_entra(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn, 
     let me = ActsAs::Owner {
         person: p.id.clone(),
     };
-    let token = crate::identity::entra_token(app, &me, &crate::ado::ado_scope())
+    let token = crate::identity::entra_token(app, &me, &ether_git::ado::ado_scope())
         .await
         .map_err(|e| bad(Fail::from(e).2))?;
-    crate::ado::Ado::bearer(&app.git_hosts, &org, &token)
+    ether_git::ado::Ado::bearer(&app.git_hosts, &org, &token)
         .login()
         .await
         .map_err(|e| {
@@ -3001,10 +3006,10 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
     }
     let app_id = b.app_id.unwrap_or_default().trim().to_string();
     let pem = b.private_key.unwrap_or_default();
-    let key = crate::github_app::AppKey::from_pem(&app_id, &pem).map_err(|e| bad(e.0))?;
+    let key = ether_git::github_app::AppKey::from_pem(&app_id, &pem).map_err(|e| bad(e.0))?;
     let now_s = now_ms() / 1000;
     let jwt = key.jwt(now_s).map_err(|e| bad(e.0))?;
-    let gh = crate::github::Github::new(&app.git_hosts, &jwt);
+    let gh = ether_git::github::Github::new(&app.git_hosts, &jwt);
     let slug = gh
         .app_slug()
         .await
@@ -3029,14 +3034,14 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
         return Err(bad("install the app on an account or repository first"));
     };
     let id = new_id("git");
-    let auth = crate::github_app::AppAuth {
+    let auth = ether_git::github_app::AppAuth {
         app_id: app_id.clone(),
         pem: pem.clone(),
         installation,
     };
-    crate::github_app::installation_token(
+    ether_git::github_app::installation_token(
         &app.git_hosts,
-        &crate::github_app::TOKENS,
+        &ether_git::github_app::TOKENS,
         &id,
         &auth,
         None,
@@ -3166,7 +3171,7 @@ async fn delete_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> Result<
         app.spaces
             .write(
                 DEPLOYMENT,
-                crate::model::Cmd::Delete {
+                ether_data::model::Cmd::Delete {
                     kind: kind.into(),
                     id,
                 },
@@ -3454,7 +3459,7 @@ pub struct ProjectPatch {
     pub version: Option<u64>,
     /// What the project's runs need of a node (kind, image, labels); new
     /// runs only. The owner or the person who made the project.
-    pub needs: Option<crate::dispatch::Needs>,
+    pub needs: Option<ether_data::parts::Needs>,
     /// The preferred machine for new runs (a node ID); "" clears it. The
     /// owner or the person who made the project.
     pub prefer_node: Option<String>,
@@ -3468,7 +3473,7 @@ pub struct ProjectPatch {
     /// The setup command and the size of the project's sandboxes, all of it.
     /// Inside the deployment's `sandbox_limits`. The owner or the person who
     /// made the project.
-    pub sandbox: Option<crate::sandbox_settings::ProjectSandbox>,
+    pub sandbox: Option<ether_data::sandbox_settings::ProjectSandbox>,
     /// Whether the project's agents may start helpers, and how many can work
     /// at the same time for one thread (1 to 3). The owner or the person who
     /// made the project.
@@ -3552,7 +3557,7 @@ async fn patch_project(
                 "only the owner or the person who made the project changes its helpers",
             ));
         }
-        if !(1..=crate::helpers::MOST).contains(&h.at_once) {
+        if !(1..=ether_data::parts::MOST).contains(&h.at_once) {
             return Err(bad("1, 2 or 3 helpers can work at the same time"));
         }
         pr.helpers = h;
@@ -3708,7 +3713,9 @@ async fn audit_page(
 ) -> R<AuditPage> {
     let t = may_audit(&app, &p, &f).await?;
     let cursor = match at.cursor.as_deref() {
-        Some(c) => Some(audit::Cursor::parse(c).ok_or_else(|| bad("this cursor is not valid"))?),
+        Some(c) => Some(
+            ether_data::audit::Cursor::parse(c).ok_or_else(|| bad("this cursor is not valid"))?,
+        ),
         None => None,
     };
     let limit = at.limit.unwrap_or(50).clamp(1, 200);
@@ -3961,7 +3968,7 @@ async fn patch_agent(
         a.agent_id = if x.identity_client_id.is_empty() && x.user.is_empty() {
             None
         } else {
-            crate::agent_id::check_setup(&x).map_err(bad)?;
+            ether_sign_in::agent_id::check_setup(&x).map_err(bad)?;
             Some(x)
         };
     }
@@ -4006,20 +4013,20 @@ async fn check_agent(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Agen
         orgs.extend(app.git_hosts.ado_org());
     }
     let mut seen = HashSet::new();
-    orgs.retain(|o| seen.insert(crate::ado::org_name(o).to_lowercase()));
+    orgs.retain(|o| seen.insert(ether_git::ado::org_name(o).to_lowercase()));
     if orgs.is_empty() {
         return Err(bad(
             "connect Azure DevOps first (Settings, Shared Git), or set ETHER_ADO_ORG in Ether's settings on the server",
         ));
     }
     let agent = ActsAs::Agent { agent: id };
-    let token = crate::identity::entra_token(&app, &agent, &crate::ado::ado_scope())
+    let token = crate::identity::entra_token(&app, &agent, &ether_git::ado::ado_scope())
         .await
         .map_err(|e| bad(Fail::from(e).2))?;
     let (mut acts_as, mut repos) = (String::new(), 0);
     for org in &orgs {
-        let ado = crate::ado::Ado::bearer(&app.git_hosts, org, &token);
-        let said = |e: crate::github::GhError| {
+        let ado = ether_git::ado::Ado::bearer(&app.git_hosts, org, &token);
+        let said = |e: ether_git::github::GhError| {
             bad(format!(
                 "Entra gave the agent user a token, but Azure DevOps ({org}) refused it: {e}. Give the agent user access there (deploy/azure/ado-grant.sh)"
             ))
@@ -4175,7 +4182,7 @@ async fn delete_schedule(
     app.spaces
         .write(
             &t,
-            crate::model::Cmd::Delete {
+            ether_data::model::Cmd::Delete {
                 kind: "schedule".into(),
                 id: sid,
             },
@@ -4266,7 +4273,7 @@ async fn delete_trigger(
     app.spaces
         .write(
             &t,
-            crate::model::Cmd::Delete {
+            ether_data::model::Cmd::Delete {
                 kind: "trigger".into(),
                 id: tid,
             },
@@ -4452,7 +4459,7 @@ async fn unarchive_thread(
     Path((space, id)): Path<(String, String)>,
 ) -> R<ThreadView> {
     let mut view = thread_view(&app, &p, &space, &id).await?;
-    let cmd = crate::model::Cmd::Delete {
+    let cmd = ether_data::model::Cmd::Delete {
         kind: ArchivedThread::KIND.into(),
         id,
     };
@@ -4757,7 +4764,7 @@ async fn post_message(
     };
     app.put_message(&space, &m).await?;
     if let Some(t) = terminal {
-        t.send(crate::local_session::Order::Say { text: text.into() });
+        t.send(ether_api::local::Order::Say { text: text.into() });
         return Ok(Json(thread_view(&app, &p, &space, &id).await?));
     }
     // Read again: the run can have ended since then, and it did not read this
@@ -4819,7 +4826,7 @@ async fn stop_thread(
 ) -> R<ThreadView> {
     let view = thread_view(&app, &p, &space, &id).await?;
     if let Some(l) = &view.thread.local {
-        crate::local_session::terminal(&id, l)?.send(crate::local_session::Order::Stop);
+        crate::local_session::terminal(&id, l)?.send(ether_api::local::Order::Stop);
         return Ok(Json(view));
     }
     if let Some(r) = view.run {
@@ -4882,7 +4889,7 @@ async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -
         updated: now,
         source: None,
         quick: true,
-        expires: Some(crate::quick::expires_after(now)),
+        expires: Some(ether_core::facts::expires_after(now)),
         context: crate::quick::clean_context(b.context.as_deref()),
         agent: None,
         imported: None,
@@ -4999,12 +5006,12 @@ pub struct GatewayCalls {
     /// The calls of the run on the model gateway, over all its resumes.
     pub count: u64,
     /// The last calls (at most 500), newest first.
-    pub calls: Vec<crate::types::GatewayCall>,
+    pub calls: Vec<ether_data::types::GatewayCall>,
     /// The Git calls of the run on the Git route (`/git`), over all its
     /// resumes.
     pub git_count: u64,
     /// The last Git calls (at most 500), newest first.
-    pub git: Vec<crate::types::GitCall>,
+    pub git: Vec<ether_data::types::GitCall>,
 }
 
 /// The audit records of a run's calls on the model gateway and on the Git
@@ -5040,7 +5047,7 @@ async fn run_gateway(
             },
         )
         .await?;
-    let calls: Vec<crate::types::GatewayCall> = serde_json::from_value(v).unwrap_or_default();
+    let calls: Vec<ether_data::types::GatewayCall> = serde_json::from_value(v).unwrap_or_default();
     let v = app
         .spaces
         .query(
@@ -5054,7 +5061,7 @@ async fn run_gateway(
             },
         )
         .await?;
-    let git: Vec<crate::types::GitCall> = serde_json::from_value(v).unwrap_or_default();
+    let git: Vec<ether_data::types::GitCall> = serde_json::from_value(v).unwrap_or_default();
     Ok(Json(GatewayCalls {
         count: calls.first().map(|c| c.seq).unwrap_or(0),
         calls,
@@ -5233,7 +5240,7 @@ pub(crate) async fn make_item(
     new: ItemText,
     id: String,
 ) -> Result<WorkItem, Fail> {
-    use crate::model::{Cmd, insert_cmd, patch_cmd};
+    use ether_data::model::{Cmd, insert_cmd, patch_cmd};
     writable(&pr)?;
     if let Some(made) = app.spaces.get::<WorkItem>(t, &id).await? {
         return Ok(made);
@@ -5514,9 +5521,10 @@ async fn answer_inbox(
                     crate::runner::answer(&app, &space, run, a).await?;
                 }
                 InboxKind::Failed
-                    if a == crate::failure::RETRY || a.starts_with(crate::failure::RETRY_WITH) =>
+                    if a == ether_data::failure::RETRY
+                        || a.starts_with(ether_data::failure::RETRY_WITH) =>
                 {
-                    let more = a != crate::failure::RETRY;
+                    let more = a != ether_data::failure::RETRY;
                     crate::runner::retry(&app, &p, &space, run, more).await?;
                 }
                 _ => {}
@@ -5536,8 +5544,8 @@ async fn answer_inbox(
 
 /// Where the data of the deployment lives (owner only). Never with a secret.
 #[utoipa::path(get, path = "/deployment/storage", tag = "setup",
-    responses((status = 200, body = crate::storage::StorageInfo), (status = 403, body = ApiError)))]
-async fn storage_info(State(app): S, Me(p): Me) -> R<crate::storage::StorageInfo> {
+    responses((status = 200, body = ether_api::storage::StorageInfo), (status = 403, body = ApiError)))]
+async fn storage_info(State(app): S, Me(p): Me) -> R<ether_api::storage::StorageInfo> {
     if !p.owner {
         return Err(forbidden("only an owner can see the storage"));
     }
@@ -5548,13 +5556,13 @@ async fn storage_info(State(app): S, Me(p): Me) -> R<crate::storage::StorageInfo
 /// list, read, delete and a lease, under a temporary prefix. The answer says
 /// what failed; the credential is not kept.
 #[utoipa::path(post, path = "/deployment/storage/test", tag = "setup",
-    request_body = crate::storage::Candidate,
-    responses((status = 200, body = crate::storage::CheckReport), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
+    request_body = ether_api::storage::Candidate,
+    responses((status = 200, body = ether_api::storage::CheckReport), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
 async fn storage_test(
     State(app): S,
     Me(p): Me,
-    Json(c): Json<crate::storage::Candidate>,
-) -> R<crate::storage::CheckReport> {
+    Json(c): Json<ether_api::storage::Candidate>,
+) -> R<ether_api::storage::CheckReport> {
     if !p.owner {
         return Err(forbidden("only an owner can test storage"));
     }
@@ -5624,13 +5632,13 @@ async fn jwks(State(app): S) -> Response {
 /// Poll `GET /deployment/storage` for its state; a failed move leaves the
 /// old store in use.
 #[utoipa::path(post, path = "/deployment/storage/move", tag = "setup",
-    request_body = crate::storage::Candidate,
-    responses((status = 200, body = crate::storage::MoveState), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
+    request_body = ether_api::storage::Candidate,
+    responses((status = 200, body = ether_api::storage::MoveState), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
 async fn storage_move(
     State(app): S,
     Me(p): Me,
-    Json(c): Json<crate::storage::Candidate>,
-) -> R<crate::storage::MoveState> {
+    Json(c): Json<ether_api::storage::Candidate>,
+) -> R<ether_api::storage::MoveState> {
     if !p.owner {
         return Err(forbidden("only an owner can move the storage"));
     }
@@ -5644,9 +5652,9 @@ async fn storage_move(
 /// A change to the update settings; fields left out stay.
 #[derive(Deserialize, ToSchema)]
 pub struct UpdateSettingsPatch {
-    pub source: Option<crate::update::UpdateSource>,
-    pub policy: Option<crate::update::UpdatePolicy>,
-    pub channel: Option<crate::release::Channel>,
+    pub source: Option<ether_config::updates::UpdateSource>,
+    pub policy: Option<ether_config::updates::UpdatePolicy>,
+    pub channel: Option<ether_release::Channel>,
     /// Extra trusted public keys (base64): the whole list.
     pub keys: Option<Vec<String>>,
     /// The `version` of the object when the form opened. If it changed
@@ -5657,19 +5665,19 @@ pub struct UpdateSettingsPatch {
 
 /// The update settings of the deployment.
 #[utoipa::path(get, path = "/deployment/updates", tag = "updates",
-    responses((status = 200, body = crate::update::UpdateSettings)))]
-async fn update_settings(State(app): S, _me: Me) -> R<crate::update::UpdateSettings> {
+    responses((status = 200, body = ether_config::updates::UpdateSettings)))]
+async fn update_settings(State(app): S, _me: Me) -> R<ether_config::updates::UpdateSettings> {
     Ok(Json(app.updater.settings(&app).await?))
 }
 
 /// Changes the update settings (owner).
 #[utoipa::path(patch, path = "/deployment/updates", tag = "updates", request_body = UpdateSettingsPatch,
-    responses((status = 200, body = crate::update::UpdateSettings), (status = 403, body = ApiError), (status = 409, body = ChangedError)))]
+    responses((status = 200, body = ether_config::updates::UpdateSettings), (status = 403, body = ApiError), (status = 409, body = ChangedError)))]
 async fn patch_update_settings(
     State(app): S,
     Me(p): Me,
     Json(b): Json<UpdateSettingsPatch>,
-) -> R<crate::update::UpdateSettings> {
+) -> R<ether_config::updates::UpdateSettings> {
     if !p.owner {
         return Err(forbidden("only an owner can change how Ether updates"));
     }
@@ -5687,7 +5695,7 @@ async fn patch_update_settings(
     if let Some(k) = b.keys {
         s.keys = k.into_iter().map(|k| k.trim().to_string()).collect();
     }
-    if let crate::update::UpdateSource::Mirror { url } = &mut s.source {
+    if let ether_config::updates::UpdateSource::Mirror { url } = &mut s.source {
         *url = url.trim().to_string();
     }
     s.check().map_err(bad)?;
@@ -5722,12 +5730,12 @@ async fn system(State(app): S, Me(p): Me) -> R<crate::system::SystemView> {
 /// The update state of every node (with Microsoft Entra sign-in: owners
 /// only).
 #[utoipa::path(get, path = "/updates", tag = "updates",
-    responses((status = 200, body = Vec<crate::update::NodeUpdate>), (status = 403, body = ApiError)))]
-async fn updates(State(app): S, Me(p): Me) -> R<Vec<crate::update::NodeUpdate>> {
+    responses((status = 200, body = Vec<ether_install::update::NodeUpdate>), (status = 403, body = ApiError)))]
+async fn updates(State(app): S, Me(p): Me) -> R<Vec<ether_install::update::NodeUpdate>> {
     may_see_services(&app, &p)?;
     Ok(Json(
         app.spaces
-            .list::<crate::update::NodeUpdate>(DEPLOYMENT, None)
+            .list::<ether_install::update::NodeUpdate>(DEPLOYMENT, None)
             .await?,
     ))
 }
@@ -5735,13 +5743,13 @@ async fn updates(State(app): S, Me(p): Me) -> R<Vec<crate::update::NodeUpdate>> 
 /// Asks the update source now: this node at once, the others at their
 /// next turn (within a minute).
 #[utoipa::path(post, path = "/updates/check", tag = "updates",
-    responses((status = 200, body = Vec<crate::update::NodeUpdate>), (status = 403, body = ApiError)))]
-async fn check_updates(State(app): S, Me(p): Me) -> R<Vec<crate::update::NodeUpdate>> {
+    responses((status = 200, body = Vec<ether_install::update::NodeUpdate>), (status = 403, body = ApiError)))]
+async fn check_updates(State(app): S, Me(p): Me) -> R<Vec<ether_install::update::NodeUpdate>> {
     may_see_services(&app, &p)?;
     let now = now_ms();
     let mut ask = app
         .spaces
-        .get::<crate::update::UpdateAsk>(DEPLOYMENT, crate::update::SETTINGS_ID)
+        .get::<ether_install::update::UpdateAsk>(DEPLOYMENT, ether_config::updates::SETTINGS_ID)
         .await?
         .unwrap_or_default();
     ask.check = now;
@@ -5759,12 +5767,12 @@ pub struct ApplyBody {
 /// Updates every node to a version now, one node at a time (owner). Each
 /// node updates when its runs end (at most an hour of waiting).
 #[utoipa::path(post, path = "/updates/apply", tag = "updates", request_body = ApplyBody,
-    responses((status = 200, body = crate::update::UpdateAsk), (status = 403, body = ApiError)))]
+    responses((status = 200, body = ether_install::update::UpdateAsk), (status = 403, body = ApiError)))]
 async fn apply_update(
     State(app): S,
     Me(p): Me,
     Json(b): Json<ApplyBody>,
-) -> R<crate::update::UpdateAsk> {
+) -> R<ether_install::update::UpdateAsk> {
     if !p.owner {
         return Err(forbidden("only an owner can update Ether"));
     }
@@ -5772,7 +5780,7 @@ async fn apply_update(
         Some(v) => v.trim().to_string(),
         None => app
             .spaces
-            .list::<crate::update::NodeUpdate>(DEPLOYMENT, None)
+            .list::<ether_install::update::NodeUpdate>(DEPLOYMENT, None)
             .await?
             .into_iter()
             .filter_map(|n| n.available)
@@ -5784,10 +5792,10 @@ async fn apply_update(
     semver::Version::parse(&version).map_err(|e| bad(format!("version {version}: {e}")))?;
     let mut ask = app
         .spaces
-        .get::<crate::update::UpdateAsk>(DEPLOYMENT, crate::update::SETTINGS_ID)
+        .get::<ether_install::update::UpdateAsk>(DEPLOYMENT, ether_config::updates::SETTINGS_ID)
         .await?
         .unwrap_or_default();
-    ask.apply = Some(crate::update::ApplyAsk {
+    ask.apply = Some(ether_install::update::ApplyAsk {
         version,
         at: now_ms(),
     });
@@ -5806,7 +5814,7 @@ async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
 
 pub(crate) async fn nodes_of(app: &App) -> Result<NodesView, Fail> {
     if app.company() {
-        return Err(forbidden(crate::entra_sign_in::JOIN_OFF));
+        return Err(forbidden(ether_sign_in::entra_sign_in::JOIN_OFF));
     }
     let mesh = app.spaces.mesh();
     let roles = app.spaces.roles.lock().expect("lock").clone();
@@ -5832,9 +5840,9 @@ pub(crate) async fn nodes_of(app: &App) -> Result<NodesView, Fail> {
         running: Some(crate::runner::running_count(app)),
     }];
     // What each other node says of itself (none from an older node).
-    let reports: Vec<crate::update::NodeUpdate> =
+    let reports: Vec<ether_install::update::NodeUpdate> =
         app.spaces.list(DEPLOYMENT, None).await.unwrap_or_default();
-    let gateways = app.board.live(crate::app::now_ms());
+    let gateways = app.board.live(ether_data::util::now_ms());
     for (p, r) in mesh.ping_peers(crate::node::PEER_PING_LIMIT).await {
         let problem = r.err().map(|e| e.to_string());
         let id = p.id.to_string();
@@ -6015,7 +6023,7 @@ where
     info(title = "Ether node API", description = "The API of an Ether node. Every node serves it."),
     servers((url = "/api/v1")),
     // A schema that only a query uses is not found from the routes.
-    components(schemas(audit::AuditResult, audit::AuditFormat))
+    components(schemas(ether_data::audit::AuditResult, audit::AuditFormat))
 )]
 struct ApiDoc;
 

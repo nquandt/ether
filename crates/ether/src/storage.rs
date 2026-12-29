@@ -21,9 +21,10 @@ use ether_bucket::{Bucket, EntraMode, Location, OpenCtx};
 use ether_lease::{Cond, Elector, ElectorConfig, ManualClock, ObjectStore, Role, StoreError};
 use tokio::sync::{mpsc, watch};
 
-use crate::app::{App, now_ms, random_hex};
+use crate::app::App;
+use ether_data::util::{now_ms, random_hex};
 
-pub use ether_api::storage::*;
+use ether_api::storage::*;
 
 /// The file of the storage credential in the data folder.
 pub const KEY_FILE: &str = "storage.key";
@@ -356,7 +357,7 @@ impl Ctl {
     pub fn wall(&self) -> u64 {
         match self.issuer.get() {
             Some((_, w)) => w.unix(),
-            None => crate::app::now_ms() / 1000,
+            None => ether_data::util::now_ms() / 1000,
         }
     }
 

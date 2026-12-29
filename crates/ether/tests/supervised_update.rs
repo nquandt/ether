@@ -15,10 +15,11 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
-use ether::release::{self, SigningKey};
-use ether::update::Supervisor as Mode;
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_install::update::Supervisor as Mode;
 use ether_mesh::node_id;
+use ether_release::SigningKey;
 use ether_supervisor::channel::{Access, Server};
 use ether_supervisor::launch::{AppSpec, Launcher, OnExit};
 use ether_supervisor::layout::{Current, Layout};
@@ -70,7 +71,7 @@ fn exe() -> &'static str {
 /// Writes a signed release of `version` for this computer into
 /// `<mirror>/v<version>/` and points the channel at it.
 fn publish(mirror: &Path, key: &SigningKey, version: &str) {
-    let target = release::own_target().expect("a release target for this computer");
+    let target = ether_release::own_target().expect("a release target for this computer");
     let dir = mirror.join(format!("v{version}"));
     std::fs::create_dir_all(&dir).unwrap();
     let program = format!("program {version}");
@@ -85,7 +86,7 @@ fn publish(mirror: &Path, key: &SigningKey, version: &str) {
         ],
     )
     .unwrap();
-    let m = release::build_manifest(
+    let m = ether_release::build_manifest(
         &dir,
         version,
         "2027-01-15T10:00:00Z",
@@ -93,8 +94,8 @@ fn publish(mirror: &Path, key: &SigningKey, version: &str) {
     )
     .unwrap();
     let bytes = m.to_bytes();
-    std::fs::write(dir.join(release::MANIFEST), &bytes).unwrap();
-    std::fs::write(dir.join(release::SIGNATURE), key.sign(&bytes)).unwrap();
+    std::fs::write(dir.join(ether_release::MANIFEST), &bytes).unwrap();
+    std::fs::write(dir.join(ether_release::SIGNATURE), key.sign(&bytes)).unwrap();
     std::fs::write(
         mirror.join(format!("{}.json", m.channel)),
         json!({ "version": version }).to_string(),
@@ -197,8 +198,8 @@ async fn the_supervisor_checks_installs_and_switches_to_the_release_the_app_offe
 
     // The node is the app: it runs under the supervisor and gets its
     // listener from it.
-    ether::update::set_supervisor(Mode::Ether);
-    ether::supervised::set_channel(&ch);
+    ether_install::update::set_supervisor(Mode::Ether);
+    ether_install::supervised::set_channel(&ch);
     let owner = OwnerKey::generate();
     let trust = TrustRoot {
         deployment: "dep-1".into(),
@@ -282,7 +283,10 @@ async fn the_supervisor_checks_installs_and_switches_to_the_release_the_app_offe
     assert!(
         !data
             .join("update")
-            .join(release::archive_name(NEXT, release::own_target().unwrap()))
+            .join(ether_release::archive_name(
+                NEXT,
+                ether_release::own_target().unwrap()
+            ))
             .exists()
     );
     // Until the new version is ready, the current one stays.

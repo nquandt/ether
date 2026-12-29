@@ -9,13 +9,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::release::{self, PublicKey};
 use crate::update::swap::{supervisor_exe, with_suffix};
 use crate::update::{exe_name, source, stage};
 use ether_client::chat_starter;
 use ether_client::client::Api;
 use ether_config::NodeConfig;
 use ether_data::util::random_hex;
+use ether_release::PublicKey;
 
 /// This version, and the one of the server when that is newer.
 pub fn newer(server: &str) -> bool {
@@ -63,10 +63,10 @@ pub async fn run(api: &Api) -> Result<(), String> {
         return Ok(());
     }
     println!("Getting Ether {server} from {}", api.base);
-    let target = release::own_target().ok_or("releases have no program for this computer")?;
+    let target = ether_release::own_target().ok_or("releases have no program for this computer")?;
     let tmp = dir.join(format!(".ether-update-{}", random_hex(4)));
     let done = async {
-        let new = get(api, &release::upstream_keys(), &server, target, &tmp).await?;
+        let new = get(api, &ether_release::upstream_keys(), &server, target, &tmp).await?;
         runs(&new.join(exe_name())).await?;
         place(&new, &dir).await
     }
@@ -97,7 +97,7 @@ pub async fn get(
     }
     // From this server, whatever address the manifest has.
     for a in &mut offer.manifest.artifacts {
-        a.url = release::archive_name(version, &a.target);
+        a.url = ether_release::archive_name(version, &a.target);
     }
     ether_os::files::make_private_dir(tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     stage::stage(&client, &offer, target, tmp, exe_name()).await

@@ -15,7 +15,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{NetworkKind, NodeConfig};
 use ether_lease::{Cond, ObjectStore};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -318,13 +319,13 @@ async fn a_quick_chat_closes_24_h_after_its_last_message() {
     let app = w.node.app();
     let msgs = app
         .spaces
-        .list::<ether::types::Message>(&space, Some(&id))
+        .list::<ether_data::types::Message>(&space, Some(&id))
         .await
         .unwrap();
     assert!(msgs.is_empty(), "{msgs:?}");
     let run = app
         .spaces
-        .get::<ether::types::Run>(&space, &run)
+        .get::<ether_data::types::Run>(&space, &run)
         .await
         .unwrap();
     assert!(run.is_none());

@@ -14,7 +14,7 @@
 //! the row, in the same write as what follows from it (the PR of the run,
 //! the Inbox item).
 
-pub use ether_data::model::ALREADY_DONE;
+use ether_data::model::ALREADY_DONE;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,14 +22,15 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::app::{App, key_id};
-use crate::model::{Cmd, NewEffect, Query};
-use crate::runner::Host;
-use crate::spaces::SpaceError;
-use crate::types::{
+use crate::app::App;
+use ether_core::spaces::SpaceError;
+use ether_data::model::{Cmd, NewEffect, Query};
+use ether_data::types::{
     ActsAs, Checks, EventKind, GitHost, InboxItem, InboxKind, ItemState, PrRef, RunRepo, SourceRef,
     StepKind, one_pr, one_repo, upgrade,
 };
+use ether_data::util::key_id;
+use ether_git::hosts::Host;
 
 /// The kind of an effect that opens a PR.
 pub const OPEN_PR: &str = "open_pr";
@@ -374,7 +375,7 @@ pub async fn perform(host: &Host, e: &Effect) -> Result<Value, String> {
             let c: AddComment =
                 serde_json::from_value(e.payload.clone()).map_err(|x| x.to_string())?;
             let body = with_marker(&c.body, &e.key);
-            let found: Vec<crate::github::Comment> = match (host, &c.on) {
+            let found: Vec<ether_git::github::Comment> = match (host, &c.on) {
                 (Host::Github(g), CommentOn::Pr { number } | CommentOn::Issue { number }) => g
                     .comments(&c.repo, *number)
                     .await

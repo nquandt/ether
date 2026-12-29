@@ -1133,7 +1133,16 @@ New features wait while the crate `ether` becomes several crates. Before this, 9
 - **`ether-sign-in` asks the providers, and decides nothing.** It gets tokens from Entra, an OpenID Connect provider and Key Vault. People, sessions, and who acts on what stay in `ether`.
 - **`ether-config` has the settings, not what they do.** A new setting of a feature goes there. A feature crate gets the values that it needs, not the whole config, so a new setting does not compile all features again.
 - **`ether-install` has no HTTP server and no run.** It has the installer, the doctor and the update. It reads and writes the spaces through `Core`, and the node gives it the count of its runs. The calls to the OS stay in `ether-os`.
-- **The old paths stay.** `ether::types`, `ether::model` and the others are the same items under their old names.
+- **No re-exports.** A crate names the crate that has the item. There is no second path under an old name. A crate can re-export its own modules at its root.
+
+**The layers.** A crate depends only on crates of its own layer or of an earlier one. No slice has its own crate today: the features are still modules of `ether`. The slices are the plan.
+
+1. **Base:** `ether-data`, `ether-core`, `ether-api`, `ether-os`, `ether-lease`, `ether-store`, `ether-bucket`, `ether-trust`, `ether-mesh`.
+2. **Adapters:** `ether-git`, `ether-sandbox`, `ether-aca`, `ether-sign-in`, `ether-speech`, `ether-release`, `ether-supervisor`. Each one talks to one outside system. They know no feature.
+3. **Slices (planned):** one crate for each feature, with its routes, state, settings, types and tests. A slice never depends on a different slice, on `ether` or on `ether-config`. If it needs something from a different slice, it declares a small trait, and `ether` connects the two.
+4. **Assembly:** `ether-config`, `ether-install`, `ether-client`, `ether`. In the plan, `ether` only makes each slice, gives it what it needs and merges its router.
+
+[crate-boundary.sh](../.github/scripts/crate-boundary.sh) checks the layers and the re-exports in CI. Its list of exceptions can only become shorter.
 
 ## Open questions
 

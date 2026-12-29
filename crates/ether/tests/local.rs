@@ -9,7 +9,8 @@
 use std::path::{Path, PathBuf};
 
 use ether::local::call;
-use ether::{LocalRequest, LocalResponse, NetworkKind, Node, NodeConfig, Status};
+use ether::{LocalRequest, LocalResponse, Node, Status};
+use ether_config::config::{NetworkKind, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use tempfile::TempDir;

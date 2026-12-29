@@ -26,13 +26,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::watch;
 
-use crate::app::{App, key_id, now_ms};
-use crate::model::DEPLOYMENT;
-use crate::spaces::Res;
-use crate::types::{
+use crate::app::App;
+use ether_core::spaces::Res;
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::{
     Agent, Backend, BackendKind, GitAuth, GitConn, GitHost, InboxItem, InboxKind, Person,
     PrivateFeed, ProblemAbout, ProblemCause, Secret, obj,
 };
+use ether_data::util::{key_id, now_ms};
 
 /// How often the leader looks for problems when nothing woke it.
 pub const LOOK_EVERY: Duration = Duration::from_secs(15);
@@ -376,7 +377,7 @@ fn agent_problem(a: &Agent, month: &str) -> Problem {
 
 /// The command is a line of its own: the web app shows it with a copy
 /// button.
-fn certificate_problem(c: &crate::certs::NodeCert) -> Problem {
+fn certificate_problem(c: &ether_api::certs::NodeCert) -> Problem {
     let day = crate::certs::day(c.expires);
     Problem {
         cause: None,
@@ -423,7 +424,7 @@ async fn wrong_now(app: &App, team: &str, month: &str) -> Res<Vec<Problem>> {
     }
     let ending = crate::certs::ending(app)
         .await
-        .map_err(crate::spaces::SpaceError::Unavailable)?;
+        .map_err(ether_core::spaces::SpaceError::Unavailable)?;
     out.extend(ending.iter().map(certificate_problem));
     for a in app.spaces.list::<Agent>(team, None).await? {
         if a.stopped {
@@ -571,7 +572,7 @@ pub async fn run(app: Arc<App>, mut stopped: watch::Receiver<bool>) {
             if app.spaces.leads(DEPLOYMENT) {
                 reconcile(&app).await?;
             }
-            Ok::<(), crate::spaces::SpaceError>(())
+            Ok::<(), ether_core::spaces::SpaceError>(())
         };
         // Without the store now: the next turn does it.
         if let Err(e) = work.await {

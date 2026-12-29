@@ -14,15 +14,15 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{StatusCode, response::Parts};
 use axum::response::{IntoResponse, Response};
-use ether::config::{EgressConfig, FeedHost};
+use ether::Node;
 use ether::egress_gw::{self, NodeEgress};
-use ether::gateway::{self, GatewayLimits, Route as GwRoute, RunAudit};
-use ether::model::DEPLOYMENT;
-use ether::sandbox::Secret;
-use ether::sandbox::egress::{EgressPolicy, EgressProxy, RuledCall};
-use ether::types::{ActsAs, BackendKind, Project, Run};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::gateway::{self, Route as GwRoute, RunAudit};
+use ether_config::config::{EgressConfig, FeedHost, GatewayLimits, NetworkKind, NodeConfig};
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::{ActsAs, BackendKind, Project, Run};
 use ether_mesh::node_id;
+use ether_sandbox::sandbox::Secret;
+use ether_sandbox::sandbox::egress::{EgressPolicy, EgressProxy, RuledCall};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -595,7 +595,7 @@ async fn a_refused_credential_is_in_the_inbox_until_there_is_a_new_one() {
     let left = left
         .query(
             DEPLOYMENT,
-            ether::model::Query::List {
+            ether_data::model::Query::List {
                 kind: "fault".into(),
                 parent: None,
                 after: None,
