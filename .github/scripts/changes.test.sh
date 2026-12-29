@@ -80,8 +80,29 @@ check "a crate that no group needs" crates/ether-speech/src/lib.rs "" \
   +ether-speech +ether +ether-e2e e2e= end_to_end=false
 check "ether-core" crates/ether-core/src/lib.rs "" +ether-core +ether -ether-git "e2e=$every_group"
 check "the node" crates/ether/src/node.rs "" +ether -ether-git end_to_end=true "e2e=$every_group"
-check "an end-to-end test" crates/ether-e2e/tests/owner.rs "" \
-  rust=true crates="-p ether-e2e" tests= "e2e=$every_group" end_to_end=true
+# A test file runs its own group, and the groups that use it.
+e2e_only=(rust=true crates="-p ether-e2e" tests= wiring= end_to_end=true)
+check "an end-to-end test" crates/ether-e2e/tests/owner.rs "" "${e2e_only[@]}" e2e=owner::
+check "a part of an end-to-end test" crates/ether-e2e/tests/slots.rs "" "${e2e_only[@]}" e2e=owner::
+check "a part with the name of a different one" crates/ether-e2e/tests/local_helpers.rs "" "${e2e_only[@]}" e2e=local_session::
+check "an end-to-end test that others use" crates/ether-e2e/tests/import.rs "" "${e2e_only[@]}" \
+  +import:: +files:: +tools:: +work:: -owner::
+check "two end-to-end tests" $'crates/ether-e2e/tests/owner.rs\ncrates/ether-e2e/tests/local.rs' "" \
+  "${e2e_only[@]}" "e2e=owner:: local::"
+check "the root of the end-to-end tests" crates/ether-e2e/tests/e2e.rs "" "${e2e_only[@]}" "e2e=$every_group"
+check "an end-to-end file that no group uses" crates/ether-e2e/tests/new_helper.rs "" "${e2e_only[@]}" "e2e=$every_group"
+check "the Cargo.toml of the end-to-end tests" crates/ether-e2e/Cargo.toml "" "${e2e_only[@]}" "e2e=$every_group"
+check "what the end-to-end tests use" crates/ether-nodekit/src/lib.rs "" +ether-nodekit +ether +ether-e2e "e2e=$every_group"
+check "the lists of the tests" $'crates/ether-e2e/groups.txt\ncrates/ether/tests/wiring.txt' "" "${none[@]}"
+# Other tests: nobody compiles them but their crate.
+check "a test of a crate" crates/ether-http/tests/gate.rs "" crates="-p ether-http" "tests=-p ether-http" wiring= e2e=
+check "a test of the node" crates/ether/tests/gate.rs "" crates="-p ether" "tests=-p ether" wiring= e2e= end_to_end=false
+check "a test of a crate and its code" $'crates/ether-http/tests/gate.rs\ncrates/ether-http/src/lib.rs' "" \
+  +ether-http +ether +ether-dictation "e2e=$every_group"
+check "a slice and a test of the node" $'crates/ether-dictation/src/api.rs\ncrates/ether/tests/gate.rs' "" \
+  +ether-dictation wiring= e2e=dictation::
+check "a slice and a test of a crate" $'crates/ether-dictation/src/api.rs\ncrates/ether-http/tests/gate.rs' "" \
+  +ether-http +ether e2e=dictation::
 check "two crates, one with groups" $'crates/ether-speech/src/lib.rs\ncrates/ether-client/src/lib.rs' "" \
   +local_session:: +get:: -cluster:: -updates::
 # Only slices: their tests, and the wiring of `ether`.
@@ -99,7 +120,9 @@ check "the settings" crates/ether-config/src/config.rs "" +ether-config +ether -
 check "a slice and the settings" $'crates/ether-operations/src/api.rs\ncrates/ether-config/src/config.rs' "" +ether wiring=
 check "a slice and docs" $'crates/ether-dictation/src/api.rs\ndocs/architecture.md' "" "$slice_tests" "$wiring"
 check "a slice and an end-to-end test" $'crates/ether-dictation/src/api.rs\ncrates/ether-e2e/tests/dictation.rs' "" \
-  "$slice_tests" "$wiring" "e2e=$every_group"
+  "$slice_tests" "$wiring" e2e=dictation::
+check "a slice and a different end-to-end test" $'crates/ether-dictation/src/api.rs\ncrates/ether-e2e/tests/owner.rs' "" \
+  "$slice_tests" "$wiring" "e2e=owner:: dictation::"
 check "the Cargo.toml of a slice, with the same Cargo.lock" crates/ether-dictation/Cargo.toml "" "$slice_tests" "$wiring"
 check "a slice with a new dependency" $'crates/ether-dictation/Cargo.toml\nCargo.lock' \
   "$(diff_of Cargo.lock '+ "bzip2",')" "${all[@]}"
@@ -152,7 +175,8 @@ for line in "${all[@]}" tests=--workspace web=true os_crates=false 'os=["ubuntu-
   grep -qxF -- "$line" <<< "$out" || fail "no base: no line '$line'"
 done
 
-# Each crate, with its dependents found in a second way: one by one, upwards.
+# Each crate, with its dependents found in a second way: one by one, upwards. A
+# crate that needs one only for its tests is the last step of a way.
 metadata=$(cargo metadata --locked --no-deps --format-version 1)
 while read -r crate folder; do
   got=$(select_for "$folder/src/lib.rs" | sed -n 's/^crates=//p')
@@ -161,8 +185,9 @@ while read -r crate folder; do
     # The way up from the crate. It never visits a crate two times: a crate and
     # the testkit of its tests can depend on each other.
     | def up: . as $way | $way[-1] as $n | $n, ($all[]
-        | select(any(.dependencies[]; .path and .name == $n)) | .name
-        | select(IN($way[]) | not) | . as $next | $way + [$next] | up);
+        | . as $user | [.dependencies[] | select(.path and .name == $n) | .kind] | select(. != [])
+        | if all(.[]; . == "dev") then $user.name
+          else $user.name | select(IN($way[]) | not) | . as $next | $way + [$next] | up end);
     [[$crate] | up] | unique | map("-p " + .) | join(" ")' <<< "$metadata")
   [ "$got" = "$want" ] || fail "$crate: '$got', not '$want'"
 done < <(jq -r '(.workspace_root + "/") as $r | .packages[]

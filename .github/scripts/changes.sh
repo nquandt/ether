@@ -23,8 +23,11 @@
 # every OS, so the job `os` is not needed.
 #
 # - A file in the folder of a crate selects this crate and each crate that
-#   depends on it, also through other crates and for tests only. Cargo gives the
+#   depends on it, also through other crates. A crate that needs it only for its
+#   tests is there too, but not what is above that crate. Cargo gives the
 #   folders and the dependencies, so no list here needs care.
+# - A file in the folder tests/ of a crate selects only this crate: nobody else
+#   compiles it.
 # - A change of only slices (the line `slice` in crate-boundary.sh) selects
 #   `ether` too, but only its tests in crates/ether/tests/wiring.txt: a slice
 #   cannot reach the other features. `ether-config` has the settings types of
@@ -32,7 +35,9 @@
 #   tests. A change of any other crate that `ether` depends on selects all tests
 #   of `ether`.
 # - A group of end-to-end tests runs only for the crates that
-#   crates/ether-e2e/groups.txt gives it. Every group runs after the merge.
+#   crates/ether-e2e/groups.txt gives it, and for a change of its own file or of
+#   a file that it uses. The root of these tests (e2e.rs) runs every group. Every
+#   group runs after the merge.
 # - Docs, the web app, deploy files and some scripts of the sandbox select no
 #   crate. The new version of a release neither: the same one in the root
 #   Cargo.toml, Cargo.lock and web/openapi.json, with no other change in them.
@@ -80,16 +85,46 @@ web/openapi.json         ether
 # A test of this crate reads the Rust files of all crates: the server image
 # must copy each folder that one of them embeds.
 reads_embeds=crates/ether-sandbox/
+e2e_tests=crates/ether-e2e/tests/
 
-# groups_for <changed crates>, or `everything`
+# groups_for <changed crates, or `everything`> [<groups that changed themselves>]
 groups_for() {
-  awk -v changed=" $1 " '
+  awk -v changed=" $1 " -v own=" ${2:-} " '
     /^ *(#|$)/ || $1 == "none" { next }
-    { hit = (changed == " everything ") }
+    { hit = (changed == " everything " || index(own, " " $1 " ")) }
     { for (i = 2; i <= NF; i++) if (index(changed, " " $i " ")) hit = 1 }
     $1 == "all" { all = hit; next }
     all || hit { printf "%s%s::", space, $1; space = " " }
   ' crates/ether-e2e/groups.txt
+}
+
+# groups_of <file of crates/ether-e2e/tests>: the groups that are made of this
+# file or use it, also through other files: `#[path = "x.rs"]`, `crate::x`. It prints nothing for the root of the program (e2e.rs) and for a
+# file that no group uses.
+groups_of() {
+  perl -e '
+    use strict;
+    my ($root, $file) = @ARGV;
+    # A file in a folder is a part of the module with the name of the folder.
+    my $name = sub { my $n = substr shift, length "$root/"; $n =~ s{(/.*|\.rs)$}{}; $n };
+    my (%text, %users);
+    for my $path (glob("$root/*.rs $root/*/*.rs $root/*/*/*.rs")) {
+      open my $fh, "<", $path or die "$path: $!";
+      $text{$name->($path)} .= do { local $/; <$fh> };
+    }
+    my @groups = $text{e2e} =~ /^\s*mod (\w+);/gm;
+    for my $user (grep { $_ ne "e2e" } keys %text) {
+      my $t = $text{$user};
+      my @used = ($t =~ /"(\w+)\.rs"/g, $t =~ /\b(?:crate|super)::(\w+)/g);
+      push @used, /(\w+)/g for $t =~ /\b(?:crate|super)::\{([^;]*)/g;
+      $users{$_}{$user} = 1 for grep { exists $text{$_} } @used;
+    }
+    my $changed = $name->($file);
+    my %seen;
+    my @next = $changed eq "e2e" ? () : ($changed);
+    while (defined(my $n = shift @next)) { push @next, keys %{$users{$n}} if !$seen{$n}++ }
+    print join(" ", grep { $seen{$_} } @groups);
+  ' "${e2e_tests%/}" "$1"
 }
 
 # The feature crates, and the tests of `ether` that prove how it connects them.
@@ -143,6 +178,8 @@ everything=false
 web=false
 os_crates=false
 in_crates=""
+own_groups=""
+every_group=false
 while IFS= read -r file; do
   [ -n "$file" ] || continue
   case $file in web/* | .github/*) web=true ;; esac
@@ -153,7 +190,14 @@ while IFS= read -r file; do
     continue
   fi
   case $file in
+    # Only the scripts here read these two.
+    crates/ether-e2e/groups.txt | crates/ether/tests/wiring.txt) ;;
     crates/*)
+      case $file in "$e2e_tests"*)
+        groups=$(groups_of "$file")
+        own_groups+=" $groups"
+        [ -n "$groups" ] || every_group=true ;;
+      esac
       in_crates+="$file"$'\n'
       if [ -f "$file" ] && grep -q 'include_[a-z]*!("\.\./' "$file"; then
         in_crates+="$reads_embeds"$'\n'
@@ -178,27 +222,37 @@ elif [ -n "$in_crates" ]; then
   # dependencies between its crates are in them, with their `path`.
   # The first line has the changed crates, the second one these and all that
   # depend on them, the third one if `ether` is there only because of slices.
+  # A file in tests/ is no part of the library, so it changes no other crate. In
+  # the same way a dev-dependency only reaches the tests of a crate, not the
+  # crates above it.
   selected=$(cargo metadata --locked --no-deps --format-version 1 | jq -r --arg files "$in_crates" --arg slices "$slices" '
     (.workspace_root + "/") as $root
     | [.packages[] | {
         name,
         folder: (.manifest_path | ltrimstr($root) | rtrimstr("Cargo.toml")),
-        needs: [.dependencies[] | select(.path) | .name]
+        needs: [.dependencies[] | select(.path and .kind != "dev") | .name],
+        tests_need: [.dependencies[] | select(.path and .kind == "dev") | .name]
       }] as $all
     | [$files | split("\n")[] | select(. != "") | . as $file
-        | [$all[] | select(.folder as $f | $file | startswith($f)) | .name]
-        | if length == 1 then .[0] else null end] as $changed
+        | [$all[] | select(.folder as $f | $file | startswith($f))]
+        | if length == 1 then .[0] else null end
+        | if . == null then null
+          else {name, test: (.folder as $f | $file | startswith($f + "tests/"))} end] as $hits
     # A folder with no crate, such as a crate that is gone.
-    | if any($changed[]; . == null) then "everything", "--workspace", false else
-        ({found: ($changed | unique), before: []}
+    | if any($hits[]; . == null) then "everything", "--workspace", false else
+        ([$hits[] | select(.test | not) | .name] | unique) as $changed
+        | ([$hits[] | select(.test) | .name] | unique) as $tests
+        | ({found: $changed, before: []}
         | until(.found == .before;
             .before = .found
             | .before as $b
             | .found = ($b + [$all[] | select(any(.needs[]; IN($b[]))) | .name] | unique))
         | .found) as $found
-        | ($changed | unique | join(" ")),
-        ($found | map("-p " + .) | join(" ")),
-        ($changed - ($slices | split(" ")) - ["ether-e2e"] == [] and any($found[]; . == "ether"))
+        | [$all[] | select(any(.tests_need[]; IN($found[]))) | .name] as $testers
+        | ($changed | join(" ")),
+        ($found + $tests + $testers | unique | map("-p " + .) | join(" ")),
+        (($changed - ($slices | split(" "))) == [] and any($found[]; . == "ether")
+          and (any($tests[]; . == "ether") | not))
       end')
   { read -r changed; read -r crates; read -r only_wiring; } <<< "$selected"
 fi
@@ -214,7 +268,8 @@ if $only_wiring && [ -n "$wiring_tests" ]; then
   wiring=$wiring_tests
   tests=$(sed 's/-p ether\( \|$\)//; s/ *$//' <<< "$tests")
 fi
-e2e=$(groups_for "$changed")
+if $every_group; then changed="everything"; fi
+e2e=$(groups_for "$changed" "$own_groups")
 # The job also tests the bucket against real servers.
 end_to_end=false
 if [ -n "$e2e" ]; then end_to_end=true; fi

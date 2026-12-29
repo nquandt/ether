@@ -22,7 +22,7 @@ Run the ones for what you changed. CI runs the same ones, on Linux.
 
 - One test: `cargo test --locked -p ether --test it gate::<name>`. The integration tests of the node are one program, `it`.
 - You changed only a slice (a feature crate): its own tests, then `cargo test --locked -p ether --test it -- gate:: api:: seams:: cli::`. These modules are the list in `crates/ether/tests/wiring.txt`, and CI runs no other test of `ether` for such a change.
-- The end-to-end tests (the run path, failover, restore) are one program too, in a crate of their own: `cargo test --locked -p ether-e2e --test e2e owner::<name>`. `crates/ether-e2e/groups.txt` says which of them run on a pull request. A new test file there needs a line in it.
+- The end-to-end tests (the run path, failover, restore) are one program too, in a crate of their own: `cargo test --locked -p ether-e2e --test e2e owner::<name>`. `crates/ether-e2e/groups.txt` says which of them run on a pull request, and a changed test file runs its own group. A new test file there needs a line in it.
 - The tests that start the real runner or the real Pi are off by default. `ETHER_TEST_RUNNER=1` and `ETHER_TEST_PI=1` turn them on; `.github/workflows/ci.yml` (job `end-to-end`) has the exact commands.
 - In a sandbox of Ether, use `cargo test` to run the tests, not the test program itself: Cargo starts it through `scripts/clean-env.sh`, which removes the proxy and the CA of the sandbox.
 - With little memory, use `CARGO_BUILD_JOBS=4`.
