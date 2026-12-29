@@ -37,26 +37,22 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::S;
-use crate::app::App;
+use crate::Automation;
 use crate::triggers::{GitHosts, Source, assigned, thread_id};
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
-use ether_data::effects::source_comment;
-use ether_data::model::{Cmd, NewEffect, insert_cmd, patch_cmd};
+use ether_data::model::{Cmd, insert_cmd, patch_cmd};
 use ether_data::tool_types::WorkComment;
 use ether_data::types::*;
 use ether_data::util::{clip, key_id, now_ms};
-use ether_data::work_source::{repo_name, shown, source_ref};
+use ether_data::work_source::{outside_text, repo_name, shown};
 use ether_git::events::one_line;
 use ether_git::hosts::Host;
-use ether_git::html_text::escape;
 use ether_http::projects::{admin_of, readable_item, readable_project};
 use ether_http::{Fail, Me, R, bad, forbidden, writable};
 
-/// The capability of a node that knows the routes of this module.
-pub const CAP_WORK_SOURCE: &str = "work-source/1";
+type S = State<Arc<Automation>>;
 
 /// The time between two reads of a project's items.
 pub const EVERY_MS: u64 = 2 * 60 * 1000;
@@ -127,7 +123,12 @@ fn checked(p: &Project, b: WorkSource) -> Result<WorkSource, String> {
 
 // ---- The read ----
 
-async fn host_of(source: &dyn Source, app: &App, p: &Project, at: &str) -> Result<Host, String> {
+async fn host_of(
+    source: &dyn Source,
+    app: &Automation,
+    p: &Project,
+    at: &str,
+) -> Result<Host, String> {
     let r = ProjectRepo {
         host: GitHost::AzureDevops,
         name: repo_name(at),
@@ -140,7 +141,7 @@ async fn host_of(source: &dyn Source, app: &App, p: &Project, at: &str) -> Resul
 /// may be completed or moved there.
 async fn read(
     source: &dyn Source,
-    app: &App,
+    app: &Automation,
     p: &Project,
     src: &WorkSource,
     also: &[u64],
@@ -274,7 +275,7 @@ async fn write(app: &Core, team: &str, cmds: Vec<Cmd>) -> Res<()> {
 }
 
 /// Reads the source of the project and brings the copies up to date.
-pub async fn sync(app: &App, p: &Project, source: &dyn Source, now: u64) -> Res<WorkSync> {
+pub async fn sync(app: &Automation, p: &Project, source: &dyn Source, now: u64) -> Res<WorkSync> {
     let team = &p.space;
     let id = sync_id(&p.id);
     let last = app.spaces.get::<WorkSync>(team, &id).await?;
@@ -409,12 +410,12 @@ fn sync_id(project: &str) -> String {
 }
 
 /// Reads the sources that are due, if this node leads the team space.
-pub async fn tick(app: &App, now: u64) -> Res<()> {
+pub async fn tick(app: &Automation, now: u64) -> Res<()> {
     tick_with(app, now, &GitHosts).await
 }
 
 /// [`tick`] with another way to Azure DevOps.
-pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<()> {
+pub async fn tick_with(app: &Automation, now: u64, source: &dyn Source) -> Res<()> {
     let Some(d) = app.deployment().await? else {
         return Ok(());
     };
@@ -442,26 +443,6 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<()> {
 }
 
 // ---- Comments ----
-
-/// What a comment of `name` says in Azure DevOps, where Ether's own identity
-/// writes it.
-fn outside_text(name: &str, body: &str) -> String {
-    format!("{name} in Ether:\n\n{body}")
-}
-
-/// The effect that adds a comment on the copy to the item in Azure DevOps.
-/// None: the item is of Ether only.
-pub(crate) fn comment_effect(p: &Project, i: &WorkItem, c: &WorkComment) -> Option<NewEffect> {
-    let s = i.source.as_ref().filter(|s| s.live)?;
-    Some(source_comment(
-        &source_ref(s),
-        &p.acts_as,
-        &p.space,
-        &c.id,
-        escape(&outside_text(&c.author_name, &c.body)),
-        c.created,
-    ))
-}
 
 /// The words of a text, to see that two texts are one comment.
 fn words(s: &str) -> String {
@@ -619,15 +600,7 @@ async fn sync_work_source(State(app): S, p: Me, Path(id): Path<String>) -> R<Wor
     Ok(Json(view(&app, &t, &pr).await?))
 }
 
-/// Where the requests run.
-pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
-    paths: &["/projects/*/work-source/**", "/work/*/source-comments"],
-    runs: ether_http::Runs::Leader {
-        cap: Some(CAP_WORK_SOURCE),
-    },
-}];
-
-pub(crate) fn routes() -> OpenApiRouter<Arc<App>> {
+pub(crate) fn routes() -> OpenApiRouter<Arc<Automation>> {
     OpenApiRouter::new()
         .routes(routes!(work_source, set_work_source, stop_work_source))
         .routes(routes!(sync_work_source))

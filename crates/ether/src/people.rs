@@ -1,10 +1,12 @@
-//! What a removal of a person needs of the other features (see
-//! [`ether_people::Leaving`]).
+//! What the people of the deployment and the other features need of each
+//! other: a removal ([`ether_people::Leaving`]), and who may have work started
+//! for them ([`ether_automation::Starters`]).
 
 use std::sync::{Arc, Weak};
 
+use ether_automation::MayStart;
 use ether_core::spaces::{Res, SpaceError};
-use ether_people::Leaving;
+use ether_people::{Leaving, People};
 use futures_util::future::BoxFuture;
 
 use crate::app::App;
@@ -45,6 +47,21 @@ impl Leaving for Leavers {
     ) -> BoxFuture<'a, Res<()>> {
         Box::pin(async move {
             crate::directory::close(&self.app()?.core, space, project, person, false).await
+        })
+    }
+}
+
+/// The [`ether_automation::Starters`] of a node.
+pub struct Starters(pub Arc<People>);
+
+impl ether_automation::Starters for Starters {
+    fn may_start<'a>(&'a self, person: &'a str) -> BoxFuture<'a, MayStart> {
+        Box::pin(async move {
+            match ether_people::may_start(&self.0, person).await {
+                ether_people::MayStart::Yes => MayStart::Yes,
+                ether_people::MayStart::No => MayStart::No,
+                ether_people::MayStart::SignIn => MayStart::SignIn,
+            }
         })
     }
 }

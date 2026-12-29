@@ -387,7 +387,8 @@ impl Runner {
                 if tokio::time::Instant::now() >= next_tick {
                     next_tick = tokio::time::Instant::now() + Duration::from_secs(30);
                     if self.scheduler
-                        && let Err(e) = crate::triggers::tick(&self.app, now_ms()).await
+                        && let Err(e) =
+                            ether_automation::triggers::tick(&self.app.automation, now_ms()).await
                         && !matches!(e, SpaceError::Unavailable(_))
                     {
                         eprintln!("schedules: {e}");
@@ -396,7 +397,8 @@ impl Runner {
                     if self.scheduler && reads.is_empty() {
                         let app = self.app.clone();
                         reads.spawn(async move {
-                            if let Err(e) = crate::work_source::tick(&app, now_ms()).await
+                            if let Err(e) =
+                                ether_automation::work_source::tick(&app.automation, now_ms()).await
                                 && !matches!(e, SpaceError::Unavailable(_))
                             {
                                 eprintln!("work items: {e}");

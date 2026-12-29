@@ -1,6 +1,7 @@
 //! What the tests of a feature need in place of a node: a [`Core`] of their
 //! own, people who are signed in, an HTTP client, a fake of the other nodes, a
-//! fake Azure and a fake Microsoft Entra ([`fake_entra`]).
+//! fake Azure, a fake Microsoft Entra ([`fake_entra`]) and fake work items of
+//! Azure DevOps ([`fake_work_items`]).
 //!
 //! Only tests use this crate. It never depends on `ether`: a test that needs a
 //! whole node belongs to `ether`.
@@ -10,6 +11,7 @@
 mod core;
 pub mod fake_azure;
 pub mod fake_entra;
+pub mod fake_work_items;
 mod http;
 mod nodes;
 
