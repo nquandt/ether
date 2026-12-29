@@ -1442,6 +1442,10 @@ async fn drop_expired_logins(app: &Core) -> Result<(), SpaceError> {
 async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String, String), String> {
     let p = sign_in_provider(app).await?;
     let link_person = if q.link {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a browser opens this: the answer is a page"
+        )]
         let (_, me) = session_of(&app.gate, jar)
             .await
             .map_err(|e| e.words())?

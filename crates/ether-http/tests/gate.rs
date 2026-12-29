@@ -18,7 +18,7 @@ use ether_data::types::Session;
 use ether_http::{
     Fail, ForwardedFor, Gate, Groups, HasGate, Me, R, Recheck, SignIn, WrongGate, bad,
 };
-use ether_testkit::{Client, Someone, TestCore, core, person};
+use ether_testkit::{Client, Someone, TestCore, core, gate, person};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
@@ -46,14 +46,20 @@ fn router(gate: Arc<Gate>) -> Router {
         .with_state(Arc::new(Feature { gate }))
 }
 
+#[expect(clippy::disallowed_methods, reason = "a test of the gate itself")]
+fn new_gate(core: &Arc<Core>, sign_in: SignIn) -> Result<Arc<Gate>, WrongGate> {
+    Gate::new(core.clone(), sign_in)
+}
+
 fn personal(core: &Arc<Core>) -> Router {
-    router(Gate::new(core.clone(), SignIn::Personal).unwrap())
+    router(gate(core))
 }
 
 /// The router as the leader runs it for another node, with this proof.
 fn forwarded(core: &Arc<Core>, proof: &str) -> Router {
     let proof = proof.to_string();
     let mark = move |mut req: Request| {
+        #[expect(clippy::disallowed_methods, reason = "a test of the proof")]
         ForwardedFor::mark(&mut req, proof.clone());
         async { req }
     };
@@ -193,11 +199,11 @@ async fn a_gate_that_does_not_match_its_deployment_is_refused() {
     let personal = core("http-wrong").await;
     let company = company(&personal);
     let why = |g: Result<Arc<Gate>, WrongGate>| g.err().map(|e| e.to_string());
-    let no_check = why(Gate::new(company.clone(), SignIn::Personal));
+    let no_check = why(new_gate(&company, SignIn::Personal));
     assert!(no_check.unwrap().contains("must check the groups"));
-    let too_much = why(Gate::new(personal.clone(), SignIn::Company(Fake::new())));
+    let too_much = why(new_gate(&personal, SignIn::Company(Fake::new())));
     assert!(too_much.unwrap().contains("only a company"));
-    assert!(Gate::new(company, SignIn::Company(Fake::new())).is_ok());
+    assert!(new_gate(&company, SignIn::Company(Fake::new())).is_ok());
 }
 
 /// Each answer of the groups, for a session that is due.
@@ -249,7 +255,7 @@ async fn a_session_of_a_company_renews_only_in_a_group() {
         let now = clock(&core);
         let sam = person(&core, "Sam", true).await;
         let groups = Fake::new();
-        let gate = Gate::new(core.clone(), SignIn::Company(groups.clone())).unwrap();
+        let gate = new_gate(&core, SignIn::Company(groups.clone())).unwrap();
         let mut c = Client::direct(router(gate)).signed_in(&sam);
 
         now.store(due - 1, Ordering::SeqCst);

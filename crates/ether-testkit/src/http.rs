@@ -1,6 +1,7 @@
 //! Calls to a router, with a socket or without.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
@@ -8,7 +9,17 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use serde_json::Value;
 use tower::ServiceExt;
 
+use ether_core::Core;
+use ether_http::{Gate, SignIn};
+
 use crate::Someone;
+
+/// The check of who asks for the state of a feature, as a node makes it for a
+/// deployment that is not a company's.
+#[expect(clippy::disallowed_methods, reason = "a test has no node.rs")]
+pub fn gate(core: &Arc<Core>) -> Arc<Gate> {
+    Gate::new(core.clone(), SignIn::Personal).expect("no company")
+}
 
 /// Serves `router` on a free port of this computer until the test ends, and
 /// gives its address: `http://127.0.0.1:<port>`.

@@ -165,6 +165,10 @@ async fn ask(
     h: &HeaderMap,
 ) -> SpeechInfo {
     let token = ether_http::session_token(&CookieJar::from_headers(h));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the proof for the node that answers"
+    )]
     let proof = token.map(|t| t.expose()).unwrap_or_default();
     let answer = state.nodes.ask(node, how, SPEECH, body, proof).await;
     match answer.and_then(|b| serde_json::from_slice::<SpeechInfo>(&b).ok()) {

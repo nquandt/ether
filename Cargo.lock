@@ -1502,6 +1502,7 @@ dependencies = [
  "ether-bucket",
  "ether-core",
  "ether-data",
+ "ether-http",
  "ether-lease",
  "ether-mesh",
  "ether-trust",

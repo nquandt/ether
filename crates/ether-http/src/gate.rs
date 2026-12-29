@@ -6,6 +6,7 @@ use std::time::Duration;
 use axum::extract::FromRequestParts;
 use axum::http::StatusCode;
 use axum::http::request::Parts;
+use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
 use ether_core::Core;
 use ether_core::people::{SESSION_COOKIE as COOKIE, SESSION_LIFE_MS};
@@ -62,7 +63,7 @@ pub enum SignIn {
 pub struct WrongGate(&'static str);
 
 impl Gate {
-    /// The only way to make a gate. A company with no check of its groups
+    /// The only way to make a gate, for `node.rs` only (`clippy.toml`). A company with no check of its groups
     /// would keep each person who left, so the node does not start with one.
     pub fn new(core: Arc<Core>, sign_in: SignIn) -> Result<Arc<Gate>, WrongGate> {
         match (core.company(), &sign_in) {
@@ -107,7 +108,8 @@ pub struct ForwardedFor {
 
 impl ForwardedFor {
     /// Marks a request that came over the mesh. Only the leader's side of the
-    /// forwarding calls it: from then on the cookie of `req` does not count.
+    /// forwarding calls it (`clippy.toml`): from then on the cookie of `req`
+    /// does not count.
     pub fn mark(req: &mut axum::extract::Request, proof: String) {
         req.extensions_mut().insert(ForwardedFor { proof });
     }
@@ -136,8 +138,16 @@ impl ForwardedFor {
 /// }
 /// ```
 ///
-/// `Result<Me, Fail>` does compile, because axum gives it to each extractor.
-/// `.github/scripts/crate-boundary.sh` refuses it.
+/// Also not with `Result`. axum gives that to each extractor, but the handler
+/// must name the error, and the error of `Me` has no public name:
+///
+/// ```compile_fail,E0277
+/// # use {axum::{Router, routing::get}, ether_http::{Fail, HasGate, Me}};
+/// async fn handler(person: Result<Me, Fail>) {}
+/// fn routes<S: HasGate + Clone + Send + Sync + 'static>() -> Router<S> {
+///     Router::new().route("/", get(handler))
+/// }
+/// ```
 ///
 /// Nobody makes one of a [`Person`], also not a test:
 ///
@@ -148,6 +158,22 @@ impl ForwardedFor {
 /// }
 /// ```
 pub struct Me(Person);
+
+/// The error of [`Me`]. `lib.rs` does not export it, so that no handler can
+/// name it and go on with nobody.
+pub struct NotSignedIn(Fail);
+
+impl<E: Into<Fail>> From<E> for NotSignedIn {
+    fn from(e: E) -> Self {
+        NotSignedIn(e.into())
+    }
+}
+
+impl IntoResponse for NotSignedIn {
+    fn into_response(self) -> Response {
+        self.0.into_response()
+    }
+}
 
 impl Me {
     /// The person, to keep or to change.
@@ -164,9 +190,9 @@ impl std::ops::Deref for Me {
 }
 
 impl<S: HasGate + Send + Sync> FromRequestParts<S> for Me {
-    type Rejection = Fail;
+    type Rejection = NotSignedIn;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Fail> {
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, NotSignedIn> {
         let app = state.gate();
         let unauth = || Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first");
         // A request that another node forwarded: it carries the person's own
@@ -175,7 +201,7 @@ impl<S: HasGate + Send + Sync> FromRequestParts<S> for Me {
         // cookie; it never takes a person ID from the forwarding node.
         if let Some(f) = parts.extensions.get::<ForwardedFor>() {
             let Some(s) = checked_token(app, &f.proof).await? else {
-                return Err(unauth());
+                return Err(unauth().into());
             };
             return app
                 .core
@@ -184,10 +210,11 @@ impl<S: HasGate + Send + Sync> FromRequestParts<S> for Me {
                 .await?
                 .filter(|p| !p.removed)
                 .map(Me)
-                .ok_or_else(unauth);
+                .ok_or_else(|| unauth().into());
         }
         let jar = CookieJar::from_headers(&parts.headers);
-        signed_in(app, &jar).await?.map(Me).ok_or_else(unauth)
+        let person = signed_in(app, &jar).await?;
+        person.map(Me).ok_or_else(|| unauth().into())
     }
 }
 
@@ -228,7 +255,7 @@ pub fn session_id(jar: &CookieJar, forwarded: Option<&ForwardedFor>) -> String {
 
 /// The person of the session cookie, if it is valid.
 async fn signed_in(app: &Gate, jar: &CookieJar) -> Result<Option<Person>, Fail> {
-    Ok(session_of(app, jar).await?.map(|(_, p)| p))
+    Ok(of_cookie(app, jar).await?.map(|(_, p)| p))
 }
 
 /// The session of the cookie and its person, if it is valid. A session in
@@ -241,6 +268,10 @@ async fn signed_in(app: &Gate, jar: &CookieJar) -> Result<Option<Person>, Fail> 
 /// or calls [`me_and_session`] if it needs the session too. It reads the
 /// cookie only, never the proof of a forwarded request.
 pub async fn session_of(app: &Gate, jar: &CookieJar) -> Result<Option<(Session, Person)>, Fail> {
+    of_cookie(app, jar).await
+}
+
+async fn of_cookie(app: &Gate, jar: &CookieJar) -> Result<Option<(Session, Person)>, Fail> {
     let Some(s) = checked_session(app, jar).await? else {
         return Ok(None);
     };
@@ -345,7 +376,7 @@ async fn checked_token(app: &Gate, token: &str) -> Result<Option<Session>, Fail>
 
 /// The signed-in person and the session of this request.
 pub async fn me_and_session(app: &Gate, jar: &CookieJar) -> Result<(Session, Person), Fail> {
-    session_of(app, jar)
+    of_cookie(app, jar)
         .await?
         .ok_or_else(|| Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first"))
 }
