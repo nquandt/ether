@@ -5,16 +5,21 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
+use ether_core::people::SESSION_COOKIE;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{Person, Session};
+use ether_data::util::sha256_hex;
 use ether_people::{MayStart, may_start};
 use ether_sign_in::entra_sign_in::GRACE_MS;
-use ether_testkit::fake_entra::{self, ADMIN, Browser, F, USERS, next_person};
+use ether_testkit::fake_entra::{self, ADMIN, Browser, F, Hold, USERS, next_person};
 use serde_json::{Value, json};
 
 use crate::world::Site;
 
+/// Turns a hang into a failure. No wait comes near it.
+const GUARD: Duration = Duration::from_secs(60);
 const DAY: u64 = 24 * 3600 * 1000;
 const DOWN: (u16, &str, &str) = (503, "temporarily_unavailable", "AADSTS90033: try later");
 const EXPIRED: (u16, &str, &str) = (400, "invalid_grant", "AADSTS700082: it has expired");
@@ -67,6 +72,16 @@ impl World {
 
     async fn may(&self, person: &str) -> MayStart {
         may_start(&self.site.people, person).await
+    }
+
+    /// A request with a session that the browser does not have any more.
+    async fn signed(&self, method: &str, path: &str, token: &str) -> (u16, String) {
+        let url = format!("{}/api/v1{path}", self.site.base);
+        let r = reqwest::Client::new()
+            .request(method.parse().unwrap(), url)
+            .header("cookie", format!("{SESSION_COOKIE}={token}"));
+        let r = r.send().await.unwrap();
+        (r.status().as_u16(), r.text().await.unwrap())
     }
 
     fn no_mistakes(&self) {
@@ -204,6 +219,73 @@ async fn a_schedule_checks_its_person_with_no_session() {
     assert_eq!(again, ana);
     w.entra_says(Some(EXPIRED));
     assert_eq!(w.may(&ana).await, MayStart::Yes);
+    w.no_mistakes();
+}
+
+/// The person signs out, or an owner removes them, while Entra is asked
+/// about them. Whatever it says then, the request and the session are over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_ends_while_the_groups_are_read_stays_ended() {
+    let w = World::new("entra-race").await;
+    let (f, spaces) = (&w.f, &w.site.core.spaces);
+    for (name, removed, outage) in [
+        ("race-out-in", false, false),
+        ("race-out-down", false, true),
+        ("race-gone-in", true, false),
+        ("race-gone-down", true, true),
+    ] {
+        let (ben, id) = w.sign_in(name, USERS).await;
+        let token = ben.session().unwrap();
+        w.pass(DAY);
+        // The owner's session is new, so it asks Entra nothing.
+        let (boss, _) = w.sign_in("race-boss", ADMIN).await;
+        let boss = boss.session().unwrap();
+        let hold = Hold::new();
+        {
+            let mut f = f.lock().unwrap();
+            f.hold = Some(hold.clone());
+            f.refresh_error = outage.then_some(DOWN);
+        }
+        let end = async {
+            let came = tokio::time::timeout(GUARD, hold.came.acquire()).await;
+            came.expect("the gate asks Entra").unwrap().forget();
+            if !removed {
+                let r = w.signed("POST", "/sign-out", &token).await;
+                assert_eq!(r.0, 204, "{name}: {r:?}");
+                hold.go.add_permits(1);
+                return;
+            }
+            // The removal waits for the same check with its last part. Its
+            // first write says that the person is removed.
+            let path = format!("/people/{id}/access");
+            let marked = async {
+                let mut changes = spaces.subscribe();
+                while !spaces
+                    .get::<Person>(DEPLOYMENT, &id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .removed
+                {
+                    changes.recv().await.unwrap();
+                }
+                hold.go.add_permits(1);
+            };
+            let (r, ()) = tokio::join!(w.signed("DELETE", &path, &boss), marked);
+            assert_eq!(r.0, 200, "{name}: {r:?}");
+        };
+        let ((status, _), ()) = tokio::join!(w.signed("GET", "/me", &token), end);
+        assert_eq!(status, 401, "{name}");
+        let id = sha256_hex(&token);
+        let stored = spaces.get::<Session>(DEPLOYMENT, &id).await.unwrap();
+        assert!(stored.is_none(), "{name}");
+        assert_eq!(w.signed("GET", "/me", &token).await.0, 401, "{name}");
+        let mut f = f.lock().unwrap();
+        f.hold = None;
+        f.refresh_error = None;
+    }
+    // Each case did ask: two answers and two outages.
+    assert_eq!((w.renewed(), f.lock().unwrap().refresh_errors), (2, 2));
     w.no_mistakes();
 }
 

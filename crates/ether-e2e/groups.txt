@@ -35,6 +35,14 @@ services       ether-sandbox ether-run-tokens ether-egress ether-runner-link eth
 egress         ether-sandbox ether-git ether-identity ether-run-tokens ether-egress
 stop           ether-sandbox ether-git
 
+# The Git route and the model gateway of a node, with a fake Git host and fake
+# model hosts: the listener of the sandboxes, the token of the run, its rights
+# and limits, and the record of each call. ado_enterprise is the Git route on
+# Azure DevOps, with the identity of the agent or the person.
+git_route      ether-egress ether-run-tokens ether-git ether-identity ether-sandbox
+gateway        ether-model-gateway ether-run-tokens ether-model-hosts ether-usage ether-recall ether-sandbox
+ado_enterprise ether-egress ether-run-tokens ether-git ether-identity ether-sign-in ether-connections ether-projects ether-people ether-testkit
+
 # Failover and restore.
 cluster
 local
@@ -69,6 +77,11 @@ notifications  ether-notifications
 # person of a company, and the node that holds a personal space. The rest is in
 # the tests of ether-people.
 people         ether-people ether-automation ether-identity ether-sign-in ether-testkit
+
+# The end of a session: through another node, with no leader, and in a stream
+# that stays open (the two of ether-local-sessions). The rest is in the tests of
+# ether-people.
+sessions       ether-people ether-sign-in ether-local-sessions ether-models ether-testkit
 
 # The work of the people of a project: a request to join, its answer in the
 # Inbox and the removal of the person; and what membership and the archive of a

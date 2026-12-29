@@ -5,34 +5,31 @@
 //! Local only: direct addresses, a folder referee in a temp folder, a manual
 //! wall clock for certificates, no run slots, and a clock of the node that
 //! only the test moves where a time counts.
+//!
+//! How a session ends on two nodes, and in an open stream, is in
+//! `crates/ether-e2e/tests/sessions.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
-use data_encoding::BASE64;
 use ether::Node;
 use ether_config::config::{NetworkKind, NodeConfig, Roles};
-use ether_core::checkpoint::CheckpointKey;
 use ether_core::people::SESSION_COOKIE;
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::{Person, Session};
+use ether_data::types::Session;
 use ether_data::util::sha256_hex;
 use ether_mesh::{Mesh, MeshConfig, Network, node_id};
-use ether_sign_in::entra_sign_in::GRACE_MS;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::fake_entra::{self, ADMIN, Browser, Hold, USERS};
+use crate::fake_entra::{self, ADMIN, Browser, USERS};
 
 const T0: u64 = 1_800_000_000;
 const HOUR: u64 = 3600 * 1000;
 const DAY: u64 = 24 * HOUR;
-/// Turns a hang into a failure. No wait comes near it.
-const GUARD: Duration = Duration::from_secs(60);
 const SIGN_IN_FIRST: &str = r#"{"code":"unauthorized","message":"sign in first"}"#;
 const OTHER_SITE: &str = r#"{"code":"forbidden","message":"this request comes from another site"}"#;
 
@@ -119,7 +116,6 @@ struct Answer {
     forwarded: bool,
     /// The `Content-Type`, or nothing.
     kind: String,
-    retry_after: Option<String>,
     set_cookie: Vec<String>,
     text: String,
 }
@@ -158,7 +154,6 @@ impl Ask<'_> {
             status: r.status().as_u16(),
             forwarded: one("ether-forwarded").is_some(),
             kind: one("content-type").unwrap_or_default(),
-            retry_after: one("retry-after"),
             set_cookie: r
                 .headers()
                 .get_all("set-cookie")
@@ -641,8 +636,6 @@ async fn a_session_ends_and_renews_at_the_exact_time() {
 
 // ---- A company: the groups ----
 
-const DOWN: (u16, &str, &str) = (503, "temporarily_unavailable", "AADSTS90033: try later");
-
 fn oid(name: &str) -> String {
     format!("oid-{name}")
 }
@@ -674,136 +667,6 @@ fn asked(f: &fake_entra::F) -> (u32, u32) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_proof_renews_only_with_a_group() {
-    let f = fake_entra::start().await;
-    let w = World::new();
-    let company = |c: &mut NodeConfig| c.entra = Some(fake_entra::config(&f));
-    let leader = w.start_with("gate-groups-leader", Spaces::All, company);
-    let leader = leader.await;
-    let (kim, _) = entra_sign_in(&f, &leader, "gate-kim", USERS).await;
-    // In a company a node joins by its record only: a real follower.
-    let follower = w.start_with("gate-groups-follower", Spaces::All, company);
-    let follower = follower.await;
-    let http = http();
-    let r = signed(&at(&http, &follower), "GET", "/me", &kim).await;
-    assert!(r.forwarded, "{r:?}");
-    let now = clock(&[&leader, &follower]);
-    let pass = |ms: u64| now.fetch_add(ms, Ordering::SeqCst) + ms;
-    let get = async |token: &str| by_proof(follower.mesh(), &leader, token).await;
-
-    // In the group.
-    let t = pass(DAY);
-    assert_eq!(get(&kim).await, 200);
-    assert_eq!(stored(&leader, &kim).await, Some((t, t + 30 * DAY)));
-    assert_eq!(asked(&f), (1, 0));
-
-    // Entra is down: the session goes on, does not renew, and asks again
-    // after 15 minutes.
-    f.lock().unwrap().refresh_error = Some(DOWN);
-    let ends = t + 30 * DAY;
-    let t = pass(DAY);
-    assert_eq!(get(&kim).await, 200);
-    let quarter = 15 * 60 * 1000;
-    let later = Some((t - DAY + quarter, ends));
-    assert_eq!(stored(&leader, &kim).await, later);
-    assert_eq!(asked(&f), (1, 1));
-    pass(quarter - 1);
-    assert_eq!(get(&kim).await, 200);
-    assert_eq!(asked(&f), (1, 1));
-    pass(1);
-    assert_eq!(get(&kim).await, 200);
-    assert_eq!(asked(&f), (1, 2));
-
-    // Down for longer than the last answer counts.
-    pass(GRACE_MS);
-    assert_eq!(get(&kim).await, 401);
-    assert_eq!(stored(&leader, &kim).await, None);
-
-    // In no group any more.
-    f.lock().unwrap().refresh_error = None;
-    let (kim, _) = entra_sign_in(&f, &leader, "gate-kim", USERS).await;
-    groups(&f, "gate-kim", &[]);
-    pass(DAY);
-    assert_eq!(get(&kim).await, 401);
-    assert_eq!(stored(&leader, &kim).await, None);
-    assert_eq!(asked(&f).0, 2);
-    follower.stop().await;
-    leader.stop().await;
-}
-
-/// The person signs out, or an owner removes them, while Entra is asked
-/// about them. Whatever it says then, the request and the session are over.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_session_that_ends_while_the_groups_are_read_stays_ended() {
-    let f = fake_entra::start().await;
-    let w = World::new();
-    let node = w
-        .start_with("gate-race", Spaces::All, |c| {
-            c.entra = Some(fake_entra::config(&f));
-        })
-        .await;
-    let http = http();
-    let ask = at(&http, &node);
-    let now = clock(&[&node]);
-    for (name, removed, outage) in [
-        ("gate-out-in", false, false),
-        ("gate-out-down", false, true),
-        ("gate-gone-in", true, false),
-        ("gate-gone-down", true, true),
-    ] {
-        let (token, id) = entra_sign_in(&f, &node, name, USERS).await;
-        now.fetch_add(DAY, Ordering::SeqCst);
-        // The owner's session is new, so it asks Entra nothing.
-        let (boss, _) = entra_sign_in(&f, &node, "gate-boss", ADMIN).await;
-        let hold = Hold::new();
-        {
-            let mut f = f.lock().unwrap();
-            f.hold = Some(hold.clone());
-            f.refresh_error = outage.then_some(DOWN);
-        }
-        let end = async {
-            let came = tokio::time::timeout(GUARD, hold.came.acquire()).await;
-            came.expect("the gate asks Entra").unwrap().forget();
-            if !removed {
-                let r = signed(&ask, "POST", "/sign-out", &token).await;
-                assert_eq!(r.status, 204, "{name}: {r:?}");
-                hold.go.add_permits(1);
-                return;
-            }
-            // The removal waits for the same check with its last part. Its
-            // first write says that the person is removed.
-            let path = format!("/people/{id}/access");
-            let marked = async {
-                let spaces = &node.app().spaces;
-                let mut changes = spaces.subscribe();
-                while !spaces
-                    .get::<Person>(DEPLOYMENT, &id)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .removed
-                {
-                    changes.recv().await.unwrap();
-                }
-                hold.go.add_permits(1);
-            };
-            let (r, ()) = tokio::join!(signed(&ask, "DELETE", &path, &boss), marked);
-            assert_eq!(r.status, 200, "{name}: {r:?}");
-        };
-        let (status, ()) = tokio::join!(by_cookie(&ask, &token), end);
-        assert_eq!(status, 401, "{name}");
-        assert_eq!(stored(&node, &token).await, None, "{name}");
-        assert_eq!(by_cookie(&ask, &token).await, 401, "{name}");
-        let mut f = f.lock().unwrap();
-        f.hold = None;
-        f.refresh_error = None;
-    }
-    // Each case did ask: two answers and two outages.
-    assert_eq!(asked(&f), (2, 2));
-    node.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_new_role_counts_for_the_request_that_reads_it() {
     let f = fake_entra::start().await;
     let w = World::new();
@@ -828,53 +691,6 @@ async fn a_new_role_counts_for_the_request_that_reads_it() {
     assert_eq!(system().await.status, 200);
     assert_eq!(asked(&f), (2, 0));
     node.stop().await;
-}
-
-// ---- No leader ----
-
-/// A 401 signs a person out in the web app, so an Ether that cannot look the
-/// session up says 503.
-#[tokio::test(flavor = "multi_thread")]
-async fn with_no_leader_nobody_is_signed_out() {
-    let w = World::new();
-    let http = http();
-    let keyed = |c: &mut NodeConfig| {
-        c.make_checkpoint_key = false;
-        c.checkpoint_key = Some(CheckpointKey::try_from(BASE64.encode(&[9; 32])).unwrap());
-    };
-    let leader = w.start_with("gate-gone", Spaces::All, keyed).await;
-    let (sam, _) = owner(&at(&http, &leader), &leader, "Sam").await;
-    leader.stop().await;
-    // The node that is left has no key of the store, so it leads nothing.
-    let bare = |c: &mut NodeConfig| c.make_checkpoint_key = false;
-    let node = w.start_with("gate-left", Spaces::All, bare).await;
-    let ask = at(&http, &node);
-    for (method, path) in [
-        ("GET", "/me"),
-        ("GET", "/me/devices"),
-        ("POST", "/sign-out"),
-    ] {
-        let r = signed(&ask, method, path, &sam).await;
-        assert_eq!(r.status, 503, "{path}: {r:?}");
-        assert_eq!(r.json()["code"], "unavailable", "{path}: {r:?}");
-        assert_eq!(r.retry_after.as_deref(), Some("2"), "{path}");
-        assert_eq!(r.set_cookie, Vec::<String>::new(), "{path}");
-    }
-    // A forwarded request that is for this node, whoever leads.
-    let peer = w.caller("gate-no-leader-peer", &node).await;
-    let mut env = get_me(json!(sam), json!([]));
-    env["uri"] = json!("/speech");
-    let (head, body) = forward(&peer, &node, env).await;
-    assert_eq!(head["status"], 503, "{head}");
-    assert_eq!(body["code"], "unavailable", "{body}");
-    let headers = head["headers"].as_array().unwrap();
-    assert!(headers.contains(&json!(["retry-after", "2"])), "{head}");
-    peer.shutdown().await;
-    node.stop().await;
-    // The session is as it was, also after the sign-out that got a 503.
-    let leader = w.start_with("gate-gone", Spaces::All, keyed).await;
-    assert_eq!(by_cookie(&at(&http, &leader), &sam).await, 200);
-    leader.stop().await;
 }
 
 // ---- The cookie ----
@@ -1115,101 +931,4 @@ async fn each_router_keeps_its_limit_of_a_body() {
     }
     follower.stop().await;
     node.stop().await;
-}
-
-// ---- The streams that stay open ----
-
-/// The two streams of a person's computer: the orders for a terminal, and the
-/// starts for a computer. Both are open when this returns.
-async fn streams(ask: &Ask<'_>, token: &str, who: &str) -> Vec<reqwest::Response> {
-    let me = signed(ask, "GET", "/me", token).await.json();
-    let space = me["person"]["space"].as_str().unwrap().to_string();
-    let c = cookie(token);
-    let head = [("cookie", c.as_str()), JSON];
-    let model = json!({"name": "Own", "kind": "openai", "personal": true, "secret": "k-1",
-        "models": ["small"], "default_model": "small"});
-    let r = ask.send("POST", "/backends", &head, model.to_string());
-    assert_eq!(r.await.status, 200);
-    let start = json!({"key": format!("gate-{who}"), "text": "Hello", "computer": "studio",
-        "folder": "/work/shop", "control": true});
-    let local = format!("/s/{space}/local");
-    let r = ask.send("POST", &local, &head, start.to_string()).await;
-    assert_eq!(r.status, 200, "{r:?}");
-    let v = r.json();
-    let (thread, conn) = (v["thread"].as_str().unwrap(), &v["conn"]);
-    let here = json!({"name": "STUDIO", "folders": ["/work/shop"]}).to_string();
-    let mut open = Vec::new();
-    for (method, path, body) in [
-        ("GET", format!("{local}/{thread}/orders/{conn}"), ""),
-        (
-            "POST",
-            format!("/s/{space}/computers/gate-{who}/orders"),
-            here.as_str(),
-        ),
-    ] {
-        let url = format!("{}/api/v1{path}", ask.base);
-        let req = ask.http.request(method.parse().unwrap(), url);
-        let req = req.header("cookie", &c).header(JSON.0, JSON.1);
-        let mut r = req.body(body.to_string()).send().await.unwrap();
-        assert_eq!(r.status().as_u16(), 200, "{path}");
-        assert_eq!(r.chunk().await.unwrap().unwrap(), "\n", "{path}");
-        open.push(r);
-    }
-    open
-}
-
-/// Reads all the streams to their end.
-async fn end(streams: Vec<reqwest::Response>) {
-    let read = streams.into_iter().map(|r| async {
-        let path = r.url().path().to_string();
-        let end = tokio::time::timeout(GUARD, r.bytes()).await;
-        end.is_err().then_some(path)
-    });
-    let left = futures_util::future::join_all(read).await;
-    let left: Vec<_> = left.into_iter().flatten().collect();
-    assert!(left.is_empty(), "these stay open: {left:#?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_open_stream_ends_with_the_session() {
-    let w = World::new();
-    let leader = w.start("gate-streams-leader").await;
-    let http = http();
-    let direct = at(&http, &leader);
-    let (sam, sam_id) = owner(&direct, &leader, "Sam").await;
-    let (kim, kim_id) = member(&direct, &sam, "Kim").await;
-    let node = &leader.app().node_id;
-    let path = format!("/me/space-nodes/{node}");
-    let r = signed(&direct, "PUT", &path, &kim).await;
-    assert_eq!(r.status, 200, "{r:?}");
-    leader.sync_people().await.unwrap();
-    let follower = w.start("gate-streams-follower").await;
-    follower.sync_people().await.unwrap();
-    let through = at(&http, &follower);
-    for t in ["gate-stream-1", "gate-stream-2"] {
-        session(&leader, t, &sam_id, leader.app().now()).await;
-    }
-
-    // A sign-out, on this node and through another one. The person's other
-    // device stays signed in.
-    let one = streams(&direct, "gate-stream-1", "one").await;
-    let two = streams(&through, "gate-stream-2", "two").await;
-    let r = signed(&direct, "POST", "/sign-out", "gate-stream-1").await;
-    assert_eq!(r.status, 204);
-    end(one).await;
-    let device = format!("/me/devices/{}", sha256_hex("gate-stream-2"));
-    let r = signed(&direct, "DELETE", &device, &sam).await;
-    assert_eq!(r.status, 204);
-    end(two).await;
-    assert_eq!(by_cookie(&direct, &sam).await, 200);
-
-    // An owner removes the person.
-    let mut all = streams(&direct, &kim, "three").await;
-    all.extend(streams(&through, &kim, "four").await);
-    let path = format!("/people/{kim_id}/access");
-    let r = signed(&direct, "DELETE", &path, &sam).await;
-    assert_eq!(r.status, 200, "{r:?}");
-    end(all).await;
-    follower.stop().await;
-    leader.stop().await;
 }

@@ -102,7 +102,6 @@ utoipa-axum = "0.3.0"
 workspace = true
 
 [dev-dependencies]
-ether-egress = { path = "../ether-egress", features = ["testing"] }
 ether-model-gateway = { path = "../ether-model-gateway", features = ["testing"] }
 ether-nodekit = { path = "../ether-nodekit" }
 ether-notifications = { path = "../ether-notifications", features = ["testing"] }
