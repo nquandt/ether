@@ -1,0 +1,35 @@
+//! What the tests of a feature need in place of a node: a [`Core`] of their
+//! own, people who are signed in, and an HTTP client.
+//!
+//! Only tests use this crate. It never depends on `ether`: a test that needs a
+//! whole node belongs to `ether`.
+//!
+//! [`Core`]: ether_core::Core
+
+mod core;
+mod http;
+
+pub use crate::core::{Someone, TestCore, core, core_on, membership, person};
+pub use crate::http::{Client, serve};
+
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+/// How long [`until`] waits before it says that the state never came. A test
+/// that passes ends long before it.
+pub const GUARD: Duration = Duration::from_secs(60);
+
+/// Waits until `ok` is true, and fails with `what` if it stays false for
+/// [`GUARD`]. `what` names the state: "the message is in the thread".
+pub async fn until<F: Future<Output = bool>>(what: &str, mut ok: impl FnMut() -> F) {
+    let end = Instant::now() + GUARD;
+    while !ok().await {
+        assert!(
+            Instant::now() < end,
+            "after {} s this is still not so: {what}",
+            GUARD.as_secs()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}

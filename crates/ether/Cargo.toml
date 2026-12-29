@@ -89,6 +89,7 @@ aws-lc-rs = "1"
 ether-aca = { path = "../ether-aca" }
 ether-mesh = { path = "../ether-mesh" }
 ether-speech = { path = "../ether-speech", features = ["fake"] }
+ether-testkit = { path = "../ether-testkit" }
 ether-trust = { path = "../ether-trust" }
 hyper-util = { version = "0.1", features = ["tokio"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }

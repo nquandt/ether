@@ -1133,6 +1133,7 @@ New features wait while the crate `ether` becomes several crates. Before this, 9
 - **`ether-sign-in` asks the providers, and decides nothing.** It gets tokens from Entra, an OpenID Connect provider and Key Vault. People, sessions, and who acts on what stay in `ether`.
 - **`ether-config` has the settings, not what they do.** A new setting of a feature goes there. A feature crate gets the values that it needs, not the whole config, so a new setting does not compile all features again.
 - **`ether-install` has no HTTP server and no run.** It has the installer, the doctor and the update. It reads and writes the spaces through `Core`, and the node gives it the count of its runs. The calls to the OS stay in `ether-os`.
+- **The tests of a feature start no node.** They use `ether-testkit`, a crate for tests only that never depends on `ether`. It makes a person and a session with the code of the product, which is in `ether-core` for this.
 - **The old paths stay.** `ether::types`, `ether::model` and the others are the same items under their old names.
 
 ## Open questions

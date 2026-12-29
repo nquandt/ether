@@ -59,6 +59,11 @@ impl MemStore {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Deletes an object, if it is there.
+    pub fn delete(&self, key: &str) {
+        self.inner.lock().expect("lock").remove(key);
+    }
 }
 
 impl ObjectStore for MemStore {

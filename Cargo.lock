@@ -1039,6 +1039,7 @@ dependencies = [
  "ether-speech",
  "ether-store",
  "ether-supervisor",
+ "ether-testkit",
  "ether-trust",
  "flate2",
  "futures-util",
@@ -1386,6 +1387,25 @@ dependencies = [
  "windows-service",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "ether-testkit"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-bucket",
+ "ether-core",
+ "ether-data",
+ "ether-lease",
+ "ether-mesh",
+ "ether-trust",
+ "futures-util",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
 ]
 
 [[package]]
