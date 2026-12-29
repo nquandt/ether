@@ -237,7 +237,7 @@ async fn a_waiting_sandbox_goes_after_two_minutes() {
     let spec = next_create(&mut creates).await;
     clock.pass(2 * MIN);
     gone(&w, &a, &spec.name, "").await;
-    assert_eq!(a.app().keeper.count(), (0, 0));
+    assert_eq!(a.app().sandboxes.keeper.count(), (0, 0));
     // The next key starts another one.
     types(&a, &ana, json!({})).await;
     assert_ne!(next_create(&mut creates).await.name, spec.name);
@@ -252,7 +252,36 @@ async fn with_the_wait_off_nothing_starts() {
         .await;
     let ana = a_writer(&a).await;
     types(&a, &ana, json!({})).await;
-    assert_eq!(a.app().keeper.count(), (0, 0));
+    assert_eq!(a.app().sandboxes.keeper.count(), (0, 0));
+    a.stop().await;
+}
+
+/// A node that waits to update, or that does no runs, starts nothing new.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_sandbox_waits_on_a_node_that_updates_or_does_no_runs() {
+    let (w, _creates) = World::new(shared_group(SandboxKind::Microsandbox));
+    let a = w.start("node-a", Roles::BOTH).await;
+    probed(&a).await;
+    let app = a.app();
+    let keeper = &app.sandboxes.keeper;
+    let may = |gateway, draining| {
+        let does = ether_run_sandboxes::Does {
+            gateway,
+            control: true,
+        };
+        keeper.may_wait(&ether_run_sandboxes::RunSandboxes::new(
+            app.core.clone(),
+            app.sandboxes.slots.clone(),
+            keeper.clone(),
+            app.runner_link.clone(),
+            app.wake_runs.clone(),
+            does,
+            move || draining,
+        ))
+    };
+    assert!(may(true, false));
+    assert!(!may(true, true));
+    assert!(!may(false, false));
     a.stop().await;
 }
 
@@ -268,7 +297,7 @@ async fn one_sandbox_waits_for_a_person_and_another_shape_replaces_it() {
     types(&a, &ana, json!({})).await;
     types(&a, &ana, json!({})).await;
     let one = next_create(&mut creates).await;
-    assert_eq!(app.keeper.count(), (1, 0));
+    assert_eq!(app.sandboxes.keeper.count(), (1, 0));
     // Now the message goes to a project.
     types(&a, &ana, json!({"project": "pr-1"})).await;
     let two = next_create(&mut creates).await;
@@ -321,7 +350,7 @@ async fn a_run_takes_the_slot_of_a_waiting_sandbox() {
     // Bob's warm sandbox has the slot: Ana does not take it.
     let n = w.group.fake.creates();
     types(&a, &ana, json!({})).await;
-    assert_eq!(a.app().keeper.count(), (1, 0));
+    assert_eq!(a.app().sandboxes.keeper.count(), (1, 0));
     assert!(records(&a, "").await.is_empty());
     assert_eq!(w.group.fake.creates(), n);
     a.stop().await;
@@ -343,13 +372,13 @@ async fn typing_takes_the_slot_of_the_persons_own_idle_sandbox() {
     let two = next_create(&mut creates).await;
     let (_ws2, _) = whole_turn(&a, &two, &q.run, S3).await;
     idle(&a, &q).await;
-    assert_eq!(a.app().keeper.count(), (2, 0));
+    assert_eq!(a.app().sandboxes.keeper.count(), (2, 0));
 
     // A new chat: the one that is idle longest is suspended, not deleted.
     types(&a, &ana, json!({})).await;
     let three = next_create(&mut creates).await;
     called(&w, format!("stop {}", one.name)).await;
-    assert_eq!(a.app().keeper.count(), (2, 1));
+    assert_eq!(a.app().sandboxes.keeper.count(), (2, 1));
     assert_eq!(waits(&a).await.id, three.name);
 
     // Back in the first thread: the sandbox of the new chat goes, and the
@@ -357,7 +386,7 @@ async fn typing_takes_the_slot_of_the_persons_own_idle_sandbox() {
     types(&a, &ana, json!({"space": SPACE, "thread": p.thread})).await;
     called(&w, format!("resume {}", one.name)).await;
     gone(&w, &a, &three.name, "").await;
-    assert_eq!(a.app().keeper.count(), (2, 0));
+    assert_eq!(a.app().sandboxes.keeper.count(), (2, 0));
     a.stop().await;
 }
 
@@ -381,7 +410,7 @@ async fn typing_takes_no_slot_of_a_run_or_of_what_cannot_be_suspended() {
     // Idle, but nothing is kept suspended here: it would be deleted.
     types(&a, &ana, json!({})).await;
     assert!(records(&a, "").await.is_empty());
-    assert_eq!(a.app().keeper.count(), (1, 0));
+    assert_eq!(a.app().sandboxes.keeper.count(), (1, 0));
     assert_eq!(w.group.fake.creates(), 1);
     a.stop().await;
 }
@@ -411,7 +440,7 @@ async fn only_a_person_who_may_start_a_run_there_gets_a_sandbox() {
     let refused = async |body: &Value| {
         let (status, _) = api(&a, &ana, "/typing", body.clone()).await;
         assert!(status.is_client_error(), "{status} {body}");
-        assert_eq!(a.app().keeper.count(), (0, 0));
+        assert_eq!(a.app().sandboxes.keeper.count(), (0, 0));
     };
     // Not a member; then an archived project, a stopped agent and an agent
     // that is not in the project.
@@ -434,11 +463,11 @@ async fn only_a_person_who_may_start_a_run_there_gets_a_sandbox() {
     // With access it starts, and it goes when the access does.
     types(&a, &ana, there.clone()).await;
     let one = next_create(&mut creates).await;
-    app.keeper.check(&app).await.unwrap();
+    app.sandboxes.keeper.check(&app.sandboxes).await.unwrap();
     assert_eq!(waits(&a).await.id, one.name);
     project.members.clear();
     app.spaces.put(SPACE, &project).await.unwrap();
-    app.keeper.check(&app).await.unwrap();
+    app.sandboxes.keeper.check(&app.sandboxes).await.unwrap();
     gone(&w, &a, &one.name, "").await;
 
     // So it does with its person, who then can say nothing more.
@@ -446,7 +475,7 @@ async fn only_a_person_who_may_start_a_run_there_gets_a_sandbox() {
     let two = next_create(&mut creates).await;
     ana.person.removed = true;
     app.spaces.put(DEPLOYMENT, &ana.person).await.unwrap();
-    app.keeper.check(&app).await.unwrap();
+    app.sandboxes.keeper.check(&app.sandboxes).await.unwrap();
     gone(&w, &a, &two.name, "").await;
     let (status, _) = api(&a, &ana, "/typing", json!({})).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -486,7 +515,7 @@ async fn typing_wakes_the_suspended_sandbox_of_the_thread() {
     let mut ws = connected(&a, &spec, &k).await;
     assert_eq!(model_call(&mut ws, "m-typed").await, 403);
     assert_eq!(put(&mut ws, b"typed", false).await, Err("store".into()));
-    assert_eq!(a.app().keeper.count(), (1, 0));
+    assert_eq!(a.app().sandboxes.keeper.count(), (1, 0));
 
     // No message: suspended again, not deleted.
     clock.pass(2 * MIN);
@@ -542,14 +571,14 @@ async fn a_web_node_passes_the_hint_to_a_node_with_sandboxes() {
     let c = w.start("node-c", Roles::CONTROL).await;
     let n = &c;
     until("the board of the web node", move || async move {
-        !n.app().slots.board.live(n.app().now()).is_empty()
+        !n.app().sandboxes.slots.board.live(n.app().now()).is_empty()
     })
     .await;
     types(&c, &ana, json!({})).await;
     let spec = next_create(&mut creates).await;
     let k = waits(&a).await;
     assert_eq!((&k.id, &k.node), (&spec.name, &a.app().node_id));
-    assert_eq!(c.app().keeper.count(), (0, 0));
+    assert_eq!(c.app().sandboxes.keeper.count(), (0, 0));
     // The message goes there too.
     let p = sends(&c, &ana, json!({"text": "Fix the title"})).await;
     let (mut ws, _) = takes_first(&a, &spec, &k).await;

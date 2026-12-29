@@ -68,14 +68,14 @@ impl ether_model_gateway::RunTools for Calls {
 /// The first three have no route: they pause the run or change its end, so
 /// the runner sends them as a durable `tool_call`, as before the registry.
 pub fn for_run(who: Who, repos: bool) -> Vec<Tool> {
-    let mut t = vec![crate::remote::ask_person_tool()];
+    let mut t = vec![ether_run_sandboxes::remote::ask_person_tool()];
     if who == Who::Helper {
         t[0].description =
             "Ask the agent that gave you the task a question, and wait for the answer. \
                             Use ask_person only when you cannot go on without it."
                 .into();
     } else if repos {
-        t.extend(crate::remote::end_tools());
+        t.extend(ether_run_sandboxes::remote::end_tools());
     }
     t.extend(registry::core(who));
     t

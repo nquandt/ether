@@ -1,7 +1,7 @@
 //! The run path through a sandbox group: `ether-runner` in a sandbox of the
 //! node's group, driven over the runner protocol (see
 //! `docs/design/remote-runner.md`). The run's lifecycle code in
-//! [`crate::runner`] is the same as for Pi over stdio: [`Remote`] takes the
+//! `ether::runner` is the same as for Pi over stdio: [`Remote`] takes the
 //! same commands and gives the same events, in the shape of Pi's RPC mode,
 //! so `drive`, `check` and the step commits do not tell the two apart.
 //!
@@ -84,7 +84,7 @@ const SESSION_FORMAT: u64 = 3;
 pub struct RemoteSpec {
     /// The node, whose kept sandboxes make room in a full group; none in
     /// tests with no node.
-    pub app: Option<Arc<crate::app::App>>,
+    pub app: Option<Arc<crate::RunSandboxes>>,
     pub group: Arc<dyn SandboxGroup>,
     pub kind: SandboxKind,
     pub image: String,
@@ -95,7 +95,7 @@ pub struct RemoteSpec {
     pub space: String,
     pub run: String,
     pub epoch: u64,
-    /// Who the sandbox acts as ([`ether_identity::sandbox::label`]): a label, never
+    /// Who the sandbox acts as (`ether_identity::sandbox::label`): a label, never
     /// a credential.
     pub identity: String,
     /// The node's sandbox listener (the gateway listener), as the sandbox's
@@ -457,7 +457,7 @@ async fn inside(group: &dyn SandboxGroup, sb: &SandboxRef, secret: &str) -> Stri
 }
 
 /// The group is full: gives up the kept sandbox that is idle longest.
-async fn made_room(app: Option<&Arc<crate::app::App>>) -> bool {
+async fn made_room(app: Option<&Arc<crate::RunSandboxes>>) -> bool {
     match app {
         Some(a) => a.keeper.give_oldest(a).await,
         None => false,
@@ -468,7 +468,7 @@ async fn made_room(app: Option<&Arc<crate::app::App>>) -> bool {
 /// create goes again after the wait that the group asks for. A full group
 /// gets it again as long as a kept sandbox can make room.
 async fn create_patiently(
-    app: Option<&Arc<crate::app::App>>,
+    app: Option<&Arc<crate::RunSandboxes>>,
     group: &dyn SandboxGroup,
     spec: &SandboxSpec,
 ) -> Result<SandboxRef, GroupError> {

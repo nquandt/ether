@@ -6,7 +6,7 @@ use std::time::Duration;
 use ether_sandbox::sandbox_image::*;
 use tokio::sync::watch;
 
-use crate::app::App;
+use crate::RunSandboxes;
 use ether_sandbox::harness::SandboxKind;
 
 /// The wait after a try that failed: 30 s, doubled each time, 10 minutes at
@@ -18,7 +18,7 @@ fn wait_after(tries: u32) -> Duration {
 /// Gets the image that this node lacks, then lets the node take runs. It
 /// tries again after a failure, until the node stops.
 pub async fn fetch(
-    app: std::sync::Arc<App>,
+    app: std::sync::Arc<RunSandboxes>,
     kind: SandboxKind,
     msb_home: Option<std::path::PathBuf>,
     mut stopped: watch::Receiver<bool>,

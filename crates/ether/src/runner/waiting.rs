@@ -5,7 +5,7 @@
 //!
 //! It has no rights. No run exists, so no run token does; its runner has no
 //! stage; its egress key belongs to no run. All of this comes with the run
-//! that takes it ([`crate::kept::Keeper::pick`]).
+//! that takes it ([`ether_run_sandboxes::kept::Keeper::pick`]).
 
 use super::*;
 
@@ -55,7 +55,7 @@ impl Runner {
             return Ok(());
         };
         let egress = job.sandbox_egress(kind).await?;
-        let until = app.keeper.waits_until(now);
+        let until = app.sandboxes.keeper.waits_until(now);
         let rec = KeptSandbox {
             id: ether_sandbox::sandbox::sandbox_name(&self.deployment, &job.run.id, 1),
             space,
@@ -76,11 +76,11 @@ impl Runner {
             idle: now,
             version: 0,
         };
-        let Some(place) = app.keeper.wait_for(&app, &rec) else {
+        let Some(place) = app.sandboxes.keeper.wait_for(&app.sandboxes, &rec) else {
             return Ok(());
         };
         let (image, listener) = job.image_and_listener(kind);
-        let spec = crate::remote::RemoteSpec {
+        let spec = ether_run_sandboxes::remote::RemoteSpec {
             app: None,
             group,
             kind,
@@ -113,9 +113,9 @@ impl Runner {
 /// Makes the sandbox, and fills its place with it.
 async fn create(
     app: Arc<App>,
-    mut spec: crate::remote::RemoteSpec,
+    mut spec: ether_run_sandboxes::remote::RemoteSpec,
     rec: KeptSandbox,
-    place: crate::kept::Reserved,
+    place: ether_run_sandboxes::kept::Reserved,
 ) {
     let made = async {
         let (r, id) = (&rec, &rec.id);
@@ -135,14 +135,14 @@ async fn create(
             .write(&r.space, ether_data::model::insert_cmd(r))
             .await
             .map_err(|e| e.to_string())?;
-        let conn = crate::kept::no_rights(&app, r);
+        let conn = ether_run_sandboxes::kept::no_rights(&app, r);
         let keepalive = Remote::prepare(&spec).await?;
         Ok::<_, String>((conn, keepalive))
     };
     match made.await {
         Ok((conn, keepalive)) => {
             ether_data::log::log_line(&format!("[{}] waits for a first message", rec.id));
-            place.fill(crate::kept::Held {
+            place.fill(ether_run_sandboxes::kept::Held {
                 key: spec.egress.map(|e| (e.key, tokio::time::Instant::now())),
                 rec,
                 conn: Some(conn),
@@ -153,9 +153,12 @@ async fn create(
         Err(e) => {
             ether_data::log::log_line(&format!("[{}] no sandbox waits: {e}", rec.id));
             // A run that waits for the place starts its own sandbox now.
-            app.keeper.cancel(&rec);
+            app.sandboxes.keeper.cancel(&rec);
             drop(place);
-            app.keeper.drop_rec(&app, &rec, "it did not start").await;
+            app.sandboxes
+                .keeper
+                .drop_rec(&app, &rec, "it did not start")
+                .await;
         }
     }
 }

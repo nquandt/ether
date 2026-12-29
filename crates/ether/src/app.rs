@@ -28,9 +28,8 @@ pub struct App {
     pub tools: Arc<ether_tools::Tools>,
     /// The helpers that the runs start (see [`ether_helpers`]).
     pub helpers: Arc<ether_helpers::Helpers>,
-    /// The runs that this node does at the same time, and what it and the
-    /// others offer runs.
-    pub slots: Arc<crate::slots::Slots>,
+    /// The sandboxes of the runs of this node, and its slots.
+    pub sandboxes: Arc<ether_run_sandboxes::RunSandboxes>,
     /// The folder of the built web client, if any.
     pub web_dir: Option<PathBuf>,
     /// Who acts on a Git host or a cloud, and with which credential.
@@ -83,8 +82,8 @@ pub struct App {
     pub traffic: crate::handover::Traffic,
     /// The connections of the runners in the sandboxes (see [`ether_runner_link`]).
     pub runner_link: Arc<ether_runner_link::RunnerLink>,
-    /// The sandboxes that stay between the turns of their threads.
-    pub keeper: Arc<crate::kept::Keeper>,
+    /// Who starts the sandbox of a person who types.
+    pub runner: std::sync::OnceLock<std::sync::Weak<crate::runner::Runner>>,
     /// Who may sign in, and with which devices (see [`ether_people`]).
     pub people: Arc<ether_people::People>,
     /// The notifications to phones and computers (see [`ether_notifications`]).

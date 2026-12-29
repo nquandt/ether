@@ -1,7 +1,7 @@
 //! `POST /typing`: the web app says once that a person begins to write a
 //! message. The node then starts the sandbox of a new chat, or wakes the
 //! suspended one of the thread, with no rights (see
-//! `crate::runner::waiting` and [`crate::kept`]). Nothing waits for the
+//! `crate::runner::waiting` and [`ether_run_sandboxes::kept`]). Nothing waits for the
 //! answer, and a node that does nothing is as good.
 
 use std::sync::Arc;
@@ -15,13 +15,13 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::App;
-use crate::kept;
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
 use ether_data::types::{Person, Project, Run, Thread, ThreadRepo, ThreadState};
 use ether_http::projects::team;
 use ether_http::threads::{place_of, readable_thread};
 use ether_http::{Fail, ForwardedFor, Me, MeshNodes, NodeRequest, Nodes};
+use ether_run_sandboxes::kept;
 
 /// Where the person writes: in a thread, or the first message of a new one.
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
@@ -103,19 +103,19 @@ async fn typing(
         }
         return done;
     }
-    if !app.keeper.may_wait(&app) {
+    if !app.sandboxes.keeper.may_wait(&app.sandboxes) {
         return done;
     }
     if let Some(rec) = sandbox {
         ether_runs::may_start(&app, &p, &thread).await?;
-        let (keeper, app, p) = (app.keeper.clone(), app.clone(), p.clone());
+        let (keeper, app, p) = (app.sandboxes.keeper.clone(), app.clone(), p.clone());
         tokio::spawn(async move {
-            keeper.wake(&app, &rec, &p.id).await;
+            keeper.wake(&app.sandboxes, &rec, &p.id).await;
             end_elsewhere(&app, &p).await;
         });
         return done;
     }
-    let Some(runner) = app.keeper.runner.get().and_then(|r| r.upgrade()) else {
+    let Some(runner) = app.runner.get().and_then(|r| r.upgrade()) else {
         return done;
     };
     runner
@@ -164,9 +164,10 @@ fn new_thread(
 /// of the project, else this one, else the one with the most free slots.
 fn best_node(app: &App, project: Option<&Project>) -> Option<String> {
     let needs = project.map(|p| p.needs.clone()).unwrap_or_default();
-    let fits = |c: &ether_sandbox::sandbox::Capacity| crate::dispatch::qualifies(c, &needs);
-    let here = app.roles.gateway && app.slots.board.mine().is_none_or(|c| fits(&c));
-    let mut nodes = app.slots.board.live(app.now());
+    let fits =
+        |c: &ether_sandbox::sandbox::Capacity| ether_run_sandboxes::dispatch::qualifies(c, &needs);
+    let here = app.roles.gateway && app.sandboxes.slots.board.mine().is_none_or(|c| fits(&c));
+    let mut nodes = app.sandboxes.slots.board.live(app.now());
     nodes.retain(|(_, c)| fits(c) && c.free > 0);
     if let Some(want) = project.and_then(|p| p.prefer_node.as_ref())
         && ((here && *want == app.node_id) || nodes.iter().any(|(n, _)| n == want))

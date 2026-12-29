@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::app::*;
-use crate::remote::Remote;
 use ether_api::tools::tool_title;
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
@@ -25,6 +24,7 @@ use ether_data::start_steps::{Start, StartState, StartWhat};
 use ether_data::tool_types::Who;
 use ether_data::types::*;
 use ether_data::util::{is_seed, key_id, month_of, new_id, now_ms, random_hex, title_of};
+use ether_run_sandboxes::remote::Remote;
 use ether_run_tokens as run_tokens;
 use ether_run_tokens::Why as Limit;
 use ether_runner_protocol::{CheckpointRepo, StageSetup};
@@ -341,7 +341,7 @@ impl Runner {
                     _ = self.app.wake_runs.notified() => {}
                     _ = stop.changed() => {
                         while jobs.join_next().await.is_some() {}
-                        self.app.keeper.drain(&self.app).await;
+                        self.app.sandboxes.keeper.drain(&self.app).await;
                         return;
                     }
                 }
@@ -435,7 +435,7 @@ impl Runner {
         if self.app.updater.draining() || !self.app.roles.gateway {
             return Ok(());
         }
-        let full = || self.app.slots.full();
+        let full = || self.app.sandboxes.slots.full();
         for space in self.spaces().await? {
             // A full node still reads the runs if it leads the space (the
             // queued reasons) or has an idle run to park for a queued one.
@@ -458,8 +458,8 @@ impl Runner {
             // The run leases are on the app clock (the wall clock; tests set
             // it), the same clock as the renewals in `Job::run`.
             let now = self.app.now();
-            let mine = self.app.slots.board.mine();
-            let others = self.app.slots.board.live(now);
+            let mine = self.app.sandboxes.slots.board.mine();
+            let others = self.app.sandboxes.slots.board.live(now);
             for r in runs.into_iter().rev() {
                 // A seeded run is for display only (see `crate::seed`).
                 if is_seed(&r.id) {
@@ -487,31 +487,37 @@ impl Runner {
                     self.take(jobs, stop, &space, r, now, Some(a)).await;
                     continue;
                 }
-                // The claim rule (see `crate::dispatch`). A node whose
+                // The claim rule (see `ether_run_sandboxes::dispatch`). A node whose
                 // capacity is not known takes any run, as before.
                 let claim = match &mine {
                     Some(m) => {
                         let repos: Vec<String> = r.repos.iter().map(|x| x.name.clone()).collect();
-                        let want = crate::dispatch::Want {
+                        let want = ether_run_sandboxes::dispatch::Want {
                             needs: &r.needs,
                             prefer: r.prefer_node.as_deref(),
                             repos: &repos,
                             since: r.started.max(r.lease_until),
                         };
-                        crate::dispatch::claim(&self.app.node_id, m, &others, &want, now)
+                        ether_run_sandboxes::dispatch::claim(
+                            &self.app.node_id,
+                            m,
+                            &others,
+                            &want,
+                            now,
+                        )
                     }
-                    None => crate::dispatch::Claim::Take,
+                    None => ether_run_sandboxes::dispatch::Claim::Take,
                 };
-                if claim != crate::dispatch::Claim::Take {
+                if claim != ether_run_sandboxes::dispatch::Claim::Take {
                     continue;
                 }
                 if full() {
                     // Out of slots, and no other live node has one for this
                     // run: the run that has waited longest on a question
                     // parks, and its slot goes to this run.
-                    let elsewhere = others
-                        .iter()
-                        .any(|(_, c)| c.free > 0 && crate::dispatch::qualifies(c, &r.needs));
+                    let elsewhere = others.iter().any(|(_, c)| {
+                        c.free > 0 && ether_run_sandboxes::dispatch::qualifies(c, &r.needs)
+                    });
                     if !elsewhere {
                         self.idle_runs.park_oldest();
                     }
@@ -532,7 +538,7 @@ impl Runner {
         space: &str,
         r: Run,
         now: u64,
-        adopt: Option<crate::remote::Adopt>,
+        adopt: Option<ether_run_sandboxes::remote::Adopt>,
     ) {
         // A node that stops frees its runs for the others. The list that `r`
         // comes from can show that already: taken again here, the run would
@@ -550,7 +556,7 @@ impl Runner {
             return;
         };
         let epoch = epoch.as_u64().unwrap_or(0);
-        let slot = self.app.slots.take(&r.id);
+        let slot = self.app.sandboxes.slots.take(&r.id);
         let me = self.clone();
         let space = space.to_string();
         let stop = stop.clone();
@@ -560,7 +566,9 @@ impl Runner {
             job.adopt = adopt;
             let res = job.run().await;
             job.finish(res).await;
-            app.keeper.run_ended(slot, &job.run.runner_sandbox);
+            app.sandboxes
+                .keeper
+                .run_ended(slot, &job.run.runner_sandbox);
             // A free slot, for a helper or for a parent whose wait is over.
             if job.run.helper.is_some() || job.run.waits_on.is_some() {
                 app.wake_runs.notify_one();
@@ -572,7 +580,7 @@ impl Runner {
     /// reaches it: in a shared group (it outlived its gateway), or one that
     /// this node made (the node restarted). A sandbox that is gone or
     /// stopped is none: the run restages from its checkpoint.
-    async fn adoptable(&self, r: &Run) -> Option<crate::remote::Adopt> {
+    async fn adoptable(&self, r: &Run) -> Option<ether_run_sandboxes::remote::Adopt> {
         if r.runner_sandbox.is_empty()
             || !matches!(r.state, RunState::Running | RunState::NeedsInput)
             || r.parked
@@ -588,7 +596,7 @@ impl Runner {
         if info.state != ether_sandbox::sandbox::SandboxState::Running {
             return None;
         }
-        let shared = self.app.slots.group_shared();
+        let shared = self.app.sandboxes.slots.group_shared();
         if !shared
             && !info
                 .label(ether_sandbox::sandbox::LABEL_NODE)
@@ -617,7 +625,7 @@ impl Runner {
             }
             Some(k.origin)
         };
-        Some(crate::remote::Adopt {
+        Some(ether_run_sandboxes::remote::Adopt {
             sandbox: sb.name,
             since: info.epoch()?,
             origin,
@@ -636,9 +644,12 @@ impl Runner {
     ) {
         let mut all = others.to_vec();
         if let Some(m) = mine {
-            all.push((self.app.node_id.clone(), self.app.slots.now(m.clone())));
+            all.push((
+                self.app.node_id.clone(),
+                self.app.sandboxes.slots.now(m.clone()),
+            ));
         }
-        let why = crate::dispatch::reason(&all, &r.needs, self.app.company());
+        let why = ether_run_sandboxes::dispatch::reason(&all, &r.needs, self.app.company());
         if why == r.waiting {
             return;
         }
@@ -1237,19 +1248,19 @@ struct Job {
     /// Since when the run waits on a question with its sandbox up.
     idle_since: Option<tokio::time::Instant>,
     /// The run's sandbox is there: reattach to it, no new sandbox.
-    adopt: Option<crate::remote::Adopt>,
+    adopt: Option<ether_run_sandboxes::remote::Adopt>,
     /// The acks of a run through the runner: each commit holds them.
-    acks: Option<Arc<crate::remote::Acks>>,
+    acks: Option<Arc<ether_run_sandboxes::remote::Acks>>,
     /// Removes the step files that no commit names any more.
     keeper: Option<ether_checkpoints::Keeper>,
     /// A released sandbox's connection: it gets `moved` once the lease is
     /// free (a drain).
     moving: Option<ether_runner_link::RunnerConn>,
     /// The kept record of the run's sandbox, if an earlier run of the
-    /// thread made it (see [`crate::kept`]).
+    /// thread made it (see [`ether_run_sandboxes::kept`]).
     kept: Option<KeptSandbox>,
     /// The sandbox of the run that is done: it stays for the next one.
-    idle: Option<crate::remote::Idle>,
+    idle: Option<ether_run_sandboxes::remote::Idle>,
     /// What a next run must equal to use the sandbox of this one.
     print: String,
     /// The person that the thread's runs act for.
@@ -1405,7 +1416,7 @@ impl Job {
         };
         patch["updated"] = json!(now);
         // Through the runner: the commit holds what the run has taken, so
-        // a new owner starts after it (see `crate::remote::Acks`).
+        // a new owner starts after it (see `ether_run_sandboxes::remote::Acks`).
         let held = self.acks.as_ref().map(|a| a.held());
         if let Some(h) = held {
             patch["runner_ack"] = json!(h);
@@ -1718,7 +1729,7 @@ impl Job {
         }
 
         // The harness: Pi over stdio on this node, or ether-runner in a
-        // sandbox of the node's group (see `crate::remote`). The Assistant's
+        // sandbox of the node's group (see `ether_run_sandboxes::remote`). The Assistant's
         // recall tools work on both: through the runner, each call goes to
         // the gateway's tool route on the runner connection.
         let recall_person = self.recall_person().await;
@@ -1771,7 +1782,7 @@ impl Job {
                 .map_err(|e| e.to_string())?;
         }
         // The sandbox of the thread's last turn, if it still is as this run
-        // would make it (see `crate::kept`), or the new one that waits for
+        // would make it (see `ether_run_sandboxes::kept`), or the new one that waits for
         // this message: its print has no thread.
         let mut reuse = None;
         let typist = match &remote {
@@ -1790,9 +1801,10 @@ impl Job {
             && self.run.retries == 0
             && !self.no_reuse
             && let Some(mut t) = app
+                .sandboxes
                 .keeper
                 .pick(
-                    &app,
+                    &app.sandboxes,
                     &self.space,
                     &self.run.thread,
                     &self.run.id,
@@ -1810,14 +1822,17 @@ impl Job {
             match bound {
                 Ok(()) => reuse = Some((t, h)),
                 Err(e) => {
-                    app.keeper.drop_rec(&app, &h.rec, &e.to_string()).await;
+                    app.sandboxes
+                        .keeper
+                        .drop_rec(&app, &h.rec, &e.to_string())
+                        .await;
                 }
             }
         }
         let fresh = reuse.as_ref().is_some_and(|(_, h)| h.fresh);
         // This run has its slot; the warm sandboxes have the rest.
         if remote.is_some() {
-            app.keeper.make_room(&app).await;
+            app.sandboxes.keeper.make_room(&app.sandboxes).await;
         }
         let sandbox = match (&adopt, &reuse) {
             (Some(a), _) => a.sandbox.clone(),
@@ -1920,7 +1935,7 @@ impl Job {
                 (_, Some((_, h))) => h.rec.acked,
                 _ => 0,
             };
-            self.acks = Some(crate::remote::Acks::stored(acked));
+            self.acks = Some(ether_run_sandboxes::remote::Acks::stored(acked));
             setup["runner_sandbox"] = json!(sandbox);
             if adopt.is_some() {
                 setup["activity"] = match self.waits_now() {
@@ -1969,7 +1984,7 @@ impl Job {
             } else {
                 setup["activity"] = json!("Waking the sandbox");
             }
-            let claim = std::iter::once(crate::kept::edit(&h.rec, claim));
+            let claim = std::iter::once(ether_run_sandboxes::kept::edit(&h.rec, claim));
             match self
                 .commit_and(None, setup, None, Vec::new(), claim.chain(place).collect())
                 .await
@@ -1977,7 +1992,7 @@ impl Job {
                 Ok(out) => {
                     h.rec = out
                         .first()
-                        .and_then(crate::kept::edited)
+                        .and_then(ether_run_sandboxes::kept::edited)
                         .ok_or("a bad kept record")?;
                 }
                 Err(e) => {
@@ -1988,7 +2003,7 @@ impl Job {
                     return Err(e);
                 }
             }
-            adopt = Some(crate::remote::Adopt {
+            adopt = Some(ether_run_sandboxes::remote::Adopt {
                 sandbox: h.rec.id.clone(),
                 since: h.rec.since,
                 origin: Some(h.rec.origin.clone()),
@@ -2122,7 +2137,10 @@ impl Job {
                         email: g.ctx.author.1.clone(),
                     },
                     diff: saved.and_then(|e| {
-                        crate::remote::saved_diff(e["restore"].as_str(), e["start"].as_str())
+                        ether_run_sandboxes::remote::saved_diff(
+                            e["restore"].as_str(),
+                            e["start"].as_str(),
+                        )
                     }),
                     change: change_of(&st, &key),
                     // A helper works at the commit of its parent's change.
@@ -2168,7 +2186,7 @@ impl Job {
         let has_session = session.is_some();
         let mut pi = match remote {
             Some((group, kind, command)) => {
-                let (work, _) = crate::remote::folders(kind);
+                let (work, _) = ether_run_sandboxes::remote::folders(kind);
                 let (image, listener) = self.image_and_listener(kind);
                 // The runner's token names the run that made the sandbox.
                 let origin = adopt.as_ref().and_then(|a| a.origin.as_deref());
@@ -2215,10 +2233,11 @@ impl Job {
                     }
                 };
                 let restore = ((adopt.is_none() || fresh) && has_session).then(|| {
-                    crate::kept::restore_note(!stage_repos.is_empty()) + &self.left_note()
+                    ether_run_sandboxes::kept::restore_note(!stage_repos.is_empty())
+                        + &self.left_note()
                 });
-                let spec = crate::remote::RemoteSpec {
-                    app: Some(app.clone()),
+                let spec = ether_run_sandboxes::remote::RemoteSpec {
+                    app: Some(app.sandboxes.clone()),
                     group,
                     kind,
                     image,
@@ -2247,7 +2266,7 @@ impl Job {
                         model_entry: Some(model_entry),
                         api: api.into(),
                         tools: run_tools,
-                        session: crate::remote::saved_session(session),
+                        session: ether_run_sandboxes::remote::saved_session(session),
                         answer: None,
                         restore,
                         git: None,
@@ -2353,7 +2372,7 @@ impl Job {
         if let Harness::Remote(r) = &mut pi {
             // No reconnect in time with the sandbox still there: in a shared
             // group another gateway may reach it; hand over, keep it.
-            if res.is_err() && r.gave_up_alive() && app.slots.group_shared() {
+            if res.is_err() && r.gave_up_alive() && app.sandboxes.slots.group_shared() {
                 res = Ok(End::Handover);
             }
             match &res {
@@ -2395,7 +2414,7 @@ impl Job {
         // In a shared group the sandbox outlives this node's hold on the
         // run: at a drain (or when another node took the run) it is let go,
         // not destroyed, and the next owner adopts it.
-        let shared = app.slots.group_shared();
+        let shared = app.sandboxes.slots.group_shared();
         match pi {
             Harness::Remote(r) if shared && matches!(res, Ok(End::Handover | End::Fenced)) => {
                 let conn = r.release();
@@ -2626,19 +2645,22 @@ impl Job {
     }
 
     /// The image and the node's address for a sandbox of `kind`.
-    fn image_and_listener(&self, kind: SandboxKind) -> (String, crate::remote::Listener) {
+    fn image_and_listener(
+        &self,
+        kind: SandboxKind,
+    ) -> (String, ether_run_sandboxes::remote::Listener) {
         match (kind, &self.r.aca_runs) {
             (SandboxKind::Aca, Some(a)) => (
                 a.image.clone(),
-                crate::remote::Listener::At {
+                ether_run_sandboxes::remote::Listener::At {
                     host: a.host.clone(),
                     port: a.port,
                     tls: a.tls,
                 },
             ),
             _ => (
-                crate::remote::image_of(kind),
-                crate::remote::Listener::Local(self.r.listener),
+                ether_run_sandboxes::remote::image_of(kind),
+                ether_run_sandboxes::remote::Listener::Local(self.r.listener),
             ),
         }
     }
@@ -2651,16 +2673,16 @@ impl Job {
         kind: SandboxKind,
         command: &[String],
         project: Option<&Project>,
-        egress: Option<&crate::remote::SandboxEgress>,
+        egress: Option<&ether_run_sandboxes::remote::SandboxEgress>,
     ) -> String {
         let (image, listener) = self.image_and_listener(kind);
         // A local address is one node's, and so are the sandboxes behind it:
         // they end with the node. A shared group has the gateway's name.
         let listener = match listener {
-            crate::remote::Listener::Local(_) => "local".to_string(),
+            ether_run_sandboxes::remote::Listener::Local(_) => "local".to_string(),
             at => format!("{at:?}"),
         };
-        crate::kept::print(&json!({
+        ether_run_sandboxes::kept::print(&json!({
             "node": [env!("CARGO_PKG_VERSION"), ether_runner_protocol::VERSIONS],
             "deployment": self.r.deployment,
             "for": print_for(&self.run, &self.person, self.agent.as_ref(), project),
@@ -2678,15 +2700,18 @@ impl Job {
     /// The windows of the run's sandbox if it goes idle at `now`.
     fn windows(&self, ruled: bool, now: u64) -> Option<(u64, u64)> {
         let born = self.kept.as_ref().map_or(self.run.started, |k| k.born);
-        self.app().keeper.windows(self.app(), born, ruled, now)
+        self.app()
+            .sandboxes
+            .keeper
+            .windows(&self.app().sandboxes, born, ruled, now)
     }
 
     /// Brings the kept sandbox to this run. An error is what `run_inner`
     /// returns: the end of the run, or a second go with a new sandbox.
     async fn reuse(
         &mut self,
-        spec: crate::remote::RemoteSpec,
-        held: crate::kept::Held,
+        spec: ether_run_sandboxes::remote::RemoteSpec,
+        held: ether_run_sandboxes::kept::Held,
         note: Option<String>,
         lost: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<Remote, Result<End, String>> {
@@ -2714,7 +2739,7 @@ impl Job {
                     },
                     note,
                 );
-                let ready = crate::kept::edit(&rec, json!({"ready": true}));
+                let ready = ether_run_sandboxes::kept::edit(&rec, json!({"ready": true}));
                 let title = "Woke the thread's sandbox";
                 let mut woke = match fresh {
                     // Its runner is there, and tells the rest.
@@ -2727,7 +2752,7 @@ impl Job {
                     .await
                 {
                     Ok(out) => {
-                        self.kept = out.first().and_then(crate::kept::edited);
+                        self.kept = out.first().and_then(ether_run_sandboxes::kept::edited);
                         return Ok(r);
                     }
                     Err(e) => Err(e),
@@ -2738,11 +2763,14 @@ impl Job {
         run_tokens::finish(&self.token).await;
         let end = match why {
             Ok(end) => {
-                app.keeper.drop_rec(&app, &rec, "its run ended").await;
+                app.sandboxes
+                    .keeper
+                    .drop_rec(&app, &rec, "its run ended")
+                    .await;
                 Ok(end)
             }
             Err(e) => {
-                app.keeper.drop_rec(&app, &rec, &e).await;
+                app.sandboxes.keeper.drop_rec(&app, &rec, &e).await;
                 self.again = true;
                 Err(e)
             }
@@ -2754,14 +2782,14 @@ impl Job {
     /// that stays is the keeper's to end: its run is over.
     async fn forget_kept(&mut self) {
         if let Some(k) = self.kept.take()
-            && let Err(e) = crate::kept::delete(self.app(), &k).await
+            && let Err(e) = ether_run_sandboxes::kept::delete(self.app(), &k).await
         {
             eprintln!("[{}] the kept record was not removed: {e}", k.id);
         }
     }
 
     /// The sandbox of a finished run does not stay after all.
-    async fn end_idle(&mut self, idle: crate::remote::Idle, why: &str) {
+    async fn end_idle(&mut self, idle: ether_run_sandboxes::remote::Idle, why: &str) {
         ether_data::log::log_line(&format!(
             "[{}] the sandbox is not kept: {why}",
             idle.sb.name
@@ -2776,7 +2804,11 @@ impl Job {
     /// The end of a run whose sandbox stays: "done" and the idle record are
     /// one write. The run's token, its Git route and its egress key are dead
     /// by now. False: nothing is written, and the sandbox is gone.
-    async fn done_and_idle(&mut self, idle: crate::remote::Idle, done: Value) -> bool {
+    async fn done_and_idle(
+        &mut self,
+        idle: ether_run_sandboxes::remote::Idle,
+        done: Value,
+    ) -> bool {
         let app = self.r.app.clone();
         let now = app.now();
         let Some((warm_until, until)) = self.windows(idle.layer.ruled(), now) else {
@@ -2817,7 +2849,7 @@ impl Job {
             },
         };
         let cmd = match &self.kept {
-            Some(k) => crate::kept::edit(
+            Some(k) => ether_run_sandboxes::kept::edit(
                 k,
                 json!({"node": rec.node, "run": null, "ready": false, "acked": acked,
                        "warm_until": warm_until, "until": until, "idle": now}),
@@ -2825,18 +2857,18 @@ impl Job {
             None => ether_data::model::insert_cmd(&rec),
         };
         // Before the write: the next run of the thread may come at once.
-        let place = app.keeper.reserve(&rec);
+        let place = app.sandboxes.keeper.reserve(&rec);
         let more = self.at_the_end(vec![cmd]).await;
         match self.commit_and(None, done, None, Vec::new(), more).await {
             Ok(out) => {
                 if self.kept.take().is_some()
-                    && let Some(r) = out.first().and_then(crate::kept::edited)
+                    && let Some(r) = out.first().and_then(ether_run_sandboxes::kept::edited)
                 {
                     rec = r;
                 }
             }
             Err(e) => {
-                app.keeper.cancel(&rec);
+                app.sandboxes.keeper.cancel(&rec);
                 self.end_idle(idle, &e).await;
                 return false;
             }
@@ -2858,7 +2890,7 @@ impl Job {
             }
         }
         let id = rec.id.clone();
-        place.fill(crate::kept::Held {
+        place.fill(ether_run_sandboxes::kept::Held {
             rec,
             conn: Some(idle.conn),
             keepalive: Some(idle.keepalive),
@@ -2866,7 +2898,7 @@ impl Job {
             fresh: false,
         });
         if let Some(why) = failed {
-            app.keeper.discard(&app, &id, &why).await;
+            app.sandboxes.keeper.discard(&app, &id, &why).await;
         }
         true
     }
@@ -2877,7 +2909,7 @@ impl Job {
     async fn sandbox_egress(
         &self,
         kind: SandboxKind,
-    ) -> Result<Option<crate::remote::SandboxEgress>, String> {
+    ) -> Result<Option<ether_run_sandboxes::remote::SandboxEgress>, String> {
         let Some(eg) = &self.r.egress else {
             return Ok(None);
         };
@@ -2894,7 +2926,9 @@ impl Job {
                     return Ok(None);
                 };
                 rewrite_to = Some(to);
-                crate::remote::Trust::File(crate::remote::ACA_EGRESS_CA_FILE.into())
+                ether_run_sandboxes::remote::Trust::File(
+                    ether_run_sandboxes::remote::ACA_EGRESS_CA_FILE.into(),
+                )
             }
             _ => {
                 if !(self.r.egress_local && cfg.intercept) {
@@ -2904,7 +2938,7 @@ impl Job {
                     .ca()
                     .await
                     .map_err(|e| format!("the deployment's egress CA: {e}"))?;
-                crate::remote::Trust::Pem(ca.cert_pem().to_string())
+                ether_run_sandboxes::remote::Trust::Pem(ca.cert_pem().to_string())
             }
         };
         // First, as on ACA the first rule that matches wins.
@@ -2920,7 +2954,7 @@ impl Job {
                 ruled.push(h);
             }
         }
-        Ok(Some(crate::remote::SandboxEgress {
+        Ok(Some(ether_run_sandboxes::remote::SandboxEgress {
             ruled,
             bypass: cfg.bypass.clone(),
             github: cfg.github.to_string(),
@@ -4762,7 +4796,7 @@ fn lines(l: &[(String, String)]) -> String {
 
 /// The egress policy of a sandbox, in its fingerprint: all but the key,
 /// which each run has its own of.
-fn print_egress(e: &crate::remote::SandboxEgress) -> Value {
+fn print_egress(e: &ether_run_sandboxes::remote::SandboxEgress) -> Value {
     json!([
         e.ruled,
         e.bypass,
@@ -4933,8 +4967,9 @@ mod tests {
             }))
             .unwrap()
         };
-        let print =
-            |r: &Run, who: &str, p: &Project| crate::kept::print(&print_for(r, who, None, Some(p)));
+        let print = |r: &Run, who: &str, p: &Project| {
+            ether_run_sandboxes::kept::print(&print_for(r, who, None, Some(p)))
+        };
         let base = print(&run(), "ana", &project());
         // The next run of the thread: the same.
         let mut next = run();
@@ -4990,12 +5025,12 @@ mod tests {
 
     #[test]
     fn the_fingerprint_covers_the_egress_policy_but_not_the_key() {
-        let egress = || crate::remote::SandboxEgress {
+        let egress = || ether_run_sandboxes::remote::SandboxEgress {
             ruled: vec!["github.com".into()],
             bypass: Vec::new(),
             github: "on".into(),
             key: ether_sandbox::sandbox::Secret::new(ether_egress::new_key()),
-            trust: crate::remote::Trust::Pem("ca".into()),
+            trust: ether_run_sandboxes::remote::Trust::Pem("ca".into()),
             rewrite_to: None,
         };
         let base = print_egress(&egress());
@@ -5010,7 +5045,7 @@ mod tests {
         e.bypass.push("pinned.example".into());
         assert_ne!(print_egress(&e), base);
         let mut e = egress();
-        e.trust = crate::remote::Trust::Pem("another ca".into());
+        e.trust = ether_run_sandboxes::remote::Trust::Pem("another ca".into());
         assert_ne!(print_egress(&e), base);
     }
 
@@ -5146,13 +5181,13 @@ mod tests {
     #[test]
     fn the_tools_for_the_end_of_a_message_are_the_same_on_both_paths() {
         let ts = ether_sandbox::harness::END_EXTENSION;
-        for t in crate::remote::end_tools() {
+        for t in ether_run_sandboxes::remote::end_tools() {
             assert!(ts.contains(&format!("name: \"{}\"", t.name)), "{}", t.name);
             assert!(ts.contains(&t.description), "{}", t.description);
             assert!(end_choice(&t.name, &json!({})).is_some());
         }
-        assert!(ts.contains(crate::remote::KEEP_ANSWER));
-        assert!(ts.contains(crate::remote::OPEN_PR_ANSWER));
+        assert!(ts.contains(ether_run_sandboxes::remote::KEEP_ANSWER));
+        assert!(ts.contains(ether_run_sandboxes::remote::OPEN_PR_ANSWER));
         let c = end_choice("keep_changes", &json!({"reason": " Not yet "})).unwrap();
         assert_eq!(c.what, WhenDone::Keep);
         assert_eq!(c.reason.as_deref(), Some("Not yet"));
