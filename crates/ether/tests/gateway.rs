@@ -13,10 +13,12 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Uri};
 use axum::response::IntoResponse;
 use ether::Node;
-use ether::gateway;
 use ether_data::parts::GatewayLimits;
+use ether_data::tool_types::{ToolCall, ToolResult};
 use ether_data::types::{BackendKind, GatewayCall};
 use ether_mesh::node_id;
+use ether_model_gateway::testing::{CLOSED, FakeTools, Heard, OPEN, run_tools_contract};
+use ether_model_gateway::{ModelGateway, SILENCE};
 use ether_run_tokens::{self as run_tokens, Route, RunAudit};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -25,6 +27,7 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::test_node;
+use crate::tools;
 
 const T0: u64 = 1_800_000_000;
 
@@ -279,7 +282,7 @@ async fn the_gateway_counts_tokens_and_cost_of_each_answer() {
         run_tokens::open_run(&token, route, GatewayLimits::default(), audit);
         let meter = run_tokens::meter(&token);
         let none = ether_data::parts::Counted::default();
-        let prices = || gateway::prices(&backend(name));
+        let prices = || ether_model_gateway::prices(&backend(name));
         meter.start(prices(), none, &[]);
         let r = reqwest::Client::new()
             .post(format!("http://{}/gw/{token}/{path}", node.gateway()))
@@ -653,4 +656,81 @@ async fn a_model_call_in_flight_ends_with_its_run() {
         .unwrap();
     assert_eq!(recs.iter().map(|r| r.status).collect::<Vec<_>>(), [503]);
     node.stop().await;
+}
+
+/// The run of a call is the one of its token, whatever the call says, and only
+/// a tool call reaches the tools.
+#[tokio::test]
+async fn a_tool_call_acts_for_the_run_of_its_token() {
+    let core = ether_testkit::core("gateway-tools").await;
+    let fake = Arc::new(FakeTools::new("run-gw-tools-two"));
+    let hosts = ether_model_hosts::ModelHosts::new(Default::default(), SILENCE);
+    let gateway = ModelGateway::new(core.clone(), hosts, fake.clone());
+    let post = async |token: &str, path: &str, input: &str| {
+        let req = axum::extract::Request::post(format!("/gw/{token}/{path}"))
+            .body(input.to_string().into())
+            .unwrap();
+        let caller = run_tokens::Caller::Http;
+        let gone = std::future::pending();
+        gateway.serve(caller, req, gone).await.status()
+    };
+    let (one, two, none) = ("tok-gw-tools-one", "tok-gw-tools-two", "tok-gw-tools-none");
+    for (token, run) in [(one, "run-gw-tools-one"), (two, "run-gw-tools-two")] {
+        let audit = RunAudit {
+            core: core.clone(),
+            space: "default".into(),
+            run: run.into(),
+            calls: 0,
+        };
+        run_tokens::open_run(token, echo_route(), GatewayLimits::default(), audit);
+    }
+    // A token of no run.
+    run_tokens::open(none, echo_route());
+
+    let input = r#"{"run":"run-gw-tools-two","token":"tok-gw-tools-two"}"#;
+    let open = format!("ether/{OPEN}");
+    let closed = format!("ether/{CLOSED}");
+    assert_eq!(post(one, &open, input).await, StatusCode::OK);
+    assert_eq!(post(one, &closed, input).await, StatusCode::NOT_FOUND);
+    assert_eq!(post(two, &closed, "{}").await, StatusCode::OK);
+    assert_eq!(post(none, &open, input).await, StatusCode::NOT_FOUND);
+    let no = "tok-gw-tools-unknown";
+    assert_eq!(post(no, &open, input).await, StatusCode::UNAUTHORIZED);
+    // The two older tools are the gateway's own, for the Assistant alone.
+    for old in ["ether/recall", "ether/thread"] {
+        assert_eq!(post(one, old, "{}").await, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(post(one, "chat/completions", "{}").await, StatusCode::OK);
+    let heard = |run: &str, tool: &str, input: &str| Heard {
+        run: ("default".into(), run.into()),
+        tool: tool.into(),
+        input: input.into(),
+    };
+    assert_eq!(
+        fake.heard(),
+        [
+            heard("run-gw-tools-one", OPEN, input),
+            heard("run-gw-tools-two", CLOSED, "{}"),
+        ]
+    );
+    for t in [one, two, none] {
+        run_tokens::finish(t).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tools_of_the_node_keep_their_promises() {
+    let tmp = TempDir::new().unwrap();
+    let w = tools::world(&tmp).await;
+    let app = w.node.app();
+    // The list of the projects is for a person's own chats, not for an agent.
+    let runs = [&w.agent_run, &w.ana_run].map(|c| (c.space.clone(), c.run.clone()));
+    let done = async |(space, run): &(String, String)| {
+        let calls = app.spaces.list::<ToolCall>(space, Some(run)).await;
+        let calls = calls.unwrap();
+        calls.iter().filter(|c| c.result == ToolResult::Ok).count()
+    };
+    let real = ether::run_tools::Tools(Arc::downgrade(app));
+    run_tools_contract(&real, &runs, "ether_work_list", "ether_project_list", done).await;
+    w.node.stop().await;
 }

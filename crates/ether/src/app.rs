@@ -37,8 +37,8 @@ pub struct App {
     pub models: Arc<ether_models::Models>,
     /// The model services that the gateway calls.
     pub model_hosts: Arc<ether_model_hosts::ModelHosts>,
-    /// The model services that limit their calls now.
-    pub throttle: crate::throttle::Throttle,
+    /// The model calls of the runs (see [`ether_model_gateway`]).
+    pub model_gateway: Arc<ether_model_gateway::ModelGateway>,
     /// The limits of the model calls of one run.
     pub gateway_limits: ether_data::parts::GatewayLimits,
     /// Self-update of this node.

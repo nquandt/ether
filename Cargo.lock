@@ -1041,6 +1041,7 @@ dependencies = [
  "ether-lease",
  "ether-local-sessions",
  "ether-mesh",
+ "ether-model-gateway",
  "ether-model-hosts",
  "ether-models",
  "ether-nodekit",
@@ -1332,6 +1333,7 @@ dependencies = [
  "ether-lease",
  "ether-local-sessions",
  "ether-mesh",
+ "ether-model-gateway",
  "ether-model-hosts",
  "ether-models",
  "ether-nodekit",
@@ -1589,6 +1591,26 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "ether-model-gateway"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-core",
+ "ether-data",
+ "ether-model-hosts",
+ "ether-recall",
+ "ether-run-tokens",
+ "ether-sandbox",
+ "ether-usage",
+ "futures-util",
+ "getrandom 0.3.4",
+ "httpdate",
+ "reqwest",
+ "serde_json",
  "tokio",
 ]
 

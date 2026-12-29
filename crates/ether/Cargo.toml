@@ -61,6 +61,7 @@ ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-local-sessions = { path = "../ether-local-sessions" }
 ether-model-hosts = { path = "../ether-model-hosts" }
+ether-model-gateway = { path = "../ether-model-gateway" }
 ether-models = { path = "../ether-models" }
 ether-notifications = { path = "../ether-notifications" }
 ether-operations = { path = "../ether-operations" }
@@ -102,6 +103,7 @@ workspace = true
 [dev-dependencies]
 aws-lc-rs = "1"
 ether-mesh = { path = "../ether-mesh" }
+ether-model-gateway = { path = "../ether-model-gateway", features = ["testing"] }
 ether-nodekit = { path = "../ether-nodekit" }
 ether-notifications = { path = "../ether-notifications", features = ["testing"] }
 ether-operations = { path = "../ether-operations", features = ["testing"] }

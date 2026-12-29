@@ -310,8 +310,10 @@ impl Node {
         let files = ether_files::Files::new(core.clone(), gate.clone());
         let import = ether_import::Import::new(core.clone(), gate.clone());
         let connections = ether_connections::Connections::new(gate.clone(), credentials.clone());
-        let model_hosts =
-            ether_model_hosts::ModelHosts::new(cfg.copilot_hosts.clone(), crate::gateway::SILENCE);
+        let model_hosts = ether_model_hosts::ModelHosts::new(
+            cfg.copilot_hosts.clone(),
+            ether_model_gateway::SILENCE,
+        );
         let models = ether_models::Models::new(core.clone(), gate.clone(), model_hosts.clone());
         let notifications = ether_notifications::Notifications::new(
             core.clone(),
@@ -383,6 +385,11 @@ impl Node {
                     wake_prs.clone(),
                 ),
                 people,
+                model_gateway: ether_model_gateway::ModelGateway::new(
+                    core.clone(),
+                    model_hosts.clone(),
+                    Arc::new(crate::run_tools::Tools(app.clone())),
+                ),
                 local_sessions: crate::local_sessions::new(app, &core, &gate, cfg.gateway_limits),
                 core,
                 gate,
@@ -397,7 +404,6 @@ impl Node {
                 connections,
                 models,
                 model_hosts,
-                throttle: Default::default(),
                 gateway_limits: cfg.gateway_limits,
                 shelf: crate::get::Shelf::default(),
                 updater,

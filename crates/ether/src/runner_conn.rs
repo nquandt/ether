@@ -36,7 +36,7 @@
 //!   arrived and its hashes match. A bad one closes the connection, so the
 //!   runner sends it again.
 //! - **Model calls** on the connection go through the same gateway code as a
-//!   `/gw` call ([`crate::gateway::serve`]): the path allowlist, the limits
+//!   `/gw` call ([`ether_model_gateway::ModelGateway::serve`]): the path allowlist, the limits
 //!   and the `gwcall` audit. The answer streams back in parts.
 //! - **Git calls** on the connection go through the same Git route code as a
 //!   `/git` call (`crate::git_route::serve_as`): only the run's repository,
@@ -61,7 +61,6 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch};
 
 use crate::app::App;
-use crate::gateway;
 use ether_data::types::{KeptSandbox, Run, RunState};
 use ether_run_tokens::{self as run_tokens, Caller};
 use ether_runner_protocol::{
@@ -1084,7 +1083,10 @@ async fn model_call(
         Ok(r) => r,
         Err(_) => return fail(403, "the model gateway does not take this path".into()),
     };
-    let resp = gateway::serve(app, Caller::Conn(slot.id), req, tx.closed()).await;
+    let resp = app
+        .model_gateway
+        .serve(Caller::Conn(slot.id), req, tx.closed())
+        .await;
     answer(tx, call, resp).await;
 }
 
