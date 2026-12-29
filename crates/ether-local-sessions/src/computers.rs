@@ -1,9 +1,9 @@
 //! The computers where a person can start a local session from the web app.
 //! This is the node's side; the computer's side is [`ether_client::chat_web`]. See
-//! `docs/design/local-sessions.md`.
+//!
 //!
 //! - A person turns it on at the computer (`ether chat web on`). Nothing here
-//!   can: the starter of that person ([`ether_client::chat_starter`]) says which
+//!   can: the starter of that person (`ether chat-starter`) says which
 //!   folders there are, and looks at its own list again before each start.
 //! - Each request is one of the signed-in person, for their own space.
 //! - The starter keeps a request open. While it does, the computer is
@@ -16,7 +16,7 @@
 //!   no start: then nobody can take it. It hears of the computer in seconds.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -30,18 +30,13 @@ use tokio::sync::{Notify, mpsc};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::S;
-use crate::app::App;
-use crate::local_session::{AWAY, BEAT, MAX_TEXT, label, own_space, stream, thread_of};
+use crate::{AWAY, BEAT, LocalSessions, MAX_TEXT, S, label, own_space, stream, thread_of};
 use ether_api::local::{MAX_LABEL, VOID};
-use ether_core::facts::Core;
+use ether_core::Core;
 use ether_data::types::Thread;
 use ether_http::{Fail, ForwardedFor, Me, R, bad, not_found, session_id, session_over};
 
 use ether_api::computers::*;
-
-/// The capability of a node with these routes (see [`crate::forward`]).
-pub const CAP_COMPUTERS: &str = "computers/1";
 
 /// The most computers of a person, and the most starts of a computer that are
 /// remembered.
@@ -52,15 +47,7 @@ const FORGET: Duration = Duration::from_secs(24 * 3600);
 /// agent program from npm.
 const SLOW: Duration = Duration::from_secs(5 * 60);
 
-/// Where the requests run.
-pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
-    paths: &["/s/*/computers/**"],
-    runs: ether_http::Runs::Leader {
-        cap: Some(CAP_COMPUTERS),
-    },
-}];
-
-pub fn routes() -> OpenApiRouter<Arc<App>> {
+pub fn routes() -> OpenApiRouter<Arc<LocalSessions>> {
     OpenApiRouter::new()
         .routes(routes!(list_computers))
         .routes(routes!(remove_computer))
@@ -70,8 +57,6 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(take_start))
         .routes(routes!(start_failed))
 }
-
-// ---- What goes over the wire ----
 
 // ---- The memory of the leader ----
 
@@ -93,7 +78,7 @@ impl Start {
     }
 }
 
-struct Known {
+pub struct Known {
     name: String,
     folders: Vec<String>,
     below: Vec<Below>,
@@ -188,12 +173,19 @@ fn refused(why: String) -> Fail {
 }
 
 /// By the space and the ID of the computer.
-static KNOWN: LazyLock<Mutex<HashMap<(String, String), Known>>> = LazyLock::new(Default::default);
+pub type Computers = Mutex<HashMap<(String, String), Known>>;
 
-fn known<T>(space: &str, id: &str, f: impl FnOnce(&mut Known, Instant) -> T) -> Option<T> {
-    let mut all = KNOWN.lock().expect("lock");
-    let k = all.get_mut(&(space.to_string(), id.to_string()))?;
-    Some(f(k, Instant::now()))
+impl LocalSessions {
+    fn known<T>(
+        &self,
+        space: &str,
+        id: &str,
+        f: impl FnOnce(&mut Known, Instant) -> T,
+    ) -> Option<T> {
+        let mut all = self.computers.lock().expect("lock");
+        let k = all.get_mut(&(space.to_string(), id.to_string()))?;
+        Some(f(k, Instant::now()))
+    }
 }
 
 fn check_id(id: &str) -> Result<(), Fail> {
@@ -208,10 +200,10 @@ fn check_id(id: &str) -> Result<(), Fail> {
 /// The person's computers where a local session can start from the web app.
 #[utoipa::path(get, path = "/s/{space}/computers", tag = "threads",
     params(("space" = String, Path)), responses((status = 200, body = Vec<Computer>)))]
-async fn list_computers(p: Me, Path(space): Path<String>) -> R<Vec<Computer>> {
+async fn list_computers(State(app): S, p: Me, Path(space): Path<String>) -> R<Vec<Computer>> {
     own_space(&p, &space)?;
     let now = Instant::now();
-    let mut all = KNOWN.lock().expect("lock");
+    let mut all = app.computers.lock().expect("lock");
     all.retain(|_, k| now.duration_since(k.seen) < FORGET);
     let mine = all.iter().filter(|((s, _), _)| *s == space);
     let mut out: Vec<_> = mine
@@ -247,10 +239,10 @@ async fn start_on_computer(
         return Err(bad(format!("a folder has 1 to {MAX_LABEL} characters")));
     }
     // The same start again, on a new leader.
-    if let Some(now) = started(&app, &p.id, &space, &b.id).await? {
+    if let Some(now) = started(&app.core, &p.id, &space, &b.id).await? {
         return Ok(Json(now));
     }
-    let now = known(&space, &id, |k, now| {
+    let now = app.known(&space, &id, |k, now| {
         k.ask(&b.id, b.what, now)?;
         k.stage(&b.id, now).ok_or_else(|| not_found("start"))
     });
@@ -267,10 +259,12 @@ async fn look_at_start(
     Path((space, id, start)): Path<(String, String, String)>,
 ) -> R<WebStartNow> {
     own_space(&p, &space)?;
-    if let Some(now) = started(&app, &p.id, &space, &start).await? {
+    if let Some(now) = started(&app.core, &p.id, &space, &start).await? {
         return Ok(Json(now));
     }
-    let now = known(&space, &id, |k, now| k.stage(&start, now)).flatten();
+    let now = app
+        .known(&space, &id, |k, now| k.stage(&start, now))
+        .flatten();
     Ok(Json(now.unwrap_or_else(|| {
         WebStartNow::failed(
             "Ether does not know this start any more. If it started, you find it in your threads.",
@@ -280,13 +274,13 @@ async fn look_at_start(
 
 /// The start as its thread shows it.
 async fn started(
-    app: &Core,
+    core: &Core,
     person: &str,
     space: &str,
     start: &str,
 ) -> Result<Option<WebStartNow>, Fail> {
     let thread = thread_of(person, start);
-    let there = app.spaces.get::<Thread>(space, &thread).await?;
+    let there = core.spaces.get::<Thread>(space, &thread).await?;
     Ok(there.map(|_| WebStartNow {
         thread: Some(thread),
         ..WebStartNow::at(WebStartStage::Started)
@@ -323,7 +317,7 @@ async fn computer_orders(
     }
     let key = (space.clone(), id.clone());
     let news = {
-        let mut all = KNOWN.lock().expect("lock");
+        let mut all = app.computers.lock().expect("lock");
         let others = all.keys().filter(|k| k.0 == space && **k != key).count();
         if others >= MAX {
             return Err(refused(format!("at most {MAX} computers")));
@@ -336,20 +330,20 @@ async fn computer_orders(
         k.seen = now;
         k.news.clone()
     };
-    let led = app.spaces.leads(&space);
+    let led = app.core.spaces.leads(&space);
     let asks = session_id(&jar, forwarded.as_deref());
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(1);
     tokio::spawn(async move {
-        let over = session_over(&app, &asks, &p.id);
+        let over = session_over(&app.core, &asks, &p.id);
         tokio::pin!(over);
         let mut told: Vec<String> = Vec::new();
         // A new leader gets its own request.
-        while app.spaces.leads(&space) == led {
+        while app.core.spaces.leads(&space) == led {
             let more = news.notified();
             tokio::pin!(more);
             // From here on no start is missed.
             more.as_mut().enable();
-            let waits = known(&space, &id, |k, now| {
+            let waits = app.known(&space, &id, |k, now| {
                 let waits = k.starts.iter().filter(|s| s.waits(now));
                 waits.map(|s| s.id.clone()).collect::<Vec<_>>()
             });
@@ -370,7 +364,7 @@ async fn computer_orders(
             if tx.send(Ok(out.into())).await.is_err() {
                 return;
             }
-            known(&space, &id, |k, now| k.seen = now);
+            app.known(&space, &id, |k, now| k.seen = now);
             tokio::select! {
                 _ = more => {}
                 _ = tokio::time::sleep(BEAT) => {}
@@ -387,9 +381,13 @@ async fn computer_orders(
 #[utoipa::path(delete, path = "/s/{space}/computers/{id}", tag = "threads",
     params(("space" = String, Path), ("id" = String, Path)),
     responses((status = 200, body = Value)))]
-async fn remove_computer(p: Me, Path((space, id)): Path<(String, String)>) -> R<Value> {
+async fn remove_computer(
+    State(app): S,
+    p: Me,
+    Path((space, id)): Path<(String, String)>,
+) -> R<Value> {
     own_space(&p, &space)?;
-    if let Some(k) = KNOWN.lock().expect("lock").remove(&(space, id)) {
+    if let Some(k) = app.computers.lock().expect("lock").remove(&(space, id)) {
         k.news.notify_waiters();
     }
     Ok(Json(json!({})))
@@ -401,11 +399,12 @@ async fn remove_computer(p: Me, Path((space, id)): Path<(String, String)>) -> R<
     params(("space" = String, Path), ("id" = String, Path), ("start" = String, Path)),
     responses((status = 200, body = WebStartWhat)))]
 async fn take_start(
+    State(app): S,
     p: Me,
     Path((space, id, start)): Path<(String, String, String)>,
 ) -> R<WebStartWhat> {
     own_space(&p, &space)?;
-    let what = known(&space, &id, |k, now| k.take(&start, now));
+    let what = app.known(&space, &id, |k, now| k.take(&start, now));
     Ok(Json(what.ok_or_else(|| not_found("computer"))??))
 }
 
@@ -414,12 +413,13 @@ async fn take_start(
     params(("space" = String, Path), ("id" = String, Path), ("start" = String, Path)),
     request_body = WebStartFailed, responses((status = 200, body = Value)))]
 async fn start_failed(
+    State(app): S,
     p: Me,
     Path((space, id, start)): Path<(String, String, String)>,
     Json(b): Json<WebStartFailed>,
 ) -> R<Value> {
     own_space(&p, &space)?;
-    known(&space, &id, |k, _| {
+    app.known(&space, &id, |k, _| {
         if let Some(s) = k.starts.iter_mut().find(|s| s.id == start) {
             s.problem = Some(label(&b.problem));
         }

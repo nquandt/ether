@@ -16,7 +16,8 @@
 //!
 //! Its helpers are in local_helpers.rs. What happens after a crash or a
 //! restart of the computer is in local_restart.rs. A start from the web app is
-//! in local_web.rs.
+//! in local_web.rs. What the crate of the sessions asks of the runs is in
+//! local_seams.rs.
 //!
 //! A wait looks at what the node has, with an upper bound as a guard only.
 
@@ -24,6 +25,8 @@
 mod helpers;
 #[path = "local_restart.rs"]
 mod restart;
+#[path = "local_seams.rs"]
+mod seams;
 #[path = "local_web.rs"]
 mod web;
 

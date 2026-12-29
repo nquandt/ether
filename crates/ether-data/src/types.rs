@@ -457,6 +457,36 @@ impl Backend {
             !team || self.kind == BackendKind::Echo
         }
     }
+
+    /// The model of a run that acts as `person`, out of `all`: the one that they
+    /// chose, else the first one of their own, else the first one that serves
+    /// them. Or why there is none.
+    pub fn of_person(
+        all: &[Backend],
+        person: &str,
+        team: bool,
+        chosen: Option<&str>,
+    ) -> Result<Backend, &'static str> {
+        let usable = |b: &&Backend| b.serves_person(person, team);
+        let found = match chosen {
+            Some(id) => match all.iter().find(|b| b.id == id) {
+                Some(b) if !usable(&b) && b.is_personal() => {
+                    return Err("that model is another person's: choose another model");
+                }
+                Some(b) if !usable(&b) => return Err(crate::parts::OWN_MODEL),
+                found => found,
+            },
+            None => all
+                .iter()
+                .filter(usable)
+                .find(|b| b.is_personal())
+                .or_else(|| all.iter().find(usable)),
+        };
+        found.cloned().ok_or(match team {
+            true => crate::parts::OWN_MODEL,
+            false => "add a model first: Settings, My models or Shared models",
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

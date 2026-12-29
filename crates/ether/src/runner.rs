@@ -74,13 +74,6 @@ pub(crate) fn slug(text: &str) -> String {
 
 // ---- Starting and controlling runs (any node, through the store) ----
 
-/// Why a personal chat of a team does not start on a shared model.
-const OWN_MODEL: &str = "a personal chat uses a model of your own, not the shared models of the agents: add one in Settings, My models";
-
-/// Why nothing starts for a person who left the Entra groups, or whom an
-/// owner removed.
-const INACTIVE: &str = "this person has no access to this Ether any more";
-
 /// Why a run with no person starts only in a project that acts as an agent.
 const NO_PERSON: &str = "only a project that acts as an agent starts work with no person";
 
@@ -96,7 +89,7 @@ pub(crate) async fn actor(
     model: Option<String>,
 ) -> Res<(ActsAs, Backend, String, String)> {
     if starter.is_some_and(|s| s.inactive || s.removed) {
-        return Err(refused(INACTIVE));
+        return Err(refused(ether_data::parts::INACTIVE));
     }
     let deployment = app.deployment().await?;
     let is_team = deployment.as_ref().and_then(|d| d.mode) == Some(ether_data::types::Mode::Team);
@@ -115,35 +108,8 @@ pub(crate) async fn actor(
         )));
     }
     let backends = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
-    let pick_person_backend = |want: Option<String>, person: &str| -> Res<Backend> {
-        // A personal model serves only its own person, and in a team the
-        // shared models serve only the agents; with no choice, the person's
-        // own model comes first.
-        let usable = |b: &&Backend| b.serves_person(person, is_team);
-        if let Some(id) = &want
-            && let Some(b) = backends.iter().find(|b| &b.id == id && !usable(b))
-        {
-            return Err(refused(if b.is_personal() {
-                "that model is another person's: choose another model"
-            } else {
-                OWN_MODEL
-            }));
-        }
-        let found = match &want {
-            Some(id) => backends.iter().filter(usable).find(|b| &b.id == id),
-            None => backends
-                .iter()
-                .filter(usable)
-                .find(|b| b.is_personal())
-                .or_else(|| backends.iter().find(usable)),
-        };
-        found.cloned().ok_or_else(|| {
-            refused(if is_team {
-                OWN_MODEL
-            } else {
-                "add a model first: Settings, My models or Shared models"
-            })
-        })
+    let pick_person_backend = |want: Option<String>, person: &str| {
+        Backend::of_person(&backends, person, is_team, want.as_deref()).map_err(refused)
     };
     // The agent that the person chose for the thread comes before the
     // project's. The rules are the same for both.
@@ -413,7 +379,7 @@ async fn start_run_as(
         return Err(refused(ether_data::parts::READ_ONLY));
     }
     if thread.local.is_some() {
-        return Err(refused(crate::local_session::IN_THE_TERMINAL));
+        return Err(refused(ether_local_sessions::IN_THE_TERMINAL));
     }
     if thread.helper.is_some() {
         return Err(refused(ether_data::parts::FOR_ITS_PARENT));
@@ -2779,7 +2745,7 @@ impl Job {
             let team = app.deployment().await.map_err(|e| e.to_string())?;
             let team = team.and_then(|d| d.mode) == Some(ether_data::types::Mode::Team);
             if !backend.is_personal() && !backend.serves_person(person, team) {
-                return Err(OWN_MODEL.into());
+                return Err(ether_data::parts::OWN_MODEL.into());
             }
         }
         let secret = app.secret(&backend.id).await.map_err(|e| e.to_string())?;

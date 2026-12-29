@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use ether_bucket::Bucket;
@@ -220,8 +220,8 @@ impl Node {
             crate::store_key::CAP_SEAL.to_string(),
             crate::audit::CAP_AUDIT.to_string(),
             crate::files::CAP_FILES.to_string(),
-            crate::local_session::CAP_LOCAL.to_string(),
-            crate::computers::CAP_COMPUTERS.to_string(),
+            ether_local_sessions::CAP_LOCAL.to_string(),
+            ether_local_sessions::CAP_COMPUTERS.to_string(),
             crate::import::server::CAP_IMPORT.to_string(),
             ether_feeds::CAP_PRIVATE_FEEDS.to_string(),
             crate::directory::CAP_DIRECTORY.to_string(),
@@ -318,9 +318,26 @@ impl Node {
             Arc::new(crate::feeds::Refused(problems.clone())),
             cfg.egress.resolve.clone(),
         );
-        let app = Arc::new(App {
-            core,
-            gate,
+        let local_sessions = |app: &Weak<App>| {
+            let runs = Arc::new(crate::local_sessions::Runs(app.clone()));
+            let limits = ether_local_sessions::Limits {
+                calls: cfg.gateway_limits.max_calls,
+                request_bytes: cfg.gateway_limits.max_request_bytes,
+            };
+            let tools = crate::local_sessions::tools();
+            ether_local_sessions::LocalSessions::new(
+                core.clone(),
+                gate.clone(),
+                runs.clone(),
+                runs,
+                tools,
+                limits,
+            )
+        };
+        let app = Arc::new_cyclic(|app| App {
+            local_sessions: local_sessions(app),
+            core: core.clone(),
+            gate: gate.clone(),
             audit_days: cfg.audit_days,
             slots: cfg.slots,
             image_missing: cfg.sandbox_image_missing.into(),

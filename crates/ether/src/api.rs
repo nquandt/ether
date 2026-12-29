@@ -3594,7 +3594,7 @@ async fn post_message(
     }
     // Refused, not kept: a message must not act on the computer hours later.
     let terminal = match &view.thread.local {
-        Some(l) => Some(crate::local_session::terminal(&id, l)?),
+        Some(l) => Some(app.local_sessions.terminal(&id, l)?),
         None => None,
     };
     // Such a run has no turn, so nothing would read the message.
@@ -3685,7 +3685,9 @@ async fn stop_thread(
 ) -> R<ThreadView> {
     let view = thread_view(&app, &p, &space, &id).await?;
     if let Some(l) = &view.thread.local {
-        crate::local_session::terminal(&id, l)?.send(ether_api::local::Order::Stop);
+        app.local_sessions
+            .terminal(&id, l)?
+            .send(ether_api::local::Order::Stop);
         return Ok(Json(view));
     }
     if let Some(r) = view.run {
@@ -4888,8 +4890,7 @@ pub const FORWARD: &[&[ether_http::Rule]] = &[
     ether_feeds::FORWARD,
     crate::directory::FORWARD,
     crate::work_source::FORWARD,
-    crate::local_session::FORWARD,
-    crate::computers::FORWARD,
+    ether_local_sessions::FORWARD,
     crate::files::FORWARD,
     crate::typing::FORWARD,
     crate::import::server::FORWARD,
@@ -4966,8 +4967,10 @@ fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi
         ))
         .merge(crate::directory::routes())
         .merge(crate::work_source::routes())
-        .merge(crate::local_session::routes())
-        .merge(crate::computers::routes())
+        .merge(slice(
+            ether_local_sessions::routes(),
+            app.map(|a| a.local_sessions.clone()),
+        ))
         .merge(slice(
             ether_notifications::routes(),
             app.map(|a| a.notifications.clone()),
