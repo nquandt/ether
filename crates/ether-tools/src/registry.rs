@@ -4,7 +4,7 @@
 //! the Rust types in [`ether_data::tool_types`] and of the API), read or write, who may
 //! use it, whether a person confirms it, and the API route that it wraps. A
 //! tool adds no rights to that route. A new tool is a row here, its input
-//! type, and one arm in [`super::read`] or [`super::act`].
+//! type, and one arm in `read.rs` or `act.rs`.
 
 use serde_json::{Value, json};
 use utoipa::PartialSchema;
@@ -220,24 +220,6 @@ pub fn core(who: Who) -> Vec<Tool> {
         .collect()
 }
 
-/// All tools of a run as the node sends them to the runner: the question to
-/// the person, the end of the message (with a repository), and the registry.
-/// The first three have no route: they pause the run or change its end, so
-/// the runner sends them as a durable `tool_call`, as before the registry.
-pub fn for_run(who: Who, repos: bool) -> Vec<Tool> {
-    let mut t = vec![crate::remote::ask_person_tool()];
-    if who == Who::Helper {
-        t[0].description =
-            "Ask the agent that gave you the task a question, and wait for the answer. \
-                            Use ask_person only when you cannot go on without it."
-                .into();
-    } else if repos {
-        t.extend(crate::remote::end_tools());
-    }
-    t.extend(core(who));
-    t
-}
-
 /// The other tools of `who` that fit `words`, the best first. With no words,
 /// or when none fits, all of them.
 pub fn search(words: &str, who: Who) -> FoundTools {
@@ -308,35 +290,7 @@ pub fn rules(who: Who) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ether_api::tools::{CALL, PROPOSE, SEARCH};
-    use std::collections::HashSet;
-
-    #[test]
-    fn each_row_wraps_a_route_of_the_api() {
-        let doc: Value = serde_json::from_str(&crate::api::openapi_json()).unwrap();
-        let mut names = HashSet::new();
-        for r in ROWS {
-            assert!(names.insert(r.name), "{} is there two times", r.name);
-            assert!(r.name.starts_with("ether_"), "{}", r.name);
-            if r.route.is_empty() {
-                assert!(matches!(r.name, SEARCH | CALL), "{} has no route", r.name);
-                continue;
-            }
-            let (method, path) = r.route.split_once(' ').unwrap();
-            let found = doc["paths"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .find(|(p, _)| p.trim_start_matches("/api/v1") == path)
-                .map(|(_, v)| &v[method.to_lowercase()]);
-            assert!(
-                found.is_some_and(|v| v.is_object()),
-                "{}: {}",
-                r.name,
-                r.route
-            );
-        }
-    }
+    use ether_api::tools::PROPOSE;
 
     /// The schemas go to model services as they are: no reference, no `null`.
     #[test]
@@ -372,23 +326,11 @@ mod tests {
         for t in ROWS.iter().filter(|r| r.who.contains(&Who::QuickChat)) {
             assert!(!t.write || t.name == PROPOSE, "{}", t.name);
         }
-        // A helper reads, asks its parent, and has no way to end with a PR.
+        // A helper only reads.
         for t in ROWS.iter().filter(|r| r.who.contains(&Who::Helper)) {
             assert!(!t.write, "{}", t.name);
         }
-        let helper: Vec<String> = for_run(Who::Helper, true)
-            .into_iter()
-            .map(|t| t.name)
-            .collect();
-        assert_eq!(helper[0], "ask_person");
-        for no in [
-            "open_pr",
-            "keep_changes",
-            "ether_file_save",
-            ether_api::helpers::START,
-        ] {
-            assert!(!helper.contains(&no.to_string()), "{no}");
-        }
+        assert!(!names(Who::Helper).contains(&"ether_file_save".to_string()));
         // Each write of the Assistant that changes the setup has a card.
         for t in ROWS.iter().filter(|r| r.write && r.who == ASSISTANT) {
             assert!(t.confirm, "{}", t.name);

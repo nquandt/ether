@@ -20,6 +20,8 @@ pub struct App {
     /// The schedules, the triggers and the work items of outside tools (see
     /// [`ether_automation`]).
     pub automation: Arc<ether_automation::Automation>,
+    /// The Ether tools of the runs, with their cards (see [`ether_tools`]).
+    pub tools: Arc<ether_tools::Tools>,
     /// Sandbox slots on this node.
     pub slots: usize,
     /// The sandbox image is not on this computer yet: no runs until it is

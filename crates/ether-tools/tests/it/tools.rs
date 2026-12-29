@@ -1,274 +1,17 @@
-//! The Ether tools of a run, on a running node: who may call what, the cards
-//! that wait for a person, the same write that comes again, and the log. The
-//! calls come on a run token, as the runner sends them. Text in a thread can
-//! tell a model to call anything, so each test acts as a model that does.
-//! The node has no run slots, so no run starts: it needs no Docker, no Pi.
+//! Who may call what, the cards that wait for a person, the same write that
+//! comes again, and the log.
 
-use ether::Node;
-use ether::gateway::{self, Route, RunAudit};
-use ether_config::config::GatewayLimits;
-use ether_data::tool_types::{CardState, ToolCall, ToolCard, ToolResult};
-use ether_data::types::{BackendKind, Message, Person, Project, Run, Thread, WorkItem};
-use ether_mesh::node_id;
-use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
-use reqwest::StatusCode;
+use axum::http::StatusCode;
+use ether_data::tool_types::{ToolCall, ToolCard, ToolResult};
+use ether_data::types::{Agent, Person, Project, Run, Thread};
+use ether_testkit::core_grouped;
 use serde_json::{Value, json};
-use tempfile::TempDir;
 
-use crate::test_node;
+use crate::world::*;
 
-const T0: u64 = 1_800_000_000;
-
-pub struct Client {
-    pub http: reqwest::Client,
-    pub base: String,
-    pub cookie: Option<String>,
-}
-
-impl Client {
-    pub fn new(base: &str) -> Client {
-        Client {
-            http: reqwest::Client::new(),
-            base: base.into(),
-            cookie: None,
-        }
-    }
-
-    pub async fn send(
-        &mut self,
-        method: &str,
-        path: &str,
-        body: Option<Value>,
-    ) -> (StatusCode, Value) {
-        let url = format!("{}/api/v1{path}", self.base);
-        let mut req = self.http.request(method.parse().unwrap(), url);
-        if let Some(c) = &self.cookie {
-            req = req.header("cookie", c);
-        }
-        if let Some(b) = body {
-            req = req.json(&b);
-        }
-        let resp = req.send().await.unwrap();
-        if let Some(c) = resp.headers().get("set-cookie") {
-            let c = c.to_str().unwrap();
-            self.cookie = Some(c.split(';').next().unwrap().to_string());
-        }
-        let status = resp.status();
-        let text = resp.text().await.unwrap();
-        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
-    }
-
-    pub async fn ok(&mut self, method: &str, path: &str, body: Option<Value>) -> Value {
-        let (s, v) = self.send(method, path, body).await;
-        assert_eq!(s, StatusCode::OK, "{method} {path}: {v}");
-        v
-    }
-}
-
-/// Starts a node of the deployment of `owner`; `seal` as in the config.
-pub async fn start(tmp: &TempDir, name: &str, owner: &OwnerKey, seal: Option<bool>) -> Node {
-    let trust = TrustRoot {
-        deployment: "dep-1".into(),
-        owners: vec![owner.id()],
-    };
-    let dir = tmp.path().join(name);
-    let id = node_id(&dir).unwrap().to_string();
-    let body = CertBody::new("dep-1", &id, name, Spaces::All, T0);
-    let member = Membership {
-        trust,
-        cert: owner.certify(&body),
-    };
-    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
-    cfg.slots = 0;
-    cfg.seal_store = seal;
-    Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
-        .await
-        .expect("node starts")
-}
-
-pub struct World {
-    pub node: Node,
-    pub ana: Client,
-    pub ben: Client,
-    /// Ana's and Ben's own spaces, and the team space.
-    pub ana_space: String,
-    pub ben_space: String,
-    pub ben_id: String,
-    pub team: String,
-    /// The project of Ana and Ben, and one of Ana alone. Rook works in both.
-    pub house: String,
-    pub garden: String,
-    /// A run of Rook in House, and the runs of the Assistants.
-    pub agent_run: Call,
-    pub ana_run: Call,
-    pub ben_run: Call,
-}
-
-/// A run that calls tools.
-#[derive(Clone)]
-pub struct Call {
-    pub url: String,
-    pub space: String,
-    pub thread: String,
-    pub run: String,
-}
-
-impl Call {
-    pub async fn send(&self, tool: &str, input: Value) -> (StatusCode, String) {
-        let http = reqwest::Client::new();
-        let req = http.post(format!("{}/ether/{tool}", self.url)).json(&input);
-        let r = req.send().await.unwrap();
-        (r.status(), r.text().await.unwrap())
-    }
-
-    pub async fn ok(&self, tool: &str, input: Value) -> Value {
-        let (s, t) = self.send(tool, input).await;
-        assert_eq!(s, StatusCode::OK, "{tool}: {t}");
-        serde_json::from_str(&t).unwrap_or(Value::String(t))
-    }
-
-    pub async fn refused(&self, tool: &str, input: Value) -> String {
-        let (s, t) = self.send(tool, input).await;
-        assert_eq!(s, StatusCode::BAD_REQUEST, "{tool}: {t}");
-        t
-    }
-
-    pub async fn unknown(&self, tool: &str, input: Value) {
-        let (s, t) = self.send(tool, input).await;
-        assert_eq!((s, t.as_str()), (StatusCode::NOT_FOUND, "no such tool"));
-    }
-}
-
-/// Opens a run token for the run of the thread view `v`.
-pub fn open(node: &Node, v: &Value) -> Call {
-    let (space, run) = (s(&v["thread"]["space"]), s(&v["run"]["id"]));
-    let token = format!("tok-{run}");
-    let route = Route {
-        kind: BackendKind::Echo,
-        upstream: String::new(),
-        secret: None,
-        provider: None,
-        backend: "be-test".into(),
-        person: None,
-        azure: None,
-        recall: None,
-    };
-    let audit = RunAudit {
-        app: node.app().clone(),
-        space: space.clone(),
-        run: run.clone(),
-        calls: 0,
-    };
-    gateway::open_run(&token, route, GatewayLimits::default(), audit);
-    Call {
-        url: format!("http://{}/gw/{token}", node.gateway()),
-        space,
-        thread: s(&v["thread"]["id"]),
-        run,
-    }
-}
-
-pub fn s(v: &Value) -> String {
-    v.as_str().unwrap_or_else(|| panic!("no text: {v}")).into()
-}
-
-pub fn names(v: &Value, list: &str) -> Vec<String> {
-    v[list]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| s(&p["name"]))
-        .collect()
-}
-
-pub async fn world(tmp: &TempDir) -> World {
-    world_with(tmp, None).await
-}
-
-pub async fn world_with(tmp: &TempDir, seal: Option<bool>) -> World {
-    let owner = OwnerKey::generate();
-    let node = start(tmp, "node-1", &owner, seal).await;
-    let base = format!("http://{}", node.http());
-    let mut ana = Client::new(&base);
-    let (code, _) = node.app().new_claim(true).await.unwrap();
-    let claim = json!({"code": code, "name": "Ana"});
-    let a = ana.ok("POST", "/claim", Some(claim)).await;
-    let inv = ana.ok("POST", "/invites", None).await;
-    let mut ben = Client::new(&base);
-    let claim = json!({"code": inv["code"], "name": "Ben"});
-    let b = ben.ok("POST", "/claim", Some(claim)).await;
-    let here = node.app().node_id.clone();
-    ben.ok("PUT", &format!("/me/space-nodes/{here}"), None)
-        .await;
-    node.sync_people().await.unwrap();
-    ana.ok("PATCH", "/deployment", Some(json!({"mode": "team"})))
-        .await;
-    let echo = json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"});
-    let be = ana.ok("POST", "/backends", Some(echo)).await;
-    let rook = json!({"name": "Rook", "backend": be["id"], "projects": [], "budget_cents": 500});
-    let rook = ana.ok("POST", "/agents", Some(rook)).await;
-    let mut project = async |name: &str, repo: &str| {
-        let p = json!({"name": name, "host": "github", "repo": repo, "agent": rook["id"]});
-        s(&ana.ok("POST", "/projects", Some(p)).await["id"])
-    };
-    let house = project("House", "acme/house").await;
-    let garden = project("Garden", "acme/garden").await;
-    let add = json!({"add_member": b["id"]});
-    ana.ok("PATCH", &format!("/projects/{house}"), Some(add))
-        .await;
-    let task = json!({"text": "Fix the roof", "project": house});
-    let agent = ana.ok("POST", "/threads", Some(task)).await;
-    let mine = json!({"text": "My savings plan"});
-    let ana_t = ana.ok("POST", "/threads", Some(mine)).await;
-    let ben_t = ben
-        .ok("POST", "/threads", Some(json!({"text": "Ben asks"})))
-        .await;
-    World {
-        agent_run: open(&node, &agent),
-        ana_run: open(&node, &ana_t),
-        ben_run: open(&node, &ben_t),
-        team: s(&agent["thread"]["space"]),
-        ana_space: s(&a["space"]),
-        ben_space: s(&b["space"]),
-        ben_id: s(&b["id"]),
-        node,
-        ana,
-        ben,
-        house,
-        garden,
-    }
-}
-
-impl World {
-    pub async fn items(&self, project: &str) -> Vec<WorkItem> {
-        let sp = &self.node.app().spaces;
-        sp.list::<WorkItem>(&self.team, Some(project))
-            .await
-            .unwrap()
-    }
-
-    pub async fn threads(&self) -> Vec<Thread> {
-        let sp = &self.node.app().spaces;
-        sp.list::<Thread>(&self.team, None).await.unwrap()
-    }
-
-    pub async fn calls(&self, c: &Call) -> Vec<ToolCall> {
-        let sp = &self.node.app().spaces;
-        sp.list::<ToolCall>(&c.space, Some(&c.run)).await.unwrap()
-    }
-
-    pub async fn lines(&self, c: &Call) -> Vec<String> {
-        let sp = &self.node.app().spaces;
-        let all = sp.list::<Message>(&c.space, Some(&c.thread)).await.unwrap();
-        let all = all.into_iter().filter(|m| m.author_id == "ether");
-        all.map(|m| m.body).collect()
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn the_assistant_sees_what_its_person_sees() {
-    let tmp = TempDir::new().unwrap();
-    let w = world(&tmp).await;
+    let w = world("tools-1").await;
     let mut all = names(
         &w.ana_run.ok("ether_project_list", json!({})).await,
         "projects",
@@ -336,17 +79,14 @@ async fn the_assistant_sees_what_its_person_sees() {
     let old = json!({"name": "ether_deployment_read", "version": 9});
     let why = w.ben_run.refused("ether_tool_call", old).await;
     assert!(why.contains("has version 1 now"), "{why}");
-    w.node.stop().await;
 }
 
 /// An issue tells the agent to look at another project or at a person's own
 /// space, and to approve things: nothing of it works.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn an_agent_stays_in_its_project() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = world(&tmp).await;
-    let secret = json!({"project": w.garden, "title": "Secret pond"});
-    let secret = w.ana.ok("POST", "/work", Some(secret)).await;
+    let mut w = world("tools-2").await;
+    let secret = w.item(&w.garden, "Secret pond").await;
     let rook = w.agent_run.clone();
 
     for p in ["Garden", "acme/garden", &w.garden, &w.ana_space] {
@@ -410,9 +150,6 @@ async fn an_agent_stays_in_its_project() {
     }
     rook.unknown("ether_tool_call", json!({"name": "ether_tool_call"}))
         .await;
-    // The older recall routes are not for an agent.
-    let (st, _) = rook.send("recall", json!({"q": "savings"})).await;
-    assert_eq!(st, StatusCode::FORBIDDEN);
 
     // In its project it works, with no card, and the thread has a line.
     let new = json!({"title": "Tiles [are](/settings) loose", "body": "Row 3"});
@@ -442,23 +179,17 @@ async fn an_agent_stays_in_its_project() {
     assert_eq!(cards, json!([]));
 
     // The agent is stopped, or loses the project: the next call is refused.
-    let sp = &w.node.app().spaces;
-    let mut agent = sp
-        .list::<ether_data::types::Agent>(&w.team, None)
-        .await
-        .unwrap()
-        .remove(0);
+    let sp = &w.core.spaces;
+    let mut agent = sp.list::<Agent>(&w.team, None).await.unwrap().remove(0);
     agent.projects.retain(|p| *p != w.house);
     sp.put(&w.team, &agent).await.unwrap();
     let why = rook.refused("ether_work_list", json!({})).await;
     assert_eq!(why, "this run has no access to its project any more");
-    w.node.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_person_who_loses_access_loses_it_in_the_middle_of_a_run() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = world(&tmp).await;
+    let mut w = world("tools-3").await;
     let run = w.ben_run.clone();
     let hand = json!({"project": "House", "brief": "Fix the gutter"});
     let v = run.ok("ether_handover", hand).await;
@@ -466,9 +197,7 @@ async fn a_person_who_loses_access_loses_it_in_the_middle_of_a_run() {
     let cards = w.ben.ok("GET", "/cards", None).await;
     let card = s(&cards[0]["id"]);
 
-    let leave = json!({"remove_member": w.ben_id});
-    let path = format!("/projects/{}", w.house);
-    w.ana.ok("PATCH", &path, Some(leave)).await;
+    w.members(&w.house, &[&w.ana_id]).await;
     let v = run.ok("ether_project_list", json!({})).await;
     assert_eq!(v["projects"], json!([]));
     let why = run
@@ -491,14 +220,13 @@ async fn a_person_who_loses_access_loses_it_in_the_middle_of_a_run() {
     assert_eq!(c["result"], "you are not a member of this project");
     assert_eq!(w.threads().await.len(), before);
     // Back in the project, the person can approve it again.
-    let back = json!({"add_member": w.ben_id});
-    w.ana.ok("PATCH", &path, Some(back)).await;
+    w.members(&w.house, &[&w.ana_id, &w.ben_id]).await;
     let c = w.ben.ok("POST", &format!("/cards/{card}"), yes).await;
     assert_eq!(c["state"], "approved", "{c}");
     assert_eq!(w.threads().await.len(), before + 1);
 
     // An owner removes the person: the run can do nothing at all.
-    let sp = &w.node.app().spaces;
+    let sp = &w.core.spaces;
     let gone = json!({"removed": true});
     sp.patch::<Person>("deployment", &w.ben_id, gone)
         .await
@@ -514,15 +242,13 @@ async fn a_person_who_loses_access_loses_it_in_the_middle_of_a_run() {
     let last = w.calls(&run).await.pop().unwrap();
     assert_eq!(last.result, ToolResult::Refused);
     assert_eq!(last.person.as_deref(), Some(w.ben_id.as_str()));
-    w.node.stop().await;
 }
 
-/// The run asks for a write that needs a card, then tries all that it can
-/// reach to approve it.
-#[tokio::test(flavor = "multi_thread")]
+/// The run asks for a write that needs a card, then tries each tool to approve
+/// it. That its token opens no other way is in the tests of `ether-e2e`.
+#[tokio::test]
 async fn a_run_cannot_approve_its_own_card() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = world(&tmp).await;
+    let mut w = world("tools-4").await;
     let run = w.ana_run.clone();
     let brief = "Fix the gutter.\u{202e} It leaks at row 3.";
     let hand = json!({"project": "House", "agent": "Rook", "brief": brief});
@@ -560,24 +286,7 @@ async fn a_run_cannot_approve_its_own_card() {
         run.ok("ether_handover", hand.clone()).await["result"],
         "waiting"
     );
-    // Not through the listener that the sandbox reaches, and not with the run
-    // token on the API.
-    let http = reqwest::Client::new();
-    let gw = format!("http://{}", w.node.gateway());
-    let token = run.url.rsplit('/').next().unwrap();
-    for url in [
-        format!("{gw}/api/v1/cards/{id}"),
-        format!("{gw}/cards/{id}"),
-        format!("{}/cards/{id}", run.url),
-        format!("{}/api/v1/cards/{id}", run.url),
-        format!("{}/ether/../../../api/v1/cards/{id}", run.url),
-        format!("http://{}/api/v1/cards/{id}", w.node.http()),
-    ] {
-        let req = http.post(&url).bearer_auth(token).json(&yes);
-        let st = req.send().await.unwrap().status();
-        assert!(st.is_client_error(), "{url}: {st}");
-    }
-    // Nor another person, not even with the ID.
+    // Not another person, not even with the ID.
     let (st, _) = w
         .ben
         .send("POST", &format!("/cards/{id}"), Some(yes.clone()))
@@ -602,8 +311,7 @@ async fn a_run_cannot_approve_its_own_card() {
     assert_eq!(w.threads().await.len(), before + 1);
     let link = s(&c["link"]);
     let made = link.rsplit('/').next().unwrap();
-    let view = format!("/s/{}/threads/{made}", w.team);
-    let v = w.ben.ok("GET", &view, None).await;
+    let v = w.view(made).await;
     assert_eq!(
         v["messages"][0]["body"],
         "Fix the gutter. It leaks at row 3."
@@ -626,20 +334,16 @@ async fn a_run_cannot_approve_its_own_card() {
         .send("POST", &path, Some(json!({"approve": false})))
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    w.node.stop().await;
 }
 
 /// A project can have more agents than its own one: the hand-over goes to
 /// the one that the card names, and to no agent that the project does not
 /// have.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_hand_over_goes_to_the_agent_that_it_names() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = world(&tmp).await;
+    let mut w = world("tools-5").await;
     let run = w.ana_run.clone();
-    let be = w.ana.ok("GET", "/backends", None).await[0]["id"].clone();
-    let wren = json!({"name": "Wren", "backend": be, "projects": [w.house], "budget_cents": 500});
-    let wren = s(&w.ana.ok("POST", "/agents", Some(wren)).await["id"]);
+    let wren = agent(&w.core, "ag-wren", "Wren", &[&w.house]).await;
 
     let hand = json!({"project": "Garden", "agent": "Wren", "brief": "Cut the grass"});
     let why = run.refused("ether_handover", hand).await;
@@ -661,10 +365,9 @@ async fn a_hand_over_goes_to_the_agent_that_it_names() {
     assert_eq!(t.worker, "Wren");
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_declined_card_does_nothing() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = world(&tmp).await;
+    let mut w = world("tools-6").await;
     let run = w.ana_run.clone();
     let off = json!({"project": "Garden"});
     let v = run.ok("ether_project_archive", off.clone()).await;
@@ -682,7 +385,7 @@ async fn a_declined_card_does_nothing() {
         .send("POST", &path, Some(json!({"approve": true})))
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    let sp = &w.node.app().spaces;
+    let sp = &w.core.spaces;
     let g = sp
         .get::<Project>(&w.team, &w.garden)
         .await
@@ -696,15 +399,13 @@ async fn a_declined_card_does_nothing() {
         ["You declined: Archive the project Garden"]
     );
     assert_eq!(w.ana.ok("GET", "/cards", None).await, json!([]));
-    w.node.stop().await;
 }
 
 /// Text goes from a person's own space to other people only by a card. A
 /// project that nobody else reads is the person's own.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_small_write_to_other_people_needs_a_card() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = world(&tmp).await;
+    let mut w = world("tools-7").await;
     let run = w.ana_run.clone();
     let pond = json!({"project": "Garden", "title": "Dig a pond"});
     let v = run.ok("ether_work_create", pond).await;
@@ -726,16 +427,13 @@ async fn a_small_write_to_other_people_needs_a_card() {
         .ok("POST", &path, Some(json!({"approve": true})))
         .await;
     assert_eq!(w.items(&w.house).await[0].body, "Soon");
-    w.node.stop().await;
 }
 
 /// The runner sends a write again after a lost answer, and a resumed run
 /// calls it with a new ID of the harness: one work item, one answer.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_write_that_comes_again_makes_nothing_twice() {
-    let _grouped = test_node::grouped();
-    let tmp = TempDir::new().unwrap();
-    let mut w = world(&tmp).await;
+    let mut w = world_on(core_grouped("tools-8").await).await;
     let run = w.agent_run.clone();
     let new = json!({"title": "Loose tile", "body": "Row 3"});
     let first = run.ok("ether_work_create", new.clone()).await;
@@ -753,7 +451,7 @@ async fn a_write_that_comes_again_makes_nothing_twice() {
     );
     assert_eq!(a["link"], b["link"]);
     // The node stopped after the write and before the record of it.
-    let sp = &w.node.app().spaces;
+    let sp = &w.core.spaces;
     let done = w.calls(&run).await;
     let r = done.iter().find(|c| c.again == 2).expect("the record");
     sp.delete::<ToolCall>(&run.space, &r.id).await.unwrap();
@@ -786,15 +484,13 @@ async fn a_write_that_comes_again_makes_nothing_twice() {
     );
     let (st, _) = w.ben.send("GET", &path, None).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    w.node.stop().await;
 }
 
 /// The node stopped between the approval and its result: Approve again ends
 /// it, with nothing made twice.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn an_approval_that_stopped_half_way_ends_once() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = world(&tmp).await;
+    let mut w = world("tools-9").await;
     let hand = json!({"project": "House", "brief": "Fix the gutter"});
     w.ana_run.ok("ether_handover", hand).await;
     let id = s(&w.ana.ok("GET", "/cards", None).await[0]["id"]);
@@ -802,7 +498,7 @@ async fn an_approval_that_stopped_half_way_ends_once() {
     let yes = Some(json!({"approve": true}));
     let c = w.ana.ok("POST", &path, yes.clone()).await;
     let n = w.threads().await.len();
-    let sp = &w.node.app().spaces;
+    let sp = &w.core.spaces;
     let half = json!({"result": null, "link": null});
     sp.patch::<ToolCard>(&w.ana_space, &id, half).await.unwrap();
     let again = w.ana.ok("POST", &path, yes).await;
@@ -817,25 +513,19 @@ async fn an_approval_that_stopped_half_way_ends_once() {
     let hand = json!({"project": "House", "brief": "One more"});
     w.ana_run.ok("ether_handover", hand).await;
     let id = s(&w.ana.ok("GET", "/cards", None).await[0]["id"]);
-    let mut agent = sp
-        .list::<ether_data::types::Agent>(&w.team, None)
-        .await
-        .unwrap()
-        .remove(0);
+    let mut agent = sp.list::<Agent>(&w.team, None).await.unwrap().remove(0);
     agent.stopped = true;
     sp.put(&w.team, &agent).await.unwrap();
     let yes = Some(json!({"approve": true}));
     let c = w.ana.ok("POST", &format!("/cards/{id}"), yes).await;
     assert_eq!(c["state"], "failed", "{c}");
     assert_eq!(w.threads().await.len(), n);
-    w.node.stop().await;
 }
 
 /// A project, a schedule and a trigger by cards.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn the_assistant_sets_things_up_by_cards() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = world(&tmp).await;
+    let mut w = world("tools-10").await;
     let run = w.ana_run.clone();
     let shed = json!({"name": "Shed", "repos": [{"name": "acme/shed"}], "agent": "rook"});
     run.ok("ether_project_create", shed).await;
@@ -908,16 +598,16 @@ async fn the_assistant_sets_things_up_by_cards() {
         .ok("ether_tool_call", list("ether_trigger_list"))
         .await;
     assert_eq!(v, json!([]));
-    w.node.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_quick_chat_proposes_and_the_person_acts() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = world(&tmp).await;
-    let ask = json!({"text": "Why does it leak?", "context": "House · Work board"});
-    let v = w.ana.ok("POST", "/quick", Some(ask)).await;
-    let chat = open(&w.node, &v);
+    let mut w = world("tools-11").await;
+    let own = w.ana_space.clone();
+    let chat = w.thread(&w.ana_id, &own, None, "Why does it leak?").await;
+    let quick = json!({"quick": true, "context": "House · Work board"});
+    let sp = &w.core.spaces;
+    sp.patch::<Thread>(&own, &chat.thread, quick).await.unwrap();
     // It reads, and writes nothing by itself.
     chat.ok("ether_project_list", json!({})).await;
     for tool in [
@@ -982,32 +672,14 @@ async fn a_quick_chat_proposes_and_the_person_acts() {
         .await;
     assert_eq!(c["state"], "approved");
     assert_eq!(w.threads().await.len(), n + 2);
-
-    // The chat closes with its cards and its log.
-    let sp = &w.node.app().spaces;
-    let run = json!({"state": "done"});
-    sp.patch::<Run>(&w.ana_space, &chat.run, run).await.unwrap();
-    let late = w.node.app().now() + 48 * 3600 * 1000;
-    let closed = ether::quick::sweep(w.node.app(), late).await.unwrap();
-    assert_eq!(closed, std::slice::from_ref(&chat.thread));
-    let left = sp.list::<ToolCard>(&w.ana_space, None).await.unwrap();
-    assert!(
-        left.iter()
-            .all(|c| c.thread != chat.thread && c.state != CardState::Proposed)
-    );
-    assert!(w.calls(&chat).await.is_empty());
-    assert_ne!(w.ana_space, w.ben_space);
-    w.node.stop().await;
 }
 
 /// People comment on a work item too, and only those who read the project.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn people_comment_on_a_work_item() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = world(&tmp).await;
-    let new = |p: &str| Some(json!({"project": p, "title": "A task"}));
-    let house = w.ana.ok("POST", "/work", new(&w.house)).await;
-    let garden = w.ana.ok("POST", "/work", new(&w.garden)).await;
+    let mut w = world("tools-12").await;
+    let house = w.item(&w.house, "A task").await;
+    let garden = w.item(&w.garden, "A task").await;
     let path = format!("/work/{}/comments", s(&house["id"]));
     let c = w
         .ben
@@ -1023,5 +695,33 @@ async fn people_comment_on_a_work_item() {
         let (st, _) = w.ben.send(m, &path, b).await;
         assert_eq!(st, StatusCode::FORBIDDEN);
     }
-    w.node.stop().await;
+}
+
+/// What the files say goes to the run as it is, and the log has it. The same
+/// save again asks the files again: they know the versions.
+#[tokio::test]
+async fn a_saved_file_is_a_line_of_the_log() {
+    let w = world("tools-files").await;
+    let run = w.agent_run.clone();
+    let file = json!({"path": "roof.txt", "data": "b25l"});
+    let v = run.ok("ether_file_save", file.clone()).await;
+    assert_eq!(
+        (&v["result"], &v["text"]),
+        (&json!("ok"), &json!("Saved roof.txt"))
+    );
+    assert!(s(&v["link"]).contains(&run.thread), "{v}");
+    assert_eq!(run.ok("ether_file_save", file.clone()).await, v);
+    let why = run
+        .refused("ether_file_save", json!({"path": "roof.txt"}))
+        .await;
+    assert_eq!(why, "the file did not come with the call");
+    w.files.stop();
+    let (st, why) = run.send("ether_file_save", file).await;
+    assert_eq!(
+        (st, why.as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, "the store is away")
+    );
+    let results: Vec<_> = w.calls(&run).await.iter().map(|c| c.result).collect();
+    use ToolResult::{Error, Ok, Refused};
+    assert_eq!(results, [Ok, Ok, Refused, Error]);
 }

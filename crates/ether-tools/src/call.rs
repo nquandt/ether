@@ -1,12 +1,5 @@
-//! How a run works with Ether: one registry of tools in the node.
-//!
-//! A run calls a tool on its own connection (`ether/<tool name>` with the
-//! input as JSON); the gateway gives the call to [`serve`] with the run that
-//! the connection belongs to. For each call the node reads again who the run
-//! is and what that person or agent may see ([`ether_recall::caller`]), so a person who
-//! leaves a project loses it in the middle of a run. Then it finds the row in
-//! the registry ([`registry`]), runs it ([`read`], [`act`]) or makes a card
-//! that waits for the person ([`cards`]), and records the call.
+//! One tool call of a run: who the run is now, the row of the tool, the answer,
+//! and the record of the call.
 //!
 //! A tool that the run may not use and a tool that does not exist give the
 //! same answer.
@@ -18,19 +11,13 @@ use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::app::App;
-use ether_data::util::{key_id, now_ms, sha256_hex};
-
-pub mod act;
-pub mod api;
-pub mod cards;
-pub mod read;
-pub mod registry;
-
 use ether_api::tools::{CALL, PROPOSE, SAVE, SEARCH};
 use ether_data::tool_types::*;
+use ether_data::util::{key_id, now_ms, sha256_hex};
 use ether_recall::{Caller, No, Out, no};
-use registry::Row;
+
+use crate::registry::{self, Row};
+use crate::{Tools, act, cards, read};
 
 /// The input of a tool as its type.
 pub fn input<T: DeserializeOwned>(v: &Value) -> Out<T> {
@@ -52,7 +39,12 @@ const MAX_ANSWER: usize = 60_000;
 
 /// Runs one tool call of a run. `run` is the space and the ID of the run
 /// that the connection belongs to, never something that the call says.
-pub async fn serve(app: &App, run: Option<&(String, String)>, name: &str, body: &[u8]) -> Response {
+pub async fn serve(
+    app: &Tools,
+    run: Option<&(String, String)>,
+    name: &str,
+    body: &[u8],
+) -> Response {
     let Some((space, run)) = run else {
         return (StatusCode::NOT_FOUND, "no such tool").into_response();
     };
@@ -83,7 +75,7 @@ fn cut(mut s: String) -> String {
     s
 }
 
-async fn call(app: &App, space: &str, run: &str, name: &str, body: &[u8]) -> Out<Value> {
+async fn call(app: &Tools, space: &str, run: &str, name: &str, body: &[u8]) -> Out<Value> {
     let begun = Instant::now();
     let args: Value = match body.iter().all(u8::is_ascii_whitespace) {
         true => json!({}),
@@ -170,7 +162,7 @@ async fn call(app: &App, space: &str, run: &str, name: &str, body: &[u8]) -> Out
     out
 }
 
-async fn go(app: &App, c: &Caller, row: &'static Row, args: &Value, key: &str) -> Out<Value> {
+async fn go(app: &Tools, c: &Caller, row: &'static Row, args: &Value, key: &str) -> Out<Value> {
     if row.name == SEARCH {
         let i: SearchIn = input(args)?;
         return Ok(json!(registry::search(&i.words, c.who)));
@@ -179,7 +171,7 @@ async fn go(app: &App, c: &Caller, row: &'static Row, args: &Value, key: &str) -
         return cards::propose(app, c, args).await;
     }
     if row.name == SAVE {
-        let saved = ether_files::save(app, &c.run, args).await?;
+        let saved = app.files.save(&c.run, args).await?;
         return Ok(done(ToolResult::Ok, saved.text, Some(saved.link)));
     }
     if !row.write {

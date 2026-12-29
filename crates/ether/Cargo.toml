@@ -41,6 +41,7 @@ ether-release = { path = "../ether-release", features = ["schema"] }
 flate2 = "1.1.11"
 ether-api = { path = "../ether-api" }
 ether-audit = { path = "../ether-audit" }
+ether-tools = { path = "../ether-tools" }
 ether-automation = { path = "../ether-automation" }
 ether-files = { path = "../ether-files" }
 ether-import = { path = "../ether-import" }
@@ -107,6 +108,7 @@ ether-people = { path = "../ether-people", features = ["testing"] }
 ether-store = { version = "0.1.0", path = "../ether-store" }
 ether-supervisor = { path = "../ether-supervisor" }
 ether-testkit = { path = "../ether-testkit" }
+ether-tools = { path = "../ether-tools", features = ["testing"] }
 ether-trust = { path = "../ether-trust" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
