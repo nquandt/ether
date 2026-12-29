@@ -1027,6 +1027,7 @@ dependencies = [
  "ether-core",
  "ether-data",
  "ether-dictation",
+ "ether-feeds",
  "ether-git",
  "ether-http",
  "ether-install",
@@ -1047,8 +1048,6 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "httpdate",
- "hyper",
- "hyper-util",
  "jsonwebtoken",
  "percent-encoding",
  "rcgen",
@@ -1069,7 +1068,6 @@ dependencies = [
  "tower-http 0.7.1",
  "utoipa",
  "utoipa-axum",
- "zip",
 ]
 
 [[package]]
@@ -1245,6 +1243,7 @@ dependencies = [
  "ether-core",
  "ether-data",
  "ether-dictation",
+ "ether-feeds",
  "ether-git",
  "ether-http",
  "ether-install",
@@ -1262,6 +1261,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "getrandom 0.3.4",
+ "hyper",
  "portable-pty",
  "reqwest",
  "rustls",
@@ -1277,6 +1277,36 @@ dependencies = [
  "tokio-tungstenite",
  "tower-http 0.7.1",
  "vt100",
+]
+
+[[package]]
+name = "ether-feeds"
+version = "0.1.37"
+dependencies = [
+ "async-trait",
+ "axum",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-feeds",
+ "ether-git",
+ "ether-http",
+ "ether-testkit",
+ "flate2",
+ "hyper",
+ "hyper-util",
+ "percent-encoding",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tar",
+ "tokio",
+ "tokio-rustls",
+ "utoipa",
+ "utoipa-axum",
+ "zip",
 ]
 
 [[package]]

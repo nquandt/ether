@@ -1,22 +1,17 @@
 //! The hosts that the egress gateway has rules for.
 
-use ether_git::hosts::{GITHUB, GITHUB_API};
+use ether_git::hosts::{ADO, ADO_OLD, GITHUB, GITHUB_API};
 use ether_sandbox::sandbox::egress::host_matches;
 
 use crate::config::{EgressConfig, FeedHost};
 use crate::github_public::{FILE_HOSTS, SIGNING_HOSTS};
-
-/// Azure DevOps: Git and REST on `dev.azure.com` and the older
-/// `<org>.visualstudio.com`.
-pub const ADO: &str = "dev.azure.com";
-pub const ADO_OLD: &str = "*.visualstudio.com";
 
 /// The ruled hosts: the Git hosts, GitHub's file hosts when public
 /// repositories may be read, and the configured feeds.
 pub fn ruled_hosts(cfg: &EgressConfig) -> Vec<String> {
     // The private feeds first: on ACA the first rule that matches wins, and
     // `<org>.pkgs.visualstudio.com` is under a pattern of the Git hosts.
-    let mut v = crate::ado_feeds::hosts(&cfg.ado_feeds);
+    let mut v = ether_git::ado_feeds::hosts(&cfg.ado_feeds);
     v.extend([GITHUB, GITHUB_API, ADO, ADO_OLD].map(String::from));
     if cfg.github.is_on() {
         v.extend(FILE_HOSTS.map(String::from));
