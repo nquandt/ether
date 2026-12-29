@@ -7,12 +7,11 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::{Extension, Json};
-use axum_extra::extract::CookieJar;
 use ether_api::setup::ApiError;
 use ether_core::Core;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::Deployment;
-use ether_http::{Fail, ForwardedFor, Me, R};
+use ether_http::{Fail, ForwardedFor, Me, NodeRequest, R};
 use ether_mesh::PEER_PING_LIMIT;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -164,13 +163,8 @@ async fn ask(
     body: Vec<u8>,
     h: &HeaderMap,
 ) -> SpeechInfo {
-    let token = ether_http::session_token(&CookieJar::from_headers(h));
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the proof for the node that answers"
-    )]
-    let proof = token.map(|t| t.expose()).unwrap_or_default();
-    let answer = state.nodes.ask(node, how, SPEECH, body, proof).await;
+    let req = NodeRequest::new(h, how, SPEECH, body);
+    let answer = state.nodes.ask(node, CAP_SPEECH, req).await;
     match answer.and_then(|b| serde_json::from_slice::<SpeechInfo>(&b).ok()) {
         Some(i) => SpeechInfo {
             node_name: i.node_name.or_else(|| name_of(&state.core, node)),
@@ -231,7 +225,7 @@ async fn put_speech(
         return Err(ether_http::bad(CANNOT));
     }
     if let Some(n) = b.node.as_ref().filter(|_| !mine)
-        && !state.nodes.can(n).await
+        && !state.nodes.can(n, CAP_SPEECH).await
     {
         return Err(ether_http::bad(CANNOT));
     }

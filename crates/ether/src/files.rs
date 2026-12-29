@@ -335,6 +335,14 @@ pub fn demo(mut data: Value) -> Result<(SavedFile, Vec<u8>), String> {
 
 // ---- The API ----
 
+/// Where the requests run.
+pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
+    paths: &["/s/*/threads/*/files/**"],
+    runs: ether_http::Runs::Leader {
+        cap: Some(CAP_FILES),
+    },
+}];
+
 pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
         .routes(routes!(list))

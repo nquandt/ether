@@ -41,6 +41,14 @@ const MAX_ID: usize = 500;
 
 type S = State<Arc<App>>;
 
+/// Where the requests run.
+pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
+    paths: &["/projects/*/import/**"],
+    runs: ether_http::Runs::Leader {
+        cap: Some(CAP_IMPORT),
+    },
+}];
+
 pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
         .routes(routes!(import_thread))

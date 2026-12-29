@@ -7,13 +7,12 @@ repository.workspace = true
 version.workspace = true
 
 [features]
-# For tests, also those of ether-e2e: the fake engine, and what each
-# implementation of `Nodes` must do.
+# For tests, also those of ether-e2e: the fake engine, and what the node with
+# the engine answers another one.
 testing = ["ether-speech/fake"]
 
 [dependencies]
 axum = "0.8"
-axum-extra = { version = "0.12.6", features = ["cookie"] }
 bzip2 = "0.6"
 ether-api = { path = "../ether-api" }
 ether-core = { path = "../ether-core" }

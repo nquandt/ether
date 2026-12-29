@@ -3,13 +3,12 @@
 //! `ether-dictation`, which gives the fake engine too.
 
 use ether::Node;
-use ether::forward::SpeechNodes;
-use ether_dictation::testing::{World, nodes_contract};
-use ether_dictation::{MAX_PART, testing};
+use ether_dictation::{CAP_SPEECH, MAX_PART, testing};
+use ether_http::MeshNodes;
 use ether_mesh::{Mesh, MeshConfig, Network, node_id};
 use ether_speech::RATE;
 use ether_speech::fake::{silence, speech};
-use ether_testkit::{Client, Someone, membership, person};
+use ether_testkit::{Client, NodesWorld, Someone, membership, nodes_contract, person};
 use ether_trust::{ManualWall, OwnerKey};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -129,14 +128,19 @@ async fn another_node_passes_the_dictation_to_the_engine() {
     // The node with the engine is gone: no microphone, and no error page.
     turn_on(&mut ana, &b).await;
     b.stop().await;
-    assert_eq!(ben.ok("GET", "/speech", None).await["state"], "away");
-    let (st, _) = ben.send("POST", "/speech/dictations", None).await;
+    // Each of the two waits for B as long as a node does, so they go at once.
+    let (v, (st, _)) = tokio::join!(
+        ben.ok("GET", "/speech", None),
+        ana.send("POST", "/speech/dictations", None),
+    );
+    assert_eq!(v["state"], "away");
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
     a.stop().await;
 }
 
-/// The way of `ether` to the other nodes does what `ether-dictation` counts
-/// on. The fake in the tests of that crate passes the same checks.
+/// The way to real nodes does what each feature counts on, with the requests of
+/// voice to text as the example. The fake of `ether-testkit` passes the same
+/// checks in the tests of `ether-dictation`.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_way_to_real_nodes_keeps_the_contract() {
     let tmp = TempDir::new().unwrap();
@@ -158,15 +162,24 @@ async fn the_way_to_real_nodes_keeps_the_contract() {
         .unwrap();
     c.join(&a.mesh().ticket()).await.unwrap();
 
-    let proof = |who: &Someone| who.cookie.split_once('=').unwrap().1.to_string();
-    let world = World {
-        able: b.app().node_id.clone(),
-        unable: c.id().to_string(),
-        gone: node_id(&tmp.path().join("gone")).unwrap().to_string(),
-        owner: proof(&owner),
-        member: proof(&member),
+    let nodes = MeshNodes(a.app().core.clone());
+    let able = b.app().node_id.as_str();
+    let on = serde_json::to_vec(&json!({"node": able})).unwrap();
+    let world = NodesWorld {
+        able,
+        cap: CAP_SPEECH,
+        unable: &c.id().to_string(),
+        gone: &node_id(&tmp.path().join("gone")).unwrap().to_string(),
+        owner: &owner,
+        member: &member,
+        read: "/speech",
+        write: ("/speech", on),
     };
-    nodes_contract(&SpeechNodes(a.app().core.clone()), &world).await;
+    nodes_contract(&nodes, &world).await;
+    // It ran with the mark of a forwarded request: B did not save the setting.
+    let set = a.app().deployment().await.unwrap().unwrap();
+    assert_eq!(set.speech_node, None);
+    testing::answers_contract(&nodes, able, &owner.cookie).await;
     c.shutdown().await;
     b.stop().await;
     a.stop().await;

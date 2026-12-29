@@ -15,20 +15,17 @@
 //!   record and no store. The text becomes a message only when the person
 //!   sends it.
 //! - Another node passes these requests to the node with the engine
-//!   ([`elsewhere`], [`forwards`]), and this crate asks that node ([`Nodes`]).
+//!   ([`FORWARD`]), and this crate asks that node ([`Nodes`]).
 //!
 //! `ether` makes one [`Dictations`] and gives it to the router of [`routes`].
 //!
 //! A pass that corrects the text (with a model, before the message goes)
 //! would belong in the web app, on the text of a whole dictation: here the
 //! text is raw. There is none.
-//!
-//! [`Deployment::speech_node`]: ether_data::types::Deployment::speech_node
 
 mod api;
 mod engine;
 mod files;
-mod nodes;
 mod speech;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -37,14 +34,14 @@ pub use api::{
     Dictated, Have, NewDictation, Part, Piece, SpeechInfo, SpeechNode, SpeechPlace, SpeechState,
     routes,
 };
-pub use nodes::Nodes;
 
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 
 use ether_core::Core;
-use ether_http::{Fail, Gate, HasGate};
+use ether_data::types::Deployment;
+use ether_http::{Chosen, Fail, Gate, HasGate, Nodes, Rule, Runs};
 use ether_speech::wire::{Event, MAX_FRAME};
 use ether_speech::{RATE, sherpa};
 
@@ -127,28 +124,31 @@ pub fn supported(container: bool) -> bool {
 
 /// The path of the setting.
 const SPEECH: &str = "/speech";
-/// The paths of the dictations.
-const DICTATIONS: &str = "/speech/dictations";
+/// Where the requests run. The node with the engine takes every dictation; each
+/// node answers the setting, and asks that node ([`Nodes`]).
+pub const FORWARD: &[Rule] = &[
+    Rule {
+        paths: &["/speech/dictations**"],
+        runs: Runs::Chosen(Chosen {
+            node: speech_node,
+            cap: CAP_SPEECH,
+            max_body: MAX_PART,
+            name: "the node with the speech engine",
+        }),
+    },
+    Rule {
+        paths: &[SPEECH],
+        runs: Runs::Asked,
+    },
+];
+
+fn speech_node(d: &Deployment) -> Option<&str> {
+    d.speech_node.as_deref()
+}
 
 /// The node of the engine, from the settings.
 async fn chosen(core: &Core) -> Result<Option<String>, Fail> {
     Ok(core.deployment().await?.and_then(|d| d.speech_node))
-}
-
-/// The other node that serves the request at `path` (under `/api/v1`): the
-/// one with the engine takes every dictation.
-pub async fn elsewhere(core: &Core, path: &str) -> Option<String> {
-    if !path.starts_with(DICTATIONS) {
-        return None;
-    }
-    let node = chosen(core).await.ok().flatten()?;
-    (node != core.node_id).then_some(node)
-}
-
-/// Whether a request for this node may come from another one, whoever leads
-/// the deployment space.
-pub fn forwards(uri: &str) -> bool {
-    uri == SPEECH || uri.starts_with(DICTATIONS)
 }
 
 /// `ether speech-engine`: the engine process. It ends when the node closes

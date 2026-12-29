@@ -5629,6 +5629,50 @@ where
 )]
 struct ApiDoc;
 
+/// Where the requests of each feature run: the first rule that has the path
+/// counts. A feature that merges its routes in `router_and_doc` and has rules
+/// has a line here. See [`crate::forward`].
+pub const FORWARD: &[&[ether_http::Rule]] = &[
+    ether_dictation::FORWARD,
+    crate::github_manifest::FORWARD,
+    crate::private_feeds::FORWARD,
+    crate::directory::FORWARD,
+    crate::work_source::FORWARD,
+    crate::local_session::FORWARD,
+    crate::computers::FORWARD,
+    crate::files::FORWARD,
+    crate::typing::FORWARD,
+    crate::import::server::FORWARD,
+    OWN_FORWARD,
+];
+
+/// The rules of the routes in this file, and of each other path of a space.
+const OWN_FORWARD: &[ether_http::Rule] = &[
+    // It also forgets this node's Copilot tokens.
+    ether_http::Rule {
+        paths: &["DELETE /backends/*"],
+        runs: ether_http::Runs::Here,
+    },
+    ether_http::Rule {
+        paths: &[
+            "/s/*/**",
+            "GET /me",
+            "PATCH /me",
+            "/me/space-nodes/*",
+            "/people/**",
+            "/backends/**",
+            "/git/**",
+            "/projects/**",
+            "/agents/**",
+            "/threads/**",
+            "/quick/**",
+            "/work/**",
+            "/inbox/**",
+        ],
+        runs: ether_http::Runs::Leader { cap: None },
+    },
+];
+
 /// The router of a feature crate, with the state of that crate. Without an
 /// `app` there is no state, and only its part of the document counts.
 fn slice<S: Clone + Send + Sync + 'static>(

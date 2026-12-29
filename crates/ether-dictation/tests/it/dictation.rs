@@ -7,13 +7,12 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
 use axum::Router;
 use axum::http::StatusCode;
-use ether_dictation::{AHEAD, Dictations, IDLE_MS, MAX_PART, Nodes, SILENT_MS, routes, testing};
+use ether_dictation::{AHEAD, Dictations, IDLE_MS, MAX_PART, SILENT_MS, routes, testing};
+use ether_http::Nodes;
 use ether_speech::RATE;
 use ether_speech::fake::{silence, speech};
-use ether_testkit::{Client, Someone, TestCore, core, gate, person};
+use ether_testkit::{Client, FakeNodes, Someone, TestCore, core, gate, person};
 use serde_json::{Value, json};
-
-use crate::nodes::FakeNodes;
 
 /// The engine process of these tests.
 #[test]

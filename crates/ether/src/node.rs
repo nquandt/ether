@@ -285,7 +285,7 @@ impl Node {
         let dictations = ether_dictation::Dictations::new(
             core.clone(),
             gate.clone(),
-            Arc::new(crate::forward::SpeechNodes(core.clone())),
+            Arc::new(ether_http::MeshNodes(core.clone())),
             container,
         );
         let app = Arc::new(App {

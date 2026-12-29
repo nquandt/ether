@@ -7,9 +7,8 @@
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::{Extension, Json};
-use axum_extra::extract::CookieJar;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
@@ -21,7 +20,7 @@ use crate::kept;
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
 use ether_data::types::{Person, Project, Run, Thread, ThreadRepo, ThreadState};
-use ether_http::{Fail, ForwardedFor, Me};
+use ether_http::{Fail, ForwardedFor, Me, MeshNodes, NodeRequest, Nodes};
 
 /// Where the person writes: in a thread, or the first message of a new one.
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
@@ -96,14 +95,10 @@ async fn typing(
     if node != app.node_id {
         // A web node starts no sandbox. Another node does, once.
         if forwarded.is_none() {
-            let token = ether_http::session_token(&CookieJar::from_headers(&headers));
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the proof for the node that answers"
-            )]
-            let proof = token.map(|t| t.expose()).unwrap_or_default();
             let body = serde_json::to_vec(&b).unwrap_or_default();
-            tokio::spawn(crate::forward::tell(app.core.clone(), node, body, proof));
+            let req = NodeRequest::new(&headers, Method::POST, "/typing", body);
+            let nodes = MeshNodes(app.core.clone());
+            tokio::spawn(async move { nodes.tell(&node, req).await });
         }
         return done;
     }
@@ -203,6 +198,12 @@ async fn end_elsewhere(app: &Core, p: &Person) {
         }
     }
 }
+
+/// Where the requests run. A node that starts no sandbox passes the hint on.
+pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
+    paths: &["/typing"],
+    runs: ether_http::Runs::Asked,
+}];
 
 pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new().routes(routes!(typing))

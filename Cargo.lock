@@ -1203,7 +1203,6 @@ name = "ether-dictation"
 version = "0.1.37"
 dependencies = [
  "axum",
- "axum-extra",
  "bzip2",
  "ether-api",
  "ether-core",
@@ -1244,6 +1243,7 @@ dependencies = [
  "ether-data",
  "ether-dictation",
  "ether-git",
+ "ether-http",
  "ether-install",
  "ether-lease",
  "ether-mesh",
@@ -1299,6 +1299,7 @@ dependencies = [
  "ether-api",
  "ether-core",
  "ether-data",
+ "ether-mesh",
  "ether-testkit",
  "futures-util",
  "serde",

@@ -86,6 +86,14 @@ pub(crate) const AWAY: Duration = Duration::from_secs(15);
 /// The same for a session that starts with the order: the start takes time.
 const VOID_ASLEEP: Duration = Duration::from_secs(15 * 60);
 
+/// Where the requests run.
+pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
+    paths: &["/s/*/local/**"],
+    runs: ether_http::Runs::Leader {
+        cap: Some(CAP_LOCAL),
+    },
+}];
+
 pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
         .routes(routes!(set_up, start))

@@ -322,6 +322,14 @@ pub(crate) async fn close(
     Ok(())
 }
 
+/// Where the requests run.
+pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
+    paths: &["/projects/*/join"],
+    runs: ether_http::Runs::Leader {
+        cap: Some(CAP_DIRECTORY),
+    },
+}];
+
 pub(crate) fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
         .routes(routes!(project_directory))
