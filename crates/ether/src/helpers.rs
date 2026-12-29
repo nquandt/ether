@@ -1107,7 +1107,7 @@ async fn stop(app: &App, c: &Caller, args: &Value) -> Out<String> {
 // ---- The wait ----
 
 /// The wait that a call of [`WAIT`] asks for.
-pub async fn wait(app: &App, run: &Run, call: &str, args: &Value) -> Result<HelperWait, String> {
+pub async fn wait(app: &Core, run: &Run, call: &str, args: &Value) -> Result<HelperWait, String> {
     let out = wait_for(app, run, call, args, usize::MAX).await;
     out.map_err(|e| e.parts().2)
 }
@@ -1115,7 +1115,7 @@ pub async fn wait(app: &App, run: &Run, call: &str, args: &Value) -> Result<Help
 /// `newest`: how many helpers a wait names at most when the call names none
 /// and none works.
 async fn wait_for(
-    app: &App,
+    app: &Core,
     run: &Run,
     call: &str,
     args: &Value,
@@ -1135,7 +1135,7 @@ async fn wait_for(
 /// `most`: then they still work, and the agent calls again. All that it needs
 /// is in the store, so the same call can come again, also on another node.
 pub async fn wait_here(
-    app: &App,
+    app: &Core,
     run: &Run,
     call: &str,
     args: &Value,

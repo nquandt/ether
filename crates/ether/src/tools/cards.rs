@@ -13,7 +13,7 @@ use super::access::{Actor, Caller};
 use super::registry::{self, Row, Who};
 use super::{No, Out, act, done, input, no};
 use crate::api::{Fail, bad, not_found};
-use crate::app::App;
+use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{CHANGED, Cmd, Obj, insert_cmd};
 use ether_data::tool_types::*;
@@ -59,7 +59,7 @@ fn card(c: &Caller, person: &Person, row: &Row, plan: act::Plan, id: String) -> 
 }
 
 /// Makes the card of a write, once, and says that it waits.
-pub async fn wait(app: &App, c: &Caller, row: &Row, plan: act::Plan, key: &str) -> Out<Value> {
+pub async fn wait(app: &Core, c: &Caller, row: &Row, plan: act::Plan, key: &str) -> Out<Value> {
     let card = card(c, c.person()?, row, plan, key_id("card", &[key]));
     if app
         .spaces
@@ -74,7 +74,7 @@ pub async fn wait(app: &App, c: &Caller, row: &Row, plan: act::Plan, key: &str) 
 
 /// The first answer of a write that came again. For a card: what the person
 /// decided since.
-pub async fn answer_now(app: &App, c: &Caller, key: &str, first: Value) -> Out<Value> {
+pub async fn answer_now(app: &Core, c: &Caller, key: &str, first: Value) -> Out<Value> {
     if first["result"] != json!(ToolResult::Waiting) {
         return Ok(first);
     }
@@ -96,7 +96,7 @@ pub async fn answer_now(app: &App, c: &Caller, key: &str, first: Value) -> Out<V
 
 /// The buttons of a quick chat: at most 3 proposed cards of this run. A new
 /// call replaces those that the person did not use.
-pub async fn propose(app: &App, c: &Caller, args: &Value) -> Out<Value> {
+pub async fn propose(app: &Core, c: &Caller, args: &Value) -> Out<Value> {
     let i: ProposeIn = input(args)?;
     if i.actions.is_empty() || i.actions.len() > MAX_ACTIONS {
         return Err(no(format!("propose one to {MAX_ACTIONS} actions")));
@@ -155,7 +155,7 @@ pub async fn propose(app: &App, c: &Caller, args: &Value) -> Out<Value> {
 /// The card with which a person hands a quick chat to the agent of a
 /// project: the text is the chat itself.
 pub async fn from_chat(
-    app: &App,
+    app: &Core,
     p: &Person,
     chat: &Thread,
     pr: &Project,
@@ -251,7 +251,7 @@ fn fail(e: No) -> Fail {
 
 /// Changes a card if nobody changed it since `card` was read. None: somebody
 /// did.
-async fn change(app: &App, card: &ToolCard, patch: Value) -> Res<Option<ToolCard>> {
+async fn change(app: &Core, card: &ToolCard, patch: Value) -> Res<Option<ToolCard>> {
     let cmd = Cmd::Edit {
         kind: ToolCard::KIND.into(),
         id: card.id.clone(),
@@ -270,7 +270,12 @@ async fn change(app: &App, card: &ToolCard, patch: Value) -> Res<Option<ToolCard
 /// The answer of `person` to a card. `person` comes from a session cookie:
 /// this is the only way to approve. Approve does the write with the rights
 /// that the person has now. A second answer changes nothing.
-pub async fn decide(app: &App, person: &Person, id: &str, approve: bool) -> Result<ToolCard, Fail> {
+pub async fn decide(
+    app: &Core,
+    person: &Person,
+    id: &str,
+    approve: bool,
+) -> Result<ToolCard, Fail> {
     // The card of another person is not in this space.
     let card = app.spaces.get::<ToolCard>(&person.space, id).await?;
     let card = card
