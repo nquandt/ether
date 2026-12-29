@@ -1059,6 +1059,7 @@ dependencies = [
  "ether-store",
  "ether-supervisor",
  "ether-testkit",
+ "ether-tools",
  "ether-trust",
  "ether-usage",
  "ether-work",
@@ -1347,6 +1348,7 @@ dependencies = [
  "ether-sign-in",
  "ether-speech",
  "ether-testkit",
+ "ether-tools",
  "ether-trust",
  "flate2",
  "futures-util",
@@ -1930,6 +1932,29 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "ether-tools"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-http",
+ "ether-recall",
+ "ether-runs",
+ "ether-testkit",
+ "ether-tools",
+ "ether-work",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
 ]
 
 [[package]]

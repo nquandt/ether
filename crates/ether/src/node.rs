@@ -382,6 +382,12 @@ impl Node {
                     Arc::new(crate::people::Starters(people.clone())),
                     wake_prs.clone(),
                 ),
+                tools: ether_tools::Tools::new(
+                    core.clone(),
+                    gate.clone(),
+                    Arc::new(crate::tools::Files(core.clone())),
+                    Arc::new(crate::tools::Computers(operations.clone())),
+                ),
                 people,
                 local_sessions: crate::local_sessions::new(app, &core, &gate, cfg.gateway_limits),
                 core,

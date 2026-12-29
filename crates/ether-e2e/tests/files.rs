@@ -22,18 +22,29 @@ const TOOL: &str = "ether_file_save";
 const PAGE: &str = "<!doctype html><h1>PLAIN-TEXT-MARK</h1><script>1</script>";
 
 /// A run that calls tools, as its runner does.
-struct Call {
-    url: String,
-    space: String,
-    thread: String,
-    run: String,
+pub struct Call {
+    pub url: String,
+    pub space: String,
+    pub thread: String,
+    pub run: String,
 }
 
 impl Call {
     /// A thread of Ana with a run, and a token for the run. The node has no
     /// run slots, so the run waits.
-    async fn new(w: &mut World, thread: Value) -> Call {
+    pub async fn new(w: &mut World, thread: Value) -> Call {
         let v = w.ana.ok("POST", "/threads", Some(thread)).await;
+        Call::open(w, &v)
+    }
+
+    /// The same for a thread of Ben.
+    pub async fn of_ben(w: &mut World, thread: Value) -> Call {
+        let v = w.ben.ok("POST", "/threads", Some(thread)).await;
+        Call::open(w, &v)
+    }
+
+    /// A token for the run of the thread view `v`.
+    pub fn open(w: &World, v: &Value) -> Call {
         let (space, run) = (s(&v["thread"]["space"]), s(&v["run"]["id"]));
         let token = format!("tok-files-{run}");
         let route = Route {
@@ -61,7 +72,7 @@ impl Call {
         }
     }
 
-    async fn send(&self, tool: &str, input: Value) -> (StatusCode, String) {
+    pub async fn send(&self, tool: &str, input: Value) -> (StatusCode, String) {
         let http = reqwest::Client::new();
         let req = http.post(format!("{}/ether/{tool}", self.url)).json(&input);
         let r = req.send().await.unwrap();

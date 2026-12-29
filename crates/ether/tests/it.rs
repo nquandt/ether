@@ -32,4 +32,3 @@ mod quick;
 mod recall;
 mod seams;
 mod settings;
-mod tools;

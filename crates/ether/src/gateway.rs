@@ -535,7 +535,9 @@ async fn call(
         Target::Tool(op @ ("recall" | "thread")) => {
             return ether_tool(app, route, op, &body).await;
         }
-        Target::Tool(name) => return crate::tools::serve(app, a.run.as_ref(), name, &body).await,
+        Target::Tool(name) => {
+            return ether_tools::serve(&app.tools, a.run.as_ref(), name, &body).await;
+        }
         Target::Model(p) => p,
     };
     let name = asked.insert(ether_usage::model_of(&body)).clone();

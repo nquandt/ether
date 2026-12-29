@@ -130,6 +130,9 @@ async fn a_company_shows_its_owners_the_system_and_no_one_a_node() {
         assert!(Instant::now() < end, "problems stay: {v}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
+    // A run of a person does not hear of them.
+    let computers = ether::tools::Computers(web.app().operations.clone());
+    ether_tools::testing::computers_contract(&computers, None).await;
     let version = web.app().version;
     // Each service says when its own certificate ends.
     let end_of = |n: &Node| n.app().spaces.mesh().cert().expires * 1000;

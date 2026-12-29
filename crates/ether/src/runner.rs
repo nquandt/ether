@@ -2194,7 +2194,7 @@ impl Job {
         };
         let tools = remote.is_some().then_some(who);
         let mut instructions = self.instructions(recall, tools, quick.as_deref());
-        let mut run_tools = crate::tools::registry::for_run(who, !self.run.repos.is_empty());
+        let mut run_tools = crate::tools::for_run(who, !self.run.repos.is_empty());
         // Only through the runner: a wait must last over a stop of the node.
         if remote.is_some()
             && let Some(n) = crate::helpers::offered(&app, &self.run)
@@ -3037,7 +3037,7 @@ impl Job {
             s.push_str(end_rules(self.when_done));
         }
         if let Some(who) = tools {
-            s.push_str(crate::tools::registry::rules(who));
+            s.push_str(ether_tools::registry::rules(who));
         } else if recall {
             s.push_str(
                 "\nYou are the person's Assistant, in their own space. You can look back at their whole history: \

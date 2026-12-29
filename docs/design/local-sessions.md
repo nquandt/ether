@@ -166,7 +166,7 @@ Both use the same parts, and what Ether adds for one is there for the other:
 
 | Part | Shared? |
 | --- | --- |
-| Ether tools | the same list, rules and checks: a local session is the Assistant ([registry.rs](../../crates/ether/src/tools/registry.rs)). A change of the setup waits for the same card in the thread and the Inbox. |
+| Ether tools | the same list, rules and checks: a local session is the Assistant ([registry.rs](../../crates/ether-tools/src/registry.rs)). A change of the setup waits for the same card in the thread and the Inbox. |
 | The Pi extension for those tools | the same file ([ether-tools.ts](../../runner/assets/ether-tools.ts)) |
 | `ether_file_save` | the same code reads the file, with the same limits and the same check for secrets ([saved.ts](../../runner/src/saved.ts)) |
 | Pi, its version and its settings | the same |

@@ -2,8 +2,8 @@
 
 use serde_json::{Value, json};
 
-use super::input;
-use crate::app::App;
+use crate::Tools;
+use crate::call::input;
 use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::model::{DEPLOYMENT, Query};
@@ -14,7 +14,7 @@ use ether_recall::{self as recall, Caller, No, Out, no};
 
 const MAX_LIST: usize = 50;
 
-pub async fn run(app: &App, c: &Caller, name: &str, args: &Value) -> Out<Value> {
+pub async fn run(app: &Tools, c: &Caller, name: &str, args: &Value) -> Out<Value> {
     Ok(match name {
         "ether_project_list" => {
             let i: ProjectListIn = input(args)?;
@@ -300,25 +300,13 @@ async fn status(app: &Core, c: &Caller, t: &Thread) -> Out<RunStatus> {
 }
 
 /// No join ticket, no key, no address: only what helps to answer a question.
-async fn deployment(app: &App, c: &Caller) -> Out<DeploymentInfo> {
+async fn deployment(app: &Tools, c: &Caller) -> Out<DeploymentInfo> {
     let person = c.person()?;
-    let nodes = match ether_operations::nodes_of(&app.operations).await {
-        Ok(v) => v.nodes,
-        // A company's servers are not a person's computers.
-        Err(_) => Vec::new(),
-    };
     let models = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
     Ok(DeploymentInfo {
         version: app.version.into(),
         this_node: app.node_name.clone(),
-        nodes: nodes
-            .into_iter()
-            .map(|n| NodeBrief {
-                name: n.name,
-                online: n.online,
-                problem: n.problem,
-            })
-            .collect(),
+        nodes: app.computers.list().await,
         models: models
             .into_iter()
             .filter(|b| ether_http::visible_to(b.person.as_deref(), b.kind.is_personal(), person))

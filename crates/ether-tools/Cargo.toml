@@ -1,0 +1,36 @@
+[package]
+name = "ether-tools"
+description = "How a run works with Ether: the registry of its tools, the cards that wait for a person, and the log of the calls"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[features]
+# For tests, also those of `ether` and ether-e2e: the promises of the traits
+# `SaveFile` and `Computers` with their fakes.
+testing = []
+
+[dependencies]
+axum = "0.8"
+ether-api = { path = "../ether-api" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-git = { path = "../ether-git" }
+ether-http = { path = "../ether-http" }
+ether-recall = { path = "../ether-recall" }
+ether-runs = { path = "../ether-runs" }
+ether-work = { path = "../ether-work" }
+futures-util = "0.3.34"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+utoipa = { version = "6", features = ["axum_extras"] }
+utoipa-axum = "0.3.0"
+
+[dev-dependencies]
+ether-testkit = { path = "../ether-testkit" }
+ether-tools = { path = ".", features = ["testing"] }
+tokio.workspace = true
+
+[lints]
+workspace = true

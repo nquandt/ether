@@ -9,8 +9,9 @@
 
 use serde_json::{Value, json};
 
-use super::registry::{self, Row};
-use super::{act, done, input};
+use crate::act;
+use crate::call::{done, input};
+use crate::registry::{self, Row};
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{CHANGED, Cmd, Obj, insert_cmd};

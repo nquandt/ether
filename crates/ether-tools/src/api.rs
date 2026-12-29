@@ -11,9 +11,7 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use super::{act, cards};
-use crate::api::S;
-use crate::app::App;
+use crate::{Tools, act, cards};
 use ether_api::setup::ApiError;
 use ether_data::tool_types::*;
 use ether_data::types::{Run, Thread};
@@ -22,7 +20,10 @@ use ether_http::projects::{may_read, readable_item, readable_project, team};
 use ether_http::{Me, R, bad, forbidden, not_found, writable};
 use ether_recall::{Actor, No};
 
-pub fn routes() -> OpenApiRouter<Arc<App>> {
+type S = State<Arc<Tools>>;
+
+/// The routes, with their part of the API document.
+pub fn routes() -> OpenApiRouter<Arc<Tools>> {
     OpenApiRouter::new()
         .routes(routes!(list_cards))
         .routes(routes!(answer_card))
