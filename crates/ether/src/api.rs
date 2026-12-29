@@ -29,15 +29,18 @@ use ether_core::spaces::SpaceError;
 use ether_core::work;
 use ether_data::model::{DEPLOYMENT, Obj, Query};
 use ether_data::types::*;
-use ether_data::util::{month_of, new_id, now_ms, repo_name};
+use ether_data::util::{month_of, new_id, now_ms};
 use ether_http::projects::{
-    admin_of, in_inbox, in_readable, may_read, member_project, readable_ids, readable_project,
-    team, writable_thread,
+    admin_of, in_inbox, in_readable, may_read, readable_ids, readable_project, team,
+    writable_thread,
 };
 use ether_http::threads::{ThreadView, place_of, thread_view};
 use ether_http::{
     ChangedError, Fail, Me, R, bad, forbidden, not_found, save_edit, session_ended, session_id,
     writable,
+};
+use ether_work::{
+    ItemText, NewProject, NewRepo, archive, assign, make_item, make_project, project_repos,
 };
 
 pub(crate) type S = State<Arc<App>>;
@@ -65,155 +68,10 @@ async fn projects(State(app): S, p: Me) -> R<Vec<Project>> {
     Ok(Json(list))
 }
 
-/// Adds `project` to the agent's projects, if it is not there: the owner of
-/// the deployment assigns the agent when they set it on a project.
-async fn assign(app: &Core, t: &str, agent: &mut Agent, project: &str) -> Result<(), Fail> {
-    if !agent.projects.iter().any(|x| x == project) {
-        agent.projects.push(project.to_string());
-        app.spaces.put(t, &*agent).await?;
-    }
-    Ok(())
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewProject {
-    pub name: String,
-    pub key: Option<String>,
-    /// The project's repositories: at least one, at most 20, each with a
-    /// folder name (the last part of its name) of its own.
-    #[serde(default)]
-    pub repos: Vec<NewRepo>,
-    /// `host`, `repo` and `default_branch`: one repository, for a client of
-    /// an older version that sends no `repos`.
-    pub host: Option<GitHost>,
-    pub repo: Option<String>,
-    pub default_branch: Option<String>,
-    /// An agent ID; none means the project acts as its owner.
-    pub agent: Option<String>,
-}
-
-/// A repository as a person gives it.
-#[derive(Deserialize, ToSchema)]
-pub struct NewRepo {
-    pub host: GitHost,
-    /// `owner/name` on GitHub; `project/repo` or `organization/project/repo`
-    /// on Azure DevOps.
-    pub name: String,
-    /// `main` if it is left out.
-    pub default_branch: Option<String>,
-}
-
-/// The list of a project, checked.
-fn project_repos(list: Vec<NewRepo>) -> Result<Vec<ProjectRepo>, Fail> {
-    let repos: Vec<ProjectRepo> = list
-        .into_iter()
-        .map(|r| ProjectRepo {
-            host: r.host,
-            name: repo_name(&r.name),
-            default_branch: r
-                .default_branch
-                .map(|b| b.trim().to_string())
-                .filter(|b| !b.is_empty())
-                .unwrap_or_else(|| "main".into()),
-        })
-        .collect();
-    if repos.is_empty() {
-        return Err(bad("a project needs a repository"));
-    }
-    check_repos(repos.iter().map(|r| r.name.as_str())).map_err(bad)?;
-    Ok(repos)
-}
-
 #[utoipa::path(post, path = "/projects", tag = "projects", request_body = NewProject,
     responses((status = 200, body = Project)))]
 async fn add_project(State(app): S, p: Me, Json(b): Json<NewProject>) -> R<Project> {
     Ok(Json(make_project(&app, &p, b, new_id("prj")).await?))
-}
-
-/// Makes the project with the ID `id`, once: a step that runs again finds
-/// the project of its first run.
-pub(crate) async fn make_project(
-    app: &Core,
-    p: &Person,
-    b: NewProject,
-    id: String,
-) -> Result<Project, Fail> {
-    let t = team(app).await?;
-    if let Some(made) = app.spaces.get::<Project>(&t, &id).await? {
-        return Ok(made);
-    }
-    let d = app
-        .deployment()
-        .await?
-        .ok_or_else(|| not_found("deployment"))?;
-    let mut agent = None;
-    let acts_as = match b.agent {
-        Some(a) => {
-            agent = Some(
-                app.spaces
-                    .get::<Agent>(&t, &a)
-                    .await?
-                    .ok_or_else(|| not_found("agent"))?,
-            );
-            ActsAs::Agent { agent: a }
-        }
-        None if d.mode == Some(Mode::Team) => {
-            return Err(bad("in a team, a project acts as an agent: choose one"));
-        }
-        None => ActsAs::Owner {
-            person: p.id.clone(),
-        },
-    };
-    let mut list = b.repos;
-    if let (true, Some(name)) = (list.is_empty(), b.repo) {
-        list.push(NewRepo {
-            host: b.host.unwrap_or(GitHost::Github),
-            name,
-            default_branch: b.default_branch,
-        });
-    }
-    let repos = project_repos(list)?;
-    let key = b
-        .key
-        .filter(|k| !k.trim().is_empty())
-        .unwrap_or_else(|| {
-            b.name
-                .chars()
-                .filter(|c| c.is_ascii_alphabetic())
-                .take(3)
-                .collect::<String>()
-        })
-        .to_uppercase();
-    let project = Project {
-        version: 0,
-        id,
-        space: t.clone(),
-        name: b.name.trim().into(),
-        key,
-        repos,
-        acts_as,
-        members: vec![p.id.clone()],
-        next_item: 1,
-        created: now_ms(),
-        archived: None,
-        git: None,
-        needs: Default::default(),
-        prefer_node: None,
-        trusted_authors: Vec::new(),
-        when_done: WhenDone::default(),
-        sandbox: Default::default(),
-        helpers: Default::default(),
-        description: String::new(),
-        hidden: false,
-        work_source: None,
-    };
-    app.spaces.put(&t, &project).await?;
-    // The owner assigns the agent at once; for anyone else, an owner adds
-    // the project on the agent's page before the agent runs in it.
-    if let (Some(a), true) = (agent.as_mut(), p.owner) {
-        assign(app, &t, a, &project.id).await?;
-    }
-    Ok(project)
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -451,53 +309,6 @@ async fn patch_project(
     responses((status = 200, body = Project), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
 async fn archive_project(State(app): S, p: Me, Path(id): Path<String>) -> R<Project> {
     Ok(Json(archive(&app, &p, &id).await?))
-}
-
-pub(crate) async fn archive(app: &Core, p: &Person, id: &str) -> Result<Project, Fail> {
-    let t = team(app).await?;
-    let mut pr = app
-        .spaces
-        .get::<Project>(&t, id)
-        .await?
-        .ok_or_else(|| not_found("project"))?;
-    if !admin_of(p, &pr) {
-        return Err(forbidden(
-            "only the owner or the person who made the project archives it",
-        ));
-    }
-    if pr.archived.is_some() {
-        return Ok(pr);
-    }
-    let q = Query::List {
-        kind: "thread".into(),
-        parent: None,
-        after: None,
-        limit: Some(10_000),
-        desc: true,
-    };
-    let working = app
-        .spaces
-        .list_q::<Thread>(&t, q)
-        .await?
-        .into_iter()
-        // A helper stops with the thread that it works for.
-        .filter(|th| th.project.as_deref() == Some(id) && th.works() && th.helper.is_none())
-        .count();
-    if working > 0 {
-        let what = if working == 1 {
-            "1 thread still works".to_string()
-        } else {
-            format!("{working} threads still work")
-        };
-        return Err(Fail::new(
-            StatusCode::CONFLICT,
-            "refused",
-            format!("{what} in this project: stop it first, then archive"),
-        ));
-    }
-    pr.archived = Some(now_ms());
-    app.spaces.put(&t, &pr).await?;
-    Ok(pr)
 }
 
 /// Unarchives a project: it is writable again and back in the main list.
@@ -766,253 +577,6 @@ async fn agent_runs(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<Run>>
     out.sort_by_key(|r| std::cmp::Reverse(r.started));
     out.truncate(AGENT_RUNS);
     Ok(Json(out))
-}
-
-// ---- Schedules and event triggers ----
-
-#[utoipa::path(get, path = "/projects/{id}/schedules", tag = "projects", params(("id" = String, Path)),
-    responses((status = 200, body = Vec<Schedule>), (status = 403, body = ApiError)))]
-async fn schedules(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<Schedule>> {
-    let (t, _) = readable_project(&app, &p, &id).await?;
-    Ok(Json(app.spaces.list::<Schedule>(&t, Some(&id)).await?))
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewSchedule {
-    pub name: String,
-    /// The first message of each run's thread.
-    pub task: String,
-    /// The time between two runs, in minutes (at least 1).
-    pub every_minutes: u64,
-    /// The first time, in ms. Default: one interval from now.
-    pub first: Option<u64>,
-    /// Default: run once.
-    pub missed: Option<MissedRun>,
-}
-
-/// Adds a schedule. Its runs start as the person who adds it, so only a
-/// member of the project can.
-#[utoipa::path(post, path = "/projects/{id}/schedules", tag = "projects", params(("id" = String, Path)),
-    request_body = NewSchedule, responses((status = 200, body = Schedule), (status = 400, body = ApiError)))]
-async fn add_schedule(
-    State(app): S,
-    p: Me,
-    Path(id): Path<String>,
-    Json(b): Json<NewSchedule>,
-) -> R<Schedule> {
-    Ok(Json(make_schedule(&app, &p, &id, b, new_id("sch")).await?))
-}
-
-/// Makes the schedule with the ID `sid`, once.
-pub(crate) async fn make_schedule(
-    app: &Core,
-    p: &Person,
-    id: &str,
-    b: NewSchedule,
-    sid: String,
-) -> Result<Schedule, Fail> {
-    let (t, pr) = member_project(app, p, id).await?;
-    if let Some(made) = app.spaces.get::<Schedule>(&t, &sid).await? {
-        return Ok(made);
-    }
-    let every_ms = b.every_minutes.saturating_mul(60_000);
-    if every_ms < crate::triggers::MIN_EVERY_MS {
-        return Err(bad("a schedule runs at most once a minute"));
-    }
-    if b.task.trim().is_empty() || b.name.trim().is_empty() {
-        return Err(bad("give the schedule a name and a task"));
-    }
-    let now = now_ms();
-    let s = Schedule {
-        id: sid,
-        space: t.clone(),
-        project: pr.id,
-        name: b.name.trim().into(),
-        task: b.task.trim().into(),
-        every_ms,
-        next: b.first.unwrap_or(now + every_ms),
-        missed: b.missed.unwrap_or_default(),
-        created_by: p.id.clone(),
-        last_run: None,
-        created: now,
-    };
-    app.spaces.insert(&t, &s).await?;
-    Ok(s)
-}
-
-#[utoipa::path(delete, path = "/projects/{id}/schedules/{sid}", tag = "projects",
-    params(("id" = String, Path), ("sid" = String, Path)), responses((status = 204)))]
-async fn delete_schedule(
-    State(app): S,
-    p: Me,
-    Path((id, sid)): Path<(String, String)>,
-) -> Result<StatusCode, Fail> {
-    let (t, _) = member_project(&app, &p, &id).await?;
-    app.spaces
-        .get::<Schedule>(&t, &sid)
-        .await?
-        .filter(|s| s.project == id)
-        .ok_or_else(|| not_found("schedule"))?;
-    app.spaces
-        .write(
-            &t,
-            ether_data::model::Cmd::Delete {
-                kind: "schedule".into(),
-                id: sid,
-            },
-        )
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-#[utoipa::path(get, path = "/projects/{id}/triggers", tag = "projects", params(("id" = String, Path)),
-    responses((status = 200, body = Vec<Trigger>), (status = 403, body = ApiError)))]
-async fn triggers(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<Trigger>> {
-    let (t, _) = readable_project(&app, &p, &id).await?;
-    Ok(Json(app.spaces.list::<Trigger>(&t, Some(&id)).await?))
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewTrigger {
-    pub name: String,
-    pub on: EventKind,
-    /// The first message of each run's thread; the event follows it.
-    pub task: String,
-    /// Default: deliver late.
-    pub late: Option<LateEvent>,
-}
-
-/// Adds an event trigger. Events from before it are not delivered.
-#[utoipa::path(post, path = "/projects/{id}/triggers", tag = "projects", params(("id" = String, Path)),
-    request_body = NewTrigger, responses((status = 200, body = Trigger), (status = 400, body = ApiError)))]
-async fn add_trigger(
-    State(app): S,
-    p: Me,
-    Path(id): Path<String>,
-    Json(b): Json<NewTrigger>,
-) -> R<Trigger> {
-    Ok(Json(make_trigger(&app, &p, &id, b, new_id("trg")).await?))
-}
-
-/// Makes the trigger with the ID `tid`, once.
-pub(crate) async fn make_trigger(
-    app: &Core,
-    p: &Person,
-    id: &str,
-    b: NewTrigger,
-    tid: String,
-) -> Result<Trigger, Fail> {
-    let (t, pr) = member_project(app, p, id).await?;
-    if let Some(made) = app.spaces.get::<Trigger>(&t, &tid).await? {
-        return Ok(made);
-    }
-    if b.task.trim().is_empty() || b.name.trim().is_empty() {
-        return Err(bad("give the trigger a name and a task"));
-    }
-    let agents = app.spaces.list::<Agent>(&t, None).await?;
-    if !crate::triggers::assigned(&pr, &agents) {
-        return Err(bad(format!(
-            "the agent is not assigned to project {}: an owner adds the project on the agent's page",
-            pr.name
-        )));
-    }
-    let tr = Trigger {
-        id: tid,
-        space: t.clone(),
-        project: pr.id,
-        name: b.name.trim().into(),
-        on: b.on,
-        task: b.task.trim().into(),
-        late: b.late.unwrap_or_default(),
-        created_by: p.id.clone(),
-        created: now_ms(),
-    };
-    app.spaces.insert(&t, &tr).await?;
-    Ok(tr)
-}
-
-#[utoipa::path(delete, path = "/projects/{id}/triggers/{tid}", tag = "projects",
-    params(("id" = String, Path), ("tid" = String, Path)), responses((status = 204)))]
-async fn delete_trigger(
-    State(app): S,
-    p: Me,
-    Path((id, tid)): Path<(String, String)>,
-) -> Result<StatusCode, Fail> {
-    let (t, _) = member_project(&app, &p, &id).await?;
-    app.spaces
-        .get::<Trigger>(&t, &tid)
-        .await?
-        .filter(|x| x.project == id)
-        .ok_or_else(|| not_found("trigger"))?;
-    app.spaces
-        .write(
-            &t,
-            ether_data::model::Cmd::Delete {
-                kind: "trigger".into(),
-                id: tid,
-            },
-        )
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// The new issues, work items and PRs from authors who are not trusted:
-/// those that wait, newest first.
-#[utoipa::path(get, path = "/projects/{id}/outside", tag = "projects", params(("id" = String, Path)),
-    responses((status = 200, body = Vec<OutsideItem>), (status = 403, body = ApiError)))]
-async fn outside_items(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<OutsideItem>> {
-    let (t, _) = readable_project(&app, &p, &id).await?;
-    let mut list = app.spaces.list::<OutsideItem>(&t, Some(&id)).await?;
-    list.retain(|i| i.resolved.is_none());
-    list.sort_by_key(|i| std::cmp::Reverse(i.at));
-    Ok(Json(list))
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct OutsideAnswer {
-    /// Start a run for each trigger of its kind, as the signed-in person;
-    /// false dismisses the item.
-    pub start: bool,
-}
-
-/// Starts a run for an item from outside by hand, or dismisses it. The agent
-/// gets its text marked as data from outside.
-#[utoipa::path(post, path = "/projects/{id}/outside/{oid}", tag = "projects",
-    params(("id" = String, Path), ("oid" = String, Path)), request_body = OutsideAnswer,
-    responses((status = 200, body = OutsideItem), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
-async fn answer_outside(
-    State(app): S,
-    p: Me,
-    Path((id, oid)): Path<(String, String)>,
-    Json(b): Json<OutsideAnswer>,
-) -> R<OutsideItem> {
-    let (t, pr) = member_project(&app, &p, &id).await?;
-    let mut item = app
-        .spaces
-        .get::<OutsideItem>(&t, &oid)
-        .await?
-        .filter(|i| i.project == pr.id)
-        .ok_or_else(|| not_found("item"))?;
-    if item.resolved.is_some() {
-        return Ok(Json(item));
-    }
-    if b.start {
-        let triggers = app.spaces.list::<Trigger>(&t, Some(&pr.id)).await?;
-        if !triggers.iter().any(|x| x.on == item.on) {
-            return Err(bad(
-                "the project has no trigger for this kind of event: add one first",
-            ));
-        }
-        item.threads = crate::outside::start(&app, &pr, &item, &triggers, &p).await?;
-    }
-    item.resolved = Some(now_ms());
-    // Its text is not needed any more; the row stays, so it does not come
-    // back.
-    item.body = String::new();
-    app.spaces.put(&t, &item).await?;
-    let held = app.spaces.list::<OutsideItem>(&t, Some(&pr.id)).await?;
-    crate::outside::sync_line(&app, &pr, &held, now_ms()).await?;
-    Ok(Json(item))
 }
 
 // ---- Threads ----
@@ -1757,61 +1321,6 @@ async fn add_work(State(app): S, p: Me, Json(b): Json<NewWorkItem>) -> R<WorkIte
     Ok(Json(item))
 }
 
-/// What a new work item starts with. `by`: the person who adds it.
-pub(crate) struct ItemText {
-    pub title: String,
-    pub body: String,
-    pub assignee: Option<Assignee>,
-    pub by: Option<String>,
-}
-
-/// Makes the work item with the ID `id` in the project, once. The number
-/// and the item go in one write.
-pub(crate) async fn make_item(
-    app: &Core,
-    t: &str,
-    pr: Project,
-    new: ItemText,
-    id: String,
-) -> Result<WorkItem, Fail> {
-    use ether_data::model::{Cmd, insert_cmd, patch_cmd};
-    writable(&pr)?;
-    if let Some(made) = app.spaces.get::<WorkItem>(t, &id).await? {
-        return Ok(made);
-    }
-    let n = pr.next_item;
-    let now = now_ms();
-    let item = WorkItem {
-        version: 0,
-        id,
-        project: pr.id.clone(),
-        key: format!("{}-{n}", pr.key),
-        title: new.title.trim().into(),
-        body: new.body,
-        state: ItemState::Todo,
-        thread: None,
-        prs: Vec::new(),
-        created: now,
-        updated: now,
-        assignee: new.assignee,
-        created_by: new.by,
-        source: None,
-    };
-    let cmds = vec![
-        insert_cmd(&item),
-        patch_cmd::<Project>(&pr.id, json!({"next_item": n + 1})),
-    ];
-    let effects = Vec::new();
-    match app.spaces.write(t, Cmd::Batch { cmds, effects }).await {
-        // The same request on another node made it just now.
-        Err(SpaceError::Refused(w)) => match app.spaces.get(t, &item.id).await? {
-            Some(made) => Ok(made),
-            None => Err(bad(w)),
-        },
-        r => r.map(|_| item).map_err(Fail::from),
-    }
-}
-
 /// Starts a thread and a run for a work item. Returns the item and the ID of
 /// the new thread (in the team space).
 async fn start_item(
@@ -2222,7 +1731,7 @@ pub const FORWARD: &[&[ether_http::Rule]] = &[
     ether_connections::FORWARD,
     ether_feeds::FORWARD,
     crate::directory::FORWARD,
-    crate::work_source::FORWARD,
+    ether_automation::FORWARD,
     ether_local_sessions::FORWARD,
     ether_files::FORWARD,
     crate::typing::FORWARD,
@@ -2272,7 +1781,6 @@ fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi
             app.map(|a| a.private_feeds.clone()),
         ))
         .merge(crate::directory::routes())
-        .merge(crate::work_source::routes())
         .merge(slice(
             ether_local_sessions::routes(),
             app.map(|a| a.local_sessions.clone()),
@@ -2295,12 +1803,10 @@ fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi
         .routes(routes!(patch_agent))
         .routes(routes!(check_agent))
         .routes(routes!(agent_runs))
-        .routes(routes!(schedules, add_schedule))
-        .routes(routes!(delete_schedule))
-        .routes(routes!(triggers, add_trigger))
-        .routes(routes!(outside_items))
-        .routes(routes!(answer_outside))
-        .routes(routes!(delete_trigger))
+        .merge(slice(
+            ether_automation::routes(),
+            app.map(|a| a.automation.clone()),
+        ))
         .routes(routes!(threads, new_thread))
         .routes(routes!(get_thread))
         .routes(routes!(post_message))

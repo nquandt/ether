@@ -17,6 +17,9 @@ pub struct App {
     pub files: Arc<ether_files::Files>,
     /// The import of a project from another tool (see [`ether_import`]).
     pub import: Arc<ether_import::Import>,
+    /// The schedules, the triggers and the work items of outside tools (see
+    /// [`ether_automation`]).
+    pub automation: Arc<ether_automation::Automation>,
     /// Sandbox slots on this node.
     pub slots: usize,
     /// The sandbox image is not on this computer yet: no runs until it is
@@ -56,7 +59,7 @@ pub struct App {
     /// The local sessions, and the computers where one can start.
     pub local_sessions: Arc<ether_local_sessions::LocalSessions>,
     /// Wakes the PR loop at once, for example after a PR event.
-    pub wake_prs: tokio::sync::Notify,
+    pub wake_prs: Arc<tokio::sync::Notify>,
     /// The sandbox capacities of this node and the others, for dispatch.
     pub board: Arc<crate::dispatch::Board>,
     /// Enterprise sign-in with Microsoft Entra ID, if the deployment sets it:

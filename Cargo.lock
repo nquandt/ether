@@ -1022,6 +1022,7 @@ dependencies = [
  "data-encoding",
  "ether-api",
  "ether-audit",
+ "ether-automation",
  "ether-bucket",
  "ether-client",
  "ether-config",
@@ -1059,6 +1060,7 @@ dependencies = [
  "ether-testkit",
  "ether-trust",
  "ether-usage",
+ "ether-work",
  "flate2",
  "futures-util",
  "getrandom 0.3.4",
@@ -1123,6 +1125,29 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-stream",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
+name = "ether-automation"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-api",
+ "ether-automation",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-http",
+ "ether-identity",
+ "ether-runs",
+ "ether-testkit",
+ "ether-work",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
  "utoipa",
  "utoipa-axum",
 ]
@@ -1290,6 +1315,7 @@ dependencies = [
  "ether",
  "ether-aca",
  "ether-api",
+ "ether-automation",
  "ether-bucket",
  "ether-client",
  "ether-config",
@@ -1915,6 +1941,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "ether-work"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "serde",
+ "serde_json",
+ "utoipa",
 ]
 
 [[package]]

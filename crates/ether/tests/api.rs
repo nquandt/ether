@@ -52,6 +52,12 @@ impl Client {
         let text = resp.text().await.unwrap();
         (status, serde_json::from_str(&text).unwrap_or(Value::Null))
     }
+
+    async fn ok(&mut self, method: &str, path: &str, body: Option<Value>) -> Value {
+        let (s, v) = self.send(method, path, body).await;
+        assert!(s.is_success(), "{method} {path}: {s} {v}");
+        v
+    }
 }
 
 async fn start(tmp: &TempDir) -> Node {
@@ -582,5 +588,80 @@ async fn the_other_features_keep_the_contract_of_a_removal() {
     };
     let leaving = ether::people::Leavers(Arc::downgrade(app));
     leaving_contract(&leaving, world).await;
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_starts_only_the_newest_run_that_failed() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let (app, mut c) = (
+        node.app().clone(),
+        Client {
+            http: reqwest::Client::new(),
+            base: format!("http://{}", node.http()),
+            cookie: None,
+        },
+    );
+    let (code, _) = app.new_claim(true).await.unwrap();
+    let who = json!({"code": code, "name": "Ana"});
+    c.ok("POST", "/claim", Some(who)).await;
+    let echo = json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"});
+    c.ok("POST", "/backends", Some(echo)).await;
+    let p = json!({"name": "App", "host": "github", "repo": "acme/app"});
+    let pid = c.ok("POST", "/projects", Some(p)).await["id"].clone();
+    let t = json!({"text": "Triage the issue", "project": pid});
+    let t = c.ok("POST", "/threads", Some(t)).await;
+    let thread = t["thread"]["id"].as_str().unwrap().to_string();
+    let path = format!("/s/default/threads/{thread}");
+    let view = c.ok("GET", &path, None).await;
+    let run = view["run"]["id"].as_str().unwrap().to_string();
+    let item = |id: &str| {
+        json!({"id": id, "space": "default", "kind": "failed", "project": pid,
+               "thread": thread, "run": run, "person": null, "title": "Stopped",
+               "body": "", "options": ["Retry"], "answer": null, "resolved": null,
+               "snoozed_until": null, "created": 1})
+    };
+    for id in ["ib_a", "ib_b"] {
+        let item: ether_data::types::InboxItem = serde_json::from_value(item(id)).unwrap();
+        app.spaces.put("default", &item).await.unwrap();
+    }
+    let retry = Some(json!({"answer": "Retry"}));
+
+    // The run waits for a node: it did not fail.
+    let (s, v) = c.send("POST", "/s/default/inbox/ib_a", retry.clone()).await;
+    assert!(s.is_client_error(), "{s}: {v}");
+    let inbox = c.ok("GET", "/inbox", None).await;
+    let open = |i: &&Value| i["resolved"].is_null();
+    let open = inbox.as_array().unwrap().iter().filter(open).count();
+    assert_eq!(open, 2, "the item stays open");
+
+    let failed = json!({"state": "failed"});
+    app.spaces
+        .patch::<ether_data::types::Run>("default", &run, failed.clone())
+        .await
+        .unwrap();
+    let done = c.ok("POST", "/s/default/inbox/ib_a", retry.clone()).await;
+    assert_eq!(done["answer"], "Retry");
+    let view = c.ok("GET", &path, None).await;
+    assert_eq!(view["run"]["state"], "queued", "{view}");
+
+    // The same item again changes nothing, also when the run failed again.
+    app.spaces
+        .patch::<ether_data::types::Run>("default", &run, failed)
+        .await
+        .unwrap();
+    let again = c.ok("POST", "/s/default/inbox/ib_a", retry.clone()).await;
+    assert_eq!(again["resolved"], done["resolved"]);
+    let view = c.ok("GET", &path, None).await;
+    assert_eq!(view["run"]["state"], "failed", "{view}");
+
+    // The thread has a newer run: the old one does not start.
+    app.spaces
+        .patch::<ether_data::types::Thread>("default", &thread, json!({"run": "rn_newer"}))
+        .await
+        .unwrap();
+    let (s, v) = c.send("POST", "/s/default/inbox/ib_b", retry).await;
+    assert!(s.is_client_error(), "{s}: {v}");
     node.stop().await;
 }

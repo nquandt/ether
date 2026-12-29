@@ -1068,7 +1068,7 @@ async fn each_router_keeps_its_limit_of_a_body() {
         ("github_manifest", "POST", "/git/github-app", 2 * MB),
         ("private_feeds", "POST", "/private-feeds", 2 * MB),
         ("directory", "POST", "/projects/none/join", 2 * MB),
-        ("work_source", "PUT", "/projects/none/work-source", 2 * MB),
+        ("automation", "PUT", "/projects/none/work-source", 2 * MB),
         ("local_session", "POST", "/s/default/local", 8 * MB),
         (
             "computers",

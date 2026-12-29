@@ -19,11 +19,12 @@
 
 use ether_data::util::iso_of;
 use ether_git::events::HostEvent;
+use ether_work::assigned;
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
-use crate::app::*;
 use crate::outside;
+use crate::{Automation, MayStart};
 use ether_core::facts::refused;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::DEPLOYMENT;
@@ -32,7 +33,6 @@ use ether_data::util::{is_seed, key_id, now_ms, sha256_hex, title_of};
 use ether_git::hosts::Host;
 use ether_identity::authors::{Check, Verdict};
 use ether_identity::connections::git_conn;
-use ether_people::{MayStart, may_start};
 use ether_runs::start_run_once;
 
 /// A gap longer than this is a pause, not a failover. A schedule time or an
@@ -41,8 +41,6 @@ pub const PAUSE_LIMIT_MS: u64 = 5 * 60 * 1000;
 /// Catch-up asks from a little before the watermark, for clock differences
 /// between the node and the Git host. Thread IDs remove the duplicates.
 pub const OVERLAP_MS: u64 = 5 * 60 * 1000;
-/// The shortest time between two runs of a schedule.
-pub const MIN_EVERY_MS: u64 = 60 * 1000;
 
 // ---- The decisions (pure) ----
 
@@ -154,7 +152,7 @@ pub(crate) fn event_line(ev: &HostEvent, repo: &str) -> String {
 
 /// Fires a trigger for the event of a trusted author.
 async fn fire_event(
-    app: &App,
+    app: &Automation,
     p: &Project,
     r: &ProjectRepo,
     t: &Trigger,
@@ -205,23 +203,12 @@ pub struct Tick {
 
 /// Fires the due schedules and catches up the events of the team space from
 /// the Git hosts, if this node leads it. `now` is the time in ms.
-pub async fn tick(app: &App, now: u64) -> Res<Tick> {
+pub async fn tick(app: &Automation, now: u64) -> Res<Tick> {
     tick_with(app, now, &GitHosts).await
 }
 
-/// Whether the project's agent may work for it: an owner added the project on
-/// the agent. A project that acts as a person has no agent to ask.
-pub(crate) fn assigned(p: &Project, agents: &[Agent]) -> bool {
-    match &p.acts_as {
-        ActsAs::Owner { .. } => true,
-        ActsAs::Agent { agent } => agents
-            .iter()
-            .any(|a| &a.id == agent && a.projects.contains(&p.id)),
-    }
-}
-
 /// [`tick`] with another event source.
-pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
+pub async fn tick_with(app: &Automation, now: u64, source: &dyn Source) -> Res<Tick> {
     let mut out = Tick::default();
     let Some(d) = app.deployment().await? else {
         return Ok(out);
@@ -493,7 +480,7 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
 pub trait Source: Send + Sync {
     fn host<'a>(
         &'a self,
-        app: &'a App,
+        app: &'a Automation,
         p: &'a Project,
         r: &'a ProjectRepo,
     ) -> BoxFuture<'a, Result<Host, String>>;
@@ -505,7 +492,7 @@ pub struct GitHosts;
 impl Source for GitHosts {
     fn host<'a>(
         &'a self,
-        app: &'a App,
+        app: &'a Automation,
         p: &'a Project,
         r: &'a ProjectRepo,
     ) -> BoxFuture<'a, Result<Host, String>> {
@@ -540,7 +527,7 @@ fn person_of<'a>(p: &Project, added_by: &'a str) -> Option<&'a str> {
 /// and queues a run: for `person`, whose access is checked first, or with
 /// none for the project's agent. None if the thread exists (fired before).
 pub(crate) async fn fire(
-    app: &App,
+    app: &Automation,
     team: &str,
     p: &Project,
     person: Option<&str>,
@@ -566,7 +553,7 @@ pub(crate) async fn fire(
     let may = match &starter {
         None => MayStart::Yes,
         Some(s) if s.inactive || s.removed => MayStart::No,
-        Some(s) => may_start(&app.people, &s.id).await,
+        Some(s) => app.starters.may_start(&s.id).await,
     };
     if matches!(may, MayStart::No) {
         eprintln!("{title}: the person who added it has no access any more");
@@ -639,8 +626,6 @@ pub(crate) async fn fire(
     }
     Ok(Some(id))
 }
-
-// ---- Times as text ----
 
 #[cfg(test)]
 mod tests {

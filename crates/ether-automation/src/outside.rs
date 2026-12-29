@@ -3,7 +3,7 @@
 //! project's page: a person of the project starts one by hand or dismisses
 //! it. The Inbox gets one line per project, however many wait.
 
-use crate::app::*;
+use crate::Automation;
 use crate::triggers::{Fired, PAUSE_LIMIT_MS, event_line, fire, repo_of, thread_id};
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
@@ -180,7 +180,7 @@ pub async fn sync_line(app: &Core, p: &Project, held: &[OutsideItem], now: u64) 
 /// that person. The agent gets the outside text marked as data, and the
 /// thread's title (which names commits and PRs) has none of it.
 pub async fn start(
-    app: &App,
+    app: &Automation,
     p: &Project,
     item: &OutsideItem,
     triggers: &[Trigger],

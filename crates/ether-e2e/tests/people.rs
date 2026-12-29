@@ -11,13 +11,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ether::Node;
-use ether::triggers::{GitHosts, tick_with};
+use ether_automation::testing::{StartersWorld, starters_contract};
+use ether_automation::triggers::{GitHosts, tick, tick_with};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::*;
 use ether_mesh::node_id;
 use ether_people::{MayStart, may_start, resume};
 use ether_sign_in::entra_sign_in::GRACE_MS;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
+use futures_util::future::BoxFuture;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -432,7 +434,7 @@ async fn a_removal_ends_all_that_the_person_has_and_keeps_the_history() {
 
     // The schedule of the agent's project starts work; his own does not.
     let far = ether_data::util::now_ms() + 90 * 60_000;
-    let t = ether::triggers::tick(node.app(), far).await.unwrap();
+    let t = tick(&node.app().automation, far).await.unwrap();
     assert_eq!(t.threads.len(), 1, "{t:?}");
     let th = sp.get::<Thread>(&team_space, &t.threads[0]).await.unwrap();
     assert_eq!(th.unwrap().project, Some(both.clone()));
@@ -844,7 +846,7 @@ async fn scheduled(ana: &mut Browser) -> (String, u64) {
 /// The one thread that the schedule starts at `at`, and what it says.
 async fn fired(w: &Company, at: u64) -> (Thread, String) {
     let app = w.node.app();
-    let t = tick_with(app, at, &GitHosts).await.unwrap();
+    let t = tick_with(&app.automation, at, &GitHosts).await.unwrap();
     assert_eq!(t.threads.len(), 1, "{t:?}");
     let id = &t.threads[0];
     let thread = app.spaces.get::<Thread>("default", id).await.unwrap();
@@ -904,4 +906,53 @@ async fn a_schedule_of_a_personal_project_says_who_must_sign_in() {
     assert_eq!(t.person(), Some(ana_id));
     assert!(said.contains("ana signs in to Ether again"), "{said}");
     w.no_mistakes();
+}
+
+/// Ana of the company, whose answers of Entra the test gives.
+struct Ana {
+    w: Company,
+    id: String,
+    starters: ether::people::Starters,
+}
+
+impl StartersWorld for Ana {
+    fn starters(&self) -> &dyn ether_automation::Starters {
+        &self.starters
+    }
+
+    fn core(&self) -> &ether_core::Core {
+        &self.w.node.app().core
+    }
+
+    fn person(&self) -> &str {
+        &self.id
+    }
+
+    fn make(&self, may: ether_automation::MayStart) -> BoxFuture<'_, ()> {
+        use ether_automation::MayStart;
+        Box::pin(async move {
+            match may {
+                MayStart::Yes => {
+                    self.w.entra_says(None);
+                    let (_, id) = self.w.sign_in("ana", ADMIN).await;
+                    assert_eq!(id, self.id);
+                }
+                MayStart::SignIn => {
+                    self.w.entra_says(Some(EXPIRED));
+                    self.w.pass(GRACE_MS + DAY);
+                }
+                MayStart::No => self.w.entra_says(Some(DISABLED)),
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_people_of_a_company_keep_the_contract_of_the_automation() {
+    let w = Company::new().await;
+    let (_, id) = w.sign_in("ana", ADMIN).await;
+    let starters = ether::people::Starters(w.node.app().people.clone());
+    let ana = Ana { w, id, starters };
+    starters_contract(&ana).await;
+    ana.w.no_mistakes();
 }

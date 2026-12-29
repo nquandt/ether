@@ -17,6 +17,7 @@ use ether_testkit::{fake_azure, fake_entra};
 
 mod aca_group;
 mod ado_feeds;
+mod automation;
 mod certs;
 mod checkpoint_key;
 mod cluster;

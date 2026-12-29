@@ -33,5 +33,3 @@ mod recall;
 mod seams;
 mod settings;
 mod tools;
-mod triggers;
-mod work_source;

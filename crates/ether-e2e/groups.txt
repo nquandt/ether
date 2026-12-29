@@ -68,7 +68,12 @@ notifications  ether-notifications
 # People: what a removal does to the work and the projects, a schedule of a
 # person of a company, and the node that holds a personal space. The rest is in
 # the tests of ether-people.
-people         ether-people ether-identity ether-sign-in ether-testkit
+people         ether-people ether-automation ether-identity ether-sign-in ether-testkit
+
+# A work item of Azure DevOps that a person starts and changes, and the comment
+# that the outbox puts there. Who a schedule starts work for is in people. The
+# rest is in the tests of ether-automation.
+automation     ether-automation ether-work ether-identity ether-git ether-testkit
 
 # Private feeds through the egress gateway, with the identity of a run, the Inbox
 # and the real npm and dotnet. The rest is in the tests of ether-feeds.
