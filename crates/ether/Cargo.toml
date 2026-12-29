@@ -73,6 +73,7 @@ ether-sandbox = { path = "../ether-sandbox" }
 ether-sign-in = { path = "../ether-sign-in" }
 ether-trust = { version = "0.1.0", path = "../ether-trust" }
 ether-usage = { path = "../ether-usage" }
+ether-work = { path = "../ether-work" }
 futures-util = "0.3.34"
 getrandom = "0.3"
 httpdate = "1"

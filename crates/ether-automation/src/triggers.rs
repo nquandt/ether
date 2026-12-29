@@ -19,6 +19,7 @@
 
 use ether_data::util::iso_of;
 use ether_git::events::HostEvent;
+use ether_work::assigned;
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
@@ -40,8 +41,6 @@ pub const PAUSE_LIMIT_MS: u64 = 5 * 60 * 1000;
 /// Catch-up asks from a little before the watermark, for clock differences
 /// between the node and the Git host. Thread IDs remove the duplicates.
 pub const OVERLAP_MS: u64 = 5 * 60 * 1000;
-/// The shortest time between two runs of a schedule.
-pub const MIN_EVERY_MS: u64 = 60 * 1000;
 
 // ---- The decisions (pure) ----
 
@@ -206,17 +205,6 @@ pub struct Tick {
 /// the Git hosts, if this node leads it. `now` is the time in ms.
 pub async fn tick(app: &Automation, now: u64) -> Res<Tick> {
     tick_with(app, now, &GitHosts).await
-}
-
-/// Whether the project's agent may work for it: an owner added the project on
-/// the agent. A project that acts as a person has no agent to ask.
-pub(crate) fn assigned(p: &Project, agents: &[Agent]) -> bool {
-    match &p.acts_as {
-        ActsAs::Owner { .. } => true,
-        ActsAs::Agent { agent } => agents
-            .iter()
-            .any(|a| &a.id == agent && a.projects.contains(&p.id)),
-    }
 }
 
 /// [`tick`] with another event source.

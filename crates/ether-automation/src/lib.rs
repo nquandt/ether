@@ -14,8 +14,6 @@ pub mod testing;
 pub mod triggers;
 pub mod work_source;
 
-pub use api::{NewSchedule, NewTrigger, make_schedule, make_trigger};
-
 use std::sync::Arc;
 
 use ether_core::Core;
