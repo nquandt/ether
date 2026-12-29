@@ -162,6 +162,12 @@ async fn call(app: &Tools, space: &str, run: &str, name: &str, body: &[u8]) -> O
     out
 }
 
+/// The write waits for a person: each call of a tool that asks for it, and for a
+/// run outside a project also one that other people can see.
+fn needs_card(row: &Row, who: Who, private: bool) -> bool {
+    row.confirm || (who != Who::Project && !private)
+}
+
 async fn go(app: &Tools, c: &Caller, row: &'static Row, args: &Value, key: &str) -> Out<Value> {
     if row.name == SEARCH {
         let i: SearchIn = input(args)?;
@@ -178,7 +184,7 @@ async fn go(app: &Tools, c: &Caller, row: &'static Row, args: &Value, key: &str)
         return read::run(app, c, row.name, args).await;
     }
     let plan = act::plan(app, c, row.name, args).await?;
-    if row.confirm || (c.who != Who::Project && !plan.private) {
+    if needs_card(row, c.who, plan.private) {
         return cards::wait(app, c, row, plan, key).await;
     }
     let did = act::run(app, &c.actor()?, &plan.action, key).await?;
@@ -200,6 +206,29 @@ mod tests {
         let inner = json!({"name": "ether_work_read", "input": {"item": "BIL-3"}});
         assert_eq!(title(CALL, &inner, true).unwrap(), "Read work item BIL-3");
         assert_eq!(title("bash", &json!({}), true), None);
+    }
+
+    /// Today no plan of such a tool is private, so only this test sees that the
+    /// row alone is enough.
+    #[test]
+    fn a_tool_that_asks_for_it_waits_for_a_person_each_time() {
+        let mut confirmed = 0;
+        for row in registry::ROWS.iter().filter(|r| r.write && r.confirm) {
+            confirmed += 1;
+            for who in [Who::Assistant, Who::QuickChat, Who::Project, Who::Helper] {
+                for private in [true, false] {
+                    assert!(needs_card(row, who, private), "{} {who:?}", row.name);
+                }
+            }
+        }
+        assert!(confirmed > 0);
+        let item = registry::ROWS
+            .iter()
+            .find(|r| r.name == "ether_work_create");
+        let item = item.unwrap();
+        assert!(needs_card(item, Who::Assistant, false), "others see it");
+        assert!(!needs_card(item, Who::Assistant, true));
+        assert!(!needs_card(item, Who::Project, false));
     }
 
     #[test]
