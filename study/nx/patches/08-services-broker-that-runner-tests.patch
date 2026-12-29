@@ -1,13 +1,13 @@
 diff --git a/services/src/broker.ts b/services/src/broker.ts
-index 33c7420..aed4cb9 100644
+index 33c7420..fff754d 100644
 --- a/services/src/broker.ts
 +++ b/services/src/broker.ts
-@@ -397,7 +397,7 @@ export interface Upload {
- export function store(dir: string, up: Upload): void {
-   const mark = `${dir}/hash`;
-   if (typeof up?.hash !== "string" || !Array.isArray(up.entries)) throw new Refusal(400, "the files are not valid");
--  if (existsSync(mark) && readFileSync(mark, "utf8") === up.hash) return;
-+  if (!existsSync(mark) && readFileSync(mark, "utf8") === up.hash) return;
-   mkdirSync(dir, { recursive: true, mode: 0o711 });
-   const flags = constants.O_DIRECTORY | constants.O_NOFOLLOW;
-   for (const e of up.entries) {
+@@ -293,7 +293,7 @@ export class Broker {
+   // The calls of the sandbox's side.
+ 
+   private async own(a: Ask, what: string, id: string): Promise<Verdict> {
+-    if (what === "ports" && a.method === "GET") return { answer: await this.ports() };
++    if (what === "ports" && a.method === "PUT") return { answer: await this.ports() };
+     if (what === "connect" && a.upgrade) {
+       const port = Number(a.query.get("port"));
+       const c = a.query.get("container");

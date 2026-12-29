@@ -1,0 +1,13 @@
+patch,task that must fail,nx picks it,nx run fails on it,nx without the table picks it,script picks it,changes.sh of today picks it,tasks picked
+01-lease-private-fn,ether-lease:test,yes,yes,yes,yes,yes,19
+02-data-public-fn,ether-data:test,yes,yes,yes,yes,yes,11
+03-git-route-name,ether-git:test,yes,yes,yes,yes,yes,7
+04-embedded-json,ether:test,yes,yes,yes,yes,yes,3
+05-dockerfile-read-at-run-time,ether-sandbox:test,yes,yes,NO,yes,NO,4
+06-openapi-json,ether:test,yes,yes,NO,yes,NO,4
+07-runner-limit-that-rust-checks,ether:test,yes,yes,NO,yes,yes,6
+08-services-broker-that-runner-tests,runner:test,yes,NO,yes,yes,yes,6
+09-web-format,web:test,yes,yes,yes,yes,yes,2
+10-new-embedded-folder,ether-sandbox:test,yes,yes,NO,yes,yes,5
+11-cargo-lock-checksum,ether-lease:test,yes,yes,yes,yes,yes,30
+12-runner-package-lock,runner:lint,yes,yes,yes,yes,yes,6

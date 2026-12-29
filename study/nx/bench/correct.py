@@ -44,6 +44,7 @@ def main():
             assert everything("nx", log) == 0
         save("nx")
         return
+    sh("git fetch -q origin")
     rows = []
     want = sys.argv[1:]
     for p in sorted(PATCHES.glob("*.patch")):
