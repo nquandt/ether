@@ -235,6 +235,11 @@ check "the toolchain" rust-toolchain.toml "" "${all[@]}"
 check "the rules of Clippy" clippy.toml "" "${all[@]}" web=false
 check "the settings of Cargo" .cargo/config.toml "" "${all[@]}"
 check "a workflow" .github/workflows/ci.yml "" "${all[@]}" web=true
+check "a workflow that a pull request does not run" $'.github/workflows/nightly.yml\n.github/scripts/repeat.sh' "" "${none[@]}" web=false
+check "that one and a slice" $'.github/workflows/release.yml\ncrates/ether-dictation/src/api.rs' "" "$slice_tests" "$wiring"
+check "that one and ci.yml" $'.github/workflows/release.yml\n.github/workflows/ci.yml' "" "${all[@]}" web=true
+check "a different script of CI" .github/scripts/mark-changes.sh "" "${all[@]}" web=true
+check "an action of CI" .github/actions/build-cache/action.yml "" "${all[@]}" web=true
 check "a script" scripts/clean-env.sh "" "${all[@]}"
 check "a new folder" new-folder/file.txt "" "${all[@]}" web=true
 check "a crate that is gone" crates/ether-gone/src/lib.rs "" "${all[@]}"

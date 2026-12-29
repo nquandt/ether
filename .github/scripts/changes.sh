@@ -47,7 +47,7 @@
 #   `ether` that compares it with the code. New routes are in the crates that
 #   the same change has.
 # - A file of the runner runs its own tests, and the groups that start it.
-# - Docs, the web app, deploy files, and the files for the sandbox that no Rust
+# - Docs, the web app, deploy files, the workflows other than ci.yml, and the files for the sandbox that no Rust
 #   code reads select no crate. The new version of a release neither: the same one in the root
 #   Cargo.toml, Cargo.lock and web/openapi.json, with no other change in them.
 # - A file outside the crates that a crate embeds (`include_str!`) selects what
@@ -221,6 +221,12 @@ runner=false
 packages=false
 while IFS= read -r file; do
   [ -n "$file" ] || continue
+  # A pull request runs only the workflow ci.yml of these, so its jobs cannot
+  # fail because of a different one, or of the script that only nightly.yml runs.
+  case $file in
+    .github/workflows/ci.yml) ;;
+    .github/workflows/* | .github/scripts/repeat.sh) continue ;;
+  esac
   case $file in web/* | .github/*) web=true ;; esac
   case $file in crates/ether-os/* | crates/ether-supervisor/* | crates/ether-release/*) os_crates=true ;; esac
   if grep -qxF -- "$file" <<< "$release_files"; then continue; fi
