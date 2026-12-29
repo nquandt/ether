@@ -21,6 +21,7 @@ use crate::api::{Fail, Me, R, bad, not_found, readable_project, writable};
 use crate::app::App;
 use crate::files::{self, SavedFile, ThreadFile};
 use ether_api::setup::ApiError;
+use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::model::{Cmd, insert_cmd, patch_cmd, put_cmd};
 use ether_data::parts::ToolLine;
@@ -127,7 +128,7 @@ fn thread_id(project: &str, source: &str) -> String {
 }
 
 /// The project, if `p` may write in it.
-async fn target(app: &App, p: &Person, id: &str) -> Result<(String, Project), Fail> {
+async fn target(app: &Core, p: &Person, id: &str) -> Result<(String, Project), Fail> {
     let (t, pr) = readable_project(app, p, id).await?;
     writable(&pr)?;
     Ok((t, pr))

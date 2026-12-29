@@ -238,7 +238,7 @@ fn blank(id: String, space: &str, project: &str, now: u64) -> InboxItem {
 /// dismissed request is declined. The caller checked that the member may
 /// change the project, and closes the item after this.
 pub(crate) async fn answered(
-    app: &App,
+    app: &Core,
     item: &InboxItem,
     answer: Option<&str>,
 ) -> Result<(), Fail> {

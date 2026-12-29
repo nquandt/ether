@@ -555,7 +555,7 @@ async fn view(app: &Core, team: &str, p: &Project) -> Res<WorkSourceView> {
     })
 }
 
-async fn as_admin(app: &App, p: &Person, id: &str) -> Result<(String, Project), Fail> {
+async fn as_admin(app: &Core, p: &Person, id: &str) -> Result<(String, Project), Fail> {
     let (t, pr) = readable_project(app, p, id).await?;
     writable(&pr)?;
     if !crate::api::admin_of(p, &pr) {
