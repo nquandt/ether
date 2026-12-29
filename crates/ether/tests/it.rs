@@ -31,6 +31,7 @@ mod egress;
 mod entra;
 mod entra_access;
 mod files;
+mod gate;
 mod gateway;
 mod get;
 mod git_route;
