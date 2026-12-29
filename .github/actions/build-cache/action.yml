@@ -1,0 +1,26 @@
+name: build cache
+description: >
+  Gets the last build of main and marks the files that differ from it, so that
+  Cargo compiles only the crates that a change affects. Linux only. Only
+  cache.yml writes it, on main.
+inputs:
+  same-lock:
+    description: Take only a build with the same Cargo.lock.
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - if: runner.os == 'Linux'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          target
+        # No build has this key: the newest one with a prefix below comes.
+        key: build-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+        restore-keys: ${{ inputs.same-lock != 'true' && format('build-{0}-', hashFiles('rust-toolchain.toml')) || '' }}
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: bash .github/scripts/mark-changes.sh
