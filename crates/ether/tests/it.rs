@@ -22,7 +22,6 @@ use ether_testkit::fake_entra;
 
 mod access;
 mod ado_enterprise;
-mod ado_feeds;
 mod api;
 mod audit;
 mod certs;
@@ -36,7 +35,6 @@ mod git_route;
 mod github_manifest;
 mod import;
 mod outbox;
-mod private_feeds;
 mod problems;
 mod quick;
 mod reach;

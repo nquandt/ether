@@ -46,8 +46,8 @@ pub struct App {
     pub authors: crate::authors::Cache,
     /// The problems that a person must correct (see [`crate::problems`]).
     pub problems: Arc<crate::problems::Ctl>,
-    /// The private package feeds (see [`crate::private_feeds`]).
-    pub private_feeds: crate::private_feeds::PrivateFeeds,
+    /// The private package feeds (see [`ether_feeds`]).
+    pub private_feeds: Arc<ether_feeds::PrivateFeeds>,
     /// Voice to text (see [`ether_dictation`]).
     pub dictations: Arc<ether_dictation::Dictations>,
     /// Wakes the PR loop at once, for example after a PR event.

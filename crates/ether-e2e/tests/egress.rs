@@ -36,6 +36,7 @@ use ether_config::config::{EgressConfig, FeedHost, GatewayLimits};
 use ether_config::github_public::PublicGithub;
 use ether_data::parts::GitLimits;
 use ether_data::types::{BackendKind, EgressCall, GitCall, GitHost};
+use ether_feeds::AdoIdentity;
 use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
 use ether_sandbox::sandbox::Secret;
@@ -852,6 +853,8 @@ struct FakeTokens {
     api: String,
 }
 
+impl AdoIdentity for FakeTokens {}
+
 #[async_trait::async_trait]
 impl CredentialSource for FakeTokens {
     async fn credential(
@@ -1336,6 +1339,8 @@ async fn git_clones_another_public_repository_and_cannot_push_to_it() {
 /// For the proof: a token for the REST reads of public repositories, as a
 /// GitHub App connection gives one (`ETHER_PROOF_GITHUB_TOKEN`).
 struct ProofToken(Option<String>);
+
+impl AdoIdentity for ProofToken {}
 
 #[async_trait::async_trait]
 impl CredentialSource for ProofToken {

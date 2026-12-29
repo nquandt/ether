@@ -6,6 +6,7 @@
 //! `ether::identity`.
 
 pub mod ado;
+pub mod ado_feeds;
 pub mod device_flow;
 pub mod events;
 pub mod github;

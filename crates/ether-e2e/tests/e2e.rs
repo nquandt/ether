@@ -16,6 +16,7 @@ use ether_nodekit::test_node;
 use ether_testkit::{fake_azure, fake_entra};
 
 mod aca_group;
+mod ado_feeds;
 mod checkpoint_key;
 mod cluster;
 mod dictation;
@@ -29,6 +30,7 @@ mod nodeloss;
 mod notifications;
 mod owner;
 mod people;
+mod private_feeds;
 mod reconcile;
 mod restore;
 mod resume;

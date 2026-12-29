@@ -384,13 +384,13 @@ pub struct EgressConfig {
     /// `<org>/<feed>` or `<org>`. None by default. A container sets them with
     /// `ETHER_EGRESS_ADO_FEEDS`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ado_feeds: Vec<crate::ado_feeds::AdoFeed>,
+    pub ado_feeds: Vec<ether_git::ado_feeds::AdoFeed>,
     /// The public GitHub repositories that a sandbox may read, besides its
     /// run's own: `on` (the default), `off`, or a list of owners and
     /// repositories. A container sets it with `ETHER_EGRESS_GITHUB`.
     #[serde(default)]
     pub github: crate::github_public::PublicGithub,
-    /// Addresses for the names of private feeds (`crate::private_feeds`) and
+    /// Addresses for the names of private feeds (`ether-feeds`) and
     /// of the hosts that they redirect to, in place of DNS:
     /// `"packages.example.com": "10.1.2.3:443"`. For a name that the DNS of
     /// the node does not know.

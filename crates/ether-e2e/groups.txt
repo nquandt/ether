@@ -25,7 +25,7 @@ runner         ether-sandbox
 runpath        ether-sandbox ether-git ether-sign-in ether-client ether-testkit
 owner          ether-sandbox
 # ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
-# models and people.
+# models, people and ado_feeds.
 githost        ether-sandbox ether-git ether-models ether-testkit
 reconcile      ether-sandbox ether-git
 services       ether-sandbox
@@ -66,6 +66,11 @@ notifications  ether-notifications
 # person of a company, and the node that holds a personal space. The rest is in
 # the tests of ether-people.
 people         ether-people ether-sign-in ether-testkit
+
+# Private feeds through the egress gateway, with the identity of a run, the Inbox
+# and the real npm and dotnet. The rest is in the tests of ether-feeds.
+ado_feeds      ether-feeds ether-sandbox ether-git ether-sign-in ether-testkit
+private_feeds  ether-feeds ether-sandbox ether-git
 
 # The program `ether` on a computer of a person, and where it comes from.
 local_session  ether-client ether-sandbox ether-git ether-install

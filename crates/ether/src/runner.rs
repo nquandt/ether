@@ -3631,7 +3631,7 @@ impl Job {
             .r
             .app
             .private_feeds
-            .hosts(&self.r.app, self.run.project.as_deref())
+            .hosts(self.run.project.as_deref())
             .await
             .map_err(|e| format!("the private feeds: {e}"))?;
         for h in ether_config::ruled::ruled_hosts(cfg) {

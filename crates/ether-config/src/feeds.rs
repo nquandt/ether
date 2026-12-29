@@ -14,8 +14,9 @@
 //! `static.crates.io`). GitHub is no feed: public repositories and their
 //! releases have their own rule ([`crate::github_public`]).
 
+use ether_git::hosts::check_feed_host;
+
 use crate::config::FeedHost;
-use crate::ruled;
 
 /// Where mise reads the version lists of its tools.
 const MISE_VERSIONS: (&str, Option<&str>) = ("mise-versions.jdx.dev", None);
@@ -180,7 +181,7 @@ pub fn parse(list: &str) -> Result<Vec<FeedHost>, String> {
                 names()
             ));
         } else {
-            check_host(item)?;
+            check_feed_host(item)?;
             add(&mut out, item, None);
         }
     }
@@ -202,36 +203,6 @@ fn add(out: &mut Vec<FeedHost>, host: &str, path: Option<&str>) {
             upstream: None,
         }),
     }
-}
-
-/// A public DNS name, or `*.` and one: no scheme, port, path or address.
-pub fn check_host(h: &str) -> Result<(), String> {
-    let name = h.strip_prefix("*.").unwrap_or(h);
-    let label = |l: &str| {
-        !l.is_empty()
-            && l.len() <= 63
-            && !l.starts_with('-')
-            && !l.ends_with('-')
-            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    };
-    let labels: Vec<&str> = name.split('.').collect();
-    let numeric = labels
-        .last()
-        .is_some_and(|l| l.chars().all(|c| c.is_ascii_digit()));
-    if labels.len() < 2 || numeric || !labels.iter().all(|l| label(l)) {
-        return Err(format!(
-            "{h} is not a host name: give packages.example.com or *.example.com, with no scheme, port or path"
-        ));
-    }
-    if name.ends_with(".localhost") {
-        return Err(format!("{h} is a loopback name"));
-    }
-    if ruled::kind_of(name, &[]).is_some() || h == ruled::ADO_OLD {
-        return Err(format!(
-            "{h} is a Git host: it has its own rules and cannot be a feed"
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -322,7 +293,7 @@ mod tests {
         for p in PRESETS {
             assert!(!p.name.contains('.'));
             for (h, path) in p.hosts {
-                check_host(h).unwrap();
+                check_feed_host(h).unwrap();
                 assert!(path.is_none_or(|p| p.starts_with('/') && p.ends_with('/')));
             }
         }

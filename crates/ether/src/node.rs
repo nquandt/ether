@@ -223,7 +223,7 @@ impl Node {
             crate::local_session::CAP_LOCAL.to_string(),
             crate::computers::CAP_COMPUTERS.to_string(),
             crate::import::server::CAP_IMPORT.to_string(),
-            crate::private_feeds::CAP_PRIVATE_FEEDS.to_string(),
+            ether_feeds::CAP_PRIVATE_FEEDS.to_string(),
             crate::directory::CAP_DIRECTORY.to_string(),
             crate::work_source::CAP_WORK_SOURCE.to_string(),
         ];
@@ -304,6 +304,12 @@ impl Node {
             gate.clone(),
             Arc::new(crate::notifications::Inbox(core.clone())),
         );
+        let private_feeds = ether_feeds::PrivateFeeds::new(
+            core.clone(),
+            gate.clone(),
+            problems.clone(),
+            cfg.egress.resolve.clone(),
+        );
         // What a removal of a person asks of the other features is in the app too.
         let app = Arc::new_cyclic(|app| App {
             people: ether_people::People::new(
@@ -342,7 +348,7 @@ impl Node {
             certs: crate::certs::Ctl::new(referee.clone()),
             outbox: Default::default(),
             problems,
-            private_feeds: Default::default(),
+            private_feeds,
             notifications,
             dictations,
             wake_prs: Default::default(),

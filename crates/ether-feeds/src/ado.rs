@@ -3,8 +3,8 @@
 //! gateway, and no credential is in the sandbox.
 //!
 //! **Who reads.** The run's own acting identity
-//! ([`crate::identity::ado_authorization`]): the same Azure DevOps token as
-//! for Git, also when the run's repository is on GitHub. So the permissions
+//! ([`AdoIdentity`]): the same Azure DevOps token as for Git, also when the
+//! run's repository is on GitHub. So the permissions
 //! of the feed in Azure decide. The setting (`egress.ado_feeds`,
 //! `ETHER_EGRESS_ADO_FEEDS`) is a second limit: the feeds that a token may be
 //! used for at all, because an Azure DevOps token opens more than a feed.
@@ -32,14 +32,15 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use percent_encoding::percent_decode_str;
 use reqwest::Url;
 
-use ether_config::ado_feeds::{AdoFeed, PKGS, is_host, is_name, is_org, org_of};
-
+use ether_git::ado_feeds::{AdoFeed, PKGS, is_host, is_name, is_org, org_of};
 use ether_git::hosts::GitHosts;
+
+use crate::wire::{BACK, SENT, refuse};
 
 /// Where the package files are, as suffixes of a host. Never open to a
 /// sandbox: only the gateway goes there, after a redirect from the feed.
@@ -54,9 +55,9 @@ const MAX_INDEX: usize = 256 * 1024;
 /// The feed that a path names, by names or by IDs, in lower case and with no
 /// view (`feed@Release` is `feed`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FeedPath {
+struct FeedPath {
     /// The organization, in lower case.
-    pub(crate) org: String,
+    org: String,
     project: Option<String>,
     feed: String,
 }
@@ -73,7 +74,7 @@ impl std::fmt::Display for FeedPath {
 
 /// Reads `path` as the client sent it. Azure decodes it too, so a path that
 /// could name another place after a decode is refused.
-pub fn feed_path(host: &str, path: &str) -> Result<FeedPath, String> {
+fn feed_path(host: &str, path: &str) -> Result<FeedPath, String> {
     let decoded = percent_decode_str(path)
         .decode_utf8()
         .map_err(|_| "the path is not UTF-8")?;
@@ -158,59 +159,6 @@ fn ids_in(index: &serde_json::Value, of: &AdoFeed) -> Option<Ids> {
     (p.org == of.org).then_some((p.project, p.feed))
 }
 
-/// A refusal that the clients print: npm the `error` of a JSON body, NuGet
-/// (and npm for a package file) only the reason phrase of the status line.
-/// Over HTTP/2 there is no such phrase: NuGet then shows only the status.
-pub(crate) fn refuse(host: &str, status: StatusCode, why: &str) -> Response {
-    ether_data::log::log_line(&format!("egress: {host} refused: {why}"));
-    let text = format!("egress: {why}");
-    let line: String = text
-        .chars()
-        .map(|c| if (' '..='~').contains(&c) { c } else { '?' })
-        .collect();
-    let mut r = (status, axum::Json(serde_json::json!({ "error": text }))).into_response();
-    if let Ok(p) = hyper::ext::ReasonPhrase::try_from(line) {
-        r.extensions_mut().insert(p);
-    }
-    if status == StatusCode::METHOD_NOT_ALLOWED {
-        r.headers_mut()
-            .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
-    }
-    r
-}
-
-/// The request headers that go out: what a read needs, so that nothing else
-/// that a sandbox sends can be a credential.
-pub(crate) const SENT: [&str; 10] = [
-    "accept",
-    "accept-encoding",
-    "accept-language",
-    "user-agent",
-    "range",
-    "if-range",
-    "if-none-match",
-    "if-modified-since",
-    "x-nuget-client-version",
-    "x-nuget-session-id",
-];
-
-/// The response headers that go to the sandbox: no session cookie, no
-/// challenge (Azure sends one with a 200 too), nothing about the identity.
-pub(crate) const BACK: [&str; 12] = [
-    "content-type",
-    "content-encoding",
-    "content-disposition",
-    "content-range",
-    "accept-ranges",
-    "cache-control",
-    "expires",
-    "etag",
-    "last-modified",
-    "vary",
-    "retry-after",
-    "location",
-];
-
 enum Next {
     /// To the storage: the gateway goes there itself.
     Storage(Url),
@@ -233,30 +181,48 @@ fn next(at: &Url, to: &str) -> Next {
     }
 }
 
+/// Gives the Azure DevOps identity of a sandbox. `ether` knows who a sandbox
+/// acts as, and has the connections.
+///
+/// Each implementation keeps these promises. `testing::identity_contract`
+/// checks them, for the fake and, in `ether-e2e`, for the real one.
+///
+/// - The value is a whole `Authorization` header (`Bearer` or `Basic`), of the
+///   identity that the sandbox acts as: never of the deployment itself.
+/// - A sandbox with no such identity gets an error, and so does one that is not
+///   known. Its text says what is missing, and a person reads it: it has no
+///   credential.
+#[async_trait::async_trait]
+pub trait AdoIdentity: Send + Sync {
+    /// The value for reads of the feeds of the organization `org` by `sandbox`.
+    /// By default there is none.
+    async fn authorization(&self, _sandbox: &str, _org: &str) -> Result<String, String> {
+        Err("this node has no Azure DevOps identity for a sandbox".into())
+    }
+}
+
 /// The feeds of one node's egress gateway.
 pub struct AdoFeeds {
     allowed: Vec<AdoFeed>,
-    /// Follows no redirect.
+    hosts: GitHosts,
     http: reqwest::Client,
     ids: tokio::sync::Mutex<HashMap<AdoFeed, (Ids, Instant)>>,
 }
 
 impl AdoFeeds {
-    pub fn new(allowed: Vec<AdoFeed>, http: reqwest::Client) -> AdoFeeds {
+    /// The feeds that the setting allows. `http` follows no redirect.
+    pub fn new(allowed: Vec<AdoFeed>, hosts: GitHosts, http: reqwest::Client) -> AdoFeeds {
         AdoFeeds {
             allowed,
+            hosts,
             http,
             ids: Default::default(),
         }
     }
 
-    pub fn serves(&self, host: &str) -> bool {
-        !self.allowed.is_empty() && is_host(host)
-    }
-
     /// Whether the setting opens this call as it is, with no lookup:
-    /// `Ok(true)`. `Ok(false)`: the path has IDs, which `AdoFeeds::by_id`
-    /// must find.
+    /// `Ok(true)`. `Ok(false)`: the path has IDs, which `AdoFeeds::read`
+    /// must find. An error is a refusal, for [`refuse`].
     pub fn check(
         &self,
         host: &str,
@@ -290,12 +256,7 @@ impl AdoFeeds {
 
     /// Finds the IDs of `path` in the allowed feeds of its organization, as
     /// the identity of `authorization` sees them.
-    async fn by_id(
-        &self,
-        hosts: &GitHosts,
-        p: &FeedPath,
-        authorization: &str,
-    ) -> Result<(), String> {
+    async fn by_id(&self, p: &FeedPath, authorization: &str) -> Result<(), String> {
         // One lookup at a time: a restore makes many calls at once, and the
         // others find the first one's answer.
         let mut ids = self.ids.lock().await;
@@ -309,7 +270,7 @@ impl AdoFeeds {
         }
         let mut faults = Vec::new();
         for f in of_org {
-            match self.look_up(hosts, f, authorization).await {
+            match self.look_up(f, authorization).await {
                 Ok(i) => {
                     ids.insert(f.clone(), (i, Instant::now()));
                     if known(f, &ids) {
@@ -329,12 +290,7 @@ impl AdoFeeds {
         Err(why)
     }
 
-    async fn look_up(
-        &self,
-        hosts: &GitHosts,
-        f: &AdoFeed,
-        authorization: &str,
-    ) -> Result<Ids, String> {
+    async fn look_up(&self, f: &AdoFeed, authorization: &str) -> Result<Ids, String> {
         let mut url = Url::parse(&format!("https://{PKGS}")).expect("a fixed URL");
         url.path_segments_mut()
             .expect("an https URL has a path")
@@ -345,7 +301,7 @@ impl AdoFeeds {
             .extend(["nuget", "v3", "index.json"]);
         let mut r = self
             .http
-            .get(hosts.ado_pkgs_url(&url))
+            .get(self.hosts.ado_pkgs_url(&url))
             .timeout(Duration::from_secs(30))
             .header(header::AUTHORIZATION, authorization)
             .header(header::ACCEPT, "application/json")
@@ -371,15 +327,15 @@ impl AdoFeeds {
             .ok_or_else(|| "its service index names no feed".into())
     }
 
-    /// Reads a feed with `authorization`, the run's own. The call passed
+    /// Reads a feed as the identity of `sandbox`. The call passed
     /// [`AdoFeeds::check`], which said whether the path has `names`.
     pub async fn read(
         &self,
-        hosts: &GitHosts,
+        ids: &dyn AdoIdentity,
+        sandbox: &str,
         host: &str,
         names: bool,
         req: Request,
-        authorization: &str,
     ) -> Response {
         let bad = |why: &str| refuse(host, StatusCode::BAD_GATEWAY, why);
         // A read has no body to pass on.
@@ -388,7 +344,17 @@ impl AdoFeeds {
             Ok(p) => p,
             Err(e) => return refuse(host, StatusCode::FORBIDDEN, &e),
         };
-        if !names && let Err(e) = self.by_id(hosts, &p, authorization).await {
+        let authorization = match ids.authorization(sandbox, &p.org).await {
+            Ok(a) => a,
+            Err(e) => {
+                return refuse(
+                    host,
+                    StatusCode::FORBIDDEN,
+                    &format!("this run has no Azure DevOps identity to read the feed with: {e}"),
+                );
+            }
+        };
+        if !names && let Err(e) = self.by_id(&p, &authorization).await {
             return refuse(host, StatusCode::FORBIDDEN, &e);
         }
         let pq = req.uri.path_and_query().map_or("/", |p| p.as_str());
@@ -396,7 +362,9 @@ impl AdoFeeds {
             return refuse(host, StatusCode::BAD_REQUEST, "a bad path");
         };
         let call = |u: &Url| {
-            let mut out = self.http.request(req.method.clone(), hosts.ado_pkgs_url(u));
+            let mut out = self
+                .http
+                .request(req.method.clone(), self.hosts.ado_pkgs_url(u));
             for n in SENT {
                 if let Some(v) = req.headers.get(n) {
                     out = out.header(n, v);
@@ -461,13 +429,17 @@ impl AdoFeeds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ether_config::ado_feeds::parse;
+    use ether_git::ado_feeds::parse;
 
     const PROJECT_ID: &str = "0c6b4f63-5b0e-4f39-9d0e-2a3f6d1c7a11";
     const FEED_ID: &str = "7d1f0a52-90c4-4c0b-8a53-0b1a5d2e6f77";
 
     fn feeds(list: &str) -> AdoFeeds {
-        AdoFeeds::new(parse(list).unwrap(), reqwest::Client::new())
+        AdoFeeds::new(
+            parse(list).unwrap(),
+            GitHosts::default(),
+            reqwest::Client::new(),
+        )
     }
 
     #[test]
@@ -612,13 +584,5 @@ mod tests {
         ] {
             assert!(matches!(next(&at, to), Next::No), "{to}");
         }
-    }
-
-    #[test]
-    fn a_refusal_is_text_that_the_clients_print() {
-        let r = refuse(PKGS, StatusCode::FORBIDDEN, "n\u{e9}ver\n");
-        let p = r.extensions().get::<hyper::ext::ReasonPhrase>().unwrap();
-        assert_eq!(p.as_bytes(), b"egress: n?ver?");
-        assert_eq!(r.headers()["content-type"], "application/json");
     }
 }

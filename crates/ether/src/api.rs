@@ -3301,7 +3301,7 @@ pub const FORWARD: &[&[ether_http::Rule]] = &[
     ether_dictation::FORWARD,
     ether_models::FORWARD,
     crate::github_manifest::FORWARD,
-    crate::private_feeds::FORWARD,
+    ether_feeds::FORWARD,
     crate::directory::FORWARD,
     crate::work_source::FORWARD,
     crate::local_session::FORWARD,
@@ -3357,7 +3357,10 @@ fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi
         .routes(routes!(git_repos))
         .routes(routes!(refresh_git))
         .merge(crate::github_manifest::routes())
-        .merge(crate::private_feeds::routes())
+        .merge(slice(
+            ether_feeds::routes(),
+            app.map(|a| a.private_feeds.clone()),
+        ))
         .merge(crate::directory::routes())
         .merge(crate::work_source::routes())
         .merge(crate::local_session::routes())

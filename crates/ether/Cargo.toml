@@ -48,6 +48,7 @@ ether-data = { path = "../ether-data" }
 ether-install = { path = "../ether-install" }
 ether-http = { path = "../ether-http" }
 ether-dictation = { path = "../ether-dictation" }
+ether-feeds = { path = "../ether-feeds" }
 ether-git = { path = "../ether-git" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
@@ -78,7 +79,6 @@ utoipa = { version = "6", features = ["axum_extras"] }
 utoipa-axum = "0.3.0"
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-hyper = { version = "1", features = ["server", "http1"] }
 
 [lints]
 workspace = true
@@ -94,9 +94,7 @@ ether-store = { version = "0.1.0", path = "../ether-store" }
 ether-supervisor = { path = "../ether-supervisor" }
 ether-testkit = { path = "../ether-testkit" }
 ether-trust = { path = "../ether-trust" }
-hyper-util = { version = "0.1", features = ["tokio"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
-zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
