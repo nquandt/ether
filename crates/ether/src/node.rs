@@ -280,6 +280,7 @@ impl Node {
             })),
             None => ether_http::SignIn::Personal,
         };
+        #[expect(clippy::disallowed_methods, reason = "the gate of the node")]
         let gate = ether_http::Gate::new(core.clone(), sign_in)?;
         let dictations = ether_dictation::Dictations::new(
             core.clone(),

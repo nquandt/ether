@@ -12,6 +12,7 @@ axum = "0.8"
 ether-bucket = { path = "../ether-bucket" }
 ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
+ether-http = { path = "../ether-http" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-trust = { path = "../ether-trust" }

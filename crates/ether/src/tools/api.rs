@@ -43,7 +43,7 @@ pub struct CardFilter {
 /// input in words.
 #[utoipa::path(get, path = "/cards", tag = "cards", params(CardFilter),
     responses((status = 200, body = Vec<ToolCard>)))]
-async fn list_cards(State(app): S, Me(p): Me, Query(f): Query<CardFilter>) -> R<Vec<ToolCard>> {
+async fn list_cards(State(app): S, p: Me, Query(f): Query<CardFilter>) -> R<Vec<ToolCard>> {
     let list = app.spaces.list::<ToolCard>(&p.space, f.thread.as_deref());
     let mut list = match list.await {
         Ok(l) => l,
@@ -73,7 +73,7 @@ pub struct CardAnswer {
     responses((status = 200, body = ToolCard), (status = 400, body = ApiError), (status = 404, body = ApiError)))]
 async fn answer_card(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<CardAnswer>,
 ) -> R<ToolCard> {
@@ -94,7 +94,7 @@ pub struct ChatHandover {
     responses((status = 200, body = ToolCard), (status = 400, body = ApiError), (status = 404, body = ApiError)))]
 async fn hand_over_chat(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<ChatHandover>,
 ) -> R<ToolCard> {
@@ -122,7 +122,7 @@ pub(crate) async fn readable_item(
 /// The comments of a work item, the oldest first.
 #[utoipa::path(get, path = "/work/{id}/comments", tag = "work", params(("id" = String, Path)),
     responses((status = 200, body = Vec<WorkComment>), (status = 404, body = ApiError)))]
-async fn comments(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Vec<WorkComment>> {
+async fn comments(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<WorkComment>> {
     let (t, item) = readable_item(&app, &p, &id).await?;
     Ok(Json(
         app.spaces.list::<WorkComment>(&t, Some(&item.id)).await?,
@@ -140,14 +140,22 @@ pub struct NewComment {
     responses((status = 200, body = WorkComment), (status = 400, body = ApiError), (status = 404, body = ApiError)))]
 async fn add_comment(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<NewComment>,
 ) -> R<WorkComment> {
     let (t, item) = readable_item(&app, &p, &id).await?;
     let (_, pr) = readable_project(&app, &p, &item.project).await?;
     writable(&pr)?;
-    let made = act::comment(&app, &t, &item, &Actor::Person(p), &b.body, new_id("wc")).await;
+    let made = act::comment(
+        &app,
+        &t,
+        &item,
+        &Actor::Person(p.into_person()),
+        &b.body,
+        new_id("wc"),
+    )
+    .await;
     match made {
         Ok(c) => Ok(Json(c)),
         Err(No::Error(w)) => Err(ether_core::spaces::SpaceError::Unavailable(w).into()),
@@ -164,7 +172,7 @@ async fn add_comment(
     responses((status = 200, body = Vec<ToolCall>), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn tool_calls(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
 ) -> R<Vec<ToolCall>> {
     let t = team(&app).await?;

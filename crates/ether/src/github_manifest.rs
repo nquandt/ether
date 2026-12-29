@@ -55,7 +55,7 @@ use ether_data::util::{new_id, now_ms, random_hex, sha256_hex};
 use ether_git::github::Github;
 use ether_git::github_app::AppKey;
 use ether_git::hosts::GitHosts;
-use ether_http::{Fail, Me, R, bad, forbidden, not_found, session_of, session_token};
+use ether_http::{Fail, Me, R, bad, forbidden, not_found, session_id, session_of};
 
 /// How long a step may take. GitHub's limit for the whole flow is one hour.
 /// With less, an app could be made on GitHub whose key Ether then refuses.
@@ -270,11 +270,6 @@ fn batch(cmds: Vec<Cmd>) -> Cmd {
     }
 }
 
-/// The ID of the session of the browser.
-fn session_id(jar: &CookieJar) -> String {
-    sha256_hex(&session_token(jar).unwrap_or_default())
-}
-
 const OWNERS_ONLY: &str = "only an owner can make a GitHub App for this Ether";
 
 /// Starts to make a GitHub App for this Ether (owner). The browser posts
@@ -283,7 +278,7 @@ const OWNERS_ONLY: &str = "only an owner can make a GitHub App for this Ether";
     responses((status = 200, body = GithubAppForm), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
 async fn start(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     jar: CookieJar,
     headers: HeaderMap,
     Json(b): Json<NewGithubApp>,
@@ -296,7 +291,15 @@ async fn start(
     let name = app.deployment().await?.map(|d: Deployment| d.name);
     let name = app_name(name.as_deref().unwrap_or_default(), &random_hex(2));
     let kind = GithubAppStepKind::Create;
-    let state = new_step(&app, &p.id, &session_id(&jar), kind, None, b.first_run).await?;
+    let state = new_step(
+        &app,
+        &p.id,
+        &session_id(&jar, None),
+        kind,
+        None,
+        b.first_run,
+    )
+    .await?;
     let of = org
         .map(|o| format!("/organizations/{o}"))
         .unwrap_or_default();
@@ -328,7 +331,7 @@ pub struct InstallPage {
     responses((status = 200, body = InstallPage), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn install(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     jar: CookieJar,
     Path(id): Path<String>,
     Json(b): Json<InstallApp>,
@@ -352,7 +355,15 @@ async fn install(
     let page = app_page(&app.git_hosts, &slug, html.as_deref())
         .ok_or_else(|| said("GitHub gave an app name that is not usable".into()))?;
     let kind = GithubAppStepKind::Install;
-    let state = new_step(&app, &p.id, &session_id(&jar), kind, Some(id), b.first_run).await?;
+    let state = new_step(
+        &app,
+        &p.id,
+        &session_id(&jar, None),
+        kind,
+        Some(id),
+        b.first_run,
+    )
+    .await?;
     Ok(Json(InstallPage {
         url: install_url(&page, &state),
     }))
@@ -433,6 +444,10 @@ async fn take_step(
         .filter(|s| s.kind == kind)
         .ok_or(no(Note::Old))?;
     let no = |n: Note| (step.first_run, n);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "GitHub sends the browser here: the answer is a page"
+    )]
     let (session, person) = session_of(&app.gate, jar)
         .await
         .map_err(|_| no(Note::Store))?

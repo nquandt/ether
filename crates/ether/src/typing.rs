@@ -47,7 +47,7 @@ pub struct Typing {
     responses((status = 204), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn typing(
     State(app): State<Arc<App>>,
-    Me(p): Me,
+    p: Me,
     forwarded: Option<Extension<ForwardedFor>>,
     headers: HeaderMap,
     Json(b): Json<Typing>,
@@ -96,8 +96,12 @@ async fn typing(
     if node != app.node_id {
         // A web node starts no sandbox. Another node does, once.
         if forwarded.is_none() {
-            let proof =
-                ether_http::session_token(&CookieJar::from_headers(&headers)).unwrap_or_default();
+            let token = ether_http::session_token(&CookieJar::from_headers(&headers));
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the proof for the node that answers"
+            )]
+            let proof = token.map(|t| t.expose()).unwrap_or_default();
             let body = serde_json::to_vec(&b).unwrap_or_default();
             tokio::spawn(crate::forward::tell(app.core.clone(), node, body, proof));
         }

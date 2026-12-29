@@ -131,6 +131,7 @@ check "the version of the API alone" web/openapi.json \
 check "a version in a crate's Cargo.toml" crates/ether-git/Cargo.toml \
   "$(diff_of crates/ether-git/Cargo.toml "${version[@]}")" +ether-git +ether -ether-core
 check "the toolchain" rust-toolchain.toml "" "${all[@]}"
+check "the rules of Clippy" clippy.toml "" "${all[@]}" web=false
 check "the settings of Cargo" .cargo/config.toml "" "${all[@]}"
 check "a workflow" .github/workflows/ci.yml "" "${all[@]}" web=true
 check "a script" scripts/clean-env.sh "" "${all[@]}"
@@ -152,8 +153,12 @@ while read -r crate folder; do
   got=$(select_for "$folder/src/lib.rs" | sed -n 's/^crates=//p')
   want=$(jq -r --arg crate "$crate" '
     .packages as $all
-    | def up: . as $n | $n, ($all[] | select(.name != $n and any(.dependencies[]; .path and .name == $n)) | .name | up);
-    [$crate | up] | unique | map("-p " + .) | join(" ")' <<< "$metadata")
+    # The way up from the crate. It never visits a crate two times: a crate and
+    # the testkit of its tests can depend on each other.
+    | def up: . as $way | $way[-1] as $n | $n, ($all[]
+        | select(any(.dependencies[]; .path and .name == $n)) | .name
+        | select(IN($way[]) | not) | . as $next | $way + [$next] | up);
+    [[$crate] | up] | unique | map("-p " + .) | join(" ")' <<< "$metadata")
   [ "$got" = "$want" ] || fail "$crate: '$got', not '$want'"
 done < <(jq -r '(.workspace_root + "/") as $r | .packages[]
   | "\(.name) \(.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml"))"' <<< "$metadata")

@@ -1148,7 +1148,7 @@ New features wait while the crate `ether` becomes several crates. Before this, 9
 
 `ether-testkit` is for tests only. It has its own layer between the adapters and the slices, and other crates use it only as a dev-dependency. `ether-nodekit` is for tests only too, but it uses `ether-config`, so it is in the assembly and no slice can use it. `ether-e2e` is above everything, and only it depends on `ether`.
 
-[crate-boundary.sh](../.github/scripts/crate-boundary.sh) checks the layers, the re-exports and the use of the gate in CI. Its list of exceptions can only become shorter.
+[crate-boundary.sh](../.github/scripts/crate-boundary.sh) checks the layers, the re-exports and who may switch off the lint of the gate in CI. Its list of exceptions can only become shorter.
 
 ## Open questions
 

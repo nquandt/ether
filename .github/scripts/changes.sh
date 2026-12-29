@@ -157,7 +157,7 @@ while IFS= read -r file; do
         in_crates+="$reads_embeds"$'\n'
       fi ;;
     web/* | docs/* | deploy/* | *.md | sandbox/isolation-check.sh | sandbox/proof/*) ;;
-    .github/* | .cargo/* | Cargo.toml | Cargo.lock | rust-toolchain.toml) everything=true ;;
+    .github/* | .cargo/* | Cargo.toml | Cargo.lock | clippy.toml | rust-toolchain.toml) everything=true ;;
     runner/* | sandbox/* | services/* | scripts/* | design/*) everything=true ;;
     .dockerignore | .gitattributes | .gitignore | NOTICE) everything=true ;;
     # Not known: the web app can need it too.

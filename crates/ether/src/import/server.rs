@@ -84,7 +84,7 @@ fn title(s: &str) -> Result<String, Fail> {
     responses((status = 200, body = ImportDone), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
 async fn import_thread(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<ImportThread>,
 ) -> R<ImportDone> {
@@ -210,7 +210,7 @@ fn message(pr: &Project, p: &Person, thread: &str, m: ImportMessage, now: u64) -
     responses((status = 200, body = ImportDone), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
 async fn import_file(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<ImportFile>,
 ) -> R<ImportDone> {
@@ -313,7 +313,7 @@ async fn import_file(
     responses((status = 200, body = ImportDone), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
 async fn import_item(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Json(b): Json<ImportItem>,
 ) -> R<ImportDone> {

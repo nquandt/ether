@@ -180,7 +180,13 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     // The identity: the person's own session credential, which the leader
     // checks.
     let jar = axum_extra::extract::CookieJar::from_headers(req.headers());
-    let proof = ether_http::session_token(&jar).unwrap_or_default();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the proof for the node that answers"
+    )]
+    let proof = ether_http::session_token(&jar)
+        .map(|t| t.expose())
+        .unwrap_or_default();
     let (parts, body) = req.into_parts();
     let body = match axum::body::to_bytes(body, MAX_BODY).await {
         Ok(b) => b,
@@ -400,6 +406,10 @@ impl Leader {
             }
         }
         let mut req = req.body(Body::from(env.body)).map_err(|e| e.to_string())?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the request came from another node"
+        )]
         ForwardedFor::mark(&mut req, proof);
         let router = self
             .router
@@ -543,6 +553,13 @@ async fn to_node(app: &Core, node: &str, req: Request) -> Response {
         Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response(),
     };
     let jar = axum_extra::extract::CookieJar::from_headers(&parts.headers);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the proof for the node that answers"
+    )]
+    let proof = ether_http::session_token(&jar)
+        .map(|t| t.expose())
+        .unwrap_or_default();
     let env = Envelope {
         space: DEPLOYMENT.into(),
         method: parts.method.to_string(),
@@ -552,7 +569,7 @@ async fn to_node(app: &Core, node: &str, req: Request) -> Response {
             .map_or_else(|| parts.uri.path().to_string(), |p| p.as_str().to_string()),
         headers: vec![("content-type".into(), "application/octet-stream".into())],
         body: body.to_vec(),
-        proof: Some(ether_http::session_token(&jar).unwrap_or_default()),
+        proof: Some(proof),
     };
     match send_to(app, node, &env, false).await {
         Ok((head, stream)) => {

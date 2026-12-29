@@ -705,7 +705,8 @@ async fn a_session_that_ends_while_the_groups_are_read_stays_ended() {
             f.refresh_error = outage.then_some(DOWN);
         }
         let end = async {
-            hold.came.acquire().await.unwrap().forget();
+            let came = tokio::time::timeout(GUARD, hold.came.acquire()).await;
+            came.expect("the gate asks Entra").unwrap().forget();
             if !removed {
                 let r = signed(&ask, "POST", "/sign-out", &token).await;
                 assert_eq!(r.status, 204, "{name}: {r:?}");
@@ -871,17 +872,16 @@ async fn the_cookie_lines_are_exactly_these() {
         let device = |t: &str| format!("/me/devices/{}", sha256_hex(t));
         let r = signed(&ask, "DELETE", &device("gate-other"), "gate-this").await;
         assert_eq!((r.status, lines(&r)), (204, vec![]));
-        // This device: the removal names the path of the cookie.
-        let r = signed(&ask, "DELETE", &device("gate-this"), "gate-this").await;
+        // This device: the removal names the path of the cookie, or the browser
+        // keeps it.
         let removal = "ether_session=; Path=/; Max-Age=0; Expires=<past>".to_string();
-        assert_eq!((r.status, lines(&r)), (204, vec![removal]));
+        let r = signed(&ask, "DELETE", &device("gate-this"), "gate-this").await;
+        assert_eq!((r.status, lines(&r)), (204, vec![removal.clone()]));
 
-        // A sign-out: the removal has no path. The session is gone all the
-        // same, also when it was gone before.
+        // A sign-out does the same, also when the session was gone before.
         for _ in 0..2 {
             let r = signed(&ask, "POST", "/sign-out", token).await;
-            let removal = "ether_session=; Max-Age=0; Expires=<past>".to_string();
-            assert_eq!((r.status, lines(&r)), (204, vec![removal]));
+            assert_eq!((r.status, lines(&r)), (204, vec![removal.clone()]));
             assert_eq!(by_cookie(&ask, token).await, 401);
         }
         let r = ask.send("POST", "/sign-out", &[], "").await;

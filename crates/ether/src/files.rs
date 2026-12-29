@@ -348,7 +348,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
     responses((status = 200, body = Vec<ThreadFile>), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn list(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id)): Path<(String, String)>,
 ) -> R<Vec<ThreadFile>> {
     let thread = readable_thread(&app, &p, &space, &id).await?;
@@ -373,7 +373,7 @@ pub struct ContentQuery {
     responses((status = 200, body = String, content_type = "application/octet-stream"), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn content(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     Path((space, id, file)): Path<(String, String, String)>,
     Query(q): Query<ContentQuery>,
     headers: HeaderMap,

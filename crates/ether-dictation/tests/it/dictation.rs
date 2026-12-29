@@ -8,10 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use axum::Router;
 use axum::http::StatusCode;
 use ether_dictation::{AHEAD, Dictations, IDLE_MS, MAX_PART, Nodes, SILENT_MS, routes, testing};
-use ether_http::{Gate, SignIn};
 use ether_speech::RATE;
 use ether_speech::fake::{silence, speech};
-use ether_testkit::{Client, Someone, TestCore, core, person};
+use ether_testkit::{Client, Someone, TestCore, core, gate, person};
 use serde_json::{Value, json};
 
 use crate::nodes::FakeNodes;
@@ -31,8 +30,7 @@ pub struct Node {
 
 impl Node {
     pub fn new(core: TestCore, nodes: Arc<dyn Nodes>) -> Node {
-        let gate = Gate::new(core.clone(), SignIn::Personal).unwrap();
-        let speech = Dictations::new(core.clone(), gate, nodes, false);
+        let speech = Dictations::new(core.clone(), gate(&core), nodes, false);
         let router = routes().with_state(speech.clone()).split_for_parts().0;
         Node {
             core,
