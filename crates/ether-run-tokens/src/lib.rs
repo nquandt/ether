@@ -600,7 +600,7 @@ pub struct GitRoute {
     /// The run branch, the only branch that a push may update.
     pub branch: String,
     /// The run may push nothing: it helps another one (see
-    /// `ether::helpers`).
+    /// `ether_helpers`).
     pub read_only: bool,
     pub cred: GitCred,
     /// The default and protected branches. None: asked of the host at the
