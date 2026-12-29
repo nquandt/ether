@@ -6,6 +6,7 @@
 //! them belongs to another crate.
 
 pub mod facts;
+pub mod people;
 pub mod seal;
 pub mod spaces;
 

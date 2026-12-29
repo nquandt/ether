@@ -1,5 +1,6 @@
 //! The node config, kept in `config.json` in the data folder.
 
+pub use ether_data::model::DEFAULT_SPACE;
 pub use ether_data::parts::GitLimits;
 pub use ether_git::hosts::GitHosts;
 use std::fs;
@@ -506,9 +507,6 @@ pub const STOP_DRAIN: Duration = Duration::from_secs(3);
 pub fn stop_bound(runs: Duration, drain: Duration) -> Duration {
     runs + drain * 2
 }
-
-/// The team space of a deployment.
-pub const DEFAULT_SPACE: &str = "default";
 
 fn default_http() -> String {
     "127.0.0.1:4747".into()

@@ -1,6 +1,7 @@
 //! The app state that the HTTP API and the runner share, and small helpers.
 
 pub use ether_core::facts::{Clock, Core, refused, wall_clock};
+pub use ether_core::people::SESSION_LIFE_MS;
 pub use ether_data::util::{
     key_id, new_code, new_id, new_pair_code, now_ms, random_hex, sha256_hex,
 };
@@ -85,8 +86,6 @@ pub struct App {
 }
 
 pub const CLAIM_LIFE_MS: u64 = 10 * 60 * 1000;
-/// A session expires this long after its last use.
-pub const SESSION_LIFE_MS: u64 = 30 * 24 * 3600 * 1000;
 /// A session in use is renewed at most once in this time.
 pub const SESSION_RENEW_MS: u64 = 24 * 3600 * 1000;
 /// A pairing request waits this long for an approval.

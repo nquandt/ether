@@ -33,7 +33,7 @@ use crate::spaces::SpaceError;
 use crate::types::*;
 
 pub(crate) type S = State<Arc<App>>;
-const COOKIE: &str = "ether_session";
+use ether_core::people::SESSION_COOKIE as COOKIE;
 
 pub use ether_api::setup::*;
 
@@ -397,19 +397,7 @@ async fn new_session(
     {
         return Err(forbidden(REMOVED));
     }
-    let token = random_hex(32);
-    let now = app.now();
-    let s = Session {
-        id: sha256_hex(&token),
-        person: person.into(),
-        created: now,
-        expires: now + SESSION_LIFE_MS,
-        last_used: now,
-        label,
-        name: None,
-        push: None,
-    };
-    app.spaces.put(DEPLOYMENT, &s).await?;
+    let token = app.new_session(person, label).await?;
     // The node decides when a session ends (30 days after its last use), so
     // the cookie lives as long as browsers allow.
     let c = Cookie::build((COOKIE, token))
@@ -623,62 +611,7 @@ async fn admit(
             return Ok(o);
         }
     }
-    new_person(app, first, name, email).await
-}
-
-/// Makes a person; the first one also makes the deployment.
-async fn new_person(
-    app: &App,
-    owner: bool,
-    name: &str,
-    email: Option<String>,
-) -> Result<Person, Fail> {
-    let first = app.deployment().await?.is_none();
-    let id = new_id("p");
-    let person = Person {
-        version: 0,
-        inactive: false,
-        removed: false,
-        removed_at: None,
-        removed_by: None,
-        cleared: None,
-        space: format!("me-{}", &id[2..]),
-        id,
-        name: name.into(),
-        email: email.filter(|e| !e.trim().is_empty()),
-        owner,
-        created: now_ms(),
-        storage_nudge_dismissed: false,
-        helpers: false,
-        theme: Theme::System,
-        // The first owner claims on this node, their own: it holds their
-        // personal space. Anyone else opts a node in (Settings).
-        space_nodes: Some(if first {
-            vec![app.node_id.clone()]
-        } else {
-            Vec::new()
-        }),
-    };
-    app.spaces.put(DEPLOYMENT, &person).await?;
-    if first {
-        let d = Deployment {
-            version: 0,
-            id: "deployment".into(),
-            name: "Ether".into(),
-            mode: None,
-            team_space: crate::config::DEFAULT_SPACE.into(),
-            created: now_ms(),
-            checklist_done: false,
-            agents_assigned: true,
-            ado_short: Default::default(),
-            logo: None,
-            sandbox_limits: Default::default(),
-            helpers_max: crate::helpers::MOST,
-            speech_node: None,
-        };
-        app.spaces.put(DEPLOYMENT, &d).await?;
-    }
-    Ok(person)
+    Ok(app.new_person(first, name, email).await?)
 }
 
 #[utoipa::path(post, path = "/sign-out", tag = "setup", responses((status = 204)))]
@@ -2123,14 +2056,14 @@ async fn entra_login(
             .await
             .map_err(fail)?
             .ok_or("you were signed out: sign in again")?,
-        (None, None) => new_person(
-            app,
-            role == crate::entra_sign_in::Role::Owner,
-            &claims.display_name(),
-            claims.email_guess(),
-        )
-        .await
-        .map_err(|e| e.2)?,
+        (None, None) => app
+            .new_person(
+                role == crate::entra_sign_in::Role::Owner,
+                &claims.display_name(),
+                claims.email_guess(),
+            )
+            .await
+            .map_err(|e| Fail::from(e).2)?,
     };
     if person.removed {
         return Err(REMOVED.into());
