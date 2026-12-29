@@ -22,7 +22,7 @@ none           ether-speech ether-supervisor
 
 # The run path.
 runner         ether-sandbox
-runpath        ether-sandbox ether-git ether-sign-in ether-client
+runpath        ether-sandbox ether-git ether-sign-in ether-client ether-usage
 owner          ether-sandbox
 # ether-testkit has the fake Azure of githost and models.
 githost        ether-sandbox ether-git ether-models ether-testkit
@@ -55,7 +55,7 @@ dictation      ether-dictation
 
 # The model calls of a run: the gateway of a node, with the tokens and the
 # checks of ether-models. The rest is in the tests of ether-models.
-models         ether-models ether-git ether-testkit
+models         ether-models ether-git ether-testkit ether-usage
 
 # Notifications: what writes a notice, and the loop of the node. The rest is in
 # the tests of ether-notifications.

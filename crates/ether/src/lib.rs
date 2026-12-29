@@ -61,7 +61,6 @@ pub mod throttle;
 pub mod tools;
 pub mod triggers;
 pub mod typing;
-pub mod usage;
 pub mod web;
 pub mod work_source;
 

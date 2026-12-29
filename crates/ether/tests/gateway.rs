@@ -278,7 +278,7 @@ async fn the_gateway_counts_tokens_and_cost_of_each_answer() {
         gateway::open_run(&token, route, GatewayLimits::default(), audit);
         let meter = gateway::meter(&token);
         let none = ether_data::parts::Counted::default();
-        let prices = || ether::usage::Prices::of(&backend(name));
+        let prices = || gateway::prices(&backend(name));
         meter.start(prices(), none, &[]);
         let r = reqwest::Client::new()
             .post(format!("http://{}/gw/{token}/{path}", node.gateway()))
@@ -307,7 +307,7 @@ async fn the_gateway_counts_tokens_and_cost_of_each_answer() {
 
         // The run goes on elsewhere before it was booked: the same count,
         // from the record.
-        let other = ether::usage::Meter::default();
+        let other = ether_usage::Meter::default();
         other.start(prices(), none, &recs);
         assert_eq!(other.book(0, none, report).tokens, tokens, "{name}");
     }

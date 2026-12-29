@@ -1044,6 +1044,7 @@ dependencies = [
  "ether-supervisor",
  "ether-testkit",
  "ether-trust",
+ "ether-usage",
  "flate2",
  "futures-util",
  "getrandom 0.3.4",
@@ -1613,6 +1614,18 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ether-usage"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-data",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

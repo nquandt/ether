@@ -905,7 +905,7 @@ async fn token_of(
             calls,
         },
     );
-    gateway::meter(&token).start(crate::usage::Prices::of(&be), run.counted, &earlier);
+    gateway::meter(&token).start(gateway::prices(&be), run.counted, &earlier);
     let used = Instant::now();
     let kept = Token {
         token: token.clone(),

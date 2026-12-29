@@ -2002,7 +2002,7 @@ struct Job {
     /// The model's service took no calls for too long: no retry at once.
     no_retry: bool,
     /// The gateway's count of the run's model calls.
-    meter: Option<Arc<crate::usage::Meter>>,
+    meter: Option<Arc<ether_usage::Meter>>,
     /// The size of the run's sandbox, and the setup command that it runs.
     size: Size,
     /// The size of its Docker VM, if it has Docker.
@@ -2794,11 +2794,7 @@ impl Job {
             },
         );
         let meter = gateway::meter(&self.token);
-        meter.start(
-            crate::usage::Prices::of(&backend),
-            self.run.counted,
-            &earlier,
-        );
+        meter.start(gateway::prices(&backend), self.run.counted, &earlier);
         self.meter = Some(meter);
         // The Git route of the run on the same token: the runner's clone,
         // fetch and push go through it (the stdio path still clones here).
