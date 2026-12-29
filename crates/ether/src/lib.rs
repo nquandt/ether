@@ -7,6 +7,7 @@ pub mod cli;
 pub mod dispatch;
 pub mod egress_ca;
 pub mod egress_gw;
+pub mod events;
 pub mod feeds;
 pub mod first_start;
 pub mod forward;
