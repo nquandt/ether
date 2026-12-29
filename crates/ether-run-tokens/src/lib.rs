@@ -1,7 +1,7 @@
 //! The run tokens: what each token of a run on this node may do, in one table.
 //!
-//! The model gateway ([`crate::gateway`]), the Git route
-//! ([`crate::git_route`]) and the egress gateway ([`crate::egress_gw`]) ask
+//! The model gateway (`ether::gateway`), the Git route
+//! (`ether::git_route`) and the egress gateway (`ether::egress_gw`) ask
 //! here who calls, and get the route, the limits and the audit of that run
 //! alone. A token opens with [`open_run`] and ends with [`finish`]; it is only
 //! in the memory of the node that works on the run.
@@ -45,7 +45,7 @@ pub struct Route {
 }
 
 /// An audit record of a run token's call.
-pub(crate) enum Record {
+pub enum Record {
     Gw(GatewayCall),
     Git(GitCall),
     Egress(EgressCall),
@@ -69,7 +69,7 @@ struct Entry {
     /// The base of the public reads of a run with no repository.
     public_git: Option<Arc<GitState>>,
     /// The sandbox's egress key and the sandbox, if its calls to ruled hosts
-    /// come through the egress layer ([`crate::egress_gw`]).
+    /// come through the egress layer (`ether::egress_gw`).
     egress: Option<(String, String)>,
     /// The egress key and the name of the sandbox's services VM.
     services: Option<(String, String)>,
@@ -87,17 +87,17 @@ struct Entry {
 
 /// How a run stands with the limits of its model service.
 #[derive(Default)]
-pub(crate) struct Wait {
+pub struct Wait {
     now: Mutex<Option<Why>>,
     /// The last call waited as long as it may, and failed.
-    pub(crate) gave_up: AtomicBool,
+    pub gave_up: AtomicBool,
 }
 
 /// While it lives, the run waits.
-pub(crate) struct Waiting<'a>(&'a Wait);
+pub struct Waiting<'a>(&'a Wait);
 
 impl<'a> Waiting<'a> {
-    pub(crate) fn new(w: &'a Wait, why: Why) -> Self {
+    pub fn new(w: &'a Wait, why: Why) -> Self {
         *w.now.lock().expect("lock") = Some(why);
         Waiting(w)
     }
@@ -136,7 +136,7 @@ pub fn gave_up(token: &str) -> bool {
 
 /// The thinking blocks that a run no longer sends, by a hash of their
 /// signature.
-pub(crate) type Refused = Arc<Mutex<HashSet<u64>>>;
+pub type Refused = Arc<Mutex<HashSet<u64>>>;
 
 static ROUTES: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Default::default);
 /// The audit writer of each run token, for [`finish`].
@@ -270,7 +270,7 @@ pub fn bind_services(token: &str, key: &str, vm: &str, sandbox: &str) -> bool {
 
 /// Whose egress key a call has.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct EgressCaller {
+pub struct EgressCaller {
     /// The run token.
     pub token: String,
     /// The run's sandbox, whose identity a private feed is read with.
@@ -280,7 +280,7 @@ pub(crate) struct EgressCaller {
 }
 
 /// The run token of a sandbox's egress key (compared in constant time).
-pub(crate) fn token_of_egress(key: &str) -> Option<EgressCaller> {
+pub fn token_of_egress(key: &str) -> Option<EgressCaller> {
     let routes = ROUTES.lock().expect("lock");
     let mut found = None;
     for (token, e) in routes.iter() {
@@ -307,7 +307,7 @@ pub(crate) fn token_of_egress(key: &str) -> Option<EgressCaller> {
 }
 
 /// The space and the run of a live run token.
-pub(crate) fn run_of(token: &str) -> Option<(String, String)> {
+pub fn run_of(token: &str) -> Option<(String, String)> {
     let routes = ROUTES.lock().expect("lock");
     let e = routes.get(token)?;
     Some((e.space.clone()?, e.run.clone()?))
@@ -315,10 +315,7 @@ pub(crate) fn run_of(token: &str) -> Option<(String, String)> {
 
 /// Writes the audit record of one egress connection of `sandbox`, in the
 /// run that its live run token belongs to. False if no live token has it.
-pub(crate) fn audit_egress(
-    sandbox: &str,
-    rec: ether_sandbox::sandbox::egress::EgressRecord,
-) -> bool {
+pub fn audit_egress(sandbox: &str, rec: ether_sandbox::sandbox::egress::EgressRecord) -> bool {
     let mut routes = ROUTES.lock().expect("lock");
     let Some(e) = routes.values_mut().find(|e| {
         [&e.egress, &e.services]
@@ -380,7 +377,7 @@ pub fn open_gits(token: &str, routes_of: Vec<GitRoute>, calls: u64) -> bool {
 /// The Git side of a run's reads of the public GitHub repository `name`, at
 /// `upstream`: with no credential, and with the limits, the count of open
 /// calls and the audit of the run. None if the token is not live.
-pub(crate) fn public_git(token: &str, name: &str, upstream: &str) -> Option<Arc<GitState>> {
+pub fn public_git(token: &str, name: &str, upstream: &str) -> Option<Arc<GitState>> {
     let mut routes = ROUTES.lock().expect("lock");
     let e = routes.get_mut(token)?;
     let audit = e.audit.clone().zip(e.run.clone());
@@ -402,7 +399,7 @@ pub(crate) fn public_git(token: &str, name: &str, upstream: &str) -> Option<Arc<
 /// The Git routes of a token for `caller`, at least one. An unknown
 /// token, or one with no Git route, is a 404 (never a 401, so no credential prompt in the
 /// sandbox).
-pub(crate) fn git_states(token: &str, caller: Caller) -> Result<Vec<Arc<GitState>>, Response> {
+pub fn git_states(token: &str, caller: Caller) -> Result<Vec<Arc<GitState>>, Response> {
     let routes = ROUTES.lock().expect("lock");
     let Some(e) = routes.get(token) else {
         return Err((StatusCode::NOT_FOUND, "unknown run token").into_response());
@@ -437,7 +434,7 @@ pub(crate) fn git_states(token: &str, caller: Caller) -> Result<Vec<Arc<GitState
 }
 
 /// Binds a run token to a runner connection (its slot in
-/// [`crate::runner_conn`]): from now on the gateway takes it only from the
+/// `ether::runner_conn`): from now on the gateway takes it only from the
 /// model calls of that connection, never from a plain `/gw` call.
 pub fn bind_conn(token: &str, conn: u64) {
     if let Some(e) = ROUTES.lock().expect("lock").get_mut(token) {
@@ -475,22 +472,22 @@ pub async fn finish(token: &str) {
 }
 
 /// One admitted call: what the handler needs from the token's entry.
-pub(crate) struct Admitted {
-    pub(crate) route: Route,
-    pub(crate) limits: GatewayLimits,
-    pub(crate) seq: u64,
-    pub(crate) audit: Option<(mpsc::UnboundedSender<Record>, String)>,
+pub struct Admitted {
+    pub route: Route,
+    pub limits: GatewayLimits,
+    pub seq: u64,
+    pub audit: Option<(mpsc::UnboundedSender<Record>, String)>,
     /// The run's space and ID.
-    pub(crate) run: Option<(String, String)>,
-    pub(crate) refused: Refused,
-    pub(crate) wait: Arc<Wait>,
-    pub(crate) meter: Arc<ether_usage::Meter>,
-    pub(crate) live: watch::Receiver<()>,
+    pub run: Option<(String, String)>,
+    pub refused: Refused,
+    pub wait: Arc<Wait>,
+    pub meter: Arc<ether_usage::Meter>,
+    pub live: watch::Receiver<()>,
 }
 
 /// Looks up a token for `caller` and counts the call. A wrong
 /// caller or a run over its calls is not counted (and leaves no record).
-pub(crate) fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
+pub fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
     let mut routes = ROUTES.lock().expect("lock");
     let Some(e) = routes.get_mut(token) else {
         return Err((StatusCode::UNAUTHORIZED, "unknown run token").into_response());
@@ -560,7 +557,7 @@ pub struct GitRoute {
     /// The run branch, the only branch that a push may update.
     pub branch: String,
     /// The run may push nothing: it helps another one (see
-    /// [`crate::helpers`]).
+    /// `ether::helpers`).
     pub read_only: bool,
     pub cred: GitCred,
     /// The default and protected branches. None: asked of the host at the
@@ -576,7 +573,7 @@ pub struct GitRoute {
 impl GitRoute {
     /// Reads of the public repository `name` at `upstream`: no credential,
     /// no branch to push.
-    pub(crate) fn public_read(name: &str, upstream: &str) -> GitRoute {
+    fn public_read(name: &str, upstream: &str) -> GitRoute {
         GitRoute {
             epoch: 0,
             name: name.into(),
@@ -601,7 +598,7 @@ pub enum GitCred {
     /// A fixed `Authorization` header value (tests, tools).
     Header(String),
     /// The identity that the run's sandbox acts as, and its Git connection,
-    /// looked up at each call ([`ether_identity::sandbox::token_for_sandbox`]), so a
+    /// looked up at each call (`ether_identity::sandbox::token_for_sandbox`), so a
     /// token is renewed (an Entra token five minutes before it expires), a
     /// removed connection ends the route, and any node of the deployment
     /// can serve the call.
@@ -631,25 +628,25 @@ pub struct Guard {
 
 /// The Git side of a live run token.
 pub struct GitState {
-    pub(crate) route: GitRoute,
-    pub(crate) open: Arc<AtomicU32>,
-    pub(crate) seq: Arc<AtomicU64>,
-    pub(crate) guard: tokio::sync::OnceCell<Guard>,
-    pub(crate) audit: Option<(mpsc::UnboundedSender<Record>, String)>,
+    pub route: GitRoute,
+    pub open: Arc<AtomicU32>,
+    pub seq: Arc<AtomicU64>,
+    pub guard: tokio::sync::OnceCell<Guard>,
+    pub audit: Option<(mpsc::UnboundedSender<Record>, String)>,
 }
 
 impl GitState {
     /// The route.
-    pub(crate) fn route(&self) -> &GitRoute {
+    pub fn route(&self) -> &GitRoute {
         &self.route
     }
 
     /// The run of the route, if it has an audit.
-    pub(crate) fn run(&self) -> Option<String> {
+    pub fn run(&self) -> Option<String> {
         self.audit.as_ref().map(|(_, r)| r.clone())
     }
 
-    pub(crate) fn new(
+    pub fn new(
         route: GitRoute,
         calls: u64,
         audit: Option<(mpsc::UnboundedSender<Record>, String)>,
@@ -665,7 +662,7 @@ impl GitState {
 
     /// The same run's reads of a public repository: its limits and its
     /// counts, and nothing else of its route.
-    pub(crate) fn public_read(&self, name: &str, upstream: &str) -> GitState {
+    fn public_read(&self, name: &str, upstream: &str) -> GitState {
         self.sibling(GitRoute {
             epoch: self.route.epoch,
             limits: self.route.limits,

@@ -45,8 +45,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::app::App;
-use crate::run_tokens::{Caller, GitCred, GitState, Guard, Record};
 use ether_data::types::GitCall;
+use ether_run_tokens::{Caller, GitCred, GitState, Guard, Record};
 
 /// The most bytes of a push read before its ref-update commands end.
 pub const MAX_COMMANDS: usize = 64 * 1024;
@@ -495,7 +495,7 @@ pub(crate) async fn serve_as(app: &App, caller: Caller, req: Request) -> Respons
     let Some((token, rest)) = raw.strip_prefix("/git/").and_then(|r| r.split_once('/')) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let all = match crate::run_tokens::git_states(token, caller) {
+    let all = match ether_run_tokens::git_states(token, caller) {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -1306,8 +1306,8 @@ pub async fn serve_bare(root: &Path, req: Request, allow_push: bool) -> Response
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::run_tokens::GitRoute;
     use ether_data::parts::GitLimits;
+    use ether_run_tokens::GitRoute;
 
     const A: &str = "1111111111111111111111111111111111111111";
     const B: &str = "2222222222222222222222222222222222222222";
