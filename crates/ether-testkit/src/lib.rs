@@ -10,7 +10,7 @@ mod core;
 mod http;
 
 pub use crate::core::{Someone, TestCore, core, core_on, membership, person};
-pub use crate::http::{Client, gate, serve};
+pub use crate::http::{Client, forwarded, gate, serve};
 
 use std::time::Duration;
 

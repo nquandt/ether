@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Json;
-use axum::extract::Request;
 use axum::http::StatusCode;
 
 use axum::Router;
@@ -15,10 +14,8 @@ use ether_core::facts::wall_clock;
 use ether_core::people::SESSION_LIFE_MS;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::Session;
-use ether_http::{
-    Fail, ForwardedFor, Gate, Groups, HasGate, Me, R, Recheck, SignIn, WrongGate, bad,
-};
-use ether_testkit::{Client, Someone, TestCore, core, gate, person};
+use ether_http::{Fail, Gate, Groups, HasGate, Me, R, Recheck, SignIn, WrongGate, bad};
+use ether_testkit::{Client, Someone, TestCore, core, forwarded, gate, person};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
@@ -55,23 +52,8 @@ fn personal(core: &Arc<Core>) -> Router {
     router(gate(core))
 }
 
-/// The router as the leader runs it for another node, with this proof.
-fn forwarded(core: &Arc<Core>, proof: &str) -> Router {
-    let proof = proof.to_string();
-    let mark = move |mut req: Request| {
-        #[expect(clippy::disallowed_methods, reason = "a test of the proof")]
-        ForwardedFor::mark(&mut req, proof.clone());
-        async { req }
-    };
-    personal(core).layer(axum::middleware::map_request(mark))
-}
-
 /// The status and the body.
 type Reply = (StatusCode, Value);
-
-fn token(who: &Someone) -> &str {
-    who.cookie.split_once('=').unwrap().1
-}
 
 fn sign_in_first() -> Reply {
     let body = json!({ "code": "unauthorized", "message": "sign in first" });
@@ -133,10 +115,10 @@ async fn only_the_proof_of_a_forwarded_request_counts() {
     let sam = person(&core, "Sam", true).await;
     let kim = person(&core, "Kim", false).await;
     // The cookie of Kim is there each time.
-    let mut good = Client::direct(forwarded(&core, token(&sam))).signed_in(&kim);
+    let mut good = Client::direct(forwarded(personal(&core), sam.token())).signed_in(&kim);
     assert_eq!(good.send("GET", "/who", None).await, is(&sam));
     for proof in ["", "unknown", sam.id.as_str()] {
-        let mut c = Client::direct(forwarded(&core, proof)).signed_in(&kim);
+        let mut c = Client::direct(forwarded(personal(&core), proof)).signed_in(&kim);
         let got = c.send("GET", "/who", None).await;
         assert_eq!(got, sign_in_first(), "{proof:?}");
     }

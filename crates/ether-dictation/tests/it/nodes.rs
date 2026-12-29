@@ -6,9 +6,9 @@ use axum::http::{Method, StatusCode};
 use ether_core::Core;
 use ether_dictation::testing::{World, nodes_contract};
 use ether_dictation::{Nodes, SpeechInfo, SpeechPlace, SpeechState, elsewhere};
-use ether_testkit::{Someone, core, person};
+use ether_testkit::{Client, Someone, core, forwarded, person};
 use futures_util::future::BoxFuture;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::dictation::{Node, turn_on};
 
@@ -44,7 +44,7 @@ impl FakeNodes {
 
     fn know(&self, who: &Someone) {
         let mut people = self.people.lock().unwrap();
-        people.push((proof(who), who.owner));
+        people.push((who.token().into(), who.owner));
     }
 
     fn told(&self) -> Vec<Option<String>> {
@@ -54,10 +54,6 @@ impl FakeNodes {
     fn has(&self, node: &str) -> bool {
         *self.there.lock().unwrap() && node == ABLE
     }
-}
-
-fn proof(who: &Someone) -> String {
-    who.cookie.split_once('=').unwrap().1.into()
 }
 
 impl Nodes for FakeNodes {
@@ -122,8 +118,8 @@ async fn the_fake_keeps_the_contract() {
         able: ABLE.into(),
         unable: UNABLE.into(),
         gone: "node-gone".into(),
-        owner: proof(&owner),
-        member: proof(&member),
+        owner: owner.token().into(),
+        member: member.token().into(),
     };
     nodes_contract(&fake, &world).await;
 }
@@ -183,4 +179,52 @@ async fn the_engine_moves_between_the_nodes() {
     assert_eq!((&v["state"], &v["node"]), (&json!("ready"), &json!(here)));
     assert_eq!(fake.told(), [Some(here)]);
     assert_eq!(elsewhere(&node.core, dictation).await, None);
+}
+
+/// Another node saved the setting, and tells this one. This node takes over the
+/// engine or stops it, as the person of the proof. It saves nothing and asks no
+/// other node, or two nodes would ask each other for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forwarded_request_changes_only_the_engine_of_this_node() {
+    let core = core("dictation-forwarded").await;
+    let here = core.node_id.clone();
+    let fake = Arc::new(FakeNodes::new(core.clone()));
+    let node = Node::new(core, fake.clone());
+    node.engine("works");
+    let owner = person(&node.core, "Ana", true).await;
+    let member = person(&node.core, "Ben", false).await;
+    fake.know(&owner);
+    fake.there(true);
+    let mut ana = node.client(&owner);
+    let told = async |who: &Someone, method: &str, body: Option<Value>| {
+        let router = forwarded(node.router.clone(), who.token());
+        // With the cookie, the other node would answer a request by mistake.
+        let mut c = Client::direct(router).signed_in(who);
+        let (st, v) = c.send(method, "/speech", body).await;
+        (st, v["state"].clone(), v["node"].clone())
+    };
+    let to = |node: &str| Some(json!({ "node": node }));
+    let saved = async || node.core.deployment().await.unwrap().unwrap().speech_node;
+    let ok = |state: &str, node: Value| (StatusCode::OK, json!(state), node);
+
+    let (st, ..) = told(&member, "PUT", to(&here)).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // This node gets the engine.
+    let got = told(&owner, "PUT", to(&here)).await;
+    assert_eq!(got, ok("ready", json!(here)));
+    assert_eq!(saved().await, None);
+
+    // The other node has the engine from now on: this one stops its own.
+    turn_on(&mut ana, &here).await;
+    let got = told(&owner, "PUT", to(ABLE)).await;
+    assert_eq!(got, ok("off", Value::Null));
+    assert_eq!(saved().await, Some(here));
+    assert_eq!(fake.told(), []);
+
+    // The setting names the other node. A person of this node gets its answer.
+    // A node that asks this one does not.
+    turn_on(&mut ana, ABLE).await;
+    assert_eq!(ana.ok("GET", "/speech", None).await["state"], "ready");
+    let got = told(&owner, "GET", None).await;
+    assert_eq!(got, ok("away", json!(ABLE)));
 }

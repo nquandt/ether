@@ -10,7 +10,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use ether_core::Core;
-use ether_http::{Gate, SignIn};
+use ether_http::{ForwardedFor, Gate, SignIn};
 
 use crate::Someone;
 
@@ -19,6 +19,19 @@ use crate::Someone;
 #[expect(clippy::disallowed_methods, reason = "a test has no node.rs")]
 pub fn gate(core: &Arc<Core>) -> Arc<Gate> {
     Gate::new(core.clone(), SignIn::Personal).expect("no company")
+}
+
+/// `router` as the leader runs it for another node: each request is marked as
+/// forwarded, with `proof` as the proof of who asks. For a person that is
+/// [`Someone::token`]. A cookie does not count then.
+pub fn forwarded(router: Router, proof: &str) -> Router {
+    let proof = proof.to_string();
+    let mark = move |mut req: Request<Body>| {
+        #[expect(clippy::disallowed_methods, reason = "a test has no forward.rs")]
+        ForwardedFor::mark(&mut req, proof.clone());
+        async { req }
+    };
+    router.layer(axum::middleware::map_request(mark))
 }
 
 /// Serves `router` on a free port of this computer until the test ends, and

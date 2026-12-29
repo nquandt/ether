@@ -138,6 +138,13 @@ pub struct Someone {
     pub cookie: String,
 }
 
+impl Someone {
+    /// The session credential: the value of the cookie.
+    pub fn token(&self) -> &str {
+        self.cookie.split_once('=').expect("name=token").1
+    }
+}
+
 impl std::ops::Deref for Someone {
     type Target = Person;
     fn deref(&self) -> &Person {

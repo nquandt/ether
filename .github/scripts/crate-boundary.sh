@@ -50,8 +50,8 @@ crates/ether/src/typing.rs          1 sends the proof
 crates/ether-dictation/src/api.rs   1 sends the proof
 crates/ether/src/api.rs             1 a page for a browser with no session
 crates/ether/src/github_manifest.rs 1 the same
-crates/ether-testkit/src/http.rs    1 the gate of a test
-crates/ether-http/tests/gate.rs     2 the tests of the gate and of the mark
+crates/ether-testkit/src/http.rs    2 the gate of a test, and a request of another node
+crates/ether-http/tests/gate.rs     1 the test of a gate that is refused
 '
 
 members() {
