@@ -62,11 +62,19 @@ def append(path, text):
         f.write(text)
 
 N = lambda: str(time.time_ns())
+
+def new_type():
+    """A new public constant on the type Project."""
+    p = W / "crates/ether-data/src/types.rs"
+    t = p.read_text()
+    at = t.index("\n}\n", t.index("pub struct Project {")) + 3
+    p.write_text(t[:at] + f"\nimpl Project {{\n    pub const STUDY: u64 = {N()};\n}}\n" + t[at:])
+
 CASES = {
     "1-cold": lambda: append("rust-toolchain.toml", f"# {N()}\n"),  # all is affected
     "2-none": lambda: None,
     "3-leaf": lambda: sub("crates/ether-lease/src/elector.rs", LEAF, LEAF + f"\n        let _study = {N()}u64;"),
-    "4-type": lambda: append("crates/ether-data/src/types.rs", f"\nimpl Project {{\n    pub const STUDY: u64 = {N()};\n}}\n"),
+    "4-type": new_type,
     "5-web": lambda: append("web/src/lib/format.ts", f"\nexport const study = '{N()}';\n"),
     "6-doc": lambda: append("docs/architecture.md", f"\n{N()}\n"),
     "6-comment": lambda: append("crates/ether-lease/src/elector.rs", f"// {N()}\n"),
@@ -74,10 +82,10 @@ CASES = {
 LEAF = ""
 
 def leaf():
-    """The first line of the body of the first private method of the elector."""
+    """The signature of a private method of the elector."""
     global LEAF
     t = (W / "crates/ether-lease/src/elector.rs").read_text()
-    LEAF = re.search(r"\n    (?:async )?fn \w+\([^{;]*\{", t).group(0)
+    LEAF = re.search(r"\n    async fn follow\([^{;]*\{", t).group(0)
 
 def clone(a, b):
     if b.exists():
