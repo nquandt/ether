@@ -464,6 +464,7 @@ mod tests {
             .open(tmp.path().join(crate::node::LOCK_FILE))
             .unwrap();
         lock.try_lock().unwrap();
+        let lock = ether_os::files::Locked::new(lock);
         let plan = Plan {
             steps: vec![Step::RefuseIfRunning(tmp.path().to_path_buf())],
         };

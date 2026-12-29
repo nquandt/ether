@@ -11,6 +11,7 @@ use std::time::Duration;
 use ether_bucket::Bucket;
 use ether_lease::{Cond, Elector, ElectorConfig, LeaseRecord, ObjectStore, Role, SystemClock};
 use ether_mesh::{Mesh, MeshConfig, Network, Ticket};
+use ether_os::files::Locked;
 use ether_trust::{Membership, Removal, Wall};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -98,7 +99,7 @@ pub struct Node {
     stop_drain: Duration,
     /// The lock on `node.lock` in the data folder: one node per data folder.
     /// The OS releases it when the process ends, also after a crash.
-    _lock: fs::File,
+    _lock: Locked,
 }
 
 impl Node {
@@ -1263,7 +1264,7 @@ async fn learn_all(referee: &Bucket, mesh: &Mesh, board: &crate::dispatch::Board
 pub const LOCK_FILE: &str = "node.lock";
 
 /// Takes the lock of the data folder, or says that another node holds it.
-fn lock_data_dir(dir: &Path) -> Result<fs::File, Error> {
+fn lock_data_dir(dir: &Path) -> Result<Locked, Error> {
     fs::create_dir_all(dir)?;
     let file = fs::OpenOptions::new()
         .create(true)
@@ -1271,7 +1272,7 @@ fn lock_data_dir(dir: &Path) -> Result<fs::File, Error> {
         .write(true)
         .open(dir.join(LOCK_FILE))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(Locked::new(file)),
         Err(fs::TryLockError::WouldBlock) => {
             Err(format!("another node runs on the data folder {}", dir.display()).into())
         }
@@ -1288,7 +1289,10 @@ pub fn data_dir_locked(dir: &Path) -> io::Result<bool> {
         Err(e) => return Err(e),
     };
     match file.try_lock_shared() {
-        Ok(()) => Ok(false),
+        Ok(()) => {
+            drop(Locked::new(file));
+            Ok(false)
+        }
         Err(fs::TryLockError::WouldBlock) => Ok(true),
         Err(fs::TryLockError::Error(e)) => Err(e),
     }

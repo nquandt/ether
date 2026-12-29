@@ -20,6 +20,27 @@ fn create_private(path: &Path) -> io::Result<File> {
     opts.open(path)
 }
 
+/// A file with a lock ([`File::try_lock`]) that is free again at the drop.
+///
+/// The close of the file alone does not do that on Unix: a program that
+/// starts at this moment has a copy of each open file until its own code
+/// runs, and the lock stays for as long.
+#[derive(Debug)]
+pub struct Locked(File);
+
+impl Locked {
+    /// `file` has the lock already.
+    pub fn new(file: File) -> Locked {
+        Locked(file)
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Writes a new private file (mode 0600; on Windows the access list of the
 /// folder). It fails when the file exists.
 pub fn write_private_new(path: &Path, data: &[u8]) -> io::Result<()> {
@@ -238,6 +259,22 @@ mod tests {
     fn assert_mode(path: &Path, want: u32) {
         let want = cfg!(unix).then_some(want);
         assert_eq!(mode(path).unwrap(), want, "{}", path.display());
+    }
+
+    #[test]
+    fn a_lock_ends_while_a_copy_of_the_open_file_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("one.lock");
+        let file = File::create(&path).unwrap();
+        file.try_lock().unwrap();
+        // As a program has it that starts now.
+        let copy = file.try_clone().unwrap();
+        let lock = Locked::new(file);
+        let other = File::options().write(true).open(&path).unwrap();
+        assert!(other.try_lock().is_err());
+        drop(lock);
+        other.try_lock().unwrap();
+        drop(copy);
     }
 
     #[test]

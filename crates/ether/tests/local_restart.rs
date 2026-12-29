@@ -276,6 +276,28 @@ async fn a_start_that_cannot_reach_ether_is_no_failed_one() {
     starter.wait().unwrap();
 }
 
+/// Copies the program `from` to `to`, with the time of now, and waits until
+/// it can start. Linux starts no file that a process has open to write, and
+/// a program that another test starts now has a copy of our open file until
+/// its own code runs.
+async fn program_at(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::copy(from, to).unwrap();
+    let file = std::fs::File::options().write(true).open(to).unwrap();
+    file.set_modified(std::time::SystemTime::now()).unwrap();
+    drop(file);
+    let begun = Instant::now();
+    loop {
+        match std::process::Command::new(to).arg("--version").output() {
+            Ok(_) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                assert!(begun.elapsed() < GUARD, "{e}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_sign_in_starts_one_starter_until_the_person_turns_it_off() {
     let w = world().await;
@@ -285,7 +307,7 @@ async fn the_sign_in_starts_one_starter_until_the_person_turns_it_off() {
     std::fs::create_dir_all(&program).unwrap();
     let file = std::path::Path::new(env!("CARGO_BIN_EXE_ether"));
     m.ether = program.join(file.file_name().unwrap());
-    std::fs::copy(file, &m.ether).unwrap();
+    program_at(file, &m.ether).await;
     let registered = m.startup().join("registered");
 
     let out = m.run(&["startup"]);
@@ -314,11 +336,10 @@ async fn the_sign_in_starts_one_starter_until_the_person_turns_it_off() {
 
     // An update of the program: the new one takes over.
     let old = program.join("ether.old");
+    let new = program.join("ether.new");
+    program_at(file, &new).await;
     std::fs::rename(&m.ether, &old).unwrap();
-    std::fs::copy(file, &m.ether).unwrap();
-    let new = std::fs::File::options().write(true).open(&m.ether).unwrap();
-    new.set_modified(std::time::SystemTime::now()).unwrap();
-    drop(new);
+    std::fs::rename(&new, &m.ether).unwrap();
     pid(first).await;
 
     let out = m.run(&["startup", "off"]);
