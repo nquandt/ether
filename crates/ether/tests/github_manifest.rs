@@ -15,7 +15,6 @@ use axum::routing::{get, post};
 use data_encoding::{BASE64, BASE64URL_NOPAD};
 use ether::Node;
 use ether::runner::git_conn;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, GitConn, GitHost, GithubAppStep, Person};
 use ether_data::util::sha256_hex;
@@ -25,6 +24,8 @@ use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot}
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const CLIENT_SECRET: &str = "the-client-secret";
@@ -214,12 +215,7 @@ async fn world() -> World {
         trust,
         cert: owner.certify(&CertBody::new("dep-1", &id, "node-1", Spaces::All, T0)),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.git_hosts = GitHosts {
         github_api: Some(hub.clone()),
@@ -498,6 +494,7 @@ async fn a_state_works_one_time_in_one_session_for_an_hour() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_answers_at_once_make_one_app() {
+    let _grouped = test_node::grouped();
     let mut w = world().await;
     let state = w.ana.start(json!({})).await;
     let mut twin = Browser {

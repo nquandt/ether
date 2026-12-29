@@ -9,12 +9,13 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use ether::Node;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_install::reach::{Reach, answer, check};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::json;
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -48,12 +49,7 @@ async fn the_node_answers_for_its_deployment_only() {
         trust,
         cert: owner.certify(&CertBody::new("dep-1", &id, "node-1", Spaces::All, T0)),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     let node = Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await

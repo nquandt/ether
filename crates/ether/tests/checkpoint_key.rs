@@ -16,13 +16,15 @@ use ether::checkpoint_key::{FILE, RECORD};
 use ether::runner_protocol::Down;
 use ether::step_files::Scope;
 use ether_config::checkpoint::CheckpointKey;
-use ether_config::config::{NetworkKind, NodeConfig};
+use ether_config::config::NodeConfig;
 use ether_core::seal::{Key, id_of};
 use ether_data::model::DEPLOYMENT;
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const DEP: &str = "dep-1";
@@ -68,12 +70,7 @@ impl World {
                 .owner
                 .certify(&CertBody::new(DEP, &id, name, spaces, T0)),
         };
-        let mut cfg = NodeConfig::new(
-            self.dir("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(self.dir("referee"), vec!["default".into()]);
         cfg.slots = 0;
         cfg.space_lease_ms = 3_000;
         edit(&mut cfg);

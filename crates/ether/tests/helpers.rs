@@ -10,6 +10,8 @@ use super::*;
 
 use ether::helpers;
 
+use crate::test_node;
+
 /// One line of a task: a call of `tool`.
 fn then(tool: &str, args: Value) -> String {
     // The fake Pi looks for its own words in the text of a task. Those of a
@@ -354,6 +356,7 @@ async fn helpers_are_off_until_a_project_turns_them_on() {
 /// that comes again starts nothing more.
 #[tokio::test(flavor = "multi_thread")]
 async fn starts_at_the_same_moment_keep_the_limit() {
+    let _grouped = test_node::grouped();
     if !enabled() {
         return;
     }

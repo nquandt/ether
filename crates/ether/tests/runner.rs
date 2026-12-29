@@ -19,7 +19,7 @@ use ether::gateway::{self, Route, RunAudit};
 use ether::runner_conn::{self, Expect, Incoming, Pins, RunnerConn};
 use ether::runner_protocol::{Checkpoint, CkptReason, Down, Stage, Up};
 use ether_api::tools::Tool;
-use ether_config::config::{GatewayLimits, NetworkKind, NodeConfig};
+use ether_config::config::GatewayLimits;
 use ether_data::types::{BackendKind, GatewayCall};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -29,6 +29,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const GUARD: Duration = Duration::from_secs(60);
@@ -46,12 +48,7 @@ async fn start(tmp: &TempDir) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await

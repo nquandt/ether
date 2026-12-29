@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ether::Node;
 use ether::api::{MayStart, may_start};
 use ether::triggers::{GitHosts, tick_with};
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::types::{ActsAs, Message, Run, Thread, ThreadState};
 use ether_mesh::node_id;
 use ether_sign_in::entra_sign_in::GRACE_MS;
@@ -18,6 +17,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::fake_entra::{self, ADMIN, Browser, F, USERS, next_person};
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const HOUR: u64 = 3600 * 1000;
@@ -49,12 +49,7 @@ impl World {
             },
             cert: owner.certify(&CertBody::new("dep-1", &id, "node-1", Spaces::All, T0)),
         };
-        let mut cfg = NodeConfig::new(
-            tmp.path().join("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
         cfg.slots = 0;
         cfg.scheduler = false;
         cfg.entra = Some(fake_entra::config(&f));

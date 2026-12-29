@@ -15,7 +15,6 @@ use axum::routing::get;
 use ether::Node;
 use ether::app::App;
 use ether::triggers::{OVERLAP_MS, Source, tick_with};
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::types::{InboxItem, Project, ProjectRepo, Run, Thread, Watermark};
 use ether_data::util::iso_of;
 use ether_git::github::Github;
@@ -26,6 +25,8 @@ use futures_util::future::BoxFuture;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 /// 2100-01-01T00:00:00Z, in ms: after any wall clock time that the API puts
@@ -184,12 +185,7 @@ async fn start(tmp: &TempDir) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.scheduler = false;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))

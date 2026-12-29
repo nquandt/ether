@@ -17,7 +17,6 @@ use ether::Node;
 use ether::checkpoint_key::FILE;
 use ether::runner_protocol::Down;
 use ether::step_files::Scope;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::Project;
 use ether_lease::Role;
@@ -32,6 +31,7 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 
 use crate::nodeloss::{Created, Half, Log, S3, Spy, next_create, runner, shipped, until};
+use crate::test_node;
 
 /// Long enough that the bytes of a sealed object never hold it by chance.
 const NAME: &str = "Ana of the backup";
@@ -109,8 +109,7 @@ impl World {
         };
         // Turns the runner path on; the test plays the runner.
         std::fs::write(dir.join("host-runner.json"), r#"["test-runner"]"#).unwrap();
-        let mut cfg = NodeConfig::new(self.dir(store), vec![SPACE.into()], NetworkKind::Direct);
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(self.dir(store), vec![SPACE.into()]);
         cfg.slots = 1;
         cfg.sandbox = SandboxKind::Host;
         cfg.space_lease_ms = 3_000;

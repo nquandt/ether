@@ -6,74 +6,35 @@
 
 use ether::Node;
 use ether::gateway::{self, Route};
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::types::BackendKind;
 use ether_mesh::node_id;
+use ether_testkit::Client;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::test_node;
+
 const T0: u64 = 1_800_000_000;
 
-struct Client {
-    http: reqwest::Client,
-    base: String,
-    cookie: Option<String>,
-}
-
-impl Client {
-    fn new(base: &str) -> Client {
-        Client {
-            http: reqwest::Client::new(),
-            base: base.into(),
-            cookie: None,
-        }
-    }
-
-    async fn send(&mut self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-        let url = format!("{}/api/v1{path}", self.base);
-        let mut req = self.http.request(method.parse().unwrap(), url);
-        if let Some(c) = &self.cookie {
-            req = req.header("cookie", c);
-        }
-        if let Some(b) = body {
-            req = req.json(&b);
-        }
-        let resp = req.send().await.unwrap();
-        if let Some(c) = resp.headers().get("set-cookie") {
-            let c = c.to_str().unwrap();
-            self.cookie = Some(c.split(';').next().unwrap().to_string());
-        }
-        let status = resp.status();
-        let text = resp.text().await.unwrap();
-        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
-    }
-
-    async fn ok(&mut self, method: &str, path: &str, body: Option<Value>) -> Value {
-        let (s, v) = self.send(method, path, body).await;
-        assert_eq!(s, StatusCode::OK, "{method} {path}: {v}");
-        v
-    }
-
-    /// The hits of a search, as (kind, thread title) pairs, sorted.
-    async fn search(&mut self, query: &str) -> Vec<(String, String)> {
-        let v = self.ok("GET", &format!("/search?{query}"), None).await;
-        assert_eq!(v["missing"], json!([]), "{v}");
-        let mut out: Vec<(String, String)> = v["hits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|h| {
-                (
-                    h["kind"].as_str().unwrap().to_string(),
-                    h["thread_title"].as_str().unwrap_or("").to_string(),
-                )
-            })
-            .collect();
-        out.sort();
-        out
-    }
+/// The hits of a search, as (kind, thread title) pairs, sorted.
+async fn search(who: &mut Client, query: &str) -> Vec<(String, String)> {
+    let v = who.ok("GET", &format!("/search?{query}"), None).await;
+    assert_eq!(v["missing"], json!([]), "{v}");
+    let mut out: Vec<(String, String)> = v["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            (
+                h["kind"].as_str().unwrap().to_string(),
+                h["thread_title"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 async fn start(tmp: &TempDir) -> Node {
@@ -89,12 +50,7 @@ async fn start(tmp: &TempDir) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await
@@ -118,7 +74,7 @@ struct Team {
 /// space. Ben is a member of House; Cy is not.
 async fn team(tmp: &TempDir) -> Team {
     let node = start(tmp).await;
-    let base = format!("http://{}", node.http());
+    let base = format!("http://{}/api/v1", node.http());
     let mut ana = Client::new(&base);
     let (code, _) = node.app().new_claim(true).await.unwrap();
     let me = ana
@@ -215,7 +171,7 @@ async fn search_finds_only_what_a_person_reads_now() {
     let own_title = "Private roofer savings plan";
 
     // The owner: her own space and her project.
-    let ana = t.ana.search("q=roofer").await;
+    let ana = search(&mut t.ana, "q=roofer").await;
     assert_eq!(
         ana,
         pairs(&[
@@ -227,11 +183,11 @@ async fn search_finds_only_what_a_person_reads_now() {
     );
     // A member: the project only, not Ana's own space.
     assert_eq!(
-        t.ben.search("q=roofer").await,
+        search(&mut t.ben, "q=roofer").await,
         pairs(&[("message", house_title), ("thread", house_title)])
     );
     // Not a member: nothing.
-    assert!(t.cy.search("q=roofer").await.is_empty());
+    assert!(search(&mut t.cy, "q=roofer").await.is_empty());
     let (s, v) =
         t.cy.send("GET", &format!("/search?q=roofer&space={}", t.house), None)
             .await;
@@ -248,19 +204,23 @@ async fn search_finds_only_what_a_person_reads_now() {
 
     // Filters: one space, one kind, a date range.
     assert_eq!(
-        t.ana
-            .search(&format!("q=roofer&space={}", t.ana_space))
-            .await,
+        search(&mut t.ana, &format!("q=roofer&space={}", t.ana_space)).await,
         pairs(&[("message", own_title), ("thread", own_title)])
     );
     assert_eq!(
-        t.ana
-            .search(&format!("q=roofer&space={}&kind=thread", t.house))
-            .await,
+        search(
+            &mut t.ana,
+            &format!("q=roofer&space={}&kind=thread", t.house)
+        )
+        .await,
         pairs(&[("thread", house_title)])
     );
-    assert!(t.ana.search("q=roofer&from=2999-01-01").await.is_empty());
-    assert_eq!(t.ana.search("q=roofer&to=2999-01-01").await.len(), 4);
+    assert!(
+        search(&mut t.ana, "q=roofer&from=2999-01-01")
+            .await
+            .is_empty()
+    );
+    assert_eq!(search(&mut t.ana, "q=roofer&to=2999-01-01").await.len(), 4);
     let (s, v) = t.ana.send("GET", "/search?q=roofer&kind=cost", None).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     let (s, _) = t.ana.send("GET", "/search?q=%20", None).await;
@@ -291,7 +251,7 @@ async fn search_finds_only_what_a_person_reads_now() {
             Some(json!({"remove_member": t.ben_id})),
         )
         .await;
-    assert!(t.ben.search("q=roofer").await.is_empty());
+    assert!(search(&mut t.ben, "q=roofer").await.is_empty());
     // Only the owner or the project's maker removes others; the last
     // member stays.
     let (s, _) =
@@ -434,7 +394,7 @@ async fn an_archived_project_is_read_only_and_still_found() {
         )
         .await;
     assert_eq!(
-        t.ben.search("q=gutters&kind=work_item").await,
+        search(&mut t.ben, "q=gutters&kind=work_item").await,
         pairs(&[("work_item", "")])
     );
 
@@ -563,7 +523,7 @@ async fn a_person_archives_a_thread_for_themselves_until_it_changes() {
     // Only for her: Ben keeps it. The search still finds it for both.
     assert!(!archived(&mut t.ben, &id).await);
     assert_eq!(t.ben.ok("GET", &path, None).await["archived"], false);
-    assert!(!t.ana.search("q=roofer").await.is_empty());
+    assert!(!search(&mut t.ana, "q=roofer").await.is_empty());
 
     // Back by hand; a second time changes nothing.
     for _ in 0..2 {

@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 
 use ether::local::call;
 use ether::{LocalRequest, LocalResponse, Node, Status};
-use ether_config::config::{NetworkKind, NodeConfig};
+use ether_config::config::NodeConfig;
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -44,13 +46,10 @@ impl World {
     }
 
     fn config(&self, spaces: &[&str]) -> NodeConfig {
-        let mut c = NodeConfig::new(
+        test_node::config(
             self.tmp.path().join("referee"),
             spaces.iter().map(|s| s.to_string()).collect(),
-            NetworkKind::Direct,
-        );
-        c.http = "127.0.0.1:0".into();
-        c
+        )
     }
 
     fn member(&self, name: &str, spaces: Spaces) -> Membership {

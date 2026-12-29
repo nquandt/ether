@@ -16,7 +16,7 @@ cd "$(dirname "$0")/../.."
 # - A new feature crate: add its name to the line `slice`. Slices never depend
 #   on each other: what two of them need goes into a lower layer.
 # - `testkit` is for tests only: a [dev-dependencies] entry of a slice or higher.
-# - ether-http, ether-testkit and ether-e2e are not there yet.
+# - ether-http and ether-e2e are not there yet.
 layers='
 base     ether-data ether-core ether-api ether-os ether-lease ether-store ether-bucket ether-trust ether-mesh ether-http
 adapter  ether-git ether-sandbox ether-aca ether-sign-in ether-speech ether-release ether-supervisor

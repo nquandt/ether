@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use ether::Node;
 use ether::egress_gw::{self, NodeEgress};
 use ether::gateway::{self, Route as GwRoute, RunAudit};
-use ether_config::config::{EgressConfig, FeedHost, GatewayLimits, NetworkKind, NodeConfig};
+use ether_config::config::{EgressConfig, FeedHost, GatewayLimits};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, BackendKind, Project, Run};
 use ether_mesh::node_id;
@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::ado_feeds::{client, has, nupkg, tgz};
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const FEED: &str = "packages.example.com";
@@ -259,12 +260,7 @@ impl World {
             trust,
             cert: owner.certify(&body),
         };
-        let mut cfg = NodeConfig::new(
-            tmp.path().join("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
         cfg.slots = 0;
         cfg.egress = up.egress();
         let node = Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))

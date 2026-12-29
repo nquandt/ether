@@ -10,6 +10,7 @@ use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::test_node;
 use crate::tools::{Call, Client, World, s, start, world_with};
 
 const TOOL: &str = "ether_file_save";
@@ -119,6 +120,7 @@ async fn the_same_name_is_a_new_version() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn files_at_the_same_time_do_not_replace_each_other() {
+    let _grouped = test_node::grouped();
     let tmp = TempDir::new().unwrap();
     let mut w = world(&tmp).await;
     let run = &w.agent_run;

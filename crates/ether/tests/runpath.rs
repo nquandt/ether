@@ -42,6 +42,7 @@
 mod helpers;
 
 use crate::fake_entra;
+use crate::test_node;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -59,7 +60,7 @@ use ether::outbox::OPEN_PR;
 use ether::runner_protocol::Down;
 use ether::step_files::Scope;
 use ether_config::checkpoint::CheckpointKey;
-use ether_config::config::{NetworkKind, NodeConfig};
+use ether_config::config::NodeConfig;
 use ether_data::model::Query;
 use ether_data::types::{AuthorKind, EgressCall, GatewayCall, GitCall, Run, Thread, ThreadState};
 use ether_git::hosts::GitHosts;
@@ -870,12 +871,7 @@ async fn world_with(on: On, set: impl FnOnce(&mut NodeConfig)) -> World {
         deployment: "dep-1".into(),
         owners: vec![owner.id()],
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 1;
     cfg.sandbox = SandboxKind::Host;
     cfg.pr_poll_ms = 100;

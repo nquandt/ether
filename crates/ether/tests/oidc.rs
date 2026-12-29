@@ -27,7 +27,6 @@ use axum::response::IntoResponse;
 use axum::{Form, Json, Router};
 use data_encoding::{BASE64, BASE64URL_NOPAD};
 use ether::Node;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_mesh::node_id;
 use ether_sign_in::entra_sign_in::{EntraConfig, EntraCredential};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -36,6 +35,8 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const CLIENT: &str = "ether-test-client";
@@ -386,12 +387,7 @@ async fn start_node_with(tmp: &TempDir, entra: Option<EntraConfig>) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.entra = entra;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))

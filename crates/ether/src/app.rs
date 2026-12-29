@@ -83,8 +83,6 @@ pub struct App {
 }
 
 pub const CLAIM_LIFE_MS: u64 = 10 * 60 * 1000;
-/// A session expires this long after its last use.
-pub const SESSION_LIFE_MS: u64 = 30 * 24 * 3600 * 1000;
 /// A session in use is renewed at most once in this time.
 pub const SESSION_RENEW_MS: u64 = 24 * 3600 * 1000;
 /// A pairing request waits this long for an approval.

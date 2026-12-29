@@ -756,6 +756,7 @@ sequenceDiagram
 | The data crate: stored types, commands, queries, the index of recall and of the audit, small helpers. It has no network, no node and no HTTP | [crates/ether-data/](../crates/ether-data/src/lib.rs) |
 | The sandbox crate: the groups (microsandbox, Azure Container Apps, host for tests), the egress proxy, the images. It knows no node and no space; the node picks its groups from its settings in `node_group.rs` | [crates/ether-sandbox/](../crates/ether-sandbox/src/lib.rs), [crates/ether/src/node_group.rs](../crates/ether/src/node_group.rs) |
 | The core crate: the spaces (lease, store, the way to the leader), how a store is sealed, and `Core`: what each feature needs of the node. It has no HTTP, no Git host and no sandbox | [crates/ether-core/](../crates/ether-core/src/lib.rs) |
+| For the tests of a feature: a `Core` with no node, a person, an HTTP client | [crates/ether-testkit/](../crates/ether-testkit/src/lib.rs) |
 | The API crate: the types that the server and its clients share | [crates/ether-api/](../crates/ether-api/src/lib.rs) |
 | The client crate: the client of the HTTP API with its sign-in, and `ether chat` | [crates/ether-client/](../crates/ether-client/src/lib.rs) |
 | The config crate: `config.json`, the environment of a container, and the values in them. It has no node, no store and no HTTP server | [crates/ether-config/](../crates/ether-config/src/lib.rs) |
@@ -827,6 +828,16 @@ A crate depends only on crates of its own layer or of an earlier one. So a chang
 ### Code for one OS
 
 Code for one OS (`cfg(windows)`, `cfg(unix)`, `target_os`, `std::os::`) is only in `ether-os`, `ether-supervisor` and `ether-release`; the other crates call plain functions of `ether-os`. `ether-os` does not depend on the node. The CI job `lint` checks it, tests included ([os-boundary.sh](../.github/scripts/os-boundary.sh)). So a pull request runs on Linux, and also tests those three crates on Windows and macOS (job `os`) when it changes one of them ([changes.sh](../.github/scripts/changes.sh)). A release tag and a run by hand test every crate on every OS. The installer's plans for each OS ([crates/ether-install/src/install/](../crates/ether-install/src/install/mod.rs)) are data, not code for one OS: their tests check every OS's plan on Linux.
+
+### The tests of a feature
+
+A test of one feature starts no node. It uses [ether-testkit](../crates/ether-testkit/src/lib.rs):
+
+- **`core`** gives a `Core` that leads the deployment space, the team space and each other space that the test asks for. The bucket is in memory, and a start takes about 20 ms. `core_on` takes another bucket.
+- **`person`** stores a person with a session, with the same code as the node (`ether-core/src/people.rs`).
+- **`Client`** calls the router of the feature, with no socket or through one that `serve` opens. **`until`** waits for a state.
+
+What it does not have: a lease, a second node, the gateway, the loops of the node. A test of these starts a node, in `crates/ether/tests`. Only tests use `ether-testkit`, and it never depends on `ether`.
 
 ### What a pull request tests
 

@@ -4,12 +4,14 @@
 //! process.
 
 use ether::Node;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_lease::{Cond, FolderStore, LeaseRecord, ObjectStore};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+#[path = "support/test_node.rs"]
+mod test_node;
 
 const T0: u64 = 1_800_000_000;
 const LEASE: &str = "spaces/default/lease";
@@ -30,8 +32,7 @@ async fn a_new_copy_waits_for_the_old_one_with_a_released_lease() {
         cert: owner.certify(&body),
     };
     let store = tmp.path().join("referee");
-    let mut cfg = NodeConfig::new(store.clone(), vec!["default".into()], NetworkKind::Direct);
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(store.clone(), vec!["default".into()]);
     cfg.slots = 0;
     // The lease does not run out in this test.
     cfg.space_lease_ms = 3_600_000;

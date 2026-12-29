@@ -122,7 +122,7 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
         }
     }
     let spaces: Vec<String> = get(env, "ETHER_SPACES")
-        .unwrap_or_else(|| crate::config::DEFAULT_SPACE.into())
+        .unwrap_or_else(|| ether_data::model::DEFAULT_SPACE.into())
         .split(',')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())

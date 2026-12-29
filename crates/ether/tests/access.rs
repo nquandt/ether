@@ -7,7 +7,6 @@
 //! with `Node::sync_people`, so no test waits for a timer.
 
 use ether::Node;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{Deployment, Person};
 use ether_mesh::node_id;
@@ -15,6 +14,8 @@ use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot}
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -100,12 +101,7 @@ impl World {
             trust: self.trust.clone(),
             cert: self.owner.certify(&body),
         };
-        let mut cfg = NodeConfig::new(
-            self.tmp.path().join("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(self.tmp.path().join("referee"), vec!["default".into()]);
         cfg.slots = 0;
         Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
             .await
@@ -786,6 +782,7 @@ async fn a_thread_uses_the_agent_that_the_person_chose() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_runs_of_a_project_have_their_own_numbers() {
+    let _grouped = test_node::grouped();
     let w = World::new();
     let node = w.start("node-a").await;
     let (mut ana, _, rook) = team(&node).await;

@@ -14,7 +14,6 @@ use ether::runner_protocol::Down;
 use ether::step_files::Scope;
 use ether::store_key::PIN;
 use ether_config::checkpoint::CheckpointKey;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::Project;
 use ether_mesh::node_id;
@@ -23,6 +22,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use crate::nodeloss::until;
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const DEP: &str = "dep-1";
@@ -59,8 +59,7 @@ impl World {
                 .owner
                 .certify(&CertBody::new(DEP, &id, name, Spaces::All, T0)),
         };
-        let mut cfg = NodeConfig::new(self.dir("store"), vec![SPACE.into()], NetworkKind::Direct);
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(self.dir("store"), vec![SPACE.into()]);
         cfg.slots = 0;
         cfg.space_lease_ms = 3_000;
         // As a container: the key comes from the settings or from a node.

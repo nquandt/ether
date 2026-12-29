@@ -38,7 +38,6 @@ use ether::Node;
 use ether_client::chat::{Chat, Options, Place, listen};
 use ether_client::chat_session;
 use ether_client::client::{Api, ClientFile, Login};
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::Backend;
 use ether_git::hosts::GitHosts;
@@ -48,6 +47,8 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const GUARD: Duration = Duration::from_secs(40);
@@ -234,12 +235,7 @@ async fn world() -> World {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     // Free slots: a queued run would start.
     cfg.slots = 0;
     cfg.git_hosts = GitHosts {

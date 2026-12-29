@@ -14,7 +14,6 @@ use axum::{Json, Router};
 use ether::Node;
 use ether::triggers::GitHosts as AppHosts;
 use ether::work_source::{EVERY_MS, tick_with};
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::util::iso_of;
 use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
@@ -22,6 +21,8 @@ use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot}
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const T: u64 = 1_700_000_000_000;
@@ -223,12 +224,7 @@ async fn start_node(tmp: &Path) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.join("referee"), vec!["default".into()]);
     // The test reads when it wants, and no run starts.
     cfg.slots = 0;
     cfg.scheduler = false;

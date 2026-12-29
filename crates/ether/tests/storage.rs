@@ -16,13 +16,15 @@
 
 use ether::Node;
 use ether_bucket::{Bucket, Location};
-use ether_config::config::{NetworkKind, NodeConfig};
+use ether_config::config::NodeConfig;
 use ether_lease::{LeaseRecord, ObjectStore};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -91,12 +93,7 @@ fn setup(tmp: &TempDir) -> Setup {
     };
     // The node starts from a config on disk, as `ether run` does, so the
     // move switches that file.
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.save(&dir).unwrap();
     Setup { dir, member, owner }
@@ -113,8 +110,7 @@ async fn second_node(tmp: &TempDir, s: &Setup, referee: Location) -> Node {
         trust: s.member.trust.clone(),
         cert: s.owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(referee, vec!["default".into()], NetworkKind::Direct);
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(referee, vec!["default".into()]);
     cfg.slots = 0;
     cfg.save(&dir).unwrap();
     let key = s.dir.join("storage.key");

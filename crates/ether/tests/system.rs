@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use ether::local::call;
 use ether::{LocalRequest, LocalResponse, Node};
-use ether_config::config::{NetworkKind, NodeConfig, ServiceKind};
+use ether_config::config::{NodeConfig, ServiceKind};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{Backend, Run, RunState};
 use ether_install::update::NodeUpdate;
@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::fake_entra::{self, ADMIN, Browser, USERS};
+use crate::test_node;
 
 const ANA_OID: &str = "11111111-1111-4111-8111-111111111111";
 const BEN_OID: &str = "22222222-2222-4222-8222-222222222222";
@@ -62,12 +63,7 @@ impl World {
             },
             cert: self.owner.certify(&body),
         };
-        let mut cfg = NodeConfig::new(
-            self.tmp.path().join("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(self.tmp.path().join("referee"), vec!["default".into()]);
         cfg.slots = 0;
         set(&mut cfg);
         Node::start(&dir, &cfg, Some(member), ManualWall::new(self.now))

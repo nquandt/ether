@@ -6,7 +6,7 @@
 
 use ether::Node;
 use ether::gateway::{self, Route, RunAudit};
-use ether_config::config::{GatewayLimits, NetworkKind, NodeConfig};
+use ether_config::config::GatewayLimits;
 use ether_data::tool_types::{CardState, ToolCall, ToolCard, ToolResult};
 use ether_data::types::{BackendKind, Message, Person, Project, Run, Thread, WorkItem};
 use ether_mesh::node_id;
@@ -14,6 +14,8 @@ use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot}
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -76,12 +78,7 @@ pub async fn start(tmp: &TempDir, name: &str, owner: &OwnerKey, seal: Option<boo
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.seal_store = seal;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
@@ -739,6 +736,7 @@ async fn a_small_write_to_other_people_needs_a_card() {
 /// calls it with a new ID of the harness: one work item, one answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_that_comes_again_makes_nothing_twice() {
+    let _grouped = test_node::grouped();
     let tmp = TempDir::new().unwrap();
     let mut w = world(&tmp).await;
     let run = w.agent_run.clone();

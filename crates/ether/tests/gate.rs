@@ -15,6 +15,7 @@ use data_encoding::BASE64;
 use ether::Node;
 use ether_config::checkpoint::CheckpointKey;
 use ether_config::config::{NetworkKind, NodeConfig, Roles};
+use ether_core::people::SESSION_COOKIE;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{Person, Session};
 use ether_data::util::sha256_hex;
@@ -186,7 +187,7 @@ fn at<'a>(http: &'a reqwest::Client, node: &Node) -> Ask<'a> {
 }
 
 fn cookie(token: &str) -> String {
-    format!("ether_session={token}")
+    format!("{SESSION_COOKIE}={token}")
 }
 
 const JSON: (&str, &str) = ("content-type", "application/json");

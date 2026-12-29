@@ -507,9 +507,6 @@ pub fn stop_bound(runs: Duration, drain: Duration) -> Duration {
     runs + drain * 2
 }
 
-/// The team space of a deployment.
-pub const DEFAULT_SPACE: &str = "default";
-
 fn default_http() -> String {
     "127.0.0.1:4747".into()
 }

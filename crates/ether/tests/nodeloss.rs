@@ -26,7 +26,6 @@ use std::time::{Duration, Instant};
 use ether::Node;
 use ether::runner::CONTINUE_MOVED;
 use ether::runner_protocol::{Checkpoint, CkptReason, Up};
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::model::{DEPLOYMENT, Query};
 use ether_data::types::{
     AuthorKind, Message as ThreadMessage, Person, Run, RunState, Step, StepKind, Thread,
@@ -49,6 +48,8 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const DEP: &str = "dep-1";
@@ -296,12 +297,7 @@ impl World {
         // runner, so the command only turns the runner path on.
         std::fs::write(dir.join("host-runner.json"), r#"["test-runner"]"#).unwrap();
         // One referee folder, which is also the bucket of both nodes.
-        let mut cfg = NodeConfig::new(
-            self.tmp.path().join("referee"),
-            vec![SPACE.into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(self.tmp.path().join("referee"), vec![SPACE.into()]);
         cfg.slots = 1;
         cfg.sandbox = SandboxKind::Host;
         cfg.space_lease_ms = 3_000;

@@ -19,7 +19,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use ether::Node;
 use ether::runner::{Runner, continues_pr};
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_data::types::{GitHost, Run, Thread, one_repo};
 use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
@@ -27,6 +26,8 @@ use ether_sandbox::harness::SandboxKind;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const BRANCH: &str = "ether/notes-abc123";
@@ -204,12 +205,7 @@ impl World {
             trust,
             cert: owner.certify(&body),
         };
-        let mut cfg = NodeConfig::new(
-            tmp.path().join("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
+        let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
         cfg.slots = 0;
         cfg.outbox = false;
         // The loop never comes round by itself: the test checks the PR.

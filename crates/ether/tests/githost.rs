@@ -45,7 +45,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use data_encoding::{BASE64, BASE64URL_NOPAD};
 use ether::Node;
-use ether_config::config::{NetworkKind, NodeConfig};
 use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
 use ether_sandbox::harness::SandboxKind;
@@ -70,6 +69,7 @@ fn pi_enabled() -> bool {
 // ---- The API client ----
 
 use crate::fake_azure::Trouble;
+use crate::test_node;
 
 struct Client {
     http: reqwest::Client,
@@ -840,12 +840,7 @@ async fn start_node(tmp: &Path, hosts: GitHosts) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.join("referee"), vec!["default".into()]);
     cfg.slots = 1;
     cfg.sandbox = SandboxKind::Host;
     cfg.pr_poll_ms = 100;
