@@ -54,8 +54,8 @@ use axum::response::{IntoResponse, Response};
 
 use crate::app::App;
 use crate::egress_ca::DeploymentCa;
-use crate::git_route::GitCred;
 use crate::github_public::{self, Kind};
+use crate::run_tokens::GitCred;
 use ether_config::config::{EgressConfig, FeedHost};
 use ether_config::github_public::{FILE_HOSTS, SIGNING_HOSTS};
 use ether_data::types::GitHost;
@@ -526,11 +526,11 @@ impl NodeEgress {
                 "the sandbox has no egress key".into(),
             );
         };
-        let Some(crate::gateway::EgressCaller {
+        let Some(crate::run_tokens::EgressCaller {
             token,
             sandbox,
             services,
-        }) = crate::gateway::token_of_egress(&key)
+        }) = crate::run_tokens::token_of_egress(&key)
         else {
             return refuse(
                 StatusCode::FORBIDDEN,
@@ -544,7 +544,7 @@ impl NodeEgress {
             );
         }
         let feeds = &self.app.private_feeds;
-        let reader = crate::gateway::run_of(&token).map(|(space, run)| Reader { space, run });
+        let reader = crate::run_tokens::run_of(&token).map(|(space, run)| Reader { space, run });
         let kind = kind_in(&call.host, &self.cfg);
         let private = match feeds
             .find(reader.as_ref(), &call.host, req.uri().path())
@@ -567,8 +567,8 @@ impl NodeEgress {
             );
         }
         // One route for each repository of the run.
-        let git =
-            crate::gateway::git_states(&token, crate::gateway::Caller::Egress).unwrap_or_default();
+        let git = crate::run_tokens::git_states(&token, crate::run_tokens::Caller::Egress)
+            .unwrap_or_default();
         let ctx = FilterCtx {
             sandbox: sandbox.clone(),
             run: git.first().and_then(|s| s.run()),
@@ -646,7 +646,7 @@ impl NodeEgress {
                 // The repository that the call is on; else the first one,
                 // whose rules refuse the call.
                 let path = req.uri().path().to_string();
-                let on = |s: &&Arc<crate::git_route::GitState>| {
+                let on = |s: &&Arc<crate::run_tokens::GitState>| {
                     s.route().public.as_deref().is_some_and(|p| {
                         matches!(git_tail(p, &call.host, &path), Ok(Some(_)))
                             || rest_allowed(p, &call.host, &Method::GET, &path).is_ok()
@@ -676,7 +676,7 @@ impl NodeEgress {
                         };
                         crate::git_route::serve_as(
                             &self.app,
-                            crate::gateway::Caller::Egress,
+                            crate::run_tokens::Caller::Egress,
                             Request::from_parts(head, body),
                         )
                         .await
@@ -733,7 +733,7 @@ impl NodeEgress {
         &self,
         token: &str,
         sandbox: &str,
-        git: &[Arc<crate::git_route::GitState>],
+        git: &[Arc<crate::run_tokens::GitState>],
         host: &str,
         req: Request,
     ) -> Result<Response, String> {
@@ -748,7 +748,7 @@ impl NodeEgress {
         let hosts = &self.app.credentials.git_hosts;
         let name = read.full_name();
         if let Kind::Git(target) = read.kind {
-            let st = crate::gateway::public_git(
+            let st = crate::run_tokens::public_git(
                 token,
                 &format!("{GITHUB}/{name}"),
                 &format!("{}/{name}.git", hosts.github_git()),
@@ -1001,7 +1001,7 @@ impl EgressHooks for NodeEgress {
             ));
         }
         let sandbox = rec.sandbox.clone();
-        crate::gateway::audit_egress(&sandbox, rec);
+        crate::run_tokens::audit_egress(&sandbox, rec);
     }
 }
 

@@ -22,13 +22,14 @@ all            ether ether-e2e ether-nodekit ether-config ether-core ether-data 
 none           ether-audit ether-speech ether-supervisor
 
 # The run path.
+run_tokens     ether-sandbox
 runner         ether-sandbox
 runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit
 owner          ether-sandbox ether-keys
 # ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
 # models, people and ado_feeds. A connection of ether-connections carries a
 # whole run in githost; the rest is in its own tests.
-githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-testkit
+githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-model-hosts ether-testkit
 reconcile      ether-sandbox ether-git ether-identity
 services       ether-sandbox
 egress         ether-sandbox ether-git ether-identity
@@ -58,7 +59,7 @@ dictation      ether-dictation
 
 # The model calls of a run: the gateway of a node, with the tokens and the
 # checks of ether-models. The rest is in the tests of ether-models.
-models         ether-models ether-git ether-testkit ether-usage
+models         ether-models ether-model-hosts ether-git ether-testkit ether-usage
 
 # Notifications: what writes a notice, and the loop of the node. The rest is in
 # the tests of ether-notifications.

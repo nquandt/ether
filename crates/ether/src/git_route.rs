@@ -16,9 +16,9 @@
 //!   branch, a tag, a delete or push options. A refused push gets Git's own
 //!   report (`! [remote rejected] … (why)`) and never reaches the host.
 //! - Packs stream both ways. A push body is at most
-//!   [`GitLimits::max_push_bytes`] (413), a fetch answer at most
-//!   [`GitLimits::max_fetch_bytes`] (the stream is cut), and at most
-//!   [`GitLimits::max_open`] Git calls of a run are open at once (429).
+//!   `GitLimits::max_push_bytes` (413), a fetch answer at most
+//!   `GitLimits::max_fetch_bytes` (the stream is cut), and at most
+//!   `GitLimits::max_open` Git calls of a run are open at once (429).
 //! - Each call leaves a `gitcall` audit record ([`GitCall`]): the service,
 //!   the ref updates of a push, the bytes each way, the status and the
 //!   result, never a header or a body.
@@ -43,161 +43,15 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::mpsc;
 
 use crate::app::App;
-use crate::gateway::Record;
-use ether_data::parts::GitLimits;
-use ether_data::types::{GitCall, GitHost};
+use crate::run_tokens::{Caller, GitCred, GitState, Guard, Record};
+use ether_data::types::GitCall;
 
 /// The most bytes of a push read before its ref-update commands end.
 pub const MAX_COMMANDS: usize = 64 * 1024;
 /// The most bytes of a push answer kept to read the host's report.
 const MAX_REPORT: usize = 64 * 1024;
-
-/// What one run token may reach on the Git route.
-#[derive(Clone, Debug)]
-pub struct GitRoute {
-    /// The lease epoch of the run, for the audit.
-    pub epoch: u64,
-    /// The repository as the sandbox names it: `<host>/<owner>/<repo>`
-    /// (`<host>/<project>/<repo>` on Azure DevOps), with no `.git`.
-    pub name: String,
-    /// The real remote, for example `https://github.com/acme/app.git`.
-    pub upstream: String,
-    /// The URL that the sandbox clones when its calls to the Git host go
-    /// through the egress layer (`https://github.com/acme/app.git`,
-    /// `https://dev.azure.com/acme/proj/_git/app`); the layer maps a call on
-    /// it to this route. None: only the `/git/<run token>/` form.
-    pub public: Option<String>,
-    /// The run branch, the only branch that a push may update.
-    pub branch: String,
-    /// The run may push nothing: it helps another one (see
-    /// [`crate::helpers`]).
-    pub read_only: bool,
-    pub cred: GitCred,
-    /// The default and protected branches. None: asked of the host at the
-    /// first push and kept for the run.
-    pub guard: Option<Guard>,
-    /// More branches that are never pushed (a project's policy).
-    pub protected: Vec<String>,
-    pub limits: GitLimits,
-    /// The folder of the mirror cache, if it is on.
-    pub mirror: Option<PathBuf>,
-}
-
-impl GitRoute {
-    /// Reads of the public repository `name` at `upstream`: no credential,
-    /// no branch to push.
-    pub(crate) fn public_read(name: &str, upstream: &str) -> GitRoute {
-        GitRoute {
-            epoch: 0,
-            name: name.into(),
-            upstream: upstream.into(),
-            public: None,
-            branch: String::new(),
-            read_only: true,
-            cred: GitCred::Anonymous,
-            guard: None,
-            protected: Vec::new(),
-            limits: GitLimits::default(),
-            mirror: None,
-        }
-    }
-}
-
-/// Where the credential of a Git call comes from.
-#[derive(Clone)]
-pub enum GitCred {
-    /// None: a public repository, as anyone reads it.
-    Anonymous,
-    /// A fixed `Authorization` header value (tests, tools).
-    Header(String),
-    /// The identity that the run's sandbox acts as, and its Git connection,
-    /// looked up at each call ([`ether_identity::sandbox::token_for_sandbox`]), so a
-    /// token is renewed (an Entra token five minutes before it expires), a
-    /// removed connection ends the route, and any node of the deployment
-    /// can serve the call.
-    Conn {
-        host: GitHost,
-        sandbox: String,
-        repo: String,
-    },
-}
-
-impl std::fmt::Debug for GitCred {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            GitCred::Anonymous => f.write_str("Anonymous"),
-            GitCred::Header(_) => f.write_str("Header(…)"),
-            GitCred::Conn { host, repo, .. } => write!(f, "Conn({host:?}, {repo})"),
-        }
-    }
-}
-
-/// The branches that a run never pushes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Guard {
-    pub default_branch: String,
-    pub protected: Vec<String>,
-}
-
-/// The Git side of a live run token.
-pub struct GitState {
-    route: GitRoute,
-    open: Arc<AtomicU32>,
-    seq: Arc<AtomicU64>,
-    guard: tokio::sync::OnceCell<Guard>,
-    audit: Option<(mpsc::UnboundedSender<Record>, String)>,
-}
-
-impl GitState {
-    /// The route.
-    pub(crate) fn route(&self) -> &GitRoute {
-        &self.route
-    }
-
-    /// The run of the route, if it has an audit.
-    pub(crate) fn run(&self) -> Option<String> {
-        self.audit.as_ref().map(|(_, r)| r.clone())
-    }
-
-    pub(crate) fn new(
-        route: GitRoute,
-        calls: u64,
-        audit: Option<(mpsc::UnboundedSender<Record>, String)>,
-    ) -> GitState {
-        GitState {
-            route,
-            open: Arc::new(AtomicU32::new(0)),
-            seq: Arc::new(AtomicU64::new(calls)),
-            guard: tokio::sync::OnceCell::new(),
-            audit,
-        }
-    }
-
-    /// The same run's reads of a public repository: its limits and its
-    /// counts, and nothing else of its route.
-    pub(crate) fn public_read(&self, name: &str, upstream: &str) -> GitState {
-        self.sibling(GitRoute {
-            epoch: self.route.epoch,
-            limits: self.route.limits,
-            ..GitRoute::public_read(name, upstream)
-        })
-    }
-
-    /// The route of another repository of the same run: the same counts and
-    /// the same audit.
-    pub(crate) fn sibling(&self, route: GitRoute) -> GitState {
-        GitState {
-            route,
-            open: self.open.clone(),
-            seq: self.seq.clone(),
-            guard: tokio::sync::OnceCell::new(),
-            audit: self.audit.clone(),
-        }
-    }
-}
 
 // ---- The path ----
 
@@ -629,19 +483,19 @@ fn also(rest: &[Arc<GitState>]) -> String {
 
 /// The handler of `/git/<run token>/...` on the gateway listener.
 pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
-    serve_as(&app, crate::gateway::Caller::Http, req).await
+    serve_as(&app, Caller::Http, req).await
 }
 
 /// One Git call on the route, from `caller`: a plain `/git` call on the
 /// gateway listener, or a call that came over a runner connection.
-pub(crate) async fn serve_as(app: &App, caller: crate::gateway::Caller, req: Request) -> Response {
+pub(crate) async fn serve_as(app: &App, caller: Caller, req: Request) -> Response {
     // The raw path, not decoded.
     let raw = req.uri().path().to_string();
     let query = req.uri().query().map(String::from);
     let Some((token, rest)) = raw.strip_prefix("/git/").and_then(|r| r.split_once('/')) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let all = match crate::gateway::git_states(token, caller) {
+    let all = match crate::run_tokens::git_states(token, caller) {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -1452,6 +1306,8 @@ pub async fn serve_bare(root: &Path, req: Request, allow_push: bool) -> Response
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run_tokens::GitRoute;
+    use ether_data::parts::GitLimits;
 
     const A: &str = "1111111111111111111111111111111111111111";
     const B: &str = "2222222222222222222222222222222222222222";

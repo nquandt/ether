@@ -163,7 +163,7 @@ pub fn open(spec: &RemoteSpec, layer: &Layer, sb: &SandboxRef) -> Option<Open> {
         Trust::File(f) => env.insert("ETHER_EGRESS_CA_FILE".into(), f.clone()),
     };
     let key = Secret::new(crate::egress_gw::new_key());
-    if !crate::gateway::bind_services(&spec.gateway_token, key.expose(), &vm.name, &sb.name) {
+    if !crate::run_tokens::bind_services(&spec.gateway_token, key.expose(), &vm.name, &sb.name) {
         eprintln!("[{}] the run token is not live: no Docker", vm.name);
         return None;
     }

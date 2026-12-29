@@ -659,7 +659,7 @@ impl Remote {
             // The egress key of the run's last owner is dead: a new one. A
             // failure costs the ruled hosts, not the run.
             if let Some(e) = &spec.egress {
-                crate::gateway::bind_egress(&spec.gateway_token, e.key.expose(), &sb.name);
+                crate::run_tokens::bind_egress(&spec.gateway_token, e.key.expose(), &sb.name);
                 if let Err(e) = spec
                     .group
                     .set_egress(&sb, &layer.policy(Some(&e.key)))
@@ -693,7 +693,7 @@ impl Remote {
             });
         }
         if let Some(e) = &spec.egress
-            && !crate::gateway::bind_egress(&spec.gateway_token, e.key.expose(), &name)
+            && !crate::run_tokens::bind_egress(&spec.gateway_token, e.key.expose(), &name)
         {
             return Err("the run token is not live".into());
         }
@@ -884,7 +884,7 @@ impl Remote {
                     (e.key.clone(), tokio::time::Instant::now())
                 }
             };
-            if !crate::gateway::bind_egress(&spec.gateway_token, key.expose(), &r.sb.name) {
+            if !crate::run_tokens::bind_egress(&spec.gateway_token, key.expose(), &r.sb.name) {
                 return Err("the run token is not live".into());
             }
             // After the bind: its key hangs on the one of the sandbox.

@@ -13,7 +13,8 @@ use ether_data::model::{Cmd, DEFAULT_SPACE};
 use ether_data::types::{ActsAs, GitHost, Project};
 use ether_git::device_flow::SignInState;
 use ether_mesh::node_id;
-use ether_models::copilot::{CopilotHosts, start_sign_in};
+use ether_model_hosts::copilot::CopilotHosts;
+use ether_models::copilot::start_sign_in;
 use ether_notifications::testing::{InboxWorld, inbox_contract};
 use ether_people::testing::{LeavingWorld, leaving_contract};
 use ether_testkit::{core, person, serve};
@@ -551,7 +552,7 @@ async fn the_other_features_keep_the_contract_of_a_removal() {
     .unwrap();
     app.spaces.insert(DEFAULT_SPACE, &project).await.unwrap();
     let copilot_waits = |p: &str| {
-        let sign_in = app.models.copilot.status(p);
+        let sign_in = app.models.sign_ins.status(p);
         sign_in.is_some_and(|s| s.state == SignInState::Pending)
     };
     let world = LeavingWorld {

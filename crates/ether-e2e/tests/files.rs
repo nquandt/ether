@@ -5,9 +5,9 @@
 
 use data_encoding::BASE64;
 use ether::Node;
-use ether::gateway::{self, Route, RunAudit};
-use ether_config::config::GatewayLimits;
+use ether::run_tokens::{self, Route, RunAudit};
 use ether_data::model::DEPLOYMENT;
+use ether_data::parts::GatewayLimits;
 use ether_data::saved_files::SavedFile;
 use ether_data::tool_types::ToolCall;
 use ether_data::types::{BackendKind, Person, Run, Thread};
@@ -58,12 +58,12 @@ impl Call {
             recall: None,
         };
         let audit = RunAudit {
-            app: w.node.app().clone(),
+            core: w.node.app().core.clone(),
             space: space.clone(),
             run: run.clone(),
             calls: 0,
         };
-        gateway::open_run(&token, route, GatewayLimits::default(), audit);
+        run_tokens::open_run(&token, route, GatewayLimits::default(), audit);
         Call {
             url: format!("http://{}/gw/{token}", w.node.gateway()),
             space,

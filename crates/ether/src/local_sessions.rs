@@ -9,9 +9,9 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use ether_api::helpers::TAKE;
 use ether_api::local::LocalModel;
-use ether_config::config::GatewayLimits;
 use ether_core::Core;
 use ether_core::spaces::{Res, SpaceError};
+use ether_data::parts::GatewayLimits;
 use ether_data::types::{ActsAs, Backend, Run};
 use ether_http::{Fail, Gate};
 use ether_local_sessions::{Calls, Limits, LocalSessions, Tools, Used};
@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::gateway;
 use crate::helpers;
+use crate::run_tokens;
 use ether_data::tool_types::Who;
 use ether_recall::No;
 use ether_tools::registry;
@@ -70,7 +71,7 @@ impl ether_local_sessions::Gateway for Runs {
             backend: be.id.clone(),
             backend_name: be.name.clone(),
             model: model.into(),
-            entry: ether_models::pi_models::entry(
+            entry: ether_model_hosts::pi_models::entry(
                 route.kind,
                 route.provider.as_deref(),
                 api,
@@ -87,14 +88,14 @@ impl ether_local_sessions::Gateway for Runs {
         route.recall = Some(c.person.into());
         let mut limits = app.gateway_limits;
         limits.max_calls = c.most;
-        let audit = gateway::RunAudit {
-            app,
+        let audit = run_tokens::RunAudit {
+            core: app.core.clone(),
             space: c.run.space.clone(),
             run: c.run.id.clone(),
             calls: c.earlier.last().map_or(0, |e| e.seq),
         };
-        gateway::open_run(c.token, route, limits, audit);
-        gateway::meter(c.token).start(gateway::prices(c.backend), c.run.counted, c.earlier);
+        run_tokens::open_run(c.token, route, limits, audit);
+        run_tokens::meter(c.token).start(gateway::prices(c.backend), c.run.counted, c.earlier);
         Ok(())
     }
 
@@ -113,12 +114,12 @@ impl ether_local_sessions::Gateway for Runs {
                 return StatusCode::NOT_FOUND.into_response();
             };
             *req.uri_mut() = uri;
-            gateway::serve(&app, gateway::Caller::Http, req, gone).await
+            gateway::serve(&app, run_tokens::Caller::Http, req, gone).await
         })
     }
 
     fn used(&self, token: &str, run: &Run) -> Used {
-        let b = gateway::meter(token).book(run.tokens, run.counted, None);
+        let b = run_tokens::meter(token).book(run.tokens, run.counted, None);
         Used {
             tokens: b.tokens,
             cents: b.cents,
@@ -127,7 +128,7 @@ impl ether_local_sessions::Gateway for Runs {
     }
 
     fn close<'a>(&'a self, token: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(gateway::finish(token))
+        Box::pin(run_tokens::finish(token))
     }
 }
 

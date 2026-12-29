@@ -20,9 +20,10 @@ use ether::Node;
 use ether::egress_gw::{
     self, Credential, CredentialSource, GitConnections, NodeEgress, Purpose, RuledSandbox,
 };
-use ether::gateway::{self, Route as GwRoute, RunAudit};
-use ether_config::config::{EgressConfig, FeedHost, GatewayLimits};
+use ether::run_tokens::{self, Route as GwRoute, RunAudit};
+use ether_config::config::{EgressConfig, FeedHost};
 use ether_data::model::DEPLOYMENT;
+use ether_data::parts::GatewayLimits;
 use ether_data::types::{ActsAs, Agent, AgentIdSetup, BackendKind, GitAuth, GitConn, GitHost};
 use ether_feeds::AdoIdentity;
 use ether_feeds::testing::{FakeAzure, STORE, identity_contract, tgz};
@@ -79,7 +80,7 @@ fn allow(list: &str) -> EgressConfig {
 fn open_run(node: &Node, sandbox: &str) -> String {
     // The tests share the gateway's table of runs.
     let token = format!("ado-feeds-{}", egress_gw::new_key());
-    gateway::open_run(
+    run_tokens::open_run(
         &token,
         GwRoute {
             kind: BackendKind::Echo,
@@ -93,14 +94,14 @@ fn open_run(node: &Node, sandbox: &str) -> String {
         },
         GatewayLimits::default(),
         RunAudit {
-            app: node.app().clone(),
+            core: node.app().core.clone(),
             space: "default".into(),
             run: format!("run-{sandbox}"),
             calls: 0,
         },
     );
     let key = egress_gw::new_key();
-    assert!(gateway::bind_egress(&token, &key, sandbox));
+    assert!(run_tokens::bind_egress(&token, &key, sandbox));
     key
 }
 

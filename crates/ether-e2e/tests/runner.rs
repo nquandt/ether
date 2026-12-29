@@ -15,10 +15,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use ether::Node;
-use ether::gateway::{self, Route, RunAudit};
+use ether::run_tokens::{self, Route, RunAudit};
 use ether::runner_conn::{self, Expect, Incoming, Pins, RunnerConn};
 use ether_api::tools::Tool;
-use ether_config::config::GatewayLimits;
+use ether_data::parts::GatewayLimits;
 use ether_data::types::{BackendKind, GatewayCall};
 use ether_mesh::node_id;
 use ether_runner_protocol::{Checkpoint, CkptReason, Down, Stage, Up};
@@ -131,7 +131,7 @@ async fn a_run_over_the_runner_connection() {
     let gw_token = "runner-e2e-gateway-token";
     let runner_token = "runner-e2e-runner-token-1";
 
-    gateway::open_run(
+    run_tokens::open_run(
         gw_token,
         Route {
             kind: BackendKind::Echo,
@@ -149,7 +149,7 @@ async fn a_run_over_the_runner_connection() {
             max_request_bytes: 1 << 20,
         },
         RunAudit {
-            app: node.app().clone(),
+            core: node.app().core.clone(),
             space: "default".into(),
             run: run.into(),
             calls: 0,
@@ -509,7 +509,7 @@ async fn a_run_over_the_runner_connection() {
     assert_eq!(main.status(), StatusCode::NOT_FOUND);
 
     // Each model call of the turn left an audit record.
-    gateway::finish(gw_token).await;
+    run_tokens::finish(gw_token).await;
     let recs: Vec<GatewayCall> = node
         .app()
         .spaces
