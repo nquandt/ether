@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
-pub use ether_api::certs::*;
+use ether_api::certs::*;
 use ether_bucket::Bucket;
 use ether_lease::{Cond, ObjectStore};
 use ether_mesh::{Cert, CertBody};
@@ -33,8 +33,9 @@ use serde::{Deserialize, Serialize};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{ApiError, Fail, Me, R, bad, forbidden, not_found};
+use crate::api::{Fail, Me, R, bad, forbidden, not_found};
 use crate::app::App;
+use ether_api::setup::ApiError;
 
 /// A node with the owner key renews this long before the end, so the Inbox
 /// has nothing to warn about.
@@ -214,7 +215,7 @@ async fn put(referee: &Bucket, node: &str, cert: &Cert) -> Result<(), String> {
 }
 
 fn unavailable(e: String) -> Fail {
-    crate::spaces::SpaceError::Unavailable(e).into()
+    ether_core::spaces::SpaceError::Unavailable(e).into()
 }
 
 /// The owner key in the data folder of a node, if there is one for `trust`.
@@ -230,7 +231,7 @@ fn owner_key(dir: &Path, trust: &TrustRoot) -> Option<OwnerKey> {
 /// logged: the node then starts, or not, with what it has.
 pub async fn at_start(
     dir: &Path,
-    cfg: &crate::NodeConfig,
+    cfg: &ether_config::config::NodeConfig,
     given: Option<Membership>,
     wall: &impl Wall,
 ) -> Option<Membership> {
@@ -268,7 +269,7 @@ pub async fn at_start(
             if (&b.node, &b.name, &b.spaces) == (&body.node, &body.name, &body.spaces)
                 && b.expires > body.expires =>
         {
-            crate::log_line(&format!("the certificate of {} is renewed", b.name));
+            ether_data::log::log_line(&format!("the certificate of {} is renewed", b.name));
             Some(Membership {
                 trust: current.trust,
                 cert,
@@ -281,7 +282,7 @@ pub async fn at_start(
 /// Reads the renewed certificate from the referee before the node runs.
 async fn find(
     dir: &Path,
-    cfg: &crate::NodeConfig,
+    cfg: &ether_config::config::NodeConfig,
     body: &CertBody,
 ) -> Result<Option<Cert>, String> {
     let url = cfg.base_url.as_deref().unwrap_or_default();
@@ -326,7 +327,7 @@ pub async fn take(app: &App) -> Result<bool, String> {
     };
     let new = app.spaces.mesh().renew(&cert).map_err(|e| e.to_string())?;
     if new {
-        crate::log_line("this node uses its renewed certificate");
+        ether_data::log::log_line("this node uses its renewed certificate");
         app.updater.wake.notify_one();
     }
     Ok(new)
@@ -359,7 +360,7 @@ pub async fn renew_by_key(app: &App) -> Result<usize, String> {
             .renew(mesh.trust(), &c.cert, now)
             .map_err(|e| e.to_string())?;
         if store(app, &cert).await.map_err(|e| e.parts().1)? {
-            crate::log_line(&format!("the certificate of {} is renewed", c.name));
+            ether_data::log::log_line(&format!("the certificate of {} is renewed", c.name));
             done += 1;
         }
     }

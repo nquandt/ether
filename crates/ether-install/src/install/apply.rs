@@ -9,9 +9,10 @@ use ether_trust::{CertBody, Membership, OwnerKey, Recovery, Spaces, SystemWall, 
 use futures_util::StreamExt;
 use tokio::io::AsyncWriteExt;
 
-use super::{MsbSource, Os, Plan, Step, edit_config, msb};
+use super::{MsbSource, Plan, Step, edit_config, msb};
 use crate::Error;
 use ether_config::{NetworkKind, NodeConfig};
+use ether_os::Os;
 
 /// Applies the steps in order and stops at the first one that fails (a
 /// command marked `may_fail` only warns).

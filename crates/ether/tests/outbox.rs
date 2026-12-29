@@ -17,15 +17,14 @@ use axum::extract::{Json, Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use ether::GitHosts;
-use ether::ado::Ado;
-use ether::github::Github;
-use ether::model::{Cmd, Model, NewEffect, Query as Q};
 use ether::outbox::{
     self, AddComment, CommentOn, Effect, Hosts, MAX_ATTEMPTS, OpenPr, SpaceIo, backoff,
 };
-use ether::runner::Host;
-use ether::types::{ActsAs, EventKind, GitHost, SourceRef};
+use ether_data::model::{Cmd, Model, NewEffect, Query as Q};
+use ether_data::types::{ActsAs, EventKind, GitHost, SourceRef};
+use ether_git::ado::Ado;
+use ether_git::github::Github;
+use ether_git::hosts::{GitHosts, Host};
 use ether_lease::MemStore;
 use ether_store::SpaceStore;
 use serde_json::{Value, json};
@@ -83,7 +82,7 @@ impl Leader {
         let g = self.store.lock().unwrap();
         let s = g.as_ref().unwrap();
         let seq = s.seq();
-        s.read(|c| Ok(ether::model::query(c, &q, seq)))
+        s.read(|c| Ok(ether_data::model::query(c, &q, seq)))
             .unwrap()
             .unwrap()
     }
@@ -842,7 +841,7 @@ async fn an_edit_checks_the_version_and_a_batch_is_all_or_nothing() {
     assert_eq!(v["name"], "App 1");
     // A stale version is refused and changes nothing.
     let err = write_now(&l, edit("Stale", Some(0))).unwrap_err();
-    assert!(err.contains(ether::model::CHANGED), "{err}");
+    assert!(err.contains(ether_data::model::CHANGED), "{err}");
     assert!(err.contains("is at version 1, not 0"), "{err}");
     assert_eq!(l.get("project", "prj_1")["name"], "App 1");
     // No version (an older client): the last write wins.
@@ -882,7 +881,7 @@ async fn an_edit_checks_the_version_and_a_batch_is_all_or_nothing() {
         },
     )
     .unwrap_err();
-    assert!(err.contains(ether::model::CHANGED), "{err}");
+    assert!(err.contains(ether_data::model::CHANGED), "{err}");
     assert!(l.get("inbox", "ib_1").is_null());
     assert!(l.rows().is_empty());
     assert_eq!(l.get("project", "prj_1")["version"], 2);

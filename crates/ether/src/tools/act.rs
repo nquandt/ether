@@ -9,17 +9,18 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use ether_api::file_names::clean;
+use ether_api::file_names::clean;
 
 use super::access::{Actor, Caller};
 use super::registry::Who;
-use super::types::*;
 use super::{No, Out, input, no};
 use crate::api;
-use crate::app::{App, key_id, now_ms};
-use crate::model::DEPLOYMENT;
-use crate::spaces::SpaceError;
-use crate::types::*;
+use crate::app::App;
+use ether_core::spaces::SpaceError;
+use ether_data::model::DEPLOYMENT;
+use ether_data::tool_types::*;
+use ether_data::types::*;
+use ether_data::util::{key_id, now_ms};
 
 /// A write as the node keeps it in a card and runs it. IDs, not names: what
 /// the person approves is what runs, also when a name changed since.
@@ -733,8 +734,8 @@ pub async fn comment(
         }
         false => None,
     };
-    let add = crate::model::Cmd::Batch {
-        cmds: vec![crate::model::insert_cmd(&c)],
+    let add = ether_data::model::Cmd::Batch {
+        cmds: vec![ether_data::model::insert_cmd(&c)],
         effects: effects.into_iter().collect(),
     };
     match app.spaces.write(team, add).await {

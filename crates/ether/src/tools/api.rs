@@ -12,11 +12,13 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use super::access::Actor;
-use super::types::*;
 use super::{No, act, cards};
 use crate::api::*;
-use crate::app::{App, new_id};
-use crate::types::{Run, Thread, WorkItem};
+use crate::app::App;
+use ether_api::setup::ApiError;
+use ether_data::tool_types::*;
+use ether_data::types::{Run, Thread, WorkItem};
+use ether_data::util::new_id;
 
 pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
@@ -44,7 +46,7 @@ async fn list_cards(State(app): S, Me(p): Me, Query(f): Query<CardFilter>) -> R<
     let mut list = match list.await {
         Ok(l) => l,
         // The person's own space can be paused while the team space is on.
-        Err(crate::spaces::SpaceError::Unavailable(_)) if f.thread.is_none() => Vec::new(),
+        Err(ether_core::spaces::SpaceError::Unavailable(_)) if f.thread.is_none() => Vec::new(),
         Err(e) => return Err(e.into()),
     };
     list.retain(|c| c.person == p.id);
@@ -105,7 +107,7 @@ async fn hand_over_chat(
 
 pub(crate) async fn readable_item(
     app: &App,
-    p: &crate::types::Person,
+    p: &ether_data::types::Person,
     id: &str,
 ) -> Result<(String, WorkItem), Fail> {
     let t = team(app).await?;
@@ -146,7 +148,7 @@ async fn add_comment(
     let made = act::comment(&app, &t, &item, &Actor::Person(p), &b.body, new_id("wc")).await;
     match made {
         Ok(c) => Ok(Json(c)),
-        Err(No::Error(w)) => Err(crate::spaces::SpaceError::Unavailable(w).into()),
+        Err(No::Error(w)) => Err(ether_core::spaces::SpaceError::Unavailable(w).into()),
         Err(No::Refused(w)) => Err(bad(w)),
         Err(No::Unknown) => Err(not_found("work item")),
     }
@@ -170,7 +172,7 @@ async fn tool_calls(
     let run = app.spaces.get::<Run>(&space, &id).await?;
     let run = run.ok_or_else(|| not_found("run"))?;
     may_read(&app, &p, run.project.as_deref()).await?;
-    let q = crate::model::Query::List {
+    let q = ether_data::model::Query::List {
         kind: "toolcall".into(),
         parent: Some(id),
         after: None,

@@ -1,8 +1,7 @@
 //! The node config, kept in `config.json` in the data folder.
 
-pub use ether_data::model::DEFAULT_SPACE;
-pub use ether_data::parts::GitLimits;
-pub use ether_git::hosts::GitHosts;
+use ether_data::parts::GitLimits;
+use ether_git::hosts::GitHosts;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};

@@ -24,7 +24,7 @@
 //! did anything with it; else it stays, as an item of Ether. A read that
 //! fails changes nothing: the page of the project says why it failed.
 
-pub use ether_git::work::{MAX_BODY, MAX_ITEMS, Open, Outside, OutsideComment, column, field};
+use ether_git::work::{MAX_BODY, Open, Outside, OutsideComment};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,16 +37,18 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{ApiError, Fail, Me, R, S, bad, forbidden, readable_project, writable};
-use crate::app::{App, key_id, now_ms};
-use crate::authors::{clip, one_line};
-use crate::html_text::escape;
-use crate::model::{Cmd, NewEffect, insert_cmd, patch_cmd};
-use crate::runner::Host;
-use crate::spaces::{Res, SpaceError};
-use crate::tools::types::WorkComment;
+use crate::api::{Fail, Me, R, S, bad, forbidden, readable_project, writable};
+use crate::app::App;
 use crate::triggers::{GitHosts, Source, assigned, thread_id};
-use crate::types::*;
+use ether_api::setup::ApiError;
+use ether_core::spaces::{Res, SpaceError};
+use ether_data::model::{Cmd, NewEffect, insert_cmd, patch_cmd};
+use ether_data::tool_types::WorkComment;
+use ether_data::types::*;
+use ether_data::util::{key_id, now_ms};
+use ether_git::events::{clip, one_line};
+use ether_git::hosts::Host;
+use ether_git::html_text::escape;
 
 /// The capability of a node that knows the routes of this module.
 pub const CAP_WORK_SOURCE: &str = "work-source/1";
@@ -85,7 +87,7 @@ fn item_id(project: &str, src: &WorkSource, number: u64) -> String {
 }
 
 /// A name of the project as a repository name has it, for the connection and
-/// for the comments ([`crate::ado::split`] reads the project from it).
+/// for the comments ([`ether_git::ado::split`] reads the project from it).
 fn repo_name(project: &str) -> String {
     let last = project.rsplit('/').next().unwrap_or(project);
     format!("{project}/{last}")
@@ -658,6 +660,7 @@ pub const CHANGE_THERE: &str = "this item comes from Azure DevOps: change its ti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_git::work::column;
 
     #[test]
     fn a_state_goes_to_the_column_of_its_category() {
@@ -683,9 +686,9 @@ mod tests {
 
     #[test]
     fn a_comment_goes_to_the_project_of_the_item() {
-        assert_eq!(crate::ado::split(&repo_name("Web App")).0, "Web App");
+        assert_eq!(ether_git::ado::split(&repo_name("Web App")).0, "Web App");
         let named = repo_name("acme/Web App");
-        assert_eq!(crate::ado::split(&named).0, "Web App");
-        assert_eq!(crate::ado::org_in(&named), Some("acme"));
+        assert_eq!(ether_git::ado::split(&named).0, "Web App");
+        assert_eq!(ether_git::ado::org_in(&named), Some("acme"));
     }
 }

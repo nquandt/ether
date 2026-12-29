@@ -22,9 +22,9 @@ use serde_json::json;
 use utoipa::ToSchema;
 
 use crate::app::App;
-use crate::model::{CHANGED, Cmd, DEPLOYMENT, Obj};
-use crate::spaces::{Res, SpaceError};
-use crate::types::{
+use ether_core::spaces::{Res, SpaceError};
+use ether_data::model::{CHANGED, Cmd, DEPLOYMENT, Obj};
+use ether_data::types::{
     ActsAs, Backend, Deployment, GitConn, GithubSignIn, MsAccount, OidcLogin, PairState, Pairing,
     Person, Project, Run, Schedule, Secret, Session, Thread, Trigger,
 };

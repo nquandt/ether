@@ -2,8 +2,6 @@
 //! live in the shared crate `ether-release` (the supervisor uses it too);
 //! this module adds what only the CLI needs.
 
-pub use ether_release::*;
-
 /// The time now in RFC 3339 (UTC, seconds).
 pub fn now_rfc3339() -> String {
     let t = time::OffsetDateTime::now_utc()

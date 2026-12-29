@@ -10,7 +10,6 @@ use std::io;
 use std::path::Path;
 
 use ether_install::folder::LocalInfo;
-pub use ether_install::folder::node_running;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
@@ -33,9 +32,9 @@ pub enum LocalRequest {
     StorageShow,
     /// Test a storage location (the CLI reads the credential from the
     /// environment, not from its arguments).
-    StorageTest(crate::storage::Candidate),
+    StorageTest(ether_api::storage::Candidate),
     /// Start moving the store to a location.
-    StorageMove(crate::storage::Candidate),
+    StorageMove(ether_api::storage::Candidate),
     /// Publish the issuer key of a new node (`ether issuer-key` on
     /// that node gives the text).
     StorageTrustKey(String),
@@ -61,9 +60,9 @@ pub enum LocalResponse {
         #[serde(default)]
         local_link: bool,
     },
-    Storage(Box<crate::storage::StorageInfo>),
-    StorageTest(crate::storage::CheckReport),
-    StorageMove(crate::storage::MoveState),
+    Storage(Box<ether_api::storage::StorageInfo>),
+    StorageTest(ether_api::storage::CheckReport),
+    StorageMove(ether_api::storage::MoveState),
     /// The issuer key of this node is published.
     Trusted {
         node: String,

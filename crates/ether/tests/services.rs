@@ -13,18 +13,20 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::extract::Request;
-use ether::config::{EgressConfig, FeedHost};
+use ether::Node;
 use ether::egress_gw::{self, NodeEgress};
 use ether::gateway::{self, Route as GwRoute};
-use ether::harness::SandboxKind;
 use ether::remote::{Acks, Listener, Remote, RemoteSpec, SandboxEgress, Trust};
 use ether::runner_protocol::{Stage, StageSetup};
-use ether::sandbox::egress::{EgressProxy, RuledCall};
-use ether::sandbox::fake::FakeGroup;
-use ether::sandbox::{self, LABEL_SERVES, SandboxGroup, SandboxRef, SandboxState, Secret, Size};
-use ether::types::BackendKind;
-use ether::{NetworkKind, Node, NodeConfig};
+use ether_config::config::{EgressConfig, FeedHost, NetworkKind, NodeConfig};
+use ether_data::types::BackendKind;
 use ether_mesh::node_id;
+use ether_sandbox::harness::SandboxKind;
+use ether_sandbox::sandbox::egress::{EgressProxy, RuledCall};
+use ether_sandbox::sandbox::fake::FakeGroup;
+use ether_sandbox::sandbox::{
+    self, LABEL_SERVES, SandboxGroup, SandboxRef, SandboxState, Secret, Size,
+};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use futures_util::{SinkExt, StreamExt};
 use tempfile::TempDir;
@@ -212,7 +214,10 @@ async fn the_first_connection_starts_the_services_vm_and_the_node_joins_the_two(
     let mut a = a.unwrap();
     let made = g.inspect(&vm).await.unwrap().unwrap();
     assert_eq!(made.label(LABEL_SERVES), Some(sb.name.as_str()));
-    assert_eq!(made.image.as_deref(), Some(ether::services::image()));
+    assert_eq!(
+        made.image.as_deref(),
+        Some(ether_sandbox::services_image::image())
+    );
 
     // Bytes go both ways; one half ends, and the other still goes on.
     let part = vec![7u8; 64 * 1024];
@@ -446,9 +451,12 @@ async fn an_agent_uses_docker_in_a_real_sandbox() {
     let proof = include_str!("../../../services/proof/engine.sh").replace("\r\n", "\n");
     let tmp = TempDir::new().unwrap();
     let node = start(&tmp).await;
-    let names: Vec<_> = ether::feeds::PRESETS.iter().map(|p| p.name).collect();
+    let names: Vec<_> = ether_config::feeds::PRESETS
+        .iter()
+        .map(|p| p.name)
+        .collect();
     let cfg = EgressConfig {
-        feeds: ether::feeds::parse(&names.join(",")).unwrap(),
+        feeds: ether_config::feeds::parse(&names.join(",")).unwrap(),
         ..Default::default()
     };
     let egress = NodeEgress::new(node.app().clone(), "dep-1", cfg.clone());
@@ -465,10 +473,10 @@ async fn an_agent_uses_docker_in_a_real_sandbox() {
     let token = "services-test-token-4";
     let run = format!("run-svc-{}", egress_gw::new_key()[..8].to_lowercase());
     let mut s = spec(&node, g.clone(), &run, token).await;
-    s.image = ether::sandbox_image::reference().into();
+    s.image = ether_sandbox::sandbox_image::reference().into();
     s.command = vec!["ether-runner".into()];
     s.egress = Some(SandboxEgress {
-        ruled: egress_gw::ruled_hosts(&cfg),
+        ruled: ether_config::ruled::ruled_hosts(&cfg),
         bypass: vec![],
         github: "none".into(),
         key: Secret::new(egress_gw::new_key()),

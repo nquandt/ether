@@ -188,7 +188,7 @@ pub async fn watch_elder(store: &impl ObjectStore, node: &str, me: &Ask, elder: 
     let late = tokio::time::timeout(ELDER, gone).await.is_err();
     elder.store(false, Ordering::SeqCst);
     if late && let Err(e) = change(store, node, |l| l.retain(|c| !c.yields_to(me))).await {
-        crate::log_line(&format!("the list of the copies of this node: {e}"));
+        ether_data::log::log_line(&format!("the list of the copies of this node: {e}"));
     }
 }
 
@@ -216,7 +216,7 @@ pub(crate) async fn run(store: &impl ObjectStore, node: &str, traffic: &Traffic,
                 if moved && !said {
                     match ask(store, node, me).await {
                         Ok(()) => said = true,
-                        Err(e) => crate::log_line(&format!("the hand-over request: {e}")),
+                        Err(e) => ether_data::log::log_line(&format!("the hand-over request: {e}")),
                     }
                 }
             }

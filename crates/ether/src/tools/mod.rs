@@ -11,8 +11,6 @@
 //! A tool that the run may not use and a tool that does not exist give the
 //! same answer.
 
-pub use ether_api::tools::title;
-pub use ether_data::tool_types as types;
 use std::time::Instant;
 
 use axum::http::StatusCode;
@@ -20,8 +18,9 @@ use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::app::{App, key_id, now_ms, sha256_hex};
-use crate::spaces::SpaceError;
+use crate::app::App;
+use ether_core::spaces::SpaceError;
+use ether_data::util::{key_id, now_ms, sha256_hex};
 
 pub mod access;
 pub mod act;
@@ -31,8 +30,9 @@ pub mod read;
 pub mod registry;
 
 use access::Caller;
-use registry::{CALL, PROPOSE, Row, SAVE, SEARCH};
-use types::*;
+use ether_api::tools::{CALL, PROPOSE, SAVE, SEARCH};
+use ether_data::tool_types::*;
+use registry::Row;
 
 /// Why a tool did not do it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,7 +199,7 @@ async fn call(app: &App, space: &str, run: &str, name: &str, body: &[u8]) -> Out
         // One record for a write that worked; each other call has its own.
         id: match write && !saves && out.is_ok() {
             true => key,
-            false => crate::app::new_id("tc"),
+            false => ether_data::util::new_id("tc"),
         },
         run: run.into(),
         thread: caller.run.thread.clone(),
@@ -248,6 +248,7 @@ async fn go(app: &App, c: &Caller, row: &'static Row, args: &Value, key: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_api::tools::title;
 
     #[test]
     fn each_tool_has_words_for_its_step() {

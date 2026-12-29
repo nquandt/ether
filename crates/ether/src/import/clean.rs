@@ -1,7 +1,7 @@
 //! The cleaner: finds secrets and personal data in the texts of a bundle
 //! ([`ether_api::secrets`]), and lists what stays, so that the person decides.
 
-pub use ether_api::secrets::text;
+use ether_api::secrets::text;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 

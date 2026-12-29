@@ -17,11 +17,13 @@ use axum::extract::{Json, Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use ether::harness::SandboxKind;
+use ether::Node;
 use ether::runner::{Runner, continues_pr};
-use ether::types::{GitHost, Run, Thread, one_repo};
-use ether::{GitHosts, NetworkKind, Node, NodeConfig};
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_data::types::{GitHost, Run, Thread, one_repo};
+use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
+use ether_sandbox::harness::SandboxKind;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -340,7 +342,7 @@ impl World {
 
     /// The PR loop reads the PR now; returns the PR of the run and checks
     /// that the thread shows the same.
-    async fn check(&self) -> ether::types::PrRef {
+    async fn check(&self) -> ether_data::types::PrRef {
         self.runner
             .check_pr(&self.space, &self.thread)
             .await
@@ -599,7 +601,7 @@ async fn a_comment_whose_author_could_not_be_checked_is_read_later() {
 impl World {
     /// Puts an object as an older version stored it.
     async fn put_raw(&self, space: &str, kind: &str, parent: Option<&str>, data: Value) {
-        let cmd = ether::model::Cmd::Put {
+        let cmd = ether_data::model::Cmd::Put {
             kind: kind.into(),
             id: data["id"].as_str().unwrap().into(),
             parent: parent.map(String::from),
@@ -626,7 +628,7 @@ async fn objects_of_an_older_version_go_on_with_their_branch_and_pr() {
     let (t, r) = (w.thread().await, w.run().await);
     let project = r.project.clone().unwrap();
     let app = w.node.app().clone();
-    let p: ether::types::Project = app.spaces.get(&w.space, &project).await.unwrap().unwrap();
+    let p: ether_data::types::Project = app.spaces.get(&w.space, &project).await.unwrap().unwrap();
     let pr = json!({"number": 1, "url": "https://github.example/team/app/pull/1",
         "title": "Notes", "branch": BRANCH, "state": "open", "checks": "none",
         "failed_checks": [], "review_comments": 0, "auto_fix": true, "head": "sha-1"});

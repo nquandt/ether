@@ -12,11 +12,10 @@
 use serde_json::json;
 
 use crate::app::App;
-use crate::model::{Cmd, DEPLOYMENT, Query};
-use crate::spaces::{Res, SpaceError};
-use crate::tools::types::{ToolCall, ToolCard};
-use crate::types::*;
-pub use ether_core::facts::{QUICK_LIFE_MS, expires_after};
+use ether_core::spaces::{Res, SpaceError};
+use ether_data::model::{Cmd, DEPLOYMENT, Query};
+use ether_data::tool_types::{ToolCall, ToolCard};
+use ether_data::types::*;
 
 /// The page context is cut to this many characters.
 pub const CONTEXT_MAX: usize = 200;
@@ -189,6 +188,7 @@ pub async fn keep(app: &App, space: &str, id: &str) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_core::facts::{QUICK_LIFE_MS, expires_after};
 
     fn chat(quick: bool, expires: Option<u64>) -> Thread {
         Thread {
@@ -233,9 +233,9 @@ mod tests {
         let t = chat(false, Some(5));
         assert!(!is_open(&t, 0));
         assert!(!is_expired(&t, u64::MAX));
-        assert_eq!(crate::model::Obj::parent(&t), None);
+        assert_eq!(ether_data::model::Obj::parent(&t), None);
         assert_eq!(
-            crate::model::Obj::parent(&chat(true, None)),
+            ether_data::model::Obj::parent(&chat(true, None)),
             Some(QUICK_PARENT)
         );
     }

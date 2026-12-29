@@ -39,7 +39,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Form, Json, Router};
 use data_encoding::{BASE64, BASE64URL_NOPAD};
-use ether::entra_sign_in::{EntraConfig, EntraCredential, TokenKeySource};
+use ether_sign_in::entra_sign_in::{EntraConfig, EntraCredential, TokenKeySource};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

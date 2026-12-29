@@ -15,9 +15,9 @@ use ether_data::util::hmac;
 use serde::{Deserialize, Serialize};
 
 use crate::app::App;
-use crate::model::{Cmd, DEPLOYMENT};
-use crate::spaces::{Res, SpaceError};
-use crate::types::Secret;
+use ether_core::spaces::{Res, SpaceError};
+use ether_data::model::{Cmd, DEPLOYMENT};
+use ether_data::types::Secret;
 
 /// The prefix of a signed runner token.
 pub const PREFIX: &str = "ert1";
@@ -126,8 +126,8 @@ async fn read_or_make(app: &App) -> Res<Vec<u8>> {
     }
     let s = Secret {
         id: KEY_ID.into(),
-        value: crate::app::random_hex(32),
-        created: crate::app::now_ms(),
+        value: ether_data::util::random_hex(32),
+        created: ether_data::util::now_ms(),
     };
     app.spaces
         .write(

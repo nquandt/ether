@@ -182,7 +182,7 @@ async fn download(
             .map_err(|e| format!("{}: {e}", at.display()))?;
         done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
     }
-    let sha = crate::release::hex(&hash.finalize());
+    let sha = ether_release::hex(&hash.finalize());
     if size != f.size || sha != f.sha256 {
         return Err(format!("{url} is not the file that Ether expects"));
     }

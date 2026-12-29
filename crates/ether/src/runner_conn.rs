@@ -66,7 +66,7 @@ use crate::runner_protocol::{
     Checkpoint, DOWN_TYPES, Down, Hello, Parsed, RefuseCode, START, TOOL_QUIET, Up, VERSIONS,
     parse_up,
 };
-use crate::types::{KeptSandbox, Run, RunState};
+use ether_data::types::{KeptSandbox, Run, RunState};
 
 /// The largest frame the node takes: a stage with a big session.
 pub const MAX_FRAME: usize = 80 << 20;

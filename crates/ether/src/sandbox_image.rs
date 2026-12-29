@@ -4,11 +4,11 @@
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
-pub use ether_sandbox::sandbox_image::*;
+use ether_sandbox::sandbox_image::*;
 use tokio::sync::watch;
 
 use crate::app::App;
-use crate::harness::SandboxKind;
+use ether_sandbox::harness::SandboxKind;
 
 /// The wait after a try that failed: 30 s, doubled each time, 10 minutes at
 /// most.
@@ -35,13 +35,13 @@ pub async fn fetch(
             Ok(()) => {
                 app.image_missing.store(false, SeqCst);
                 app.wake_runs.notify_one();
-                crate::log_line("the sandbox image is here: this node takes runs");
+                ether_data::log::log_line("the sandbox image is here: this node takes runs");
                 return;
             }
             Err(e) => {
                 let wait = wait_after(tries);
                 tries += 1;
-                crate::log_line(&format!(
+                ether_data::log::log_line(&format!(
                     "the sandbox image {} is missing ({e}). This node takes no runs. It tries again in {} s",
                     reference(),
                     wait.as_secs()

@@ -1,9 +1,9 @@
 //! The computers where a person can start a local session from the web app.
-//! This is the node's side; the computer's side is [`crate::chat_web`]. See
+//! This is the node's side; the computer's side is [`ether_client::chat_web`]. See
 //! `docs/design/local-sessions.md`.
 //!
 //! - A person turns it on at the computer (`ether chat web on`). Nothing here
-//!   can: the starter of that person ([`crate::chat_starter`]) says which
+//!   can: the starter of that person ([`ether_client::chat_starter`]) says which
 //!   folders there are, and looks at its own list again before each start.
 //! - Each request is one of the signed-in person, for their own space.
 //! - The starter keeps a request open. While it does, the computer is
@@ -31,12 +31,11 @@ use utoipa_axum::routes;
 
 use crate::api::{Fail, Me, R, S, bad, not_found};
 use crate::app::App;
-use crate::local_session::{
-    AWAY, BEAT, MAX_LABEL, MAX_TEXT, VOID, label, own_space, stream, thread_of,
-};
-use crate::types::Thread;
+use crate::local_session::{AWAY, BEAT, MAX_TEXT, label, own_space, stream, thread_of};
+use ether_api::local::{MAX_LABEL, VOID};
+use ether_data::types::Thread;
 
-pub use ether_api::computers::*;
+use ether_api::computers::*;
 
 /// The capability of a node with these routes (see [`crate::forward`]).
 pub const CAP_COMPUTERS: &str = "computers/1";

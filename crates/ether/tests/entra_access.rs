@@ -6,12 +6,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ether::Node;
 use ether::api::{MayStart, may_start};
-use ether::entra_sign_in::GRACE_MS;
 use ether::triggers::{GitHosts, tick_with};
-use ether::types::{ActsAs, Message, Run, Thread, ThreadState};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_data::types::{ActsAs, Message, Run, Thread, ThreadState};
 use ether_mesh::node_id;
+use ether_sign_in::entra_sign_in::GRACE_MS;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -63,7 +64,7 @@ impl World {
         let ahead = Arc::new(AtomicU64::new(0));
         let a = ahead.clone();
         node.app()
-            .set_clock(move || ether::app::now_ms() + a.load(Ordering::SeqCst));
+            .set_clock(move || ether_data::util::now_ms() + a.load(Ordering::SeqCst));
         World {
             base: format!("http://{}", node.http()),
             f,
@@ -229,7 +230,7 @@ async fn scheduled(ana: &mut Browser) -> (String, u64) {
     let (s, p) = ana.api("POST", "/projects", Some(p)).await;
     assert_eq!(s, 200, "{p}");
     let id = p["id"].as_str().unwrap().to_string();
-    let first = ether::app::now_ms() + DAY;
+    let first = ether_data::util::now_ms() + DAY;
     let hourly = json!({"name": "Report", "task": "Write it", "every_minutes": 60, "first": first});
     let path = format!("/projects/{id}/schedules");
     let (s, v) = ana.api("POST", &path, Some(hourly)).await;

@@ -12,12 +12,12 @@
 
 use std::sync::Arc;
 
-use ether_core::seal::no_key;
-pub use ether_core::seal::{Sealing, SpaceSealer, StoreKeys};
+use ether_core::seal::{Sealing, StoreKeys, no_key};
 use ether_lease::{Cond, ObjectStore, StoreError};
 use serde::{Deserialize, Serialize};
 
-use crate::checkpoint_key::{Keys, id_of};
+use crate::checkpoint_key::Keys;
+use ether_core::seal::id_of;
 
 /// The record in the referee.
 pub const PIN: &str = "store-key.json";
@@ -82,7 +82,7 @@ pub async fn settle<S: ObjectStore>(
             let data = serde_json::to_vec(&pin).expect("records serialize");
             match referee.put(PIN, &data, Cond::IfAbsent).await {
                 Ok(_) => {
-                    crate::log_line(&format!(
+                    ether_data::log::log_line(&format!(
                         "the store of this deployment is encrypted from now on (key {}). Without this key the data is lost: keep it",
                         pin.key
                     ));
@@ -123,8 +123,8 @@ pub fn parse_switch(v: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
     use crate::checkpoint_key::Sources;
-    use crate::step_files::CheckpointKey;
     use data_encoding::BASE64;
+    use ether_config::checkpoint::CheckpointKey;
     use ether_lease::MemStore;
     use ether_store::Sealer;
     use ether_trust::{CertBody, Spaces as Allowed};

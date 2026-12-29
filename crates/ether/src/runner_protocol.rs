@@ -7,7 +7,7 @@
 //! Changes are additive only: a new frame type or a new optional field. A
 //! frame of a type that a side does not know gets `unknown`.
 
-pub use ether_api::tools::Tool;
+use ether_api::tools::Tool;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -65,7 +65,7 @@ pub enum Up {
         state: SetupState,
         title: String,
         detail: Option<String>,
-        /// Which part of the start it is (see [`crate::start_steps`]). None
+        /// Which part of the start it is (see [`ether_data::start_steps`]). None
         /// from a runner before 0.1.21: the tools.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         what: Option<String>,

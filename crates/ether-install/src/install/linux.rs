@@ -29,7 +29,7 @@ pub fn systemd_quote(arg: &str) -> String {
 }
 
 pub fn user_unit_path(home: &Path) -> PathBuf {
-    super::Os::Linux.join(home, ".config/systemd/user/ether.service")
+    ether_os::Os::Linux.join(home, ".config/systemd/user/ether.service")
 }
 
 pub const SYSTEM_UNIT: &str = "/etc/systemd/system/ether.service";
@@ -265,8 +265,9 @@ pub fn uninstall(env: &Env, opts: &Options, layout: &Layout) -> Plan {
 #[cfg(test)]
 mod tests {
     use super::super::tests::env;
-    use super::super::{Os, install_plan, uninstall_plan};
+    use super::super::{install_plan, uninstall_plan};
     use super::*;
+    use ether_os::Os;
 
     #[test]
     fn the_system_unit_runs_as_ether_and_always_restarts() {

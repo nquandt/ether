@@ -48,19 +48,20 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{ApiError, Fail, R, S, bad, me_and_session, shows};
+use crate::api::{Fail, R, S, bad, me_and_session, shows};
 use crate::app::App;
-use crate::authors::clip;
-use crate::model::{Cmd, DEPLOYMENT, Obj, Query};
 use crate::notice::{About, Fate, Notice, look};
-use crate::spaces::{Res, SpaceError};
-use crate::tools::types::{CardState, ToolCard};
-use crate::types::{Agent, InboxItem, InboxKind, Person, Project, PushTo, Secret, Session};
+use ether_api::setup::ApiError;
+use ether_core::spaces::{Res, SpaceError};
+use ether_data::model::{Cmd, DEPLOYMENT, Obj, Query};
+use ether_data::tool_types::{CardState, ToolCard};
+use ether_data::types::{Agent, InboxItem, InboxKind, Person, Project, PushTo, Secret, Session};
+use ether_git::events::clip;
 
 /// An item waits this long: one that closes at once disturbs nobody.
 pub const DELAY_MS: u64 = 10_000;
 
-pub use ether_api::local::LATE_MS;
+use ether_api::local::LATE_MS;
 
 /// The time between two tries of an item that did not go out.
 const AGAIN_MS: u64 = 60_000;
@@ -286,7 +287,7 @@ async fn send(app: &App, key: &EcdsaKeyPair, to: &PushTo, id: &str, note: &Value
         getrandom::fill(&mut salt).map_err(|e| e.to_string())?;
         let body = encrypt(note.to_string().as_bytes(), &p256dh, &auth, &ours, &salt)?;
         // The time of the push service counts, so this is the wall clock.
-        let proof = proof(key, &url, crate::app::now_ms())?;
+        let proof = proof(key, &url, ether_data::util::now_ms())?;
         Ok((url, body, proof))
     };
     let (url, body, proof) = match message() {

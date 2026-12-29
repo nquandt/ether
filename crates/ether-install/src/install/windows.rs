@@ -481,8 +481,9 @@ pub fn uninstall(env: &Env, opts: &Options, layout: &Layout) -> Plan {
 #[cfg(test)]
 mod tests {
     use super::super::tests::env;
-    use super::super::{Os, install_plan, layout, uninstall_plan};
+    use super::super::{install_plan, layout, uninstall_plan};
     use super::*;
+    use ether_os::Os;
 
     #[test]
     fn the_service_runs_the_supervisor_as_local_system_and_restarts() {
@@ -800,7 +801,7 @@ mod tests {
     fn update_key_only_adds_the_key_to_the_supervisor() {
         let e = env(Os::Windows);
         let mut o = Options::new(Scope::System);
-        let (_, public) = crate::release::SigningKey::generate();
+        let (_, public) = ether_release::SigningKey::generate();
         o.update_key = Some(format!(" {public} "));
         let plan = install_plan(&e, &o).unwrap();
         assert_eq!(

@@ -22,10 +22,11 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use ether::harness::SandboxKind;
-use ether::model::{DEPLOYMENT, Query};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_data::model::{DEPLOYMENT, Query};
 use ether_mesh::node_id;
+use ether_sandbox::harness::SandboxKind;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};

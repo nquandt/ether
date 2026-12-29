@@ -14,9 +14,10 @@
 
 use std::collections::BTreeMap;
 
-use ether::client::{self, Api, ClientError, ClientFile, Login, Target};
 use ether::local::call;
-use ether::{LocalRequest, LocalResponse, NetworkKind, Node, NodeConfig};
+use ether::{LocalRequest, LocalResponse, Node};
+use ether_client::client::{self, Api, ClientError, ClientFile, Login, Target};
+use ether_config::config::{NetworkKind, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -182,8 +183,8 @@ async fn cli_login(w: &World, browser: &mut Browser) -> Login {
     login
 }
 
-fn folder_candidate(w: &World) -> ether::storage::Candidate {
-    ether::storage::Candidate {
+fn folder_candidate(w: &World) -> ether_api::storage::Candidate {
+    ether_api::storage::Candidate {
         location: w.tmp.path().join("elsewhere").display().to_string(),
         credential: None,
     }

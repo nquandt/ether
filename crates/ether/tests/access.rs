@@ -6,9 +6,10 @@
 //! Docker and no Pi). Each node's view of the people is brought up to date
 //! with `Node::sync_people`, so no test waits for a timer.
 
-use ether::model::DEPLOYMENT;
-use ether::types::{Deployment, Person};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::{Deployment, Person};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -706,7 +707,7 @@ async fn end_run(node: &Node, thread: &Value, spent_cents: i64) {
     let app = node.app();
     let run = thread["run"]["id"].as_str().unwrap();
     app.spaces
-        .patch::<ether::types::Run>(
+        .patch::<ether_data::types::Run>(
             "default",
             run,
             json!({"state": "done", "spent_cents": spent_cents}),
@@ -714,7 +715,7 @@ async fn end_run(node: &Node, thread: &Value, spent_cents: i64) {
         .await
         .unwrap();
     app.spaces
-        .patch::<ether::types::Thread>(
+        .patch::<ether_data::types::Thread>(
             "default",
             thread["thread"]["id"].as_str().unwrap(),
             json!({"state": "done"}),
@@ -828,7 +829,7 @@ async fn the_runs_of_a_project_have_their_own_numbers() {
     let run = second["run"]["id"].as_str().unwrap();
     node.app()
         .spaces
-        .patch::<ether::types::Run>(
+        .patch::<ether_data::types::Run>(
             "default",
             run,
             json!({"state": "running", "step": 6, "plan": [
@@ -876,7 +877,7 @@ async fn the_numbers_start_after_the_runs_of_an_older_version() {
             "lease_epoch": 0, "lease_until": 0, "repos": [], "spent_cents": 5, "tokens": 0,
             "question": null, "error": null, "activity": null, "started": 1, "updated": 2,
         });
-        let old: ether::types::Run = serde_json::from_value(old).unwrap();
+        let old: ether_data::types::Run = serde_json::from_value(old).unwrap();
         app.spaces.put("default", &old).await.unwrap();
     }
     let v = ana
@@ -1094,7 +1095,7 @@ async fn a_person_finds_a_project_and_asks_to_join() {
     let id = i["id"].as_str().unwrap();
     node.app()
         .spaces
-        .patch::<ether::types::InboxItem>("default", id, json!({"resolved": 1}))
+        .patch::<ether_data::types::InboxItem>("default", id, json!({"resolved": 1}))
         .await
         .unwrap();
     ben.ok("POST", &join, Some(asks)).await;

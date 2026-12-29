@@ -23,22 +23,23 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ether::harness::SandboxKind;
-use ether::model::{DEPLOYMENT, Query};
+use ether::Node;
 use ether::runner::CONTINUE_MOVED;
 use ether::runner_protocol::{Checkpoint, CkptReason, Up};
-use ether::sandbox::fake::FakeGroup;
-use ether::sandbox::{
-    Capabilities, GroupError, LABEL_EPOCH, SandboxGroup, SandboxInfo, SandboxRef, SandboxSpec,
-    sandbox_name,
-};
-use ether::types::{
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_data::model::{DEPLOYMENT, Query};
+use ether_data::types::{
     AuthorKind, Message as ThreadMessage, Person, Run, RunState, Step, StepKind, Thread,
     ThreadState,
 };
-use ether::{NetworkKind, Node, NodeConfig};
 use ether_lease::Role;
 use ether_mesh::node_id;
+use ether_sandbox::harness::SandboxKind;
+use ether_sandbox::sandbox::fake::FakeGroup;
+use ether_sandbox::sandbox::{
+    Capabilities, GroupError, LABEL_EPOCH, SandboxGroup, SandboxInfo, SandboxRef, SandboxSpec,
+    sandbox_name,
+};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
@@ -434,7 +435,7 @@ async fn a_run_goes_on_after_its_node_dies_mid_turn() {
     // person outside the person's own space (no recall tools).
     let team = a.app().deployment().await.unwrap().unwrap().team_space;
     assert_eq!(team, SPACE);
-    let now = ether::app::now_ms();
+    let now = ether_data::util::now_ms();
     let thread = Thread {
         id: "th-nodeloss".into(),
         space: SPACE.into(),
@@ -547,7 +548,7 @@ async fn a_run_goes_on_after_its_node_dies_mid_turn() {
     // B's clock moves past A's run lease (and the claim hold): A is dead,
     // so B may take the run as soon as it leads the space.
     let skew = RUN_LEASE_MS + 60_000;
-    b.app().set_clock(move || ether::app::now_ms() + skew);
+    b.app().set_clock(move || ether_data::util::now_ms() + skew);
 
     // 4. Node B wins the space lease at the next epoch and takes the run at
     // the next run epoch. Before it creates its sandbox, the old one goes.

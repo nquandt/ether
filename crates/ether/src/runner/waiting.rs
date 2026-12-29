@@ -57,7 +57,7 @@ impl Runner {
         let egress = job.sandbox_egress(kind).await?;
         let until = app.keeper.waits_until(now);
         let rec = KeptSandbox {
-            id: crate::sandbox::sandbox_name(&self.deployment, &job.run.id, 1),
+            id: ether_sandbox::sandbox::sandbox_name(&self.deployment, &job.run.id, 1),
             space,
             thread: String::new(),
             project: job.run.project.clone(),
@@ -126,7 +126,7 @@ async fn create(
         // The record first: with it, a crash leaves nothing that the checks
         // of the keeper do not find.
         app.spaces
-            .write(&r.space, crate::model::insert_cmd(r))
+            .write(&r.space, ether_data::model::insert_cmd(r))
             .await
             .map_err(|e| e.to_string())?;
         let conn = crate::kept::no_rights(&app, r);
@@ -135,7 +135,7 @@ async fn create(
     };
     match made.await {
         Ok((conn, keepalive)) => {
-            crate::log_line(&format!("[{}] waits for a first message", rec.id));
+            ether_data::log::log_line(&format!("[{}] waits for a first message", rec.id));
             place.fill(crate::kept::Held {
                 key: spec.egress.map(|e| (e.key, tokio::time::Instant::now())),
                 rec,
@@ -145,7 +145,7 @@ async fn create(
             });
         }
         Err(e) => {
-            crate::log_line(&format!("[{}] no sandbox waits: {e}", rec.id));
+            ether_data::log::log_line(&format!("[{}] no sandbox waits: {e}", rec.id));
             // A run that waits for the place starts its own sandbox now.
             app.keeper.cancel(&rec);
             drop(place);

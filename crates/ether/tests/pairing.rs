@@ -16,8 +16,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ether::model::{Cmd, DEPLOYMENT};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_config::config::{NetworkKind, NodeConfig};
+use ether_data::model::{Cmd, DEPLOYMENT};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -533,7 +534,7 @@ async fn a_session_from_before_renewal_joins_the_device_list() {
         .to_string();
     // An old session: no parent, no label, no last use.
     let token = "0f".repeat(32);
-    let id = ether::app::sha256_hex(&token);
+    let id = ether_data::util::sha256_hex(&token);
     w.node
         .app()
         .spaces
