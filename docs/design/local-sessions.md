@@ -297,7 +297,7 @@ sequenceDiagram
 - **When it does not start**, the web app shows the reason: not taken, folder not in the list, no Node.js and no mise, not signed in. If the computer says nothing after it took the start, the web app says so after 5 minutes.
 - **Versions.** With an older server the starter looks again once a minute and says nothing. An older `ether` on the computer does not show up, so the web app looks as before.
 
-The code: [computers.rs](../../crates/ether/src/computers.rs) on the server, [chat_web.rs](../../crates/ether-client/src/chat_web.rs) on the computer, [computers.ts](../../web/src/lib/computers.ts) in the web app.
+The code: [computers.rs](../../crates/ether-local-sessions/src/computers.rs) on the server, [chat_web.rs](../../crates/ether-client/src/chat_web.rs) on the computer, [computers.ts](../../web/src/lib/computers.ts) in the web app.
 
 Limits:
 

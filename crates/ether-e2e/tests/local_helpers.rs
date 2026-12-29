@@ -31,7 +31,7 @@ pub async fn github() -> String {
     base
 }
 
-async fn turn(p: &mut Person, on: bool) {
+pub async fn turn(p: &mut Person, on: bool) {
     p.ok("PATCH", "/me", json!({"helpers": on})).await;
 }
 

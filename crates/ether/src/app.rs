@@ -51,6 +51,8 @@ pub struct App {
     pub private_feeds: Arc<ether_feeds::PrivateFeeds>,
     /// Voice to text (see [`ether_dictation`]).
     pub dictations: Arc<ether_dictation::Dictations>,
+    /// The local sessions, and the computers where one can start.
+    pub local_sessions: Arc<ether_local_sessions::LocalSessions>,
     /// Wakes the PR loop at once, for example after a PR event.
     pub wake_prs: tokio::sync::Notify,
     /// The sandbox capacities of this node and the others, for dispatch.

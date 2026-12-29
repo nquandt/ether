@@ -73,7 +73,8 @@ people         ether-people ether-identity ether-sign-in ether-testkit
 ado_feeds      ether-feeds ether-sandbox ether-git ether-sign-in ether-testkit
 private_feeds  ether-feeds ether-sandbox ether-git
 
-# The program `ether` on a computer of a person, and where it comes from.
-local_session  ether-client ether-sandbox ether-git ether-install
+# The program `ether` on a computer of a person, and where it comes from. What
+# the node decides for a session is in the tests of ether-local-sessions.
+local_session  ether-local-sessions ether-client ether-sandbox ether-git ether-install
 get            ether-install ether-release ether-client
 updates        ether-install ether-release

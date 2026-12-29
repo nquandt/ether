@@ -116,6 +116,13 @@ pub struct Counted {
     pub run_tokens: u64,
 }
 
+/// Why a personal chat of a team does not start on a shared model.
+pub const OWN_MODEL: &str = "a personal chat uses a model of your own, not the shared models of the agents: add one in Settings, My models";
+
+/// Why nothing starts for a person who left the Entra groups, or whom an
+/// owner removed.
+pub const INACTIVE: &str = "this person has no access to this Ether any more";
+
 /// Why nothing is written in an imported thread.
 pub const READ_ONLY: &str =
     "this thread is history from another tool: start a new thread to go on with it";
