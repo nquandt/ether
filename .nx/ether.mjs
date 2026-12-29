@@ -26,8 +26,11 @@ const env = ["RUNNER", "PI", "HOST_GROUP", "AZURITE", "S3", "BUCKETS_REQUIRED"].
 
 const outside = (globs) => globs.map((g) => `{workspaceRoot}/${g}`);
 
+// With the system in it: a pass on macOS is no pass on Linux.
+const rustc = { runtime: "rustc -vV" };
+
 function crate(p, root, rust) {
-  const inputs = ["rust", "^rust", { runtime: "rustc -V" }];
+  const inputs = ["rust", "^rust", rustc];
   const run = (command, more) => ({ command, cache: true, inputs, ...more });
   return {
     name: p.name,
@@ -39,13 +42,13 @@ function crate(p, root, rust) {
       build: { command: `cargo build --locked -p ${p.name}`, cache: false },
       test: run(`cargo test --locked -p ${p.name}`, { inputs: [...inputs, ...env] }),
       lint: run(`cargo clippy --locked -p ${p.name} --all-targets -- -D warnings`),
-      format: run(`cargo fmt -p ${p.name} --check`, { inputs: ["default", { runtime: "rustc -V" }] }),
+      format: run(`cargo fmt -p ${p.name} --check`, { inputs: ["default", rustc] }),
     },
   };
 }
 
 // The npm packages: `npm ci` runs before Nx, as it did before.
-const node = { runtime: "node -v" };
+const node = { runtime: "node -p process.version+process.platform" };
 const npm = (root, script, more) => ({
   command: `npm run ${script}`,
   options: { cwd: root },
