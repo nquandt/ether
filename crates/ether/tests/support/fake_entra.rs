@@ -43,6 +43,7 @@ use ether::entra_sign_in::{EntraConfig, EntraCredential, TokenKeySource};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 
 pub const CLIENT: &str = "ether-test-client";
 /// The sign-in app's own permission.
@@ -98,6 +99,23 @@ pub struct Log {
     pub scopes: Vec<String>,
 }
 
+/// Stops each redemption of a refresh token until the test lets it go.
+pub struct Hold {
+    /// One permit for each redemption that came.
+    pub came: Semaphore,
+    /// One permit for each redemption that may go on.
+    pub go: Semaphore,
+}
+
+impl Hold {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Hold {
+            came: Semaphore::new(0),
+            go: Semaphore::new(0),
+        })
+    }
+}
+
 pub struct State0 {
     pub base: String,
     key: Vec<u8>,
@@ -115,6 +133,8 @@ pub struct State0 {
     pub refresh_error: Option<(u16, &'static str, &'static str)>,
     /// How often it answered `refresh_error`.
     pub refresh_errors: u32,
+    /// The next redemptions of a refresh token wait here.
+    pub hold: Option<Arc<Hold>>,
     /// ID tokens renewed from a refresh token.
     pub renewed: u32,
     /// Live refresh tokens: token → the person's `oid`.
@@ -257,9 +277,16 @@ async fn token(
     headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
+    let grant = form.get("grant_type").cloned().unwrap_or_default();
+    let hold = f.lock().unwrap().hold.clone();
+    if grant == "refresh_token"
+        && let Some(h) = hold
+    {
+        h.came.add_permits(1);
+        h.go.acquire().await.unwrap().forget();
+    }
     let mut f = f.lock().unwrap();
     let f = &mut *f;
-    let grant = form.get("grant_type").cloned().unwrap_or_default();
     match grant.as_str() {
         "authorization_code" => {
             if let Err(e) = app_auth(&form, &headers) {
@@ -497,6 +524,7 @@ pub async fn start() -> F {
         directory: HashMap::new(),
         refresh_error: None,
         refresh_errors: 0,
+        hold: None,
         renewed: 0,
         refresh: HashMap::new(),
         n: 0,
