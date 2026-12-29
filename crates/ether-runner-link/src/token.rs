@@ -9,12 +9,12 @@
 //!
 //! The token only says which sandbox the caller is. What it may do comes
 //! from the store: the run must be running with this sandbox as its
-//! current one ([`crate::runner_conn`]).
+//! current one ([`crate::upgrade`]).
 
 use ether_data::util::hmac;
 use serde::{Deserialize, Serialize};
 
-use crate::app::App;
+use crate::RunnerLink;
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{Cmd, DEPLOYMENT};
@@ -112,13 +112,13 @@ pub fn verify(key: &[u8], token: &str, deployment: &str, now: u64) -> Result<Cla
 
 /// The deployment's runner key: made once (the first writer wins), then
 /// read.
-pub async fn key(app: &App) -> Res<Vec<u8>> {
+pub async fn key(link: &RunnerLink) -> Res<Vec<u8>> {
     // The key never changes once made: read it once per process.
-    if let Some(k) = app.runner_key.get() {
+    if let Some(k) = link.key.get() {
         return Ok(k.clone());
     }
-    let k = read_or_make(app).await?;
-    Ok(app.runner_key.get_or_init(|| k).clone())
+    let k = read_or_make(&link.core).await?;
+    Ok(link.key.get_or_init(|| k).clone())
 }
 
 async fn read_or_make(app: &Core) -> Res<Vec<u8>> {
@@ -157,14 +157,14 @@ fn decode_key(hex: &str) -> Res<Vec<u8>> {
 
 /// A token for the sandbox `sandbox` of `run`, made at lease epoch `epoch`.
 pub async fn issue(
-    app: &App,
+    link: &RunnerLink,
     deployment: &str,
     space: &str,
     run: &str,
     sandbox: &str,
     epoch: u64,
 ) -> Res<String> {
-    let key = key(app).await?;
+    let key = key(link).await?;
     Ok(sign(
         &key,
         &Claims {
@@ -173,18 +173,18 @@ pub async fn issue(
             r: run.into(),
             b: sandbox.into(),
             e: epoch,
-            x: app.now() + LIFE_MS,
+            x: link.core.now() + LIFE_MS,
         },
     ))
 }
 
 /// The claims of `token` if it is a good token of `deployment` now.
-pub async fn check(app: &App, deployment: &str, token: &str) -> Result<Claims, Bad> {
+pub async fn check(link: &RunnerLink, deployment: &str, token: &str) -> Result<Claims, Bad> {
     if !looks_signed(token) {
         return Err(Bad::NotSigned);
     }
-    let key = key(app).await.map_err(|_| Bad::Unavailable)?;
-    verify(&key, token, deployment, app.now())
+    let key = key(link).await.map_err(|_| Bad::Unavailable)?;
+    verify(&key, token, deployment, link.core.now())
 }
 
 #[cfg(test)]

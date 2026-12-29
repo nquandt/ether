@@ -33,7 +33,10 @@ pub fn service(app: Arc<App>, egress: Option<Arc<ether_egress::NodeEgress>>) -> 
     }
     axum::Router::new()
         .route("/gw/{token}/{*rest}", axum::routing::post(handle))
-        .route("/runner", axum::routing::get(crate::runner_conn::upgrade))
+        .route(
+            "/runner",
+            axum::routing::get(ether_runner_link::upgrade).with_state(app.runner_link.clone()),
+        )
         .route("/docker", axum::routing::get(crate::services::docker))
         .route("/services", axum::routing::get(crate::services::services))
         .route(

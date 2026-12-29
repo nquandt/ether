@@ -34,7 +34,6 @@ use std::time::{Duration, Instant};
 
 use ether::Node;
 use ether::runner::CONTINUE_MOVED;
-use ether::runner_token::{self, Claims};
 use ether_config::config::{NodeConfig, Roles};
 use ether_core::checkpoint::CheckpointKey;
 use ether_data::model::{DEPLOYMENT, Query};
@@ -45,6 +44,7 @@ use ether_data::types::{
 };
 use ether_lease::ObjectStore;
 use ether_mesh::node_id;
+use ether_runner_link::token::{self as runner_token, Claims};
 use ether_runner_protocol::{Checkpoint, CheckpointFiles, CkptReason, Up};
 use ether_sandbox::harness::SandboxKind;
 use ether_sandbox::sandbox::fake::FakeGroup;
@@ -512,7 +512,7 @@ async fn shipped(node: &Node, space: &str) {
 /// again; the test dials once the key is there instead.
 async fn key_ready(node: &Node) {
     until("the runner key on the next gateway", move || async move {
-        runner_token::key(node.app()).await.is_ok()
+        runner_token::key(&node.app().runner_link).await.is_ok()
     })
     .await;
 }
@@ -967,7 +967,7 @@ async fn a_control_only_node_steers_and_stops_through_the_store_and_tokens_are_c
     let forged = format!("{signed}.{}", "A".repeat(43));
     assert_eq!(dial(a.gateway(), &forged).await.err(), Some(401));
     // An expired one, signed with the deployment's key, is 401 too.
-    let key = runner_token::key(a.app()).await.unwrap();
+    let key = runner_token::key(&a.app().runner_link).await.unwrap();
     let claims = |r: &str, b: &str, x: u64| Claims {
         d: DEP.into(),
         s: SPACE.into(),

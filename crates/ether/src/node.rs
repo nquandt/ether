@@ -380,6 +380,18 @@ impl Node {
         let wake_prs = Arc::<tokio::sync::Notify>::default();
         let wake_runs = Arc::<tokio::sync::Notify>::default();
         let step_files = ether_checkpoints::StepFiles::new(core.clone(), checkpoint_keys.clone());
+        let model_gateway = ether_model_gateway::ModelGateway::new(
+            core.clone(),
+            model_hosts.clone(),
+            Arc::new(crate::tools::Calls(tools.clone())),
+        );
+        let runner_link = ether_runner_link::RunnerLink::new(
+            core.clone(),
+            model_gateway.clone(),
+            git_gateway.clone(),
+            step_files.clone(),
+            wake_runs.clone(),
+        );
         // What a removal of a person asks of the other features is in the app too.
         let app = Arc::new_cyclic(|app| {
             let people = ether_people::People::new(
@@ -397,11 +409,7 @@ impl Node {
                     Arc::new(crate::people::Starters(people.clone())),
                     wake_prs.clone(),
                 ),
-                model_gateway: ether_model_gateway::ModelGateway::new(
-                    core.clone(),
-                    model_hosts.clone(),
-                    Arc::new(crate::tools::Calls(tools.clone())),
-                ),
+                model_gateway,
                 tools,
                 threads: ether_threads::Threads::new(
                     core.clone(),
@@ -451,7 +459,7 @@ impl Node {
                 wake_runs,
                 traffic: Default::default(),
                 group_shared: Default::default(),
-                runner_key: Default::default(),
+                runner_link,
                 keeper,
             }
         });

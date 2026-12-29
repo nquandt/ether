@@ -10,8 +10,6 @@ use std::time::Duration;
 
 use axum::extract::{Request, State};
 use ether::Node;
-use ether::runner_conn::{self, Expect, RunnerConn};
-use ether::runner_token::{self, Claims};
 use ether_data::parts::GatewayLimits;
 use ether_data::parts::GitLimits;
 use ether_data::types::BackendKind;
@@ -21,6 +19,8 @@ use ether_egress::settings::github::PublicGithub;
 use ether_mesh::node_id;
 use ether_run_tokens::{self as run_tokens, Route, RunAudit};
 use ether_run_tokens::{GitCred, GitRoute, Guard};
+use ether_runner_link::token::{self as runner_token, Claims};
+use ether_runner_link::{self as runner_conn, Expect, RunnerConn};
 use ether_sandbox::names::{HOST_HEADER, KEY_HEADER};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use futures_util::{SinkExt, StreamExt};
@@ -253,7 +253,7 @@ async fn each_token_opens_only_its_own_routes() {
     let (egress_ended, services_ended) = egress_keys(&ended, "c");
     run_tokens::finish(&ended).await;
 
-    let key = runner_token::key(node.app()).await.unwrap();
+    let key = runner_token::key(&node.app().runner_link).await.unwrap();
     let now = node.app().now();
     let claims = |d: &str, b: String, x: u64| Claims {
         d: d.into(),
@@ -269,6 +269,12 @@ async fn each_token_opens_only_its_own_routes() {
     let expired = runner_token::sign(&key, &claims(DEP, sandbox("b"), now - 1));
     let foreign = runner_token::sign(&key, &claims("dep-other", sandbox("b"), good));
     let vm = runner_token::sign(&key, &claims(DEP, sandbox("b") + "-svc", good));
+    // Good, and for this sandbox, but of another run than the one that made it.
+    let other_run = Claims {
+        r: "run-tokens-a".into(),
+        ..claims(DEP, sandbox("b"), good)
+    };
+    let other_run = runner_token::sign(&key, &other_run);
     let _conn: RunnerConn = runner_conn::expect(Expect {
         run: "run-tokens-b".into(),
         epoch: 1,
@@ -288,6 +294,7 @@ async fn each_token_opens_only_its_own_routes() {
         ("runner-forged", forged, "b", "a"),
         ("runner-expired", expired, "b", "a"),
         ("runner-foreign", foreign, "b", "a"),
+        ("runner-other-run", other_run, "b", "a"),
         ("services-vm", vm, "b", "a"),
         ("egress", egress_a, "a", "b"),
         ("egress-bound", egress_b, "b", "a"),
@@ -333,6 +340,7 @@ runner           401         401         401         404         404         404
 runner-forged    401         401         401         404         404         404         401         401         401         401         403         403         403         403
 runner-expired   401         401         401         404         404         404         401         401         401         401         403         403         403         403
 runner-foreign   401         401         401         404         404         404         401         401         401         401         403         403         403         403
+runner-other-run 401         401         401         404         404         404         401         409         403         403         403         403         403         403
 services-vm      401         401         401         404         404         404         refused     409         101         404         403         403         403         403
 egress           401         401         401         404         404         404         401         401         401         401         200         403         200         403
 egress-bound     401         401         401         404         404         404         401         401         401         401         200         403         200         403

@@ -477,7 +477,7 @@ pub fn git_states(token: &str, caller: Caller) -> Result<Vec<Arc<GitState>>, Res
 }
 
 /// Binds a run token to a runner connection (its slot in
-/// `ether::runner_conn`): from now on the gateway takes it only from the
+/// `ether-runner-link`): from now on the gateway takes it only from the
 /// model calls of that connection, never from a plain `/gw` call.
 pub fn bind_conn(token: &str, conn: u64) {
     if let Some(e) = ROUTES.lock().expect("lock").get_mut(token) {

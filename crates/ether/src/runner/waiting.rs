@@ -119,10 +119,16 @@ async fn create(
 ) {
     let made = async {
         let (r, id) = (&rec, &rec.id);
-        spec.runner_token =
-            crate::runner_token::issue(&app, &spec.deployment, &r.space, &r.origin, id, r.since)
-                .await
-                .map_err(|e| format!("no runner token: {e}"))?;
+        spec.runner_token = ether_runner_link::token::issue(
+            &app.runner_link,
+            &spec.deployment,
+            &r.space,
+            &r.origin,
+            id,
+            r.since,
+        )
+        .await
+        .map_err(|e| format!("no runner token: {e}"))?;
         // The record first: with it, a crash leaves nothing that the checks
         // of the keeper do not find.
         app.spaces

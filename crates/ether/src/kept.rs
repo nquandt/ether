@@ -32,11 +32,11 @@ use tokio::time::Instant;
 
 use crate::app::App;
 use crate::remote::Keepalive;
-use crate::runner_conn::{self, Expect, RunnerConn};
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{CHANGED, Cmd, DEPLOYMENT, Obj};
 use ether_data::types::{Agent, KeptSandbox, Person, Project, Run, RunState, Thread};
+use ether_runner_link::{self as runner_conn, Expect, RunnerConn};
 use ether_runner_protocol::Down;
 use ether_sandbox::harness::SandboxKind;
 use ether_sandbox::sandbox::egress::Secret;
