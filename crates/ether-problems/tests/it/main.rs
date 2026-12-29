@@ -82,7 +82,7 @@ impl World {
 
     async fn conn(&self, id: &str, who: Option<&Person>, ended: bool) {
         let c: GitConn = serde_json::from_value(json!({"id": id, "host": "github",
-            "auth": "token", "login": "sam", "person": who.map(|p| &p.id), "ended": ended,
+            "auth": "pat", "login": "sam", "person": who.map(|p| &p.id), "ended": ended,
             "created": 1}))
         .unwrap();
         self.core.spaces.put(DEPLOYMENT, &c).await.unwrap();
@@ -92,7 +92,7 @@ impl World {
 fn agent(stopped: bool, spent: i64) -> Agent {
     serde_json::from_value(
         json!({"id": "agent-forge", "space": DEFAULT_SPACE, "name": "Forge",
-        "backend": "be-1", "projects": [], "budget_cents": 1000, "spent_cents": spent,
+        "persona": "", "model": "m", "backend": "be-1", "projects": [], "budget_cents": 1000, "spent_cents": spent,
         "month": month_of(now_ms()), "stopped": stopped, "created": 1}),
     )
     .unwrap()
@@ -183,7 +183,7 @@ async fn a_refused_model_and_a_refused_feed_say_what_to_correct() {
     let w = World::new("problems-model-feed").await;
     let be: Backend = serde_json::from_value(json!({"id": "be-mine", "name": "Claude",
         "kind": "anthropic", "person": w.ben.id, "default_model": "m", "models": ["m"],
-        "created": 1}))
+        "has_secret": true, "created": 1}))
     .unwrap();
     let feed = PrivateFeed {
         id: "pf-company".into(),
