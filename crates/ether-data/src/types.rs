@@ -2494,6 +2494,35 @@ mod tests {
         })
     }
 
+    /// A person's own model goes first. A team shares none for a personal run.
+    #[test]
+    fn a_run_of_a_person_gets_a_model_that_serves_them() {
+        let model = |id: &str, person: Option<&str>| -> Backend {
+            serde_json::from_value(json!({
+                "id": id, "name": id, "kind": "openai_compatible", "models": ["m"],
+                "default_model": "m", "person": person, "has_secret": true, "created": 1
+            }))
+            .unwrap()
+        };
+        let all = [
+            model("shared", None),
+            model("bens", Some("ben")),
+            model("anas", Some("ana")),
+        ];
+        let of = |person: &str, team: bool, chosen: Option<&str>| {
+            Backend::of_person(&all, person, team, chosen).map(|b| b.id)
+        };
+        assert_eq!(of("ana", false, None).unwrap(), "anas");
+        assert_eq!(of("cleo", false, None).unwrap(), "shared");
+        assert_eq!(of("ana", false, Some("shared")).unwrap(), "shared");
+        assert!(of("ana", false, Some("bens")).is_err());
+        assert!(of("ana", false, Some("gone")).is_err());
+        assert_eq!(of("ana", true, None).unwrap(), "anas");
+        for chosen in [None, Some("shared")] {
+            assert_eq!(of("cleo", true, chosen), Err(crate::parts::OWN_MODEL));
+        }
+    }
+
     /// What an older version stored loads with a list of one.
     #[test]
     fn a_project_a_thread_a_run_and_a_work_item_of_an_older_version_load() {
