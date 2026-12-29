@@ -1286,7 +1286,10 @@ async fn kept_changes_on_the_stdio_path() {
     assert_eq!(git(&bare, &["branch", "--format=%(refname:short)"]), "main");
 
     let v = c.ok("POST", &format!("{path}/pr"), Value::Null).await;
-    let v = c.wait("the PR", &path, done(run_id(&v))).await;
+    // The outbox opens the PR, often after the end of the run.
+    let ended = done(run_id(&v));
+    let has_pr = |v: &Value| v["thread"]["prs"][0].is_object();
+    let v = c.wait("the PR", &path, |v| ended(v) && has_pr(v)).await;
     assert_eq!(v["thread"]["prs"][0]["number"], 1, "{v:#}");
     assert_eq!(v["run"]["kept"], Value::Null);
     let branch = v["thread"]["prs"][0]["branch"]
