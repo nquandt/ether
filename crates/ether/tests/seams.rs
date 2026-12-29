@@ -2,7 +2,6 @@
 //! node.
 
 use std::collections::HashSet;
-use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -92,15 +91,21 @@ impl SandboxesWorld for Board {
     }
 
     fn offer(&self, slots: u32, image_missing: bool) {
-        self.0.image_missing.store(image_missing, SeqCst);
-        self.0.board.set_mine(Capacity {
+        self.0.slots.set_image_missing(image_missing);
+        self.0.slots.board.set_mine(Capacity {
             slots,
             ..Default::default()
         });
     }
 
     fn run(&self, running: usize) {
-        self.0.running.store(running, SeqCst);
+        let slots = &self.0.slots;
+        while slots.running() < running {
+            slots.take();
+        }
+        while slots.running() > running {
+            slots.give_back();
+        }
     }
 
     fn hear(&self, node: &str, slots: u32, ago: u64) {
@@ -109,17 +114,15 @@ impl SandboxesWorld for Board {
             at: now_ms() - ago,
             ..Default::default()
         };
-        self.0.board.seen(node, Some(c));
+        self.0.slots.board.seen(node, Some(c));
     }
 }
 
 #[test]
 fn the_sandboxes_of_the_node_keep_their_promises() {
     sandboxes_contract(&Board(Sandboxes {
-        board: Arc::default(),
+        slots: Arc::default(),
         keeper: Arc::default(),
-        image_missing: Arc::default(),
-        running: Arc::default(),
     }));
 }
 

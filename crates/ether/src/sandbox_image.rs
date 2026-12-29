@@ -1,7 +1,6 @@
 //! How a node gets the sandbox image that it lacks, while it serves. The
 //! image and its name: [`ether_sandbox::sandbox_image`].
 
-use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
 use ether_sandbox::sandbox_image::*;
@@ -33,7 +32,7 @@ pub async fn fetch(
         };
         match got {
             Ok(()) => {
-                app.image_missing.store(false, SeqCst);
+                app.slots.set_image_missing(false);
                 app.wake_runs.notify_one();
                 ether_data::log::log_line("the sandbox image is here: this node takes runs");
                 return;

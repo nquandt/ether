@@ -270,7 +270,7 @@ impl Node {
             keys: checkpoint_keys.clone(),
             next: Forwarded(spaces.clone()),
         }));
-        let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let slots = crate::slots::Slots::new(cfg.slots, cfg.sandbox_image_missing);
         let core = Arc::new(ether_core::facts::Core {
             spaces: spaces.clone(),
             node_id: mesh.id().to_string(),
@@ -334,10 +334,11 @@ impl Node {
             cfg.update_seed.clone(),
             ether_data::util::now_ms(),
             cfg.roles.into(),
-            running.clone(),
+            {
+                let slots = slots.clone();
+                Box::new(move || slots.running())
+            },
         ));
-        let board = Arc::new(crate::dispatch::Board::default());
-        let image_missing = Arc::new(cfg.sandbox_image_missing.into());
         let keeper = crate::kept::Keeper::new(
             cfg.sandbox_warm_ms,
             cfg.sandbox_keep_ms,
@@ -353,10 +354,8 @@ impl Node {
                 issuer: issuer.clone(),
                 wall: wall_now,
                 sandboxes: Arc::new(crate::operations::Sandboxes {
-                    board: board.clone(),
+                    slots: slots.clone(),
                     keeper: keeper.clone(),
-                    image_missing: Arc::clone(&image_missing),
-                    running: running.clone(),
                 }),
                 updater: crate::operations::updater(core.clone(), updater.clone()),
                 service: cfg.roles.into(),
@@ -433,10 +432,8 @@ impl Node {
                 files,
                 import,
                 projects,
-                slots: cfg.slots,
-                image_missing,
+                slots,
                 web_dir,
-                running,
                 credentials,
                 git_gateway,
                 connections,
@@ -452,13 +449,11 @@ impl Node {
                 notifications,
                 dictations,
                 wake_prs,
-                board,
                 entra,
                 checkpoint_keys,
                 roles: cfg.roles,
                 wake_runs,
                 traffic: Default::default(),
-                group_shared: Default::default(),
                 runner_link,
                 keeper,
             }
@@ -467,7 +462,7 @@ impl Node {
         // fills in the kinds and images it really has.
         // A node with no gateway role offers runs nothing.
         if let Some(c) = crate::node_group::configured_capacity(cfg).filter(|_| cfg.roles.gateway) {
-            app.board.set_mine(c);
+            app.slots.board.set_mine(c);
         }
         mesh.set_http(Arc::new(crate::forward::Leader::new(app.clone())));
         if app.company() {
@@ -558,7 +553,7 @@ impl Node {
                         return false;
                     };
                     let referee = inner.referee.lock().expect("lock").clone();
-                    find(&referee, &inner.mesh, &inner.app.board, id).await
+                    find(&referee, &inner.mesh, &inner.app.slots.board, id).await
                 })
             }));
             // The leader of a space that this node does not hold, from its
@@ -576,7 +571,7 @@ impl Node {
         // The key for saved secret files, before the first run can start.
         {
             let referee = inner.referee.lock().expect("lock").clone();
-            let learn = learn_all(&referee, &mesh, &app.board);
+            let learn = learn_all(&referee, &mesh, &app.slots.board);
             app.checkpoint_keys.sync(&referee, &mesh, learn).await;
         }
         // The key of the stores, before the first of them opens.
@@ -658,7 +653,7 @@ impl Node {
                                 if let Err(e) = publish(&referee, &inner.mesh, capacity).await {
                                     eprintln!("the node record: {e}");
                                 }
-                                learn_all(&referee, &inner.mesh, &inner.app.board).await;
+                                learn_all(&referee, &inner.mesh, &inner.app.slots.board).await;
                                 let keys = &inner.app.checkpoint_keys;
                                 keys.sync(&referee, &inner.mesh, async {}).await;
                                 inner.settle_store_key(seal_store, &own_spaces).await;
@@ -1211,11 +1206,11 @@ async fn sandbox_group_loop(
     let shared = match group.probe().await {
         Ok(c) => {
             inner.app.keeper.probed(group.clone(), kind, &c);
-            if let Some(mut mine) = inner.app.board.mine() {
+            if let Some(mut mine) = inner.app.slots.board.mine() {
                 mine.slots = c.max_sandboxes;
                 mine.kinds = c.kinds;
                 mine.images = c.images;
-                inner.app.board.set_mine(mine);
+                inner.app.slots.board.set_mine(mine);
             }
             c.shared
         }
@@ -1224,10 +1219,7 @@ async fn sandbox_group_loop(
             false
         }
     };
-    inner
-        .app
-        .group_shared
-        .store(shared, std::sync::atomic::Ordering::SeqCst);
+    inner.app.slots.set_group_shared(shared);
     let mut timer = tokio::time::interval(sweep::SWEEP_EVERY);
     timer.tick().await;
     loop {
@@ -1484,7 +1476,7 @@ impl Inner {
     async fn settle_store_key(self: &Arc<Self>, want: Option<bool>, own: &[String]) {
         let referee = self.referee.lock().expect("lock").clone();
         let old_nodes = async {
-            learn_all(&referee, &self.mesh, &self.app.board).await;
+            learn_all(&referee, &self.mesh, &self.app.slots.board).await;
             let answers = self.mesh.ping_peers(ether_mesh::PEER_PING_LIMIT).await;
             let old = |id: &ether_mesh::EndpointId| {
                 let caps = self.mesh.caps(id).unwrap_or_default();

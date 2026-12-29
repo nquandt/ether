@@ -15,7 +15,7 @@
 //! See docs/updates.md.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -381,7 +381,7 @@ pub struct Updater {
     /// What this node does, for the list of the services.
     service: ServiceKind,
     /// The runs on this node now: it waits for them before a restart.
-    running: Arc<AtomicUsize>,
+    running: Box<dyn Fn() -> usize + Send + Sync>,
     /// Wakes the node's update loop.
     pub wake: Arc<Notify>,
 }
@@ -393,7 +393,7 @@ impl Updater {
         seed: Option<UpdateSeed>,
         started_ms: u64,
         service: ServiceKind,
-        running: Arc<AtomicUsize>,
+        running: Box<dyn Fn() -> usize + Send + Sync>,
     ) -> Updater {
         let (restart, _) = watch::channel(None);
         // A container image is never changed in place: no program folder.
@@ -699,7 +699,7 @@ impl Updater {
             return Ok(());
         }
         report.state = UpdateState::Applying;
-        let running = self.running.load(Ordering::SeqCst);
+        let running = (self.running)();
         if running > 0 {
             self.draining.store(true, Ordering::SeqCst);
             let since = *l.wait_since.get_or_insert(now);
@@ -764,7 +764,7 @@ impl Updater {
         l: &mut Local,
         report: &mut NodeUpdate,
     ) -> Result<bool, String> {
-        let running = self.running.load(Ordering::SeqCst);
+        let running = (self.running)();
         if running > 0 {
             self.draining.store(true, Ordering::SeqCst);
             let since = *l.wait_since.get_or_insert(now);
@@ -1211,7 +1211,7 @@ mod tests {
             None,
             0,
             ServiceKind::Web,
-            Arc::default(),
+            Box::new(|| 0),
         );
         let mut rx = u.restart_requested();
         assert_eq!(u.restarting(), None);
@@ -1233,7 +1233,7 @@ mod tests {
             None,
             0,
             ServiceKind::Web,
-            Arc::default(),
+            Box::new(|| 0),
         );
         assert_eq!(u.program, None);
         let mut cfg = ether_config::NodeConfig::new(
