@@ -212,10 +212,8 @@ impl Node {
         if let Some(hook) = hook {
             spaces.on_open(hook);
         }
-        let speech = Arc::new(crate::speech::Speech::new(
-            dir.to_path_buf(),
-            ether_config::container::enabled(false, &ether_config::container::process_env),
-        ));
+        let container =
+            ether_config::container::enabled(false, &ether_config::container::process_env);
         let mut caps = vec![
             CAP_REQ.to_string(),
             crate::forward::CAP_PROOF.to_string(),
@@ -229,8 +227,8 @@ impl Node {
             crate::directory::CAP_DIRECTORY.to_string(),
             crate::work_source::CAP_WORK_SOURCE.to_string(),
         ];
-        if speech.supported() {
-            caps.push(crate::speech::CAP_SPEECH.to_string());
+        if ether_dictation::supported(container) {
+            caps.push(ether_dictation::CAP_SPEECH.to_string());
         }
         mesh.set_caps(caps);
         let web_dir = cfg
@@ -283,6 +281,12 @@ impl Node {
             None => ether_http::SignIn::Personal,
         };
         let gate = ether_http::Gate::new(core.clone(), sign_in)?;
+        let dictations = ether_dictation::Dictations::new(
+            core.clone(),
+            gate.clone(),
+            Arc::new(crate::forward::SpeechNodes(core.clone())),
+            container,
+        );
         let app = Arc::new(App {
             core,
             gate,
@@ -317,7 +321,7 @@ impl Node {
             problems: Default::default(),
             private_feeds: Default::default(),
             push: Default::default(),
-            speech,
+            dictations,
             wake_prs: Default::default(),
             authors: Default::default(),
             board: Default::default(),
@@ -990,11 +994,6 @@ pub fn local_base_url(listen: std::net::SocketAddr) -> String {
 /// Said under a link that uses [`local_base_url`].
 pub const LOCAL_LINK_NOTE: &str = "This link is this computer's own address. Through a port forward, a tunnel or a proxy, open the same path at your base URL (set it with `--base-url` to see it here).";
 
-/// How long `ether status` and the Nodes page wait for each peer (a store
-/// move keeps the full connect timeout: it must not miss a slow peer). The peers are called at the same time, so a peer that is off costs
-/// this once, not the network's connect timeout per peer.
-pub const PEER_PING_LIMIT: Duration = Duration::from_secs(3);
-
 /// The mesh phase of a stop for a restart into a new version, when no other
 /// node is known (see [`Node::stop`]).
 pub const MESH_ALONE: Duration = Duration::from_millis(100);
@@ -1380,7 +1379,7 @@ impl Inner {
         let referee = self.referee.lock().expect("lock").clone();
         let old_nodes = async {
             learn_all(&referee, &self.mesh, &self.app.board).await;
-            let answers = self.mesh.ping_peers(PEER_PING_LIMIT).await;
+            let answers = self.mesh.ping_peers(ether_mesh::PEER_PING_LIMIT).await;
             let old = |id: &ether_mesh::EndpointId| {
                 let caps = self.mesh.caps(id).unwrap_or_default();
                 !caps.iter().any(|c| c == crate::store_key::CAP_SEAL)
@@ -1799,7 +1798,7 @@ impl Inner {
         let cert = self.mesh.cert();
         let peers = self
             .mesh
-            .ping_peers(PEER_PING_LIMIT)
+            .ping_peers(ether_mesh::PEER_PING_LIMIT)
             .await
             .into_iter()
             .map(|(p, r)| PeerStatus {

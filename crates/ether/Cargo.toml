@@ -35,7 +35,6 @@ axum = { version = "0.8", features = ["ws"] }
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 async-trait = "0.1"
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
-bzip2 = "0.6"
 clap.workspace = true
 data-encoding = "2.11.1"
 ether-release = { path = "../ether-release", features = ["schema"] }
@@ -48,13 +47,13 @@ ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-install = { path = "../ether-install" }
 ether-http = { path = "../ether-http" }
+ether-dictation = { path = "../ether-dictation" }
 ether-git = { path = "../ether-git" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-os = { path = "../ether-os" }
 ether-sandbox = { path = "../ether-sandbox" }
 ether-sign-in = { path = "../ether-sign-in" }
-ether-speech = { path = "../ether-speech" }
 ether-trust = { version = "0.1.0", path = "../ether-trust" }
 futures-util = "0.3.34"
 getrandom = "0.3"
@@ -84,7 +83,6 @@ workspace = true
 [dev-dependencies]
 aws-lc-rs = "1"
 ether-mesh = { path = "../ether-mesh" }
-ether-speech = { path = "../ether-speech", features = ["fake"] }
 ether-nodekit = { path = "../ether-nodekit" }
 ether-store = { version = "0.1.0", path = "../ether-store" }
 ether-supervisor = { path = "../ether-supervisor" }

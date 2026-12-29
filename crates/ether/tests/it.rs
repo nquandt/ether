@@ -47,7 +47,6 @@ mod quick;
 mod reach;
 mod recall;
 mod settings;
-mod speech;
 mod system;
 mod tools;
 mod triggers;

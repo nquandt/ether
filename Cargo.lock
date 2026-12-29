@@ -1018,7 +1018,6 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "axum-extra",
- "bzip2",
  "clap",
  "data-encoding",
  "ether-api",
@@ -1027,6 +1026,7 @@ dependencies = [
  "ether-config",
  "ether-core",
  "ether-data",
+ "ether-dictation",
  "ether-git",
  "ether-http",
  "ether-install",
@@ -1037,7 +1037,6 @@ dependencies = [
  "ether-release",
  "ether-sandbox",
  "ether-sign-in",
- "ether-speech",
  "ether-store",
  "ether-supervisor",
  "ether-testkit",
@@ -1202,6 +1201,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-dictation"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "axum-extra",
+ "bzip2",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-dictation",
+ "ether-http",
+ "ether-mesh",
+ "ether-os",
+ "ether-speech",
+ "ether-testkit",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
 name = "ether-e2e"
 version = "0.1.37"
 dependencies = [
@@ -1217,12 +1244,15 @@ dependencies = [
  "ether-config",
  "ether-core",
  "ether-data",
+ "ether-dictation",
  "ether-git",
  "ether-lease",
  "ether-mesh",
  "ether-nodekit",
  "ether-os",
  "ether-sandbox",
+ "ether-speech",
+ "ether-testkit",
  "ether-trust",
  "futures-util",
  "getrandom 0.3.4",

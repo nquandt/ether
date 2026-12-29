@@ -42,5 +42,9 @@ checkpoint_key
 sandbox_group  ether-sandbox
 aca_group      ether-sandbox ether-aca
 
+# Voice to text on another node: only real nodes prove the way there. The rest,
+# and the engine of ether-speech, is in the tests of ether-dictation.
+dictation      ether-dictation
+
 # In the program `it` of ether: it starts the program `ether`.
 local_session  ether-client ether-sandbox ether-git ether-install

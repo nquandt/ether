@@ -990,7 +990,7 @@ async fn each_router_keeps_its_limit_of_a_body() {
     let ask = at(&http, &node);
     let (sam, _) = owner(&ask, &node, "Sam").await;
     let sam = cookie(&sam);
-    let speech = ether::speech::MAX_PART;
+    let speech = ether_dictation::MAX_PART;
     let routes = [
         ("api", "POST", "/projects", 2 * MB),
         ("github_manifest", "POST", "/git/github-app", 2 * MB),

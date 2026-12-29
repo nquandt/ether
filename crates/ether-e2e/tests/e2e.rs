@@ -17,6 +17,7 @@ use ether_nodekit::{fake_azure, fake_entra, test_node};
 mod aca_group;
 mod checkpoint_key;
 mod cluster;
+mod dictation;
 mod egress;
 mod githost;
 mod local;

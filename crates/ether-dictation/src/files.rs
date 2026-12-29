@@ -105,6 +105,12 @@ pub fn downloads(os: Os, arch: &str) -> Option<[Download; 3]> {
     Some([*lib, LISTENER, MODEL])
 }
 
+/// What this computer downloads; `None` if it cannot run the engine. See
+/// [`crate::supported`].
+pub fn here(container: bool) -> Option<[Download; 3]> {
+    downloads(Os::current(), std::env::consts::ARCH).filter(|_| !container)
+}
+
 fn root(data: &Path) -> PathBuf {
     data.join("speech")
 }
@@ -182,11 +188,15 @@ async fn download(
             .map_err(|e| format!("{}: {e}", at.display()))?;
         done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
     }
-    let sha = ether_release::hex(&hash.finalize());
+    let sha = hex(&hash.finalize());
     if size != f.size || sha != f.sha256 {
         return Err(format!("{url} is not the file that Ether expects"));
     }
     Ok(())
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Takes the files that the engine needs out of an archive, by name, and

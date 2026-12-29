@@ -57,7 +57,6 @@ pub mod sandbox_image;
 pub mod seed;
 pub mod service;
 pub mod services;
-pub mod speech;
 pub mod step_files;
 pub mod storage;
 pub mod store_key;
