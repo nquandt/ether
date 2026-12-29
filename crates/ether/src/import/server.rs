@@ -14,7 +14,7 @@ use serde_json::json;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{Fail, Me, R, bad, not_found, readable_project, writable};
+use crate::api::readable_project;
 use crate::app::App;
 use crate::files::{self, SavedFile, ThreadFile};
 use ether_api::import::{
@@ -30,6 +30,7 @@ use ether_data::types::{
     AuthorKind, Imported, Message, Person, Project, Thread, ThreadState, WorkItem,
 };
 use ether_data::util::{cut, key_id, now_ms, sha};
+use ether_http::{Fail, Me, R, bad, not_found, writable};
 
 /// The capability of a node that knows these paths.
 pub const CAP_IMPORT: &str = "import/1";

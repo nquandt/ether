@@ -33,9 +33,9 @@ use serde::{Deserialize, Serialize};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{Fail, Me, R, bad, forbidden, not_found};
 use crate::app::App;
 use ether_api::setup::ApiError;
+use ether_http::{Fail, Me, R, bad, forbidden, not_found};
 
 /// A node with the owner key renews this long before the end, so the Inbox
 /// has nothing to warn about.

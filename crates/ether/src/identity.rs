@@ -385,13 +385,24 @@ async fn forget_refused(app: &Core, person: &Person, refused: &MsAccount) -> Res
 
 /// Forgets the Microsoft account of `person` and the tokens made from it.
 pub async fn forget_all(app: &App, person: &Person) -> Res<()> {
-    forget(app, person).await?;
-    if let Some(e) = &app.entra {
-        e.delegated()
-            .lock()
-            .await
-            .retain(|k, _| !k.starts_with(&format!("{} ", person.id)));
+    match &app.entra {
+        Some(e) => forget_with_tokens(app, e, person).await,
+        None => forget(app, person).await,
     }
+}
+
+/// [`forget_all`] in a deployment with Entra sign-in.
+pub async fn forget_with_tokens(
+    app: &Core,
+    entra: &ether_sign_in::entra_sign_in::Entra,
+    person: &Person,
+) -> Res<()> {
+    forget(app, person).await?;
+    entra
+        .delegated()
+        .lock()
+        .await
+        .retain(|k, _| !k.starts_with(&format!("{} ", person.id)));
     Ok(())
 }
 

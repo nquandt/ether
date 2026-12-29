@@ -60,8 +60,8 @@ impl From<SpaceError> for No {
     }
 }
 
-impl From<crate::api::Fail> for No {
-    fn from(f: crate::api::Fail) -> Self {
+impl From<ether_http::Fail> for No {
+    fn from(f: ether_http::Fail) -> Self {
         match f.parts() {
             (s, w) if s.is_server_error() => No::Error(w),
             (_, w) => No::Refused(w),

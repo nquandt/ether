@@ -11,14 +11,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::{FromRequestParts, Path, Query as Q, State};
-use axum::http::request::Parts;
+use axum::extract::{Path, Query as Q, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
 use axum_extra::extract::cookie::{Cookie, SameSite};
 use futures_util::Stream;
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{IntoParams, OpenApi, ToSchema};
@@ -29,150 +29,23 @@ use crate::app::*;
 use crate::audit::{self, AuditFormat, AuditPage};
 use crate::progress::{self, ListedAgent, ListedItem, Progress};
 use ether_core::facts::Core;
-use ether_core::people::{SESSION_COOKIE as COOKIE, SESSION_LIFE_MS};
+use ether_core::people::SESSION_COOKIE as COOKIE;
 use ether_core::spaces::SpaceError;
 use ether_data::audit::AuditFilter;
 use ether_data::model::{DEPLOYMENT, Obj, Query};
 use ether_data::types::*;
 use ether_data::util::{new_id, new_pair_code, now_ms, random_hex, sha256_hex};
+use ether_http::{
+    ChangedError, Fail, Groups, Me, R, Recheck, bad, changed, forbidden, me_and_session, not_found,
+    save_edit, session_ended, session_id, session_of, writable,
+};
+use ether_sign_in::entra_sign_in::Entra;
 
 pub(crate) type S = State<Arc<App>>;
 
 use ether_api::setup::*;
 
 // ---- Errors ----
-
-/// The answer to a save with an old `version` (409 `changed`): the object
-/// as it is now, so the form can show what changed.
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct ChangedError {
-    /// `changed`.
-    pub code: String,
-    pub message: String,
-    /// The current object, with its current `version`.
-    #[schema(value_type = Object)]
-    pub current: Value,
-}
-
-#[derive(Debug)]
-pub struct Fail(StatusCode, String, String, Option<Value>);
-
-impl Fail {
-    pub(crate) fn new(status: StatusCode, code: &str, msg: impl Into<String>) -> Self {
-        Fail(status, code.into(), msg.into(), None)
-    }
-
-    /// The status and the words, for a caller that is not HTTP (a tool).
-    pub(crate) fn parts(self) -> (StatusCode, String) {
-        (self.0, self.2)
-    }
-}
-
-/// 409 `changed`, with the current object.
-fn changed(current: Value) -> Fail {
-    Fail(
-        StatusCode::CONFLICT,
-        "changed".into(),
-        "This changed since you opened it.".into(),
-        Some(current),
-    )
-}
-
-/// The fields of `after` that differ from `before`, as a merge patch.
-fn changed_fields<T: Serialize>(before: &T, after: &T) -> Value {
-    let (b, a) = (
-        serde_json::to_value(before).expect("objects serialize"),
-        serde_json::to_value(after).expect("objects serialize"),
-    );
-    let mut patch = serde_json::Map::new();
-    if let Some(a) = a.as_object() {
-        for (k, v) in a {
-            if k != "version" && b.get(k) != Some(v) {
-                patch.insert(k.clone(), v.clone());
-            }
-        }
-        // A field that the form cleared (an `Option` that is no longer
-        // serialized) is cleared in the store too.
-        for k in b.as_object().map(|b| b.keys()).into_iter().flatten() {
-            if k != "version" && !a.contains_key(k) {
-                patch.insert(k.clone(), Value::Null);
-            }
-        }
-    }
-    Value::Object(patch)
-}
-
-/// Saves an edit form: only the fields that the form changed, and the
-/// object's `version` goes up. With `version` (what the form opened at), an
-/// object that changed since is not saved: 409 `changed` with the current
-/// object. Without one (an older client) the last write wins.
-pub(crate) async fn save_edit<T: ether_data::model::Obj>(
-    app: &Core,
-    space: &str,
-    before: &T,
-    after: &T,
-    version: Option<u64>,
-) -> Result<T, Fail> {
-    use ether_data::model::Cmd;
-    let cmd = Cmd::Batch {
-        cmds: vec![
-            // An object that is not stored yet (its defaults) is stored first.
-            Cmd::Ensure {
-                kind: T::KIND.into(),
-                id: before.id().into(),
-                parent: before.parent().map(String::from),
-                sort: before.sort(),
-                data: serde_json::to_value(before).expect("objects serialize"),
-            },
-            Cmd::Edit {
-                kind: T::KIND.into(),
-                id: before.id().into(),
-                patch: changed_fields(before, after),
-                version,
-            },
-        ],
-        effects: Vec::new(),
-    };
-    match app.spaces.write(space, cmd).await {
-        Ok(v) => serde_json::from_value(v[1].clone()).map_err(|e| bad(e.to_string())),
-        Err(SpaceError::Refused(w)) if w.contains(ether_data::model::CHANGED) => {
-            let now = app
-                .spaces
-                .query(space, ether_data::model::get_q::<T>(before.id()))
-                .await?;
-            Err(changed(now))
-        }
-        Err(e) => Err(e.into()),
-    }
-}
-
-pub(crate) fn bad(msg: impl Into<String>) -> Fail {
-    Fail::new(StatusCode::BAD_REQUEST, "refused", msg)
-}
-
-pub(crate) fn not_found(what: &str) -> Fail {
-    Fail::new(
-        StatusCode::NOT_FOUND,
-        "not_found",
-        format!("no such {what}"),
-    )
-}
-
-pub(crate) fn forbidden(msg: impl Into<String>) -> Fail {
-    Fail::new(StatusCode::FORBIDDEN, "forbidden", msg)
-}
-
-/// The answer to a write in an archived project.
-pub const ARCHIVED: &str =
-    "this project is archived, so it is read-only: unarchive it to change it";
-
-/// Refuses a write in an archived project (409, code `archived`).
-pub(crate) fn writable(pr: &Project) -> Result<(), Fail> {
-    if pr.archived.is_some() {
-        return Err(Fail::new(StatusCode::CONFLICT, "archived", ARCHIVED));
-    }
-    Ok(())
-}
 
 /// Refuses a write in a thread of an archived project.
 async fn writable_thread(app: &Core, project: Option<&str>) -> Result<(), Fail> {
@@ -186,213 +59,7 @@ async fn writable_thread(app: &Core, project: Option<&str>) -> Result<(), Fail> 
     Ok(())
 }
 
-impl From<SpaceError> for Fail {
-    fn from(e: SpaceError) -> Self {
-        match e {
-            SpaceError::Refused(w) => bad(w),
-            SpaceError::Unavailable(w) => {
-                Fail::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", w)
-            }
-        }
-    }
-}
-
-impl IntoResponse for Fail {
-    fn into_response(self) -> Response {
-        let retry = (self.0 == StatusCode::SERVICE_UNAVAILABLE).then(|| {
-            [(
-                axum::http::header::RETRY_AFTER,
-                RETRY_AFTER_SECS.to_string(),
-            )]
-        });
-        if let Some(current) = self.3 {
-            return (
-                self.0,
-                Json(ChangedError {
-                    code: self.1,
-                    message: self.2,
-                    current,
-                }),
-            )
-                .into_response();
-        }
-        (
-            self.0,
-            retry,
-            Json(ApiError {
-                code: self.1,
-                message: self.2,
-            }),
-        )
-            .into_response()
-    }
-}
-
-pub(crate) type R<T> = Result<Json<T>, Fail>;
-
 // ---- Sign-in ----
-
-/// The signed-in person.
-pub struct Me(pub Person);
-
-impl FromRequestParts<Arc<App>> for Me {
-    type Rejection = Fail;
-
-    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Fail> {
-        let unauth = || Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first");
-        // A request that another node forwarded: it carries the person's own
-        // session credential (the proof), in the mesh message, never in a
-        // header. This node checks it against the session store, as for a
-        // cookie; it never takes a person ID from the forwarding node (see
-        // `crate::forward`).
-        if let Some(f) = parts.extensions.get::<crate::forward::ForwardedFor>() {
-            let Some(s) = checked_token(app, &f.proof).await? else {
-                return Err(unauth());
-            };
-            return app
-                .spaces
-                .get::<Person>(DEPLOYMENT, &s.person)
-                .await?
-                .filter(|p| !p.removed)
-                .map(Me)
-                .ok_or_else(unauth);
-        }
-        let jar = CookieJar::from_headers(&parts.headers);
-        signed_in(app, &jar).await?.map(Me).ok_or_else(unauth)
-    }
-}
-
-/// The session credential of the cookie, as it is: the proof that a
-/// follower forwards with a whole request (see `crate::forward`).
-pub(crate) fn session_token(jar: &CookieJar) -> Option<String> {
-    jar.get(COOKIE).map(|c| c.value().to_string())
-}
-
-/// The ID of the session that asks: of the proof of a forwarded request, else
-/// of the cookie. For a stream that ends with its session, see
-/// [`session_over`].
-pub(crate) fn session_id(
-    jar: &CookieJar,
-    forwarded: Option<&crate::forward::ForwardedFor>,
-) -> String {
-    let token = match forwarded {
-        Some(f) => Some(f.proof.clone()),
-        None => session_token(jar),
-    };
-    sha256_hex(&token.unwrap_or_default())
-}
-
-/// The person of the session cookie, if it is valid.
-async fn signed_in(app: &App, jar: &CookieJar) -> Result<Option<Person>, Fail> {
-    Ok(session_of(app, jar).await?.map(|(_, p)| p))
-}
-
-/// The session of the cookie and its person, if it is valid. A session in
-/// use renews: at most once a day it gets a new `last_used` and expires 30
-/// days after it, so only a session idle for 30 days expires.
-pub(crate) async fn session_of(
-    app: &App,
-    jar: &CookieJar,
-) -> Result<Option<(Session, Person)>, Fail> {
-    let Some(s) = checked_session(app, jar).await? else {
-        return Ok(None);
-    };
-    let Some(person) = app.spaces.get::<Person>(DEPLOYMENT, &s.person).await? else {
-        return Ok(None);
-    };
-    // A session that a removal did not reach yet.
-    if person.removed {
-        return Ok(None);
-    }
-    Ok(Some((s, person)))
-}
-
-/// The session of the cookie if it is valid (not expired), renewed when it
-/// is due. One read of the store (and a write once a day).
-async fn checked_session(app: &App, jar: &CookieJar) -> Result<Option<Session>, Fail> {
-    match session_token(jar) {
-        Some(token) => checked_token(app, &token).await,
-        None => Ok(None),
-    }
-}
-
-/// The session of a session credential, if it is valid; see
-/// [`checked_session`].
-async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> {
-    if token.is_empty() {
-        return Ok(None);
-    }
-    let Some(mut s) = app
-        .spaces
-        .get::<Session>(DEPLOYMENT, &sha256_hex(token))
-        .await?
-    else {
-        return Ok(None);
-    };
-    let now = app.now();
-    if s.expires <= now {
-        return Ok(None);
-    }
-    if now.saturating_sub(s.last_used) >= SESSION_RENEW_MS {
-        // Entra: the groups are checked again before the session renews. A
-        // person in neither group, or who must sign in again at Microsoft, is
-        // signed out of this session; the next sign-in reads them again.
-        let groups = match &app.entra {
-            Some(entra) => entra_recheck(app, entra, &s.person, RECHECK_FRESH_MS).await?,
-            None => Groups::In,
-        };
-        if groups == Groups::LastKnown {
-            // Entra gives no answer now: the session goes on, does not renew,
-            // and asks again in a while.
-            let patch = json!({ "last_used": now - SESSION_RENEW_MS + RECHECK_RETRY_MS });
-            let later = ether_data::model::Cmd::Touch {
-                kind: "session".into(),
-                id: s.id.clone(),
-                parent: Some(s.person.clone()),
-                patch,
-            };
-            return match app.spaces.write(DEPLOYMENT, later).await {
-                Ok(_) => Ok(Some(s)),
-                // Signed out in the meantime.
-                Err(SpaceError::Refused(_)) => Ok(None),
-                Err(e) => Err(e.into()),
-            };
-        }
-        if groups != Groups::In {
-            match app
-                .spaces
-                .write(
-                    DEPLOYMENT,
-                    ether_data::model::Cmd::Delete {
-                        kind: "session".into(),
-                        id: s.id.clone(),
-                    },
-                )
-                .await
-            {
-                Ok(_) | Err(SpaceError::Refused(_)) => return Ok(None),
-                Err(e) => return Err(e.into()),
-            }
-        }
-        s.last_used = now;
-        s.expires = now + SESSION_LIFE_MS;
-        let renew = ether_data::model::Cmd::Touch {
-            kind: "session".into(),
-            id: s.id.clone(),
-            // Sessions from before renewal have no parent: this adds it, so
-            // they are in the person's device list.
-            parent: Some(s.person.clone()),
-            patch: json!({"last_used": s.last_used, "expires": s.expires}),
-        };
-        match app.spaces.write(DEPLOYMENT, renew).await {
-            Ok(_) => {}
-            // Signed out in the meantime.
-            Err(SpaceError::Refused(_)) => return Ok(None),
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Ok(Some(s))
-}
 
 /// Makes a session for a person and puts its cookie into the jar. `label`
 /// names the device: see [`device_label`].
@@ -1019,19 +686,12 @@ async fn delete_session(app: &Core, id: &str) -> Result<(), Fail> {
     Ok(())
 }
 
-/// The signed-in person and the session of this request.
-pub(crate) async fn me_and_session(app: &App, jar: &CookieJar) -> Result<(Session, Person), Fail> {
-    session_of(app, jar)
-        .await?
-        .ok_or_else(|| Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first"))
-}
-
 /// The devices where the signed-in person is signed in, newest first. Only
 /// the person's own: an owner too never sees another person's devices.
 #[utoipa::path(get, path = "/me/devices", tag = "setup",
     responses((status = 200, body = Vec<Device>), (status = 401, body = ApiError)))]
 async fn devices(State(app): S, jar: CookieJar) -> R<Vec<Device>> {
-    let (this, p) = me_and_session(&app, &jar).await?;
+    let (this, p) = me_and_session(&app.gate, &jar).await?;
     let mut list: Vec<Device> = my_sessions(&app, &p.id)
         .await?
         .into_iter()
@@ -1109,7 +769,7 @@ async fn sign_out_device(
     jar: CookieJar,
     Path(id): Path<String>,
 ) -> Result<(CookieJar, StatusCode), Fail> {
-    let (this, p) = me_and_session(&app, &jar).await?;
+    let (this, p) = me_and_session(&app.gate, &jar).await?;
     own_session(&app, &p, &id).await?;
     delete_session(&app, &id).await?;
     let jar = if id == this.id {
@@ -1130,7 +790,7 @@ pub struct SignedOut {
 #[utoipa::path(post, path = "/me/devices/sign-out-others", tag = "setup",
     responses((status = 200, body = SignedOut), (status = 401, body = ApiError)))]
 async fn sign_out_others(State(app): S, jar: CookieJar) -> R<SignedOut> {
-    let (this, p) = me_and_session(&app, &jar).await?;
+    let (this, p) = me_and_session(&app.gate, &jar).await?;
     let mut count = 0;
     for s in my_sessions(&app, &p.id).await? {
         if s.id != this.id {
@@ -1625,7 +1285,7 @@ async fn set_oidc(State(app): S, Me(p): Me, Json(b): Json<OidcSettings>) -> R<Oi
     let version = b.version.or(Some(before.version));
     match save_edit(&app, DEPLOYMENT, &before, &provider, version).await {
         Ok(_) => {}
-        Err(Fail(_, code, _, Some(_))) if code == "changed" => {
+        Err(e) if e.is_changed() => {
             let now = app.spaces.get::<OidcProvider>(DEPLOYMENT, OIDC_ID).await?;
             return Err(changed(oidc_value(&app, now.as_ref().unwrap_or(&before))));
         }
@@ -1678,7 +1338,7 @@ async fn sign_in_provider(app: &App) -> Result<SignInProvider, String> {
         .spaces
         .get::<OidcProvider>(DEPLOYMENT, OIDC_ID)
         .await
-        .map_err(|e| Fail::from(e).2)?
+        .map_err(|e| Fail::from(e).words())?
         .ok_or("no sign-in provider is set up")?;
     Ok(SignInProvider {
         issuer: p.issuer,
@@ -1699,7 +1359,11 @@ async fn client_auth(
     if !p.has_secret {
         return Ok(ClientAuth::Public);
     }
-    match app.secret(OIDC_ID).await.map_err(|e| Fail::from(e).2)? {
+    match app
+        .secret(OIDC_ID)
+        .await
+        .map_err(|e| Fail::from(e).words())?
+    {
         Some(s) => Ok(ClientAuth::Secret(s)),
         None => Ok(ClientAuth::Public),
     }
@@ -1781,9 +1445,9 @@ async fn drop_expired_logins(app: &Core) -> Result<(), SpaceError> {
 async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String, String), String> {
     let p = sign_in_provider(app).await?;
     let link_person = if q.link {
-        let me = signed_in(app, jar)
+        let (_, me) = session_of(&app.gate, jar)
             .await
-            .map_err(|e| e.2)?
+            .map_err(|e| e.words())?
             .ok_or("sign in first, then link your account")?;
         Some(me.id)
     } else {
@@ -1799,7 +1463,7 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
                 .spaces
                 .get::<Claim>(DEPLOYMENT, &hash)
                 .await
-                .map_err(|e| Fail::from(e).2)?
+                .map_err(|e| Fail::from(e).words())?
                 .is_some_and(|c| !c.used && c.expires > now_ms());
             if !ok {
                 return Err("this code is not valid, was used or expired".into());
@@ -1827,7 +1491,7 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
     )?;
     drop_expired_logins(app)
         .await
-        .map_err(|e| Fail::from(e).2)?;
+        .map_err(|e| Fail::from(e).words())?;
     let login = OidcLogin {
         id: sha256_hex(&state),
         nonce,
@@ -1840,7 +1504,7 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
     app.spaces
         .insert(DEPLOYMENT, &login)
         .await
-        .map_err(|e| Fail::from(e).2)?;
+        .map_err(|e| Fail::from(e).words())?;
     Ok((state, to))
 }
 
@@ -1868,7 +1532,7 @@ async fn oidc_callback(
     match done {
         Ok(person) => match new_session(&app, &person, label_of(&headers), jar.clone()).await {
             Ok(jar) => (jar, to_web(&app, None)),
-            Err(e) => (jar, to_web(&app, Some(&e.2))),
+            Err(e) => (jar, to_web(&app, Some(&e.words()))),
         },
         Err(e) => (jar, to_web(&app, Some(&e))),
     }
@@ -1876,7 +1540,7 @@ async fn oidc_callback(
 
 /// Checks the provider's answer and returns the person to sign in.
 async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<String, String> {
-    let fail = |e: SpaceError| Fail::from(e).2;
+    let fail = |e: SpaceError| Fail::from(e).words();
     if let Some(e) = q.error {
         return Err(format!(
             "the provider refused the sign-in: {}",
@@ -1988,7 +1652,7 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
             claims.email.clone(),
         )
         .await
-        .map_err(|e| e.2)?
+        .map_err(|e| e.words())?
         .id
     } else {
         return Err(
@@ -2020,7 +1684,7 @@ async fn entra_login(
     refresh_token: Option<&str>,
 ) -> Result<String, String> {
     use ether_sign_in::entra_sign_in::role_of;
-    let fail = |e: SpaceError| Fail::from(e).2;
+    let fail = |e: SpaceError| Fail::from(e).words();
     let groups = match &claims.groups {
         Some(g) if !claims.groups_overage() => g.clone(),
         _ if !entra.cfg.graph_groups => {
@@ -2079,7 +1743,7 @@ async fn entra_login(
                 claims.email_guess(),
             )
             .await
-            .map_err(|e| Fail::from(e).2)?,
+            .map_err(|e| Fail::from(e).words())?,
     };
     if person.removed {
         return Err(REMOVED.into());
@@ -2109,7 +1773,7 @@ async fn entra_login(
         eprintln!(
             "the Microsoft account of {} is not kept: {}",
             person.id,
-            Fail::from(e).2
+            Fail::from(e).words()
         );
     }
     Ok(person.id)
@@ -2139,26 +1803,23 @@ async fn set_role(
         .map(|_| ())
 }
 
-/// What the Entra groups say of a person now.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Groups {
-    /// In a group.
-    In,
-    /// In neither group, or no longer let in by Entra or an owner.
-    Out,
-    /// No answer now, and the last one is not older than
-    /// [`ether_sign_in::entra_sign_in::GRACE_MS`]: it counts.
-    LastKnown,
-    /// No Entra account, the person must sign in again, or no answer for
-    /// too long.
-    Unknown,
+/// The groups of a company, for its [`ether_http::Gate`]. It has the `Entra` of the node:
+/// a second one would redeem the same refresh token at the same time.
+pub(crate) struct EntraGroups {
+    pub core: Arc<Core>,
+    pub entra: Arc<Entra>,
 }
 
-/// A session renewal takes an answer of Entra that is at most this old: the
-/// other requests of the same page, or another device.
-const RECHECK_FRESH_MS: u64 = 10 * 60 * 1000;
-/// A session asks again after this time when Entra gave no answer.
-const RECHECK_RETRY_MS: u64 = 15 * 60 * 1000;
+impl Recheck for EntraGroups {
+    fn recheck<'a>(
+        &'a self,
+        person: &'a str,
+        fresh_ms: u64,
+    ) -> BoxFuture<'a, Result<Groups, Fail>> {
+        Box::pin(entra_recheck(&self.core, &self.entra, person, fresh_ms))
+    }
+}
+
 /// For this time after no answer, other sessions do not ask.
 const RECHECK_OUTAGE_MS: u64 = 60 * 1000;
 
@@ -2228,13 +1889,13 @@ fn in_grace(app: &Core, l: &OidcLink) -> bool {
 
 /// The person left both Entra groups: nothing starts for them any more,
 /// all their sessions end, and Ether forgets their Microsoft account.
-async fn deactivate(app: &App, p: &Person) -> Result<(), Fail> {
-    end_access(app, p, json!({ "inactive": true, "owner": false })).await
+async fn deactivate(app: &Core, entra: &Entra, p: &Person) -> Result<(), Fail> {
+    end_access(app, entra, p, json!({ "inactive": true, "owner": false })).await
 }
 
 /// Patches the person (first, so that nothing new starts), ends all their
 /// sessions and forgets their Microsoft account.
-async fn end_access(app: &App, p: &Person, patch: Value) -> Result<(), Fail> {
+async fn end_access(app: &Core, entra: &Entra, p: &Person, patch: Value) -> Result<(), Fail> {
     use ether_data::model::Cmd;
     app.spaces
         .write(
@@ -2258,7 +1919,7 @@ async fn end_access(app: &App, p: &Person, patch: Value) -> Result<(), Fail> {
             )
             .await?;
     }
-    Ok(crate::identity::forget_all(app, p).await?)
+    Ok(crate::identity::forget_with_tokens(app, entra, p).await?)
 }
 
 /// At a session renewal, and before a schedule or a trigger starts work: the
@@ -2268,8 +1929,8 @@ async fn end_access(app: &App, p: &Person, patch: Value) -> Result<(), Fail> {
 /// The groups come from a new ID token, made with the person's kept refresh
 /// token. A deployment that turned Graph on asks Graph instead.
 async fn entra_recheck(
-    app: &App,
-    entra: &ether_sign_in::entra_sign_in::Entra,
+    app: &Core,
+    entra: &Entra,
     person: &str,
     fresh_ms: u64,
 ) -> Result<Groups, Fail> {
@@ -2336,7 +1997,7 @@ async fn entra_recheck(
             Ok(Groups::In)
         }
         None => {
-            deactivate(app, &p).await?;
+            deactivate(app, entra, &p).await?;
             Ok(Groups::Out)
         }
     }
@@ -2909,7 +2570,7 @@ async fn add_ado_entra(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn, 
     };
     let token = crate::identity::entra_token(app, &me, &ether_git::ado::ado_scope())
         .await
-        .map_err(|e| bad(Fail::from(e).2))?;
+        .map_err(|e| bad(Fail::from(e).words()))?;
     ether_git::ado::Ado::bearer(&app.git_hosts, &org, &token)
         .login()
         .await
@@ -3972,7 +3633,7 @@ async fn check_agent(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Agen
     let agent = ActsAs::Agent { agent: id };
     let token = crate::identity::entra_token(&app, &agent, &ether_git::ado::ado_scope())
         .await
-        .map_err(|e| bad(Fail::from(e).2))?;
+        .map_err(|e| bad(Fail::from(e).words()))?;
     let (mut acts_as, mut repos) = (String::new(), 0);
     for org in &orgs {
         let ado = ether_git::ado::Ado::bearer(&app.git_hosts, org, &token);
@@ -5683,6 +5344,10 @@ async fn system(State(app): S, Me(p): Me) -> R<crate::system::SystemView> {
     responses((status = 200, body = Vec<ether_install::update::NodeUpdate>), (status = 403, body = ApiError)))]
 async fn updates(State(app): S, Me(p): Me) -> R<Vec<ether_install::update::NodeUpdate>> {
     may_see_services(&app, &p)?;
+    all_updates(&app).await
+}
+
+async fn all_updates(app: &Core) -> R<Vec<ether_install::update::NodeUpdate>> {
     Ok(Json(
         app.spaces
             .list::<ether_install::update::NodeUpdate>(DEPLOYMENT, None)
@@ -5705,7 +5370,7 @@ async fn check_updates(State(app): S, Me(p): Me) -> R<Vec<ether_install::update:
     ask.check = now;
     app.spaces.put(DEPLOYMENT, &ask).await?;
     app.updater.check_now(&app, now).await;
-    updates(State(app), Me(p)).await
+    all_updates(&app).await
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -5941,40 +5606,6 @@ async fn events(
         }
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
-}
-
-/// Whether the session of an open stream is gone, or an owner removed its
-/// person. No answer of the store now is no reason to end the stream.
-async fn session_ended(app: &Core, session: &str, person: &str) -> bool {
-    matches!(
-        app.spaces.get::<Session>(DEPLOYMENT, session).await,
-        Ok(None)
-    ) || matches!(
-        app.spaces.get::<Person>(DEPLOYMENT, person).await,
-        Ok(None | Some(Person { removed: true, .. }))
-    )
-}
-
-/// Waits until the session of an open stream is over. It looks when the
-/// event stream does: after a change of the deployment space.
-pub(crate) async fn session_over(app: &App, session: &str, person: &str) {
-    let mut rx = app.spaces.subscribe();
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
-    let mut seen = None;
-    loop {
-        if let Ok(seq) = app.spaces.seq(DEPLOYMENT).await
-            && seen != Some(seq)
-        {
-            seen = Some(seq);
-            if session_ended(app, session, person).await {
-                return;
-            }
-        }
-        tokio::select! {
-            _ = tick.tick() => {}
-            _ = rx.recv() => {}
-        }
-    }
 }
 
 /// A small stream from a task that sends into a channel.

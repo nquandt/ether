@@ -547,8 +547,18 @@ sequenceDiagram
 - **Version checks.** A node says what it can do in its hello (`http/1`, `req/1`). A follower sends a leader of an older version one call per read and write, as before.
 - **Two versions on one store.** During an update the nodes of v0.1.7 and of this version share the store, and each node applies the commands of the log with its own code. v0.1.7 knows one repository and one PR (`repo`, `branch`, `pr`, …); this version has lists. So each write carries both forms (the old one is the first entry of the list), and a field that a v0.1.7 node changed goes into the first entry ([types.rs](../crates/ether-data/src/types.rs) `both`, `upgrade`; [model.rs](../crates/ether-data/src/model.rs) `merge_obj`). A v0.1.7 node sees only the first repository of a list: add a second repository to a project only when every node has the new version. It also does not save ignored files, secret files and local commits of a turn.
 - **The space outbox.** A change that needs the Git host adds an `outbox` row (key, kind, target, payload, state, attempts, next try) in the same command, so it is in the log, the snapshots and a restore. Only the leader of the space carries rows out, oldest first per target, with backoff from 5 s to 10 min; after a takeover the new leader goes on with the queue. Before it creates something, an effect looks for what an earlier try made: a PR by its branch and the `<!-- ether:<key> -->` marker in its body, a comment by its marker, an Azure DevOps PR thread by its `ether.key` property. The result is recorded in the same write as what follows from it (the run step, the PR on the run and thread, the Review item). After 6 failed tries the row is `failed` and an Inbox item (Problem) offers Retry ([outbox.rs](../crates/ether/src/outbox.rs), [model.rs](../crates/ether-data/src/model.rs) `Batch`, `Query::Outbox`). A marker is public text that anybody can copy into a comment, so a found comment counts only when Ether's own account wrote it.
-- **Edit version checks.** Objects that a form edits (person, deployment, backend, project, agent, work item, OIDC settings, update settings) carry a `version`. A `PATCH` (or `PUT /oidc`) that sends a stale version gets 409 `changed` with the current object, and nothing is saved; with no version, the last write wins, so older clients still work. The web form keeps the input and shows "This changed since you opened it", with "Review changes" and "Save mine anyway" ([api.rs](../crates/ether/src/api.rs) `save_edit`, [web/src/ui/changed.tsx](../web/src/ui/changed.tsx)).
+- **Edit version checks.** Objects that a form edits (person, deployment, backend, project, agent, work item, OIDC settings, update settings) carry a `version`. A `PATCH` (or `PUT /oidc`) that sends a stale version gets 409 `changed` with the current object, and nothing is saved; with no version, the last write wins, so older clients still work. The web form keeps the input and shows "This changed since you opened it", with "Review changes" and "Save mine anyway" ([ether-http](../crates/ether-http/src/edit.rs) `save_edit`, [web/src/ui/changed.tsx](../web/src/ui/changed.tsx)).
 - **Offline outbox.** With no node on, the web app keeps new thread messages in a local queue and sends them later with a `client_id`; a repeat adds nothing ([web/src/lib/outbox.ts](../web/src/lib/outbox.ts)).
+
+### Who may ask
+
+Each operation that needs a person takes `Me`, and `Me` asks the gate of the node (`Gate`, [ether-http](../crates/ether-http/src/gate.rs)).
+
+- **The gate** looks up the session of the request, renews it when it is due, and only then reads the person. In a company, a session renews only while the person is in one of the groups. If the gate cannot look the session up, the answer is 503, never 401: a 401 signs a person out in the app.
+- **One gate for a node.** Only [node.rs](../crates/ether/src/node.rs) makes one, with `Gate::new`. It fails if a company has no check of its groups, or if a different deployment has one, and then the node does not start. The gate has the same `Core`, with the same clock, and the same Entra client as the features.
+- **A forwarded request** has the person's own session credential as its proof (`ForwardedFor`). Then only the proof counts, never the cookie. Only [forward.rs](../crates/ether/src/forward.rs) sets it.
+- **One place for all routes.** `router_and_doc` merges the router of each feature. So each route has the check for requests of other sites and goes to the leader, and it is in the API document, whose test asks each operation with no session ([tests/gate.rs](../crates/ether/tests/gate.rs)). A route that is added in another place has none of this.
+- **What CI refuses.** [crate-boundary.sh](../.github/scripts/crate-boundary.sh) fails on a second `Gate::new`, a `Me` made by hand, a handler with `Result<Me, _>`, and a request marked as forwarded outside of `forward.rs`. `Option<Me>` does not compile.
 
 ## 6. Failover
 
@@ -753,6 +763,7 @@ sequenceDiagram
 | Spaces: local store, routing to the leader, ship before answer | [crates/ether-core/src/spaces.rs](../crates/ether-core/src/spaces.rs) |
 | Whole-request forwarding | [crates/ether/src/forward.rs](../crates/ether/src/forward.rs) |
 | HTTP API and router | [crates/ether/src/api.rs](../crates/ether/src/api.rs) |
+| The HTTP crate: who may ask (`Gate`, `Me`), and the errors and results of the handlers. It knows no feature | [crates/ether-http/](../crates/ether-http/src/lib.rs) |
 | The data crate: stored types, commands, queries, the index of recall and of the audit, small helpers. It has no network, no node and no HTTP | [crates/ether-data/](../crates/ether-data/src/lib.rs) |
 | The sandbox crate: the groups (microsandbox, Azure Container Apps, host for tests), the egress proxy, the images. It knows no node and no space; the node picks its groups from its settings in `node_group.rs` | [crates/ether-sandbox/](../crates/ether-sandbox/src/lib.rs), [crates/ether/src/node_group.rs](../crates/ether/src/node_group.rs) |
 | The core crate: the spaces (lease, store, the way to the leader), how a store is sealed, and `Core`: what each feature needs of the node. It has no HTTP, no Git host and no sandbox | [crates/ether-core/](../crates/ether-core/src/lib.rs) |
@@ -817,13 +828,13 @@ A crate depends only on crates of its own layer or of an earlier one. So a chang
 
 | Layer | Crates | What they are |
 | --- | --- | --- |
-| 1. Base | `ether-data`, `ether-core`, `ether-api`, `ether-os`, `ether-lease`, `ether-store`, `ether-bucket`, `ether-trust`, `ether-mesh` | The data, the spaces and what all the others share |
+| 1. Base | `ether-data`, `ether-core`, `ether-api`, `ether-os`, `ether-lease`, `ether-store`, `ether-bucket`, `ether-trust`, `ether-mesh`, `ether-http` | The data, the spaces and what all the others share |
 | 2. Adapters | `ether-git`, `ether-sandbox`, `ether-aca`, `ether-sign-in`, `ether-speech`, `ether-release`, `ether-supervisor` | One outside system each; they know no feature |
 | 3. Slices (**Planned**) | None today: the features are modules of `ether` | One crate for each feature; a slice never depends on a different slice, on `ether` or on `ether-config` ([decisions.md](decisions.md#the-crates-owner-2026-12-28)) |
 | 4. Assembly | `ether-config`, `ether-install`, `ether-client`, `ether` | The settings, the installer, the client and the node |
 
 - **No re-exports.** A crate names the crate that has the item. A crate can re-export its own modules at its root. Today `ether`, `ether-config`, `ether-install` and `ether-client` have no item of a different crate under their own name. A few lower crates still have one.
-- **The check.** The CI job `lint` runs [crate-boundary.sh](../.github/scripts/crate-boundary.sh). It checks the layers of all crates and the re-exports of the four crates above. A new crate needs a place in its list of layers. Its list of exceptions is empty today and can only become shorter.
+- **The check.** The CI job `lint` runs [crate-boundary.sh](../.github/scripts/crate-boundary.sh). It checks the layers of all crates and the re-exports of the four crates above and of `ether-http`, and who may use the gate ([Who may ask](#who-may-ask)). A new crate needs a place in its list of layers. Its list of exceptions has one entry today, for the tests of `ether-http`, and can only become shorter.
 
 ### Code for one OS
 

@@ -15,13 +15,13 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{self, Fail, Me};
+use crate::api;
 use crate::app::App;
-use crate::forward::ForwardedFor;
 use crate::kept;
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
 use ether_data::types::{Person, Project, Run, Thread, ThreadRepo, ThreadState};
+use ether_http::{Fail, ForwardedFor, Me};
 
 /// Where the person writes: in a thread, or the first message of a new one.
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
@@ -86,7 +86,7 @@ async fn typing(
         }
     };
     if let Some(pr) = &project {
-        api::writable(pr)?;
+        ether_http::writable(pr)?;
     }
     let node = match &sandbox {
         Some(k) => Some(k.node.clone()),
@@ -96,7 +96,8 @@ async fn typing(
     if node != app.node_id {
         // A web node starts no sandbox. Another node does, once.
         if forwarded.is_none() {
-            let proof = api::session_token(&CookieJar::from_headers(&headers)).unwrap_or_default();
+            let proof =
+                ether_http::session_token(&CookieJar::from_headers(&headers)).unwrap_or_default();
             let body = serde_json::to_vec(&b).unwrap_or_default();
             tokio::spawn(crate::forward::tell(app.core.clone(), node, body, proof));
         }
@@ -120,7 +121,7 @@ async fn typing(
     runner
         .wait_for(&p, &thread, project.as_ref())
         .await
-        .map_err(api::bad)?;
+        .map_err(ether_http::bad)?;
     tokio::spawn(async move { end_elsewhere(&app, &p).await });
     done
 }

@@ -47,6 +47,7 @@ ether-config = { path = "../ether-config" }
 ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-install = { path = "../ether-install" }
+ether-http = { path = "../ether-http" }
 ether-git = { path = "../ether-git" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }

@@ -29,9 +29,10 @@ use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{Fail, S, bad};
+use crate::api::S;
 use crate::app::App;
 use ether_api::setup::ApiError;
+use ether_http::{Fail, bad};
 
 use ether_install::reach::*;
 

@@ -262,20 +262,30 @@ impl Node {
             next: Forwarded(spaces.clone()),
         }));
         let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let core = Arc::new(ether_core::facts::Core {
+            spaces: spaces.clone(),
+            node_id: mesh.id().to_string(),
+            node_name: mesh.name().to_string(),
+            data_dir: dir.to_path_buf(),
+            base_url,
+            base_url_set: cfg.base_url.is_some(),
+            version: env!("CARGO_PKG_VERSION"),
+            clock: ether_core::facts::wall_clock(),
+            stopped: stopped.clone(),
+            deployment_id: mesh.cert().deployment.clone(),
+            company: entra.is_some(),
+        });
+        let sign_in = match &entra {
+            Some(entra) => ether_http::SignIn::Company(Arc::new(crate::api::EntraGroups {
+                core: core.clone(),
+                entra: entra.clone(),
+            })),
+            None => ether_http::SignIn::Personal,
+        };
+        let gate = ether_http::Gate::new(core.clone(), sign_in)?;
         let app = Arc::new(App {
-            core: Arc::new(ether_core::facts::Core {
-                spaces: spaces.clone(),
-                node_id: mesh.id().to_string(),
-                node_name: mesh.name().to_string(),
-                data_dir: dir.to_path_buf(),
-                base_url,
-                base_url_set: cfg.base_url.is_some(),
-                version: env!("CARGO_PKG_VERSION"),
-                clock: ether_core::facts::wall_clock(),
-                stopped: stopped.clone(),
-                deployment_id: mesh.cert().deployment.clone(),
-                company: entra.is_some(),
-            }),
+            core,
+            gate,
             audit_days: cfg.audit_days,
             slots: cfg.slots,
             image_missing: cfg.sandbox_image_missing.into(),

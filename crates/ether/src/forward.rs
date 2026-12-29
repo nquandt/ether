@@ -39,18 +39,11 @@ use crate::app::App;
 use ether_core::facts::Core;
 use ether_core::spaces::FORWARD_LIMIT;
 use ether_data::model::DEPLOYMENT;
+use ether_http::ForwardedFor;
 
 /// The capability of a node that takes whole requests with the person's
 /// proof (see `Envelope::proof`).
 pub const CAP_PROOF: &str = "proof/1";
-
-/// The proof of the person, on a request that came from another node: the
-/// person's own session credential. Set only by [`Leader`]; the `Me`
-/// extractor checks it against the session store.
-#[derive(Clone, Debug)]
-pub struct ForwardedFor {
-    pub proof: String,
-}
 
 /// A forwarded request, as it goes in the mesh message.
 #[derive(Serialize, Deserialize)]
@@ -186,7 +179,7 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     // The identity: the person's own session credential, which the leader
     // checks.
     let jar = axum_extra::extract::CookieJar::from_headers(req.headers());
-    let proof = crate::api::session_token(&jar).unwrap_or_default();
+    let proof = ether_http::session_token(&jar).unwrap_or_default();
     let (parts, body) = req.into_parts();
     let body = match axum::body::to_bytes(body, MAX_BODY).await {
         Ok(b) => b,
@@ -406,7 +399,7 @@ impl Leader {
             }
         }
         let mut req = req.body(Body::from(env.body)).map_err(|e| e.to_string())?;
-        req.extensions_mut().insert(ForwardedFor { proof });
+        ForwardedFor::mark(&mut req, proof);
         let router = self
             .router
             .get_or_init(|| crate::api::service(self.app.clone()))
@@ -540,7 +533,7 @@ async fn to_node(app: &Core, node: &str, req: Request) -> Response {
             .map_or_else(|| parts.uri.path().to_string(), |p| p.as_str().to_string()),
         headers: vec![("content-type".into(), "application/octet-stream".into())],
         body: body.to_vec(),
-        proof: Some(crate::api::session_token(&jar).unwrap_or_default()),
+        proof: Some(ether_http::session_token(&jar).unwrap_or_default()),
     };
     match send_to(app, node, &env, false).await {
         Ok((head, stream)) => {
