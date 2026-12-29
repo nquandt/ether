@@ -1014,8 +1014,6 @@ dependencies = [
 name = "ether"
 version = "0.1.37"
 dependencies = [
- "async-trait",
- "aws-lc-rs",
  "axum",
  "axum-extra",
  "clap",
@@ -1075,15 +1073,11 @@ dependencies = [
  "flate2",
  "futures-util",
  "getrandom 0.3.4",
- "httpdate",
- "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
- "tar",
  "tempfile",
- "thiserror 2.0.21",
  "time",
  "tokio",
  "tokio-stream",
@@ -1490,12 +1484,10 @@ dependencies = [
  "aws-lc-rs",
  "data-encoding",
  "ether-data",
- "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tokio",
  "utoipa",
 ]
 
@@ -1730,11 +1722,8 @@ dependencies = [
 name = "ether-nodekit"
 version = "0.1.37"
 dependencies = [
- "axum",
  "ether-bucket",
  "ether-config",
- "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -1901,7 +1890,6 @@ dependencies = [
  "ether-data",
  "ether-http",
  "serde",
- "serde_json",
  "thiserror 2.0.21",
  "time",
  "utoipa",
@@ -2017,7 +2005,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
@@ -2033,7 +2020,6 @@ dependencies = [
  "ether-data",
  "getrandom 0.3.4",
  "jsonwebtoken",
- "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
@@ -2075,19 +2061,15 @@ dependencies = [
  "clap",
  "data-encoding",
  "ether-release",
- "flate2",
- "libc",
  "nix 0.32.0",
  "semver",
  "serde",
  "serde_json",
  "sha1 0.11.0",
  "signal-hook",
- "tar",
  "tempfile",
  "windows-service",
  "windows-sys 0.61.2",
- "zip",
 ]
 
 [[package]]
@@ -2170,7 +2152,6 @@ dependencies = [
  "p256",
  "serde",
  "serde_json",
- "sha2",
  "thiserror 2.0.21",
 ]
 

@@ -33,8 +33,6 @@ path = "tests/supervised_update.rs"
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 axum-extra = { version = "0.12.6", features = ["cookie"] }
-async-trait = "0.1"
-aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 clap.workspace = true
 data-encoding = "2.11.1"
 ether-release = { path = "../ether-release", features = ["schema"] }
@@ -88,14 +86,10 @@ ether-usage = { path = "../ether-usage" }
 ether-work = { path = "../ether-work" }
 futures-util = "0.3.34"
 getrandom = "0.3"
-httpdate = "1"
-percent-encoding = "2"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.11.3"
-tar = "0.4.47"
-thiserror.workspace = true
 time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio = { workspace = true, features = ["process", "fs"] }
 tokio-stream = { version = "0.1.19", features = ["sync"] }
@@ -108,9 +102,7 @@ utoipa-axum = "0.3.0"
 workspace = true
 
 [dev-dependencies]
-aws-lc-rs = "1"
 ether-egress = { path = "../ether-egress", features = ["testing"] }
-ether-mesh = { path = "../ether-mesh" }
 ether-model-gateway = { path = "../ether-model-gateway", features = ["testing"] }
 ether-nodekit = { path = "../ether-nodekit" }
 ether-notifications = { path = "../ether-notifications", features = ["testing"] }
@@ -121,6 +113,5 @@ ether-supervisor = { path = "../ether-supervisor" }
 ether-testkit = { path = "../ether-testkit" }
 ether-threads = { path = "../ether-threads", features = ["testing"] }
 ether-tools = { path = "../ether-tools", features = ["testing"] }
-ether-trust = { path = "../ether-trust" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

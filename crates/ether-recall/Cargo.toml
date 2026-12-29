@@ -12,7 +12,6 @@ ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-http = { path = "../ether-http" }
 serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
 thiserror.workspace = true
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 utoipa = { version = "6", features = ["axum_extras"] }

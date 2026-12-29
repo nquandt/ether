@@ -329,7 +329,7 @@ pub fn with_cwd(session: &str, cwd: &str) -> String {
 }
 
 /// The tools whose call waits in the saved session: a question, and the wait
-/// for helpers (see `ether::helpers`).
+/// for helpers (see `ether_helpers`).
 const WAITING: [&str; 2] = ["ask_person", ether_data::parts::WAIT];
 
 /// A saved session that waits on a call of one of `WAITING`, with `answer`
