@@ -15,6 +15,11 @@ on:
 permissions:
   contents: read
 
+# The tests wait more than they compute: 16 at once take about a third of the
+# time of one for each processor, also on Windows and macOS.
+env:
+  RUST_TEST_THREADS: "16"
+
 # A new push to a pull request stops the run of the old one. The name of the
 # workflow is `release` in a release: it does not wait for the run of main.
 concurrency:
@@ -59,11 +64,7 @@ jobs:
       - uses: actions/checkout@v5
       # The version is in rust-toolchain.toml.
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          # Written by cache.yml on main only: the limit is 10 GB in all.
-          shared-key: ci
-          save-if: false
+      - uses: ./.github/actions/build-cache
       # The tests make their temp folders on the disk of the work folder
       # (D: on a Windows runner), not on the system disk C:, which is the
       # slow one there: file steps of the tests stalled for seconds on C:.
@@ -88,10 +89,7 @@ jobs:
       - uses: actions/checkout@v5
       # The version is in rust-toolchain.toml.
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: ci
-          save-if: false
+      - uses: ./.github/actions/build-cache
       - run: bash .github/scripts/os-boundary.sh
         shell: bash
       - run: cargo fmt --all --check
@@ -174,11 +172,7 @@ jobs:
       - run: npm i -g @earendil-works/pi-coding-agent@1.5.2
       # The version is in rust-toolchain.toml.
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          # Written by cache.yml on main only: the limit is 10 GB in all.
-          shared-key: ci
-          save-if: false
+      - uses: ./.github/actions/build-cache
       - run: "cargo test --locked -p ether --test it runner:: -- --nocapture"
         env:
           ETHER_TEST_RUNNER: "1"
