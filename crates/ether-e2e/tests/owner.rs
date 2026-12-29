@@ -98,6 +98,8 @@ struct Spy {
     policies: std::sync::Mutex<BTreeMap<String, EgressPolicy>>,
     /// Each resume fails.
     no_resume: std::sync::atomic::AtomicBool,
+    /// The next create panics, in the task of its run.
+    panics_once: std::sync::atomic::AtomicBool,
     /// A test that has it holds each create back.
     hold: tokio::sync::Mutex<()>,
 }
@@ -111,6 +113,7 @@ impl Spy {
             calls: Default::default(),
             policies: Default::default(),
             no_resume: Default::default(),
+            panics_once: Default::default(),
             hold: Default::default(),
         };
         (Arc::new(spy), rx)
@@ -137,6 +140,11 @@ impl SandboxGroup for Spy {
         self.fake.probe().await
     }
     async fn create(&self, spec: &SandboxSpec) -> Result<SandboxRef, GroupError> {
+        let once = std::sync::atomic::Ordering::SeqCst;
+        assert!(
+            !self.panics_once.swap(false, once),
+            "a panic that the test asked for"
+        );
         drop(self.hold.lock().await);
         let sb = self.fake.create(spec).await?;
         let _ = self.created.send(spec.clone());

@@ -32,6 +32,7 @@ use tokio::time::Instant;
 
 use crate::app::App;
 use crate::remote::Keepalive;
+use crate::slots::Slot;
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{CHANGED, Cmd, DEPLOYMENT, Obj};
@@ -386,12 +387,12 @@ impl Keeper {
 
     /// The run that used `sandbox` is over: its slot is free, or it is now
     /// the slot of the sandbox that it left.
-    pub fn run_ended(&self, app: &App, sandbox: &str) {
+    pub fn run_ended(&self, slot: Slot, sandbox: &str) {
         let _one = self.counting.lock().expect("lock");
         if let Some(i) = self.item(sandbox) {
             i.ending.store(false, Ordering::SeqCst);
         }
-        app.slots.give_back();
+        drop(slot);
     }
 
     fn add(&self, rec: &KeptSandbox, at: At, ending: bool) -> Reserved {

@@ -40,15 +40,14 @@ impl Slots {
         self.running.load(Ordering::SeqCst)
     }
 
-    /// A run starts here. Only the placement does this, and it does one run
-    /// after the other: so nothing comes between [`Slots::full`] and this.
-    pub fn take(&self) {
+    /// Run `run` starts here. Only the placement does this, and it does one
+    /// run after the other: so nothing comes between [`Slots::full`] and this.
+    pub fn take(self: &Arc<Self>, run: &str) -> Slot {
         self.running.fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// The run of a [`Slots::take`] is over.
-    pub fn give_back(&self) {
-        self.running.fetch_sub(1, Ordering::SeqCst);
+        Slot {
+            slots: self.clone(),
+            run: run.into(),
+        }
     }
 
     /// No new run starts here now.
@@ -86,6 +85,25 @@ impl Slots {
     }
 }
 
+/// The slot of one run. Its drop gives it back, so also a task that ends in
+/// an unexpected way leaves it free.
+pub struct Slot {
+    slots: Arc<Slots>,
+    run: String,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.slots.running.fetch_sub(1, Ordering::SeqCst);
+        if std::thread::panicking() {
+            eprintln!(
+                "run {}: its task failed unexpectedly; its slot is free again",
+                self.run
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,11 +119,11 @@ mod tests {
         assert_eq!((s.now(mine()).free, s.now(mine()).image_missing), (0, true));
         s.set_image_missing(false);
         assert_eq!((s.full(), s.running(), s.now(mine()).free), (false, 0, 2));
-        s.take();
+        let one = s.take("run-a");
         assert_eq!((s.full(), s.running(), s.now(mine()).free), (false, 1, 1));
-        s.take();
+        let _two = s.take("run-b");
         assert_eq!((s.full(), s.running(), s.now(mine()).free), (true, 2, 0));
-        s.give_back();
+        drop(one);
         assert_eq!((s.full(), s.running(), s.now(mine()).free), (false, 1, 1));
         assert!(Slots::new(0, false).full(), "no slots, no runs");
     }
