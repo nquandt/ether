@@ -20,7 +20,6 @@ tokio.workspace = true
 [dev-dependencies]
 ether-store = { path = "../ether-store" }
 getrandom = "0.3"
-serde_json.workspace = true
 rusqlite = "0.44.0"
 serde = { workspace = true, features = ["derive"] }
 tempfile.workspace = true

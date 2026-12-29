@@ -93,7 +93,7 @@ Execution today is host-local, and the inference gateway is loopback-only. Both 
 
 A cloud sandbox has none of this: no child process of the node, no stdin pipe, no bind mount, and no shared disk.
 
-**Gap 2: gateway reachability.** Pi calls models only at `<gateway>/gw/<run token>/...`, and the node adds the real credential ([gateway.rs](../../crates/ether-model-gateway/src/lib.rs) `handle`; [harness.rs](../../crates/ether-sandbox/src/harness.rs) `models_json`, `gateway_base`). Since PR #64 the gateway listens on loopback only (plus the Docker bridge on Linux). A cloud sandbox cannot reach the node's loopback.
+**Gap 2: gateway reachability.** Pi calls models only at `<gateway>/gw/<run token>/...`, and the node adds the real credential ([ether-model-gateway](../../crates/ether-model-gateway/src/lib.rs) `serve`; [harness.rs](../../crates/ether-sandbox/src/harness.rs) `models_json`, `gateway_base`). Since PR #64 the gateway listens on loopback only (plus the Docker bridge on Linux). A cloud sandbox cannot reach the node's loopback.
 
 **A local gap too (closed on 2026-12-23, [decisions.md](../decisions.md#the-runner-on-every-local-sandbox-2026-12-23)): egress is wide open.** Without the runner, microsandbox runs with `--net public,host` and Docker with the default bridge ([harness.rs](../../crates/ether-sandbox/src/harness.rs) `Pi::start`). A local sandbox can reach the internet and the host. With the runner it needs only the node's sandbox listener (section 7).
 

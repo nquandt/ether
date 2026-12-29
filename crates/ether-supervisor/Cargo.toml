@@ -26,7 +26,6 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
 [target."cfg(unix)".dependencies]
-libc = "0.2"
 nix = { version = "0.32", features = ["socket", "uio", "signal", "process", "user", "fs"] }
 signal-hook = "0.3"
 
@@ -45,10 +44,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
-flate2 = "1.1.11"
-tar = "0.4.47"
 tempfile.workspace = true
-zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
 
 # The workspace forbids unsafe code. The supervisor needs a few OS calls
 # that have no safe wrapper (the named pipe and its access list, socket
