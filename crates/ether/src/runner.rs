@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::app::*;
-use crate::gateway;
 use crate::remote::Remote;
 use ether_api::tools::tool_title;
 use ether_core::facts::Core;
@@ -2059,7 +2058,7 @@ impl Job {
         }
         let secret = app.secret(&backend.id).await.map_err(|e| e.to_string())?;
         let (api, mut route) =
-            gateway::route_for(&backend, &self.run.acts_as, &self.run.model, secret)?;
+            ether_model_gateway::route_for(&backend, &self.run.acts_as, &self.run.model, secret)?;
         route.recall = recall_person;
         let recall = route.recall.is_some();
         let model_entry = ether_model_hosts::pi_models::entry(
@@ -2090,7 +2089,11 @@ impl Job {
             },
         );
         let meter = run_tokens::meter(&self.token);
-        meter.start(gateway::prices(&backend), self.run.counted, &earlier);
+        meter.start(
+            ether_model_gateway::prices(&backend),
+            self.run.counted,
+            &earlier,
+        );
         self.meter = Some(meter);
         // The Git route of the run on the same token: the runner's clone,
         // fetch and push go through it (the stdio path still clones here).

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use axum::response::Response;
 use ether_api::tools::Tool;
 use ether_core::Core;
 use ether_core::spaces::Res;
@@ -45,6 +46,20 @@ impl ether_tools::Computers for Computers {
                 })
                 .collect()
         })
+    }
+}
+
+/// The tools as the model gateway calls them.
+pub struct Calls(pub Arc<ether_tools::Tools>);
+
+impl ether_model_gateway::RunTools for Calls {
+    fn serve<'a>(
+        &'a self,
+        run: Option<&'a (String, String)>,
+        name: &'a str,
+        input: &'a [u8],
+    ) -> BoxFuture<'a, Response> {
+        Box::pin(ether_tools::serve(&self.0, run, name, input))
     }
 }
 

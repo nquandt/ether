@@ -7,20 +7,22 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
 use ether::operations::Sandboxes;
-use ether::tools::Files;
+use ether::tools::{Calls, Files};
 use ether_api::tools::{CALL, SEARCH};
 use ether_core::Core;
 use ether_core::refusals::{is_refused, keep};
 use ether_data::model::DEFAULT_SPACE as TEAM;
 use ether_data::saved_files::SavedFile;
-use ether_data::types::{Run, Thread};
+use ether_data::tool_types::{ToolCall, ToolResult};
+use ether_data::types::{Agent, Project, Run, Thread};
 use ether_data::util::now_ms;
+use ether_model_gateway::testing::run_tools_contract;
 use ether_operations::testing::{SandboxesWorld, sandboxes_contract};
 use ether_sandbox::sandbox::Capacity;
-use ether_testkit::core;
+use ether_testkit::{core, gate, person};
 use ether_tools::SaveFile;
 use ether_tools::registry::ROWS;
-use ether_tools::testing::{FilesWorld, save_file_contract};
+use ether_tools::testing::{FakeComputers, FilesWorld, save_file_contract};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
@@ -155,6 +157,59 @@ async fn the_saved_files_of_the_node_keep_their_promises() {
     .unwrap();
     core.spaces.put(TEAM, &run).await.unwrap();
     save_file_contract(&Saves(core.clone(), Files(core.clone()), run)).await;
+}
+
+/// The run of an agent in a project, and the run of a person's own chat.
+#[tokio::test]
+async fn the_tools_of_the_node_keep_their_promises() {
+    let core = core("seams-tools").await;
+    let ana = person(&core, "Ana", true).await;
+    let agent: Agent = serde_json::from_value(json!({
+        "id": "ag-tools", "space": TEAM, "name": "Rook", "persona": "", "backend": "be",
+        "model": "m", "projects": ["prj-tools"], "budget_cents": 500, "spent_cents": 0,
+        "month": "", "stopped": false, "created": 1,
+    }))
+    .unwrap();
+    core.spaces.put(TEAM, &agent).await.unwrap();
+    let project: Project = serde_json::from_value(json!({
+        "id": "prj-tools", "space": TEAM, "name": "House", "key": "HOU", "repos": [],
+        "acts_as": {"kind": "agent", "agent": agent.id}, "members": [ana.id], "next_item": 1,
+        "created": 1,
+    }))
+    .unwrap();
+    core.spaces.put(TEAM, &project).await.unwrap();
+    let mut runs = Vec::new();
+    for (space, project, acts_as) in [
+        (
+            TEAM,
+            Some("prj-tools"),
+            json!({"kind": "agent", "agent": agent.id}),
+        ),
+        (&ana.space, None, json!({"kind": "owner", "person": ana.id})),
+    ] {
+        let id = format!("run-seams-tools-{}", runs.len());
+        let run: Run = serde_json::from_value(json!({
+            "id": id, "space": space, "thread": format!("th-{id}"), "project": project,
+            "acts_as": acts_as, "worker": "Rook", "backend": "be", "model": "m",
+            "state": "running", "step": 0, "plan": [], "holder": "", "holder_name": "",
+            "lease_epoch": 0, "lease_until": 0, "repos": [], "spent_cents": 0, "tokens": 0,
+            "question": null, "error": null, "activity": null, "started": 1, "updated": 1,
+        }))
+        .unwrap();
+        core.spaces.put(space, &run).await.unwrap();
+        runs.push((space.to_string(), id));
+    }
+    let done = async |(space, run): &(String, String)| {
+        let calls = core.spaces.list::<ToolCall>(space, Some(run)).await;
+        let calls = calls.unwrap();
+        calls.iter().filter(|c| c.result == ToolResult::Ok).count()
+    };
+    let files = Arc::new(Files(core.clone()));
+    let tools = ether_tools::Tools::new(core.clone(), gate(&core), files, FakeComputers::new(&[]));
+    // The list of the projects is for a person's own chats, not for an agent.
+    let runs = runs.try_into().unwrap();
+    let (open, closed) = ("ether_work_list", "ether_project_list");
+    run_tools_contract(&Calls(tools), &runs, open, closed, done).await;
 }
 
 /// The registry of the tools names a route for each tool, and the document of

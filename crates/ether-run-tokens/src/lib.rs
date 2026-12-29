@@ -1,6 +1,6 @@
 //! The run tokens: what each token of a run on this node may do, in one table.
 //!
-//! The model gateway (`ether::gateway`), the Git route
+//! The model gateway (`ether-model-gateway`), the Git route
 //! (`ether::git_route`) and the egress gateway (`ether::egress_gw`) ask
 //! here who calls, and get the route, the limits and the audit of that run
 //! alone. A token opens with [`open_run`] and ends with [`finish`]; it is only
@@ -102,7 +102,7 @@ struct Entry {
     services: Option<(String, String)>,
     /// The egress connections of the run so far.
     egress_seq: u64,
-    /// The thinking blocks that the model's service refused (`gateway::old_thinking`).
+    /// The thinking blocks that the model's service refused (`old_thinking` of `ether-model-gateway`).
     refused: Refused,
     /// What the calls of the run wait for now.
     wait: Arc<Wait>,

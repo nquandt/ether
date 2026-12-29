@@ -185,7 +185,7 @@ pub struct GatewayLimits {
     #[serde(default = "default_max_request_bytes")]
     pub max_request_bytes: u64,
     /// The longest time, in seconds, that one call waits for a model service
-    /// that is over its rate limit (see `ether::throttle`). Then the run
+    /// that is over its rate limit (see `ether-model-gateway`). Then the run
     /// fails. Default 30 minutes; 0: do not wait.
     #[serde(default = "default_max_wait_secs")]
     pub max_wait_secs: u64,

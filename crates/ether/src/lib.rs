@@ -36,7 +36,6 @@ pub mod seed;
 pub mod service;
 pub mod services;
 pub mod step_files;
-pub mod throttle;
 pub mod tools;
 pub mod typing;
 pub mod web;

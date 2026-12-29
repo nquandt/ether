@@ -19,9 +19,9 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::gateway;
 use crate::helpers;
 use ether_data::tool_types::Who;
+use ether_model_gateway as gateway;
 use ether_recall::No;
 use ether_run_tokens as run_tokens;
 use ether_tools::registry;
@@ -114,7 +114,9 @@ impl ether_local_sessions::Gateway for Runs {
                 return StatusCode::NOT_FOUND.into_response();
             };
             *req.uri_mut() = uri;
-            gateway::serve(&app, run_tokens::Caller::Http, req, gone).await
+            app.model_gateway
+                .serve(run_tokens::Caller::Http, req, gone)
+                .await
         })
     }
 
