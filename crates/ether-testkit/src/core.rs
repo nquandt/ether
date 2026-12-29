@@ -54,6 +54,18 @@ pub async fn core(name: &str) -> TestCore {
     core_on(name, Bucket::Memory(MemStore::new())).await
 }
 
+/// [`core()`] of a node that is different in a value: `change` sets it, such as
+/// `company`, or the address in the links.
+pub async fn core_with(name: &str, change: impl FnOnce(&mut Core)) -> TestCore {
+    start(
+        name,
+        Bucket::Memory(MemStore::new()),
+        Duration::ZERO,
+        change,
+    )
+    .await
+}
+
 /// [`core()`] on `bucket`: for a test of what is still there after a restart, or
 /// of a real folder. It takes the lead from an earlier one on the same bucket.
 ///
@@ -61,17 +73,22 @@ pub async fn core(name: &str) -> TestCore {
 /// the ship loop. There is no lease and no wait to group writes, because one
 /// node leads and a test writes one thing at a time.
 pub async fn core_on(name: &str, bucket: Bucket) -> TestCore {
-    start(name, bucket, Duration::ZERO).await
+    start(name, bucket, Duration::ZERO, |_| ()).await
 }
 
 /// [`core()`] that groups writes as a real node does. For a test of what happens
 /// while a write waits for its ship: with no wait, two requests at the same time
 /// can miss each other, and a mistake goes unseen.
 pub async fn core_grouped(name: &str) -> TestCore {
-    start(name, Bucket::Memory(MemStore::new()), SHIP_GROUP).await
+    start(name, Bucket::Memory(MemStore::new()), SHIP_GROUP, |_| ()).await
 }
 
-async fn start(name: &str, bucket: Bucket, group: Duration) -> TestCore {
+async fn start(
+    name: &str,
+    bucket: Bucket,
+    group: Duration,
+    change: impl FnOnce(&mut Core),
+) -> TestCore {
     let dir = TempDir::new().expect("a temp folder");
     let data_dir = dir.path().join("node");
     let member = membership(&OwnerKey::generate(), &data_dir, "dep-test", name);
@@ -94,7 +111,7 @@ async fn start(name: &str, bucket: Bucket, group: Duration) -> TestCore {
         spaces.set_role(space, Role::Leader { epoch }).await;
         assert!(spaces.leads(space), "{name} does not lead {space}");
     }
-    let core = Core {
+    let mut core = Core {
         spaces,
         node_id: mesh.id().to_string(),
         node_name: name.into(),
@@ -107,6 +124,7 @@ async fn start(name: &str, bucket: Bucket, group: Duration) -> TestCore {
         deployment_id: mesh.cert().deployment.clone(),
         company: false,
     };
+    change(&mut core);
     TestCore {
         core: Arc::new(core),
         _stop: stop,

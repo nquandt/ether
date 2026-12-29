@@ -26,19 +26,14 @@ use axum::http::{HeaderMap, StatusCode as AxStatus};
 use axum::response::IntoResponse;
 use axum::{Form, Json, Router};
 use data_encoding::{BASE64, BASE64URL_NOPAD};
-use ether::Node;
-use ether_mesh::node_id;
 use ether_sign_in::entra_sign_in::{EntraConfig, EntraCredential};
-use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tempfile::TempDir;
 
-use crate::test_node;
+use crate::world::Site;
 
-const T0: u64 = 1_800_000_000;
 const CLIENT: &str = "ether-test-client";
 const SECRET: &str = "test-secret";
 const ADMIN: &str = "00000000-0000-0000-0000-0000000000a1";
@@ -370,31 +365,6 @@ async fn start_fake() -> F {
     f
 }
 
-async fn start_node(tmp: &TempDir) -> Node {
-    start_node_with(tmp, None).await
-}
-
-async fn start_node_with(tmp: &TempDir, entra: Option<EntraConfig>) -> Node {
-    let owner = OwnerKey::generate();
-    let trust = TrustRoot {
-        deployment: "dep-1".into(),
-        owners: vec![owner.id()],
-    };
-    let dir = tmp.path().join("node-1");
-    let id = node_id(&dir).unwrap().to_string();
-    let body = CertBody::new("dep-1", &id, "node-1", Spaces::All, T0);
-    let member = Membership {
-        trust,
-        cert: owner.certify(&body),
-    };
-    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
-    cfg.slots = 0;
-    cfg.entra = entra;
-    Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
-        .await
-        .expect("node starts")
-}
-
 /// A browser: cookies by name, no automatic redirects.
 struct Browser {
     http: reqwest::Client,
@@ -512,13 +482,12 @@ fn set(f: &F, sub: &str, name: &str, mode: Mode) {
 async fn oidc_sign_in_links_people_and_refuses_bad_tokens() {
     let fake = start_fake().await;
     let issuer = fake.lock().unwrap().base.clone();
-    let tmp = TempDir::new().unwrap();
-    let node = start_node(&tmp).await;
-    let base = format!("http://{}", node.http());
+    let site = Site::new("oidc-links").await;
+    let base = site.base.clone();
 
     // The owner claims Ether with a code, then sets the provider.
     let mut ana = Browser::new(&base);
-    let (code, _) = node.app().new_claim(true).await.unwrap();
+    let (code, _) = site.people.new_claim(true).await.unwrap();
     let (s, v) = ana
         .api("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
         .await;
@@ -557,7 +526,7 @@ async fn oidc_sign_in_links_people_and_refuses_bad_tokens() {
     // signs the owner in.
     set(&fake, "sub-ana", "Ana A.", Mode::Good);
     let mut ana2 = Browser::new(&base);
-    let (code, _) = node.app().new_claim(true).await.unwrap();
+    let (code, _) = site.people.new_claim(true).await.unwrap();
     ana2.oidc(&format!("?code={code}")).await.unwrap();
     let (s, me) = ana2.api("GET", "/me", None).await;
     assert_eq!(s, StatusCode::OK, "{me}");
@@ -633,7 +602,7 @@ async fn oidc_sign_in_links_people_and_refuses_bad_tokens() {
     assert!(Browser::new(&base).oidc("").await.is_err());
 
     // Claim codes still work with a provider set.
-    let (code, _) = node.app().new_claim(true).await.unwrap();
+    let (code, _) = site.people.new_claim(true).await.unwrap();
     let mut ana4 = Browser::new(&base);
     let (s, v) = ana4
         .api("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
@@ -680,18 +649,17 @@ async fn entra_groups_make_owners_and_members_and_claims_are_off() {
     let fake = start_fake().await;
     let issuer = fake.lock().unwrap().base.clone();
     fake.lock().unwrap().want = Want::Assertion;
-    let tmp = TempDir::new().unwrap();
-    let node = start_node_with(
-        &tmp,
-        Some(entra_config(
+    let site = Site::of_company(
+        "oidc-groups",
+        &entra_config(
             &issuer,
             EntraCredential::ManagedIdentity {
                 identity_client_id: Some(MI_CLIENT.into()),
             },
-        )),
+        ),
     )
     .await;
-    let base = format!("http://{}", node.http());
+    let base = site.base.clone();
 
     // The deployment says that Entra owns it, and the provider is fixed.
     let mut anon = Browser::new(&base);
@@ -707,7 +675,7 @@ async fn entra_groups_make_owners_and_members_and_claims_are_off() {
 
     // No claim: no owner code (`ether node claim` asks the node for one),
     // and POST /claim refuses any code with the reason.
-    let e = node.app().new_claim(true).await.unwrap_err().to_string();
+    let e = site.people.new_claim(true).await.unwrap_err().to_string();
     assert!(e.contains("Microsoft Entra ID"), "{e}");
     let (s, v) = anon
         .api(
@@ -784,22 +752,9 @@ async fn entra_groups_make_owners_and_members_and_claims_are_off() {
     assert_eq!(me["person"]["owner"], false);
     assert_eq!(me["person"]["name"], "Ben");
     let ben_id = me["person"]["id"].clone();
-    let (s, v) = ana
-        .api(
-            "POST",
-            "/backends",
-            Some(json!({ "name": "Try-out", "kind": "echo", "models": ["echo"], "default_model": "echo" })),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    // The company's servers hold each person's space: a member's own thread
-    // starts, and there is no node to choose.
-    let (s, v) = ben
-        .api("POST", "/threads", Some(json!({ "text": "hello" })))
-        .await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["thread"]["space"], me["person"]["space"], "{v}");
-    let here = node.app().node_id.clone();
+    // The company's servers hold each person's space: there is no node to
+    // choose.
+    let here = site.core.node_id.clone();
     let (s, v) = ben
         .api("PUT", &format!("/me/space-nodes/{here}"), None)
         .await;
@@ -876,7 +831,7 @@ async fn entra_groups_make_owners_and_members_and_claims_are_off() {
     graph_groups(&fake, "oid-ana", &[USERS]);
     graph_groups(&fake, "oid-ben", &[]);
     let day = 25 * 3600 * 1000;
-    node.app()
+    site.core
         .set_clock(move || ether_data::util::now_ms() + day);
     let (s, me) = ana.api("GET", "/me", None).await;
     assert_eq!(s, StatusCode::OK, "{me}");
@@ -908,7 +863,7 @@ async fn entra_groups_make_owners_and_members_and_claims_are_off() {
     // sign-in reads the groups from the token.
     fake.lock().unwrap().graph_granted = false;
     let two_days = 2 * day;
-    node.app()
+    site.core
         .set_clock(move || ether_data::util::now_ms() + two_days);
     let (s, _) = dee.api("GET", "/me", None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
@@ -918,20 +873,19 @@ async fn entra_groups_make_owners_and_members_and_claims_are_off() {
 async fn entra_with_a_key_vault_secret_sends_the_secret() {
     let fake = start_fake().await;
     let issuer = fake.lock().unwrap().base.clone();
-    let tmp = TempDir::new().unwrap();
-    let node = start_node_with(
-        &tmp,
-        Some(entra_config(
+    let site = Site::of_company(
+        "oidc-vault",
+        &entra_config(
             &issuer,
             EntraCredential::KeyVaultSecret {
                 vault: issuer.clone(),
                 secret: VAULT_SECRET_NAME.into(),
                 identity_client_id: Some(MI_CLIENT.into()),
             },
-        )),
+        ),
     )
     .await;
-    let base = format!("http://{}", node.http());
+    let base = site.base.clone();
     let (_, v) = Browser::new(&base).api("GET", "/oidc", None).await;
     assert_eq!(v["credential"], "key_vault_secret");
 

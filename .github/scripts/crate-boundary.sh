@@ -25,7 +25,7 @@ layers='
 base     ether-data ether-core ether-api ether-os ether-lease ether-store ether-bucket ether-trust ether-mesh ether-http
 adapter  ether-git ether-identity ether-sandbox ether-aca ether-sign-in ether-speech ether-release ether-supervisor
 testkit  ether-testkit
-slice    ether-connections ether-dictation ether-models ether-notifications ether-feeds
+slice    ether-connections ether-dictation ether-models ether-notifications ether-feeds ether-people
 assembly ether-config ether-nodekit ether-install ether-client ether
 end      ether-e2e
 '
@@ -47,7 +47,7 @@ dev:ether-http->ether-testkit its tests need a Core that leads and people who ar
 may_allow='
 crates/ether/src/node.rs            1 the one gate of the node
 crates/ether/src/forward.rs         3 marks a request of another node, and sends the proof to one, two times
-crates/ether/src/api.rs             1 a page for a browser with no session
+crates/ether-people/src/oidc.rs     1 a page for a browser with no session
 crates/ether-connections/src/github_app.rs 1 the same
 crates/ether-testkit/src/http.rs    2 the gate of a test, and a request of another node
 crates/ether-http/tests/gate.rs     1 the test of a gate that is refused
