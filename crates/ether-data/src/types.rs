@@ -1176,7 +1176,7 @@ impl Thread {
 }
 
 /// The parent of every quick chat, so that one list finds them (see
-/// `ether::quick`). The parent of a helper is the thread that it works for.
+/// `ether_threads::quick`). The parent of a helper is the thread that it works for.
 /// Other threads have no parent.
 pub const QUICK_PARENT: &str = "quick";
 

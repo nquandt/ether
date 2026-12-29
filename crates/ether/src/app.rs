@@ -17,6 +17,8 @@ pub struct App {
     pub files: Arc<ether_files::Files>,
     /// The projects, their directory and the agents (see [`ether_projects`]).
     pub projects: Arc<ether_projects::Projects>,
+    /// The threads, the work items and the Inbox (see [`ether_threads`]).
+    pub threads: Arc<ether_threads::Threads>,
     /// The import of a project from another tool (see [`ether_import`]).
     pub import: Arc<ether_import::Import>,
     /// The schedules, the triggers and the work items of outside tools (see
@@ -76,7 +78,7 @@ pub struct App {
     pub roles: ether_config::config::Roles,
     /// Wakes the run placement at once, for example when a runner of a
     /// sandbox that outlived its gateway connects here.
-    pub wake_runs: tokio::sync::Notify,
+    pub wake_runs: Arc<tokio::sync::Notify>,
     /// Whether the traffic is here, for a new copy of a container.
     pub traffic: crate::handover::Traffic,
     /// The node's sandbox group is shared (every gateway node reaches the

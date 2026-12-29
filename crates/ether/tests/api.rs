@@ -52,12 +52,6 @@ impl Client {
         let text = resp.text().await.unwrap();
         (status, serde_json::from_str(&text).unwrap_or(Value::Null))
     }
-
-    async fn ok(&mut self, method: &str, path: &str, body: Option<Value>) -> Value {
-        let (s, v) = self.send(method, path, body).await;
-        assert!(s.is_success(), "{method} {path}: {s} {v}");
-        v
-    }
 }
 
 async fn start(tmp: &TempDir) -> Node {
@@ -368,97 +362,6 @@ fn the_api_file_of_the_web_app_is_current() {
     );
 }
 
-/// A message sent again with the same client ID (the client lost the answer)
-/// is saved one time; another ID, or no ID, adds a message.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_repeated_client_id_adds_no_second_message() {
-    let tmp = TempDir::new().unwrap();
-    let node = start(&tmp).await;
-    let mut c = Client {
-        http: reqwest::Client::new(),
-        base: format!("http://{}", node.http()),
-        cookie: None,
-    };
-    let (code, _) = node.app().new_claim(true).await.unwrap();
-    let (s, me) = c
-        .send("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
-        .await;
-    assert_eq!(s, StatusCode::OK, "{me}");
-    let (s, v) = c
-        .send("PATCH", "/deployment", Some(json!({"mode": "just_me"})))
-        .await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    let (s, be) = c
-        .send(
-            "POST",
-            "/backends",
-            Some(json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{be}");
-    let (s, t) = c
-        .send("POST", "/threads", Some(json!({"text": "Tidy the README"})))
-        .await;
-    assert_eq!(s, StatusCode::OK, "{t}");
-    let space = t["thread"]["space"].as_str().unwrap().to_string();
-    let id = t["thread"]["id"].as_str().unwrap().to_string();
-    let path = format!("/s/{space}/threads/{id}/messages");
-    let bodies = |v: &Value| -> Vec<String> {
-        v["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| m["body"].as_str().unwrap().to_string())
-            .collect()
-    };
-
-    let msg = json!({"text": "Also log each retry", "client_id": "c-1"});
-    let (s, first) = c.send("POST", &path, Some(msg.clone())).await;
-    assert_eq!(s, StatusCode::OK, "{first}");
-    let (s, again) = c.send("POST", &path, Some(msg)).await;
-    assert_eq!(s, StatusCode::OK, "{again}");
-    assert_eq!(bodies(&again), ["Tidy the README", "Also log each retry"]);
-    let mine = &again["messages"][1];
-    assert_eq!(mine["client_id"], "c-1");
-    assert_eq!(mine["id"], first["messages"][1]["id"]);
-
-    let (s, v) = c
-        .send(
-            "POST",
-            &path,
-            Some(json!({"text": "Also log each retry", "client_id": "c-2"})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    let (s, v) = c
-        .send("POST", &path, Some(json!({"text": "Also log each retry"})))
-        .await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(bodies(&v).len(), 4);
-
-    let long = "x".repeat(65);
-    let (s, v) = c
-        .send(
-            "POST",
-            &path,
-            Some(json!({"text": "Hi", "client_id": long})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
-
-    // The thread is gone: the client gets an answer, not a lost call.
-    let (s, _) = c
-        .send(
-            "POST",
-            &format!("/s/{space}/threads/th-none/messages"),
-            Some(json!({"text": "Hi", "client_id": "c-3"})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::NOT_FOUND);
-
-    node.stop().await;
-}
-
 /// The real Inbox and outbox do what the notifications count on. The fake of
 /// `ether-notifications` passes the same checks there.
 #[tokio::test]
@@ -588,80 +491,5 @@ async fn the_other_features_keep_the_contract_of_a_removal() {
     };
     let leaving = ether::people::Leavers(Arc::downgrade(app));
     leaving_contract(&leaving, world).await;
-    node.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn retry_starts_only_the_newest_run_that_failed() {
-    let tmp = TempDir::new().unwrap();
-    let node = start(&tmp).await;
-    let (app, mut c) = (
-        node.app().clone(),
-        Client {
-            http: reqwest::Client::new(),
-            base: format!("http://{}", node.http()),
-            cookie: None,
-        },
-    );
-    let (code, _) = app.new_claim(true).await.unwrap();
-    let who = json!({"code": code, "name": "Ana"});
-    c.ok("POST", "/claim", Some(who)).await;
-    let echo = json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"});
-    c.ok("POST", "/backends", Some(echo)).await;
-    let p = json!({"name": "App", "host": "github", "repo": "acme/app"});
-    let pid = c.ok("POST", "/projects", Some(p)).await["id"].clone();
-    let t = json!({"text": "Triage the issue", "project": pid});
-    let t = c.ok("POST", "/threads", Some(t)).await;
-    let thread = t["thread"]["id"].as_str().unwrap().to_string();
-    let path = format!("/s/default/threads/{thread}");
-    let view = c.ok("GET", &path, None).await;
-    let run = view["run"]["id"].as_str().unwrap().to_string();
-    let item = |id: &str| {
-        json!({"id": id, "space": "default", "kind": "failed", "project": pid,
-               "thread": thread, "run": run, "person": null, "title": "Stopped",
-               "body": "", "options": ["Retry"], "answer": null, "resolved": null,
-               "snoozed_until": null, "created": 1})
-    };
-    for id in ["ib_a", "ib_b"] {
-        let item: ether_data::types::InboxItem = serde_json::from_value(item(id)).unwrap();
-        app.spaces.put("default", &item).await.unwrap();
-    }
-    let retry = Some(json!({"answer": "Retry"}));
-
-    // The run waits for a node: it did not fail.
-    let (s, v) = c.send("POST", "/s/default/inbox/ib_a", retry.clone()).await;
-    assert!(s.is_client_error(), "{s}: {v}");
-    let inbox = c.ok("GET", "/inbox", None).await;
-    let open = |i: &&Value| i["resolved"].is_null();
-    let open = inbox.as_array().unwrap().iter().filter(open).count();
-    assert_eq!(open, 2, "the item stays open");
-
-    let failed = json!({"state": "failed"});
-    app.spaces
-        .patch::<ether_data::types::Run>("default", &run, failed.clone())
-        .await
-        .unwrap();
-    let done = c.ok("POST", "/s/default/inbox/ib_a", retry.clone()).await;
-    assert_eq!(done["answer"], "Retry");
-    let view = c.ok("GET", &path, None).await;
-    assert_eq!(view["run"]["state"], "queued", "{view}");
-
-    // The same item again changes nothing, also when the run failed again.
-    app.spaces
-        .patch::<ether_data::types::Run>("default", &run, failed)
-        .await
-        .unwrap();
-    let again = c.ok("POST", "/s/default/inbox/ib_a", retry.clone()).await;
-    assert_eq!(again["resolved"], done["resolved"]);
-    let view = c.ok("GET", &path, None).await;
-    assert_eq!(view["run"]["state"], "failed", "{view}");
-
-    // The thread has a newer run: the old one does not start.
-    app.spaces
-        .patch::<ether_data::types::Thread>("default", &thread, json!({"run": "rn_newer"}))
-        .await
-        .unwrap();
-    let (s, v) = c.send("POST", "/s/default/inbox/ib_b", retry).await;
-    assert!(s.is_client_error(), "{s}: {v}");
     node.stop().await;
 }

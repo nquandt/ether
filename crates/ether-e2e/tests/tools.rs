@@ -152,7 +152,7 @@ async fn a_quick_chat_closes_with_its_cards_and_its_log() {
     let done = json!({"state": "done"});
     sp.patch::<Run>(&chat.space, &chat.run, done).await.unwrap();
     let late = app.now() + 48 * 3600 * 1000;
-    let closed = ether::quick::sweep(app, late).await.unwrap();
+    let closed = ether_threads::quick::sweep(app, late).await.unwrap();
     assert_eq!(closed, std::slice::from_ref(&chat.thread));
     assert!(cards().await.is_empty());
     assert!(calls().await.is_empty());

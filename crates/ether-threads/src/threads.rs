@@ -1,0 +1,396 @@
+//! The threads of a person and of their projects: the lists, a new thread, its
+//! messages, its PR, and its stop.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, Query as Q, State};
+use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::progress::{self, Progress};
+use crate::{S, Threads};
+use ether_api::setup::ApiError;
+use ether_core::spaces::SpaceError;
+use ether_data::model::{Obj, Query};
+use ether_data::types::*;
+use ether_data::util::{new_id, now_ms};
+use ether_http::projects::{in_readable, readable_ids};
+use ether_http::threads::{ThreadView, place_of, thread_view};
+use ether_http::{Fail, Me, R, bad, writable};
+
+pub fn routes() -> OpenApiRouter<Arc<Threads>> {
+    OpenApiRouter::new()
+        .routes(routes!(threads, new_thread))
+        .routes(routes!(get_thread))
+        .routes(routes!(post_message))
+        .routes(routes!(archive_thread))
+        .routes(routes!(unarchive_thread))
+        .routes(routes!(stop_thread))
+        .routes(routes!(open_thread_pr))
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ThreadFilter {
+    /// Only the threads of this project (or a personal space ID).
+    pub project: Option<String>,
+}
+
+/// A thread as one person sees it in a list.
+#[derive(Serialize, ToSchema)]
+pub struct ListedThread {
+    #[serde(flatten)]
+    pub thread: Thread,
+    /// The person archived it, and nothing happened in it since. Only this
+    /// person's lists leave it out.
+    pub archived: bool,
+    #[serde(flatten)]
+    pub progress: Progress,
+}
+
+#[utoipa::path(get, path = "/threads", tag = "threads", params(ThreadFilter),
+    responses((status = 200, body = Vec<ListedThread>)))]
+async fn threads(State(app): S, p: Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThread>> {
+    let ids = readable_ids(&app, &p).await?;
+    let mut out = Vec::new();
+    for space in app.spaces_of(&p).await? {
+        if let Some(pr) = &f.project
+            && pr.starts_with("me-")
+            && *pr != space
+        {
+            continue;
+        }
+        let q = Query::List {
+            kind: "thread".into(),
+            parent: None,
+            after: None,
+            // An import can bring many threads that no list shows.
+            limit: Some(500),
+            desc: true,
+        };
+        match app.spaces.list_q::<Thread>(&space, q).await {
+            Ok(list) => out.extend(list.into_iter().filter(|t| !t.unlisted()).take(200)),
+            // A personal space can be paused while the team space is on.
+            Err(SpaceError::Unavailable(_)) if space == p.space => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if let Some(pr) = &f.project
+        && !pr.starts_with("me-")
+    {
+        out.retain(|t| t.project.as_deref() == Some(pr));
+    }
+    // Only the threads of the projects that the person may read.
+    out.retain(|t| in_readable(t.project.as_deref(), &ids));
+    out.sort_by_key(|t| std::cmp::Reverse(t.updated));
+    let marks: std::collections::BTreeMap<String, ArchivedThread> =
+        match app.spaces.list::<ArchivedThread>(&p.space, None).await {
+            Ok(l) => l.into_iter().map(|a| (a.id.clone(), a)).collect(),
+            Err(SpaceError::Unavailable(_)) => Default::default(),
+            Err(e) => return Err(e.into()),
+        };
+    let mut runs = progress::of_threads(&app, &out).await?;
+    let out = out
+        .into_iter()
+        .map(|thread| ListedThread {
+            archived: marks.get(&thread.id).is_some_and(|a| a.holds(&thread)),
+            progress: thread
+                .run
+                .as_ref()
+                .and_then(|r| runs.remove(r))
+                .unwrap_or_default(),
+            thread,
+        })
+        .collect();
+    Ok(Json(out))
+}
+
+/// Archives a thread for the person who asks: it leaves their lists until
+/// something new happens in it. Nothing is deleted, search still finds it,
+/// and other people keep it in their lists.
+#[utoipa::path(post, path = "/s/{space}/threads/{id}/archive", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)),
+    responses((status = 200, body = ThreadView), (status = 409, body = ApiError)))]
+async fn archive_thread(
+    State(app): S,
+    p: Me,
+    Path((space, id)): Path<(String, String)>,
+) -> R<ThreadView> {
+    let mut view = thread_view(&app, &p, &space, &id).await?;
+    if view.thread.works() {
+        return Err(Fail::new(
+            StatusCode::CONFLICT,
+            "refused",
+            "this thread still works or waits for an answer: stop it first, then archive",
+        ));
+    }
+    let mark = ArchivedThread {
+        id,
+        space,
+        seen: view.thread.updated,
+        at: now_ms(),
+    };
+    app.spaces.put(&p.space, &mark).await?;
+    view.archived = true;
+    Ok(Json(view))
+}
+
+/// Puts an archived thread back in the lists of the person who asks.
+#[utoipa::path(post, path = "/s/{space}/threads/{id}/unarchive", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)),
+    responses((status = 200, body = ThreadView)))]
+async fn unarchive_thread(
+    State(app): S,
+    p: Me,
+    Path((space, id)): Path<(String, String)>,
+) -> R<ThreadView> {
+    let mut view = thread_view(&app, &p, &space, &id).await?;
+    let cmd = ether_data::model::Cmd::Delete {
+        kind: ArchivedThread::KIND.into(),
+        id,
+    };
+    app.spaces.write(&p.space, cmd).await?;
+    view.archived = false;
+    Ok(Json(view))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewThread {
+    /// A project ID; none means the person's own space.
+    pub project: Option<String>,
+    /// For a personal thread: the repositories to work on, at most 20, each
+    /// with a folder name (the last part of its name) of its own.
+    #[serde(default)]
+    pub repos: Vec<ThreadRepo>,
+    /// One GitHub repository (`owner/name`), for a client of an older version
+    /// that sends no `repos`.
+    pub repo: Option<String>,
+    pub text: String,
+    /// A model backend for a personal thread; else the first one.
+    pub backend: Option<String>,
+    pub model: Option<String>,
+    pub from: Option<String>,
+    /// For a project thread: the agent that works in it, one that has the
+    /// project in its list. None: the agent of the project.
+    pub agent: Option<String>,
+}
+
+#[utoipa::path(post, path = "/threads", tag = "threads", request_body = NewThread,
+    responses((status = 200, body = ThreadView)))]
+async fn new_thread(State(app): S, p: Me, Json(b): Json<NewThread>) -> R<ThreadView> {
+    let text = b.text.trim();
+    if text.is_empty() {
+        return Err(bad("describe the task"));
+    }
+    let mut repos = b.repos.clone();
+    if let (true, Some(name)) = (repos.is_empty(), b.repo.filter(|r| r.contains('/'))) {
+        repos.push(ThreadRepo {
+            host: GitHost::Github,
+            name,
+        });
+    }
+    let (space, project, repos) =
+        place_of(&app, &p, b.project.as_deref(), b.agent.as_deref(), &repos).await?;
+    let title = ether_data::util::title_of(text);
+    let now = now_ms();
+    let thread = Thread {
+        source: None,
+        id: new_id("th"),
+        space: space.clone(),
+        project: project.as_ref().map(|x| x.id.clone()),
+        repos,
+        title,
+        created_by: p.id.clone(),
+        worker: String::new(),
+        state: ThreadState::Idle,
+        run: None,
+        work_item: None,
+        prs: Vec::new(),
+        created: now,
+        updated: now,
+        quick: false,
+        expires: None,
+        context: None,
+        agent: b.agent,
+        imported: None,
+        local: None,
+        helper: None,
+    };
+    app.spaces.put(&space, &thread).await?;
+    app.add_message(
+        &space,
+        &thread.id,
+        AuthorKind::Person,
+        &p.id,
+        &p.name,
+        text,
+        b.from.clone(),
+    )
+    .await?;
+    ether_runs::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
+    Ok(Json(thread_view(&app, &p, &space, &thread.id).await?))
+}
+
+#[utoipa::path(get, path = "/s/{space}/threads/{id}", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)), responses((status = 200, body = ThreadView)))]
+async fn get_thread(
+    State(app): S,
+    p: Me,
+    Path((space, id)): Path<(String, String)>,
+) -> R<ThreadView> {
+    Ok(Json(thread_view(&app, &p, &space, &id).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewMessage {
+    pub text: String,
+    pub from: Option<String>,
+    /// An ID that the client makes for this message (at most 64 characters).
+    /// A second post with the same ID in the same thread, by the same person,
+    /// adds nothing and answers the thread as it is: a client can send a
+    /// message again after it lost the answer.
+    pub client_id: Option<String>,
+}
+
+/// Adds a message. While a run works, the message steers it; else it starts
+/// a new run in the same thread. A repeated `client_id` adds nothing.
+#[utoipa::path(post, path = "/s/{space}/threads/{id}/messages", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)), request_body = NewMessage,
+    responses((status = 200, body = ThreadView)))]
+async fn post_message(
+    State(app): S,
+    p: Me,
+    Path((space, id)): Path<(String, String)>,
+    Json(b): Json<NewMessage>,
+) -> R<ThreadView> {
+    let view = thread_view(&app, &p, &space, &id).await?;
+    if let Some(pr) = &view.project {
+        writable(pr)?;
+    }
+    if let Some(why) = view.thread.read_only() {
+        return Err(Fail::new(StatusCode::CONFLICT, "refused", why));
+    }
+    let text = b.text.trim();
+    if text.is_empty() {
+        return Err(bad("write a message"));
+    }
+    let client_id = b.client_id.filter(|c| !c.is_empty());
+    if let Some(c) = &client_id {
+        if c.len() > 64 {
+            return Err(bad("client_id is longer than 64 characters"));
+        }
+        let seen = view
+            .messages
+            .iter()
+            .any(|m| m.author_id == p.id && m.client_id.as_deref() == Some(c.as_str()));
+        if seen {
+            return Ok(Json(view));
+        }
+    }
+    // Refused, not kept: a message must not act on the computer hours later.
+    let terminal = match &view.thread.local {
+        Some(l) => Some(app.terminals.terminal(&id, l)?),
+        None => None,
+    };
+    // Such a run has no turn, so nothing would read the message.
+    if view
+        .run
+        .as_ref()
+        .is_some_and(|r| r.ship_only && r.state.active())
+    {
+        return Err(Fail::new(
+            StatusCode::CONFLICT,
+            "refused",
+            "Ether opens the PR of this thread now: send the message again when that is done",
+        ));
+    }
+    let m = Message {
+        id: new_id("msg"),
+        thread: id.clone(),
+        author: AuthorKind::Person,
+        author_id: p.id.clone(),
+        author_name: p.name.clone(),
+        body: text.into(),
+        from: b.from,
+        client_id,
+        created: now_ms(),
+        tools: Vec::new(),
+    };
+    app.put_message(&space, &m).await?;
+    if let Some(t) = terminal {
+        t.send(ether_api::local::Order::Say { text: text.into() });
+        return Ok(Json(thread_view(&app, &p, &space, &id).await?));
+    }
+    // Read again: the run can have ended since then, and it did not read this
+    // message. The next run has the ID that the tick for late messages gives
+    // it, so the two never start two runs for one message.
+    let run = match &view.run {
+        Some(r) => app.spaces.get::<Run>(&space, &r.id).await?,
+        None => None,
+    };
+    match &run {
+        None => drop(ether_runs::start_run(&app, &p, &space, &id, None, None).await?),
+        Some(r) if !r.state.active() => {
+            ether_runs::start_next(&app, &p, r).await?;
+        }
+        Some(r) if r.state == RunState::NeedsInput => match r.waits_on {
+            // The message ends the wait: the run finds it in the thread.
+            Some(_) => app.wake_runs.notify_one(),
+            None => ether_runs::answer(&app, &space, &r.id, text).await?,
+        },
+        Some(_) => {}
+    }
+    Ok(Json(thread_view(&app, &p, &space, &id).await?))
+}
+
+/// Opens the PR (or updates the open one) with the changes that the thread
+/// keeps. It starts a run that ships them with no turn of the model. For the
+/// people who can send a message in the thread. 409 while the thread works,
+/// or when it keeps no changes.
+#[utoipa::path(post, path = "/s/{space}/threads/{id}/pr", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)),
+    responses((status = 200, body = ThreadView), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
+async fn open_thread_pr(
+    State(app): S,
+    p: Me,
+    Path((space, id)): Path<(String, String)>,
+) -> R<ThreadView> {
+    let view = thread_view(&app, &p, &space, &id).await?;
+    if let Some(pr) = &view.project {
+        writable(pr)?;
+    }
+    if let Some(why) = view.thread.read_only() {
+        return Err(Fail::new(StatusCode::CONFLICT, "refused", why));
+    }
+    ether_runs::open_pr(&app, &p, &space, &id)
+        .await
+        .map_err(|e| match e {
+            SpaceError::Refused(w) => Fail::new(StatusCode::CONFLICT, "refused", w),
+            e => e.into(),
+        })?;
+    Ok(Json(thread_view(&app, &p, &space, &id).await?))
+}
+
+#[utoipa::path(post, path = "/s/{space}/threads/{id}/stop", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)), responses((status = 200, body = ThreadView)))]
+async fn stop_thread(
+    State(app): S,
+    p: Me,
+    Path((space, id)): Path<(String, String)>,
+) -> R<ThreadView> {
+    let view = thread_view(&app, &p, &space, &id).await?;
+    if let Some(l) = &view.thread.local {
+        app.terminals
+            .terminal(&id, l)?
+            .send(ether_api::local::Order::Stop);
+        return Ok(Json(view));
+    }
+    if let Some(r) = view.run {
+        ether_runs::request_stop(&app, &app.wake_runs, &space, &r.id).await?;
+    }
+    Ok(Json(thread_view(&app, &p, &space, &id).await?))
+}
