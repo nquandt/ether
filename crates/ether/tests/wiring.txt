@@ -1,0 +1,15 @@
+# The tests of `ether` that a pull request runs when it changes only slices.
+#
+#   <module of it.rs> <what it proves>
+#
+# `ether` only connects the slices: it makes the state of each one and merges
+# its routes. A slice cannot reach the other features, so these modules are
+# enough: they prove the connection. A change of `ether` itself, or of a crate
+# below the slices, runs all tests of `ether`, and so does main.
+#
+# .github/scripts/changes.sh reads this file. changes.test.sh checks it: each
+# module is a real one, and each test of `ether` that uses a slice is here.
+
+gate  each route is there and asks for the sign-in, on a follower and a gateway too; the limits of a body
+api   the API file of the web app is current; a node starts, and a thread works from the claim on
+cli   the command line signs in and asks a node, also through the local socket
