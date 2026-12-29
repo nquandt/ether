@@ -1035,6 +1035,7 @@ dependencies = [
  "ether-nodekit",
  "ether-notifications",
  "ether-os",
+ "ether-people",
  "ether-release",
  "ether-sandbox",
  "ether-sign-in",
@@ -1251,8 +1252,10 @@ dependencies = [
  "ether-nodekit",
  "ether-notifications",
  "ether-os",
+ "ether-people",
  "ether-release",
  "ether-sandbox",
+ "ether-sign-in",
  "ether-speech",
  "ether-testkit",
  "ether-trust",
@@ -1370,17 +1373,11 @@ dependencies = [
 name = "ether-nodekit"
 version = "0.1.37"
 dependencies = [
- "aws-lc-rs",
  "axum",
- "data-encoding",
  "ether-bucket",
  "ether-config",
- "ether-sign-in",
  "futures-util",
- "jsonwebtoken",
- "reqwest",
  "serde_json",
- "sha2",
  "tokio",
 ]
 
@@ -1418,6 +1415,35 @@ dependencies = [
  "tokio",
  "windows-service",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ether-people"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "axum-extra",
+ "data-encoding",
+ "ether-api",
+ "ether-bucket",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "ether-lease",
+ "ether-people",
+ "ether-sign-in",
+ "ether-testkit",
+ "futures-util",
+ "jsonwebtoken",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
 ]
 
 [[package]]
@@ -1532,17 +1558,22 @@ dependencies = [
 name = "ether-testkit"
 version = "0.1.37"
 dependencies = [
+ "aws-lc-rs",
  "axum",
+ "data-encoding",
  "ether-bucket",
  "ether-core",
  "ether-data",
  "ether-http",
  "ether-lease",
  "ether-mesh",
+ "ether-sign-in",
  "ether-trust",
  "futures-util",
+ "jsonwebtoken",
  "reqwest",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tower",

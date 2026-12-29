@@ -22,7 +22,6 @@ use ether_git::events::HostEvent;
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
-use crate::api::MayStart;
 use crate::app::*;
 use crate::authors::{Check, Verdict};
 use crate::outside;
@@ -33,6 +32,7 @@ use ether_data::model::DEPLOYMENT;
 use ether_data::types::*;
 use ether_data::util::{is_seed, key_id, now_ms, sha256_hex, title_of};
 use ether_git::hosts::Host;
+use ether_people::{MayStart, may_start};
 
 /// A gap longer than this is a pause, not a failover. A schedule time or an
 /// event that waited longer is "late" and shows in the Inbox.
@@ -563,7 +563,7 @@ pub(crate) async fn fire(
     let may = match &starter {
         None => MayStart::Yes,
         Some(s) if s.inactive || s.removed => MayStart::No,
-        Some(s) => crate::api::may_start(app, &s.id).await,
+        Some(s) => may_start(&app.people, &s.id).await,
     };
     if matches!(may, MayStart::No) {
         eprintln!("{title}: the person who added it has no access any more");

@@ -434,7 +434,7 @@ async fn store(app: &App, person: &str, github_token: &str) -> Result<(String, S
     let c = &app.copilot;
     c.forget(person);
     // An owner removed them while GitHub waited for the code.
-    crate::offboard::still_here(app, person).await?;
+    app.still_here(person).await?;
     let t = c.token(person, github_token).await?;
     let login = c.login(github_token).await?;
     let mut models = c.models(&t).await.unwrap_or_default();

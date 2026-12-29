@@ -14,6 +14,17 @@ pub const SESSION_COOKIE: &str = "ether_session";
 pub const SESSION_LIFE_MS: u64 = 30 * 24 * 3600 * 1000;
 
 impl Core {
+    /// An error if an owner removed `person`: Ether keeps no new account of them.
+    pub async fn still_here(&self, person: &str) -> Result<(), String> {
+        match self.spaces.get::<Person>(DEPLOYMENT, person).await {
+            Ok(Some(p)) if p.removed => {
+                Err("this person has no access to this Ether any more".into())
+            }
+            Ok(_) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     /// Makes a person; the first one also makes the deployment.
     pub async fn new_person(&self, owner: bool, name: &str, email: Option<String>) -> Res<Person> {
         let first = self.deployment().await?.is_none();

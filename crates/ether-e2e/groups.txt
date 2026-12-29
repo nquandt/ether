@@ -57,6 +57,11 @@ dictation      ether-dictation
 # the tests of ether-notifications.
 notifications  ether-notifications
 
+# People: what a removal does to the work and the projects, a schedule of a
+# person of a company, and the node that holds a personal space. The rest is in
+# the tests of ether-people.
+people         ether-people ether-sign-in
+
 # The program `ether` on a computer of a person, and where it comes from.
 local_session  ether-client ether-sandbox ether-git ether-install
 get            ether-install ether-release ether-client

@@ -54,6 +54,12 @@ pub async fn core(name: &str) -> TestCore {
     core_on(name, Bucket::Memory(MemStore::new())).await
 }
 
+/// [`core()`] of a node that is different in a value: `change` sets it, such as
+/// `company`, or the address in the links.
+pub async fn core_with(name: &str, change: impl FnOnce(&mut Core)) -> TestCore {
+    start(name, Bucket::Memory(MemStore::new()), change).await
+}
+
 /// [`core()`] on `bucket`: for a test of what is still there after a restart, or
 /// of a real folder. It takes the lead from an earlier one on the same bucket.
 ///
@@ -61,6 +67,10 @@ pub async fn core(name: &str) -> TestCore {
 /// the ship loop. There is no lease and no wait to group writes, because one
 /// node leads and a test writes one thing at a time.
 pub async fn core_on(name: &str, bucket: Bucket) -> TestCore {
+    start(name, bucket, |_| ()).await
+}
+
+async fn start(name: &str, bucket: Bucket, change: impl FnOnce(&mut Core)) -> TestCore {
     let dir = TempDir::new().expect("a temp folder");
     let data_dir = dir.path().join("node");
     let member = membership(&OwnerKey::generate(), &data_dir, "dep-test", name);
@@ -83,7 +93,7 @@ pub async fn core_on(name: &str, bucket: Bucket) -> TestCore {
         spaces.set_role(space, Role::Leader { epoch }).await;
         assert!(spaces.leads(space), "{name} does not lead {space}");
     }
-    let core = Core {
+    let mut core = Core {
         spaces,
         node_id: mesh.id().to_string(),
         node_name: name.into(),
@@ -96,6 +106,7 @@ pub async fn core_on(name: &str, bucket: Bucket) -> TestCore {
         deployment_id: mesh.cert().deployment.clone(),
         company: false,
     };
+    change(&mut core);
     TestCore {
         core: Arc::new(core),
         _stop: stop,

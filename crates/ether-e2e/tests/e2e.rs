@@ -12,7 +12,8 @@
 //!
 //! One file: `cargo test -p ether-e2e --test e2e owner::`.
 
-use ether_nodekit::{fake_azure, fake_entra, test_node};
+use ether_nodekit::{fake_azure, test_node};
+use ether_testkit::fake_entra;
 
 mod aca_group;
 mod checkpoint_key;
@@ -26,6 +27,7 @@ mod local_session;
 mod nodeloss;
 mod notifications;
 mod owner;
+mod people;
 mod reconcile;
 mod restore;
 mod resume;

@@ -26,12 +26,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use ether_api::setup::{
-    ApiError, MeInfo, NodesView, PairOutcome, PairStart, PairStatus, VersionInfo,
+    ApiError, CLI_AGENT, MeInfo, NodesView, PairOutcome, PairStart, PairStatus, VersionInfo,
 };
 use ether_api::storage::{Candidate, CheckReport, MoveState, StorageInfo};
 
-/// The first part of the CLI's user agent: `ether-cli/<version> (<host>)`.
-pub const CLI_AGENT: &str = "ether-cli/";
 /// The node of a default install on this computer.
 pub const DEFAULT_URL: &str = "http://127.0.0.1:4747";
 const SESSION_COOKIE: &str = "ether_session";

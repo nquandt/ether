@@ -16,9 +16,15 @@ use crate::Someone;
 
 /// The check of who asks for the state of a feature, as a node makes it for a
 /// deployment that is not a company's.
-#[expect(clippy::disallowed_methods, reason = "a test has no node.rs")]
 pub fn gate(core: &Arc<Core>) -> Arc<Gate> {
-    Gate::new(core.clone(), SignIn::Personal).expect("no company")
+    gate_of(core, SignIn::Personal)
+}
+
+/// [`gate`] for the people of `sign_in`: a company has the part that reads its
+/// groups again.
+#[expect(clippy::disallowed_methods, reason = "a test has no node.rs")]
+pub fn gate_of(core: &Arc<Core>, sign_in: SignIn) -> Arc<Gate> {
+    Gate::new(core.clone(), sign_in).expect("the core and the sign-in agree")
 }
 
 /// `router` as the leader runs it for another node: each request is marked as
@@ -41,8 +47,14 @@ pub async fn serve(router: Router) -> String {
         .await
         .expect("a free port");
     let addr = listener.local_addr().expect("the port");
-    tokio::spawn(async move { axum::serve(listener, router).await });
+    serve_on(listener, router);
     format!("http://{addr}")
+}
+
+/// [`serve`] on a port that the test has already: when the router must know its
+/// own address, as for a link.
+pub fn serve_on(listener: tokio::net::TcpListener, router: Router) {
+    tokio::spawn(async move { axum::serve(listener, router).await });
 }
 
 /// An HTTP client with JSON bodies that keeps its cookies, as a browser does.

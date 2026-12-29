@@ -17,6 +17,9 @@ pub struct ApiError {
 /// example while a lease changes hands. A new request is routed again.
 pub const RETRY_AFTER_SECS: u64 = 2;
 
+/// The first part of the CLI's user agent: `ether-cli/<version> (<host>)`.
+pub const CLI_AGENT: &str = "ether-cli/";
+
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct VersionInfo {
     pub version: String,
