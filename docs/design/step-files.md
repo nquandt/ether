@@ -132,7 +132,7 @@ The next turn of a thread can go on in the sandbox of the last one ([remote-runn
 - **Changes that the message kept** stay in the work folder, with their local commits, and are saved again ([remote-runner.md, section 15](remote-runner.md#15-keep-the-sandbox-between-turns)).
 - **What the run did not ship.** The agent's other branches in the kept repository count as local commits of the new run and are saved again. If the run branch has a commit that was never pushed (made after the ship), the runner refuses, and a new sandbox is used.
 
-Tests: [kept.test.ts](../../runner/test/kept.test.ts), [next.test.ts](../../runner/test/next.test.ts), and on the node [kept.rs](../../crates/ether/tests/kept.rs) (`step_files_go_on_with_a_kept_sandbox_but_not_to_another_person`).
+Tests: [kept.test.ts](../../runner/test/kept.test.ts), [next.test.ts](../../runner/test/next.test.ts), and on the node [kept.rs](../../crates/ether-e2e/tests/kept.rs) (`step_files_go_on_with_a_kept_sandbox_but_not_to_another_person`).
 
 ## Compatibility
 

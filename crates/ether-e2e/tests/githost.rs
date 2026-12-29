@@ -24,8 +24,8 @@
 //! evaluation of the PR) next to the statuses: it fails, then passes.
 //!
 //! The runs need Pi (the harness), so the tests run only when
-//! `ETHER_TEST_PI` is set: `ETHER_TEST_PI=1 cargo test --test githost`.
-//! They need no Docker, no model account and no network. The waits poll the
+//! `ETHER_TEST_PI` is set:
+//! `ETHER_TEST_PI=1 cargo test -p ether-e2e --test e2e githost::`. They need no Docker, no model account and no network. The waits poll the
 //! thread through the API; their time limit is a guard only.
 
 use std::collections::HashMap;
@@ -1341,7 +1341,8 @@ async fn azure_schedule(backend: Value, audience: &str, trouble: Vec<Trouble>, e
         ..Default::default()
     };
     let node = start_node(tmp.path(), hosts).await;
-    let az = Azure::start(&node).await;
+    let az =
+        Azure::start(|e, id, now, url| node.app().azure_models.set_fake(e, id, now, url)).await;
     let mut c = Client {
         http: reqwest::Client::new(),
         base: format!("http://{}", node.http()),

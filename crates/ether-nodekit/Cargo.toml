@@ -1,0 +1,25 @@
+[package]
+name = "ether-nodekit"
+description = "What the tests that start a node share"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+aws-lc-rs = "1"
+axum = "0.8"
+data-encoding = "2.11.1"
+ether-bucket = { path = "../ether-bucket" }
+ether-config = { path = "../ether-config" }
+ether-sign-in = { path = "../ether-sign-in" }
+futures-util = "0.3.34"
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+serde_json.workspace = true
+sha2 = "0.11.3"
+tokio.workspace = true
+
+[lints]
+workspace = true

@@ -1135,6 +1135,7 @@ New features wait while the crate `ether` becomes several crates. Before this, 9
 - **`ether-config` has the settings, not what they do.** A new setting of a feature goes there. A feature crate gets the values that it needs, not the whole config, so a new setting does not compile all features again.
 - **`ether-install` has no HTTP server and no run.** It has the installer, the doctor and the update. It reads and writes the spaces through `Core`, and the node gives it the count of its runs. The calls to the OS stay in `ether-os`.
 - **The tests of a feature start no node.** They use `ether-testkit`, a crate for tests only that never depends on `ether`. It makes a person and a session with the code of the product, which is in `ether-core` for this.
+- **The tests of the whole node have their own crate, `ether-e2e`.** A pull request runs only the groups that [groups.txt](../crates/ether-e2e/groups.txt) gives the changed crates; `main` runs all of them. So a feature is proved by its own fast tests, and a pull request can miss a fault between two features until its merge.
 - **No re-exports.** A crate names the crate that has the item. There is no second path under an old name. A crate can re-export its own modules at its root.
 
 **The layers.** A crate depends only on crates of its own layer or of an earlier one. No slice has its own crate today: the features are still modules of `ether`. The slices are the plan.
@@ -1144,7 +1145,7 @@ New features wait while the crate `ether` becomes several crates. Before this, 9
 3. **Slices (planned):** one crate for each feature, with its routes, state, settings, types and tests. A slice never depends on a different slice, on `ether` or on `ether-config`. If it needs something from a different slice, it declares a small trait, and `ether` connects the two.
 4. **Assembly:** `ether-config`, `ether-install`, `ether-client`, `ether`. In the plan, `ether` only makes each slice, gives it what it needs and merges its router.
 
-`ether-testkit` is for tests only. It has its own layer between the adapters and the slices, and other crates use it only as a dev-dependency.
+`ether-testkit` is for tests only. It has its own layer between the adapters and the slices, and other crates use it only as a dev-dependency. `ether-nodekit` is for tests only too, but it uses `ether-config`, so it is in the assembly and no slice can use it. `ether-e2e` is above everything, and only it depends on `ether`.
 
 [crate-boundary.sh](../.github/scripts/crate-boundary.sh) checks the layers, the re-exports and the use of the gate in CI. Its list of exceptions can only become shorter.
 

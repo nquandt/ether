@@ -1021,7 +1021,6 @@ dependencies = [
  "bzip2",
  "clap",
  "data-encoding",
- "ether-aca",
  "ether-api",
  "ether-bucket",
  "ether-client",
@@ -1033,6 +1032,7 @@ dependencies = [
  "ether-install",
  "ether-lease",
  "ether-mesh",
+ "ether-nodekit",
  "ether-os",
  "ether-release",
  "ether-sandbox",
@@ -1065,7 +1065,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-stream",
- "tokio-tungstenite",
  "tower",
  "tower-http 0.7.1",
  "utoipa",
@@ -1203,6 +1202,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-e2e"
+version = "0.1.37"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "axum",
+ "data-encoding",
+ "ether",
+ "ether-aca",
+ "ether-api",
+ "ether-bucket",
+ "ether-client",
+ "ether-config",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-lease",
+ "ether-mesh",
+ "ether-nodekit",
+ "ether-os",
+ "ether-sandbox",
+ "ether-trust",
+ "futures-util",
+ "getrandom 0.3.4",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "ether-git"
 version = "0.1.37"
 dependencies = [
@@ -1288,6 +1324,24 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "ether-nodekit"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "data-encoding",
+ "ether-bucket",
+ "ether-config",
+ "ether-sign-in",
+ "futures-util",
+ "jsonwebtoken",
+ "reqwest",
+ "serde_json",
+ "sha2",
  "tokio",
 ]
 

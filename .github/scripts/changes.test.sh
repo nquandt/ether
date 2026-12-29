@@ -19,22 +19,34 @@ has_crate() {
   [[ "$(sed -n 's/^crates=//p' <<< "$1") " == *"-p $2 "* ]]
 }
 
+has_group() {
+  [[ " $(sed -n 's/^e2e=//p' <<< "$1") " == *" $2 "* ]]
+}
+
 # check <name> <files> <diff> <what must be there>...
 # `+ether` and `-ether`: the crate is, or is not, in the selection. The full
-# lists are not here, so that a new crate needs no change. Else: a whole line.
+# lists are not here, so that a new crate needs no change. `+owner::` and
+# `-owner::`: the same for a group of end-to-end tests. Else: a whole line.
 check() {
   local name=$1 files=$2 diff=$3 out line
   shift 3
   out=$(select_for "$files" "$diff")
-  printf '%s\n' "$name: $(grep -v '^os=' <<< "$out" | tr '\n' ' ')"
+  line=$(grep -v '^os=' <<< "$out" | tr '\n' ' ')
+  printf '%s\n' "$name: ${line/"$every_group"/<every group>}"
   for line in "$@"; do
     case $line in
+      +*::) has_group "$out" "${line#+}" || fail "$name: without ${line#+}" ;;
+      -*::) if has_group "$out" "${line#-}"; then fail "$name: with ${line#-}"; fi ;;
       +*) has_crate "$out" "${line#+}" || fail "$name: without ${line#+}" ;;
       -*) if has_crate "$out" "${line#-}"; then fail "$name: with ${line#-}"; fi ;;
       *) grep -qxF -- "$line" <<< "$out" || fail "$name: no line '$line'" ;;
     esac
   done
   grep -qxF 'os=["ubuntu-latest"]' <<< "$out" || fail "$name: more than Linux"
+  # The job `end-to-end` runs these tests on a pull request, so `rust` does not.
+  if sed -n 's/^tests=//p' <<< "$out" | grep -qE -- '-p ether-e2e|--workspace$'; then
+    fail "$name: ether-e2e runs twice"
+  fi
 }
 
 # diff_of <file> <changed line>...
@@ -47,13 +59,22 @@ version=('-version = "0.1.1"' '+version = "0.1.2"')
 api_version=('-    "version": "0.1.1"' '+    "version": "0.1.2"')
 release=$'Cargo.toml\nCargo.lock\nweb/openapi.json'
 root_and_lock=$(diff_of Cargo.toml "${version[@]}"; diff_of Cargo.lock "${version[@]}")
-all=(rust=true crates=--workspace end_to_end=true)
-none=(rust=false crates= end_to_end=false)
+groups=crates/ether-e2e/groups.txt
+every_group=$(awk '!/^ *(#|$)/ && $1 != "all" { printf "%s%s::", s, $1; s = " " }' "$groups")
+all=(rust=true crates=--workspace end_to_end=true "e2e=$every_group")
+none=(rust=false crates= tests= e2e= end_to_end=false)
 
 check "an adapter" crates/ether-git/src/hosts.rs "" \
-  rust=true +ether-git +ether -ether-core -ether-bucket end_to_end=true web=false os_crates=false
-check "ether-core" crates/ether-core/src/lib.rs "" +ether-core +ether -ether-git
-check "the node" crates/ether/src/node.rs "" +ether -ether-git end_to_end=true
+  rust=true +ether-git +ether +ether-e2e -ether-core -ether-bucket end_to_end=true web=false os_crates=false \
+  +githost:: +runpath:: -cluster:: -storage:: -sandbox_group::
+check "a crate that no group needs" crates/ether-speech/src/lib.rs "" \
+  +ether-speech +ether +ether-e2e e2e= end_to_end=false
+check "ether-core" crates/ether-core/src/lib.rs "" +ether-core +ether -ether-git "e2e=$every_group"
+check "the node" crates/ether/src/node.rs "" +ether -ether-git end_to_end=true "e2e=$every_group"
+check "an end-to-end test" crates/ether-e2e/tests/owner.rs "" \
+  rust=true crates="-p ether-e2e" tests= "e2e=$every_group" end_to_end=true
+check "two crates, one with groups" $'crates/ether-speech/src/lib.rs\ncrates/ether-client/src/lib.rs' "" \
+  +local_session:: -cluster::
 check "a crate for one OS" crates/ether-release/src/lib.rs "" \
   +ether-release +ether-supervisor +ether -ether-git os_crates=true
 check "a crate and docs" $'docs/guide/README.md\ncrates/ether-git/src/hosts.rs' "" \
@@ -92,7 +113,7 @@ check "a crate that is gone" crates/ether-gone/src/lib.rs "" "${all[@]}"
 
 # No base: everything, on every OS.
 out=$(env -u CHANGES_FILES bash .github/scripts/changes.sh "")
-for line in "${all[@]}" web=true os_crates=false 'os=["ubuntu-latest","windows-latest","macos-latest"]'; do
+for line in "${all[@]}" tests=--workspace web=true os_crates=false 'os=["ubuntu-latest","windows-latest","macos-latest"]'; do
   grep -qxF -- "$line" <<< "$out" || fail "no base: no line '$line'"
 done
 
@@ -107,6 +128,28 @@ while read -r crate folder; do
   [ "$got" = "$want" ] || fail "$crate: '$got', not '$want'"
 done < <(jq -r '(.workspace_root + "/") as $r | .packages[]
   | "\(.name) \(.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml"))"' <<< "$metadata")
+
+# The list of the groups: each name is a real one, no test file is missing, and
+# each group with a step of its own in the job `end-to-end` runs only there.
+crate_names=$(jq -r '.packages[].name' <<< "$metadata")
+while read -r group crates; do
+  case $group in
+    all) ;;
+    local_session) grep -qx "mod $group;" crates/ether/tests/it.rs || fail "$groups: no group $group" ;;
+    *) grep -qx "mod $group;" crates/ether-e2e/tests/e2e.rs || fail "$groups: no group $group" ;;
+  esac
+  for crate in $crates; do
+    grep -qxF -- "$crate" <<< "$crate_names" || fail "$groups: no crate $crate"
+  done
+done < <(grep -vE '^ *(#|$)' "$groups")
+while read -r group; do
+  grep -qE "^$group( |\$)" "$groups" || fail "$groups: without the group $group"
+done < <(sed -n 's/^mod \(.*\);/\1/p' crates/ether-e2e/tests/e2e.rs)
+ci=.github/workflows/ci.yml
+skipped=$(grep -oE -- '--skip [a-z_]+::' "$ci" | cut -d' ' -f2 | sort)
+own_step=$(grep -oE 'cargo test --locked \$(E2E|IT) [a-z_]+::' "$ci" | awk '{ print $NF }' | sort)
+[ -n "$skipped" ] && [ "$skipped" = "$own_step" ] ||
+  fail "$ci: the groups with a step of their own are not the ones that the first step skips"
 
 # Each file outside its crate that a crate embeds, or takes as a module, is in
 # the list `hidden`. The path must be plain text, or this test cannot follow it.

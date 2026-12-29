@@ -316,7 +316,7 @@ The store holds model keys, Git tokens and private chats in the clear. Protect t
 
 A folder copy fits a folder only, and a Blob copy fits Blob only: the file names differ. To change the kind of store, restore first and then use `ether storage move`.
 
-[tests/restore.rs](../crates/ether/tests/restore.rs) proves the restore in CI with nodes in one process. It does not run these commands themselves.
+[tests/restore.rs](../crates/ether-e2e/tests/restore.rs) proves the restore in CI with nodes in one process. It does not run these commands themselves.
 
 ## Azure Blob with Microsoft Entra (no secret)
 
