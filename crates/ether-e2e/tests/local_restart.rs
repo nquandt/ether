@@ -589,11 +589,16 @@ async fn one_pi_runs_when_all_want_the_session_at_once() {
 async fn an_update_starts_the_starter_again() {
     let mut w = world().await;
     let mut m = Machine::new(&w.ben, "one", &w.tmp.path().join("one"));
-    let new = m.ether.clone();
+    // The update takes the program by its released name from its own folder,
+    // and the program of these tests has another name.
+    let new = w.tmp.path().join("new");
+    std::fs::create_dir_all(&new).unwrap();
+    let new = new.join(ether_install::update::exe_name());
+    program_at(&m.ether, &new).await;
     let bin = m.home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     m.ether = bin.join(ether_install::update::exe_name());
-    std::fs::copy(&new, &m.ether).unwrap();
+    program_at(&new, &m.ether).await;
     crashed(&mut w, &m, |_| ()).await;
     let mut old = m.starter();
     let asleep = |v: &Value| v["thread"]["local"]["asleep"] == true;
