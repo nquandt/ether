@@ -4,7 +4,7 @@
 //!
 //! - Sign-in uses device pairing: the CLI asks the node for a pairing
 //!   request and shows its code; a signed-in browser approves it; the CLI
-//!   picks up the session. The device is "CLI on <host>" in Your devices and
+//!   picks up the session. The device is `CLI on <host>` in Your devices and
 //!   can be signed out from there.
 //! - The session token is kept per OS user in `client.json` (Windows
 //!   `%APPDATA%\ether`, else `~/.config/ether`), readable by that user only,
@@ -76,7 +76,7 @@ pub struct Login {
     pub person_id: String,
     pub person: String,
     pub owner: bool,
-    /// This device as Your devices shows it: "CLI on <host>".
+    /// This device as Your devices shows it: `CLI on <host>`.
     pub label: String,
 }
 

@@ -262,7 +262,7 @@ impl fmt::Debug for Keys {
 
 impl Keys {
     /// Opens `loc` with these keys only (and the node's own non-secret
-    /// settings, [`NODE_ENV`]).
+    /// settings, `NODE_ENV`).
     pub fn open(&self, loc: &Location, ctx: &OpenCtx) -> io::Result<Bucket> {
         loc.open_ctx(
             |k| {

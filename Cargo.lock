@@ -1049,7 +1049,6 @@ dependencies = [
  "rcgen",
  "regex",
  "reqwest",
- "rusqlite",
  "rustls",
  "semver",
  "serde",
