@@ -934,7 +934,7 @@ impl Harness {
 ///   release after 0.1.22.
 /// - aca: the image's `ether-runner` (the image is the node setting
 ///   `aca.image`; a node whose `aca` lacks a setting for runs has no slots,
-///   see [`crate::harness::check_slots`]).
+///   see [`crate::node_group::check_slots`]).
 pub fn runner_command(kind: SandboxKind, data_dir: &Path) -> Option<Vec<String>> {
     match kind {
         SandboxKind::Host => std::env::var("ETHER_HOST_RUNNER")

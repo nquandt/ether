@@ -650,7 +650,7 @@ async fn egress_checks(
         .await
         .map_err(|e| format!("listener: {e}"))?;
     let route = Route::http("127.0.0.1", listener.addr.port());
-    let token = format!("tok-{}", crate::app::random_hex(12));
+    let token = format!("tok-{}", ether_data::util::random_hex(12));
     let policy = EgressPolicy::only(route.clone()).with_header(
         route,
         PROBE_HEADER,

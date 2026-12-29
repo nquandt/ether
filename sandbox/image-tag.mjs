@@ -1,7 +1,7 @@
 // Prints the tag of the sandbox image that these files make, the same as
-// `tag` in crates/ether/src/sandbox_image.rs (the sandbox image workflow
+// `tag` in crates/ether-sandbox/src/sandbox_image.rs (the sandbox image workflow
 // checks that they agree). With `services`: the tag of the image of the
-// services VM, as `image` in crates/ether/src/services.rs. Run it in the root
+// services VM, as `image` in crates/ether-sandbox/src/services_image.rs. Run it in the root
 // of the repository.
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";

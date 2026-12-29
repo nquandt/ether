@@ -60,7 +60,7 @@ fn serve(service: &mut Service, data: &Path, sup: Supervisor) -> Result<u32, Err
             return Ok(true);
         }
         let checked = std::time::Instant::now();
-        if let Some(note) = crate::harness::check_slots(&mut cfg).await {
+        if let Some(note) = crate::node_group::check_slots(&mut cfg).await {
             log(data, &note);
         }
         crate::log_line(&format!(

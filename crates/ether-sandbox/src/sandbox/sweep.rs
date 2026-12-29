@@ -13,7 +13,7 @@
 //!   A sandbox in state `Unknown`, or whose run cannot be read now, is left
 //!   for the next pass, never treated as stopped. A sandbox that is kept
 //!   between the turns of a thread is not an orphan: its holder ends it
-//!   ([`crate::kept::view`]).
+//!   (`ether::kept::view`).
 //! - **At node start**, before the node takes any run, it deletes every
 //!   sandbox of its own machine's group that it made itself
 //!   ([`sweep_own`]): a sandbox of an earlier process of the node serves no
@@ -28,7 +28,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use super::*;
-use crate::types::RunState;
+use ether_data::types::RunState;
 
 /// How often a node sweeps (a shared group: the leader only).
 pub const SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -135,7 +135,10 @@ where
                 }
                 match group.destroy(&info.sb).await {
                     Ok(()) => {
-                        crate::log_line(&format!("sweep: removed sandbox {}: {why}", info.sb.name));
+                        ether_data::log::log_line(&format!(
+                            "sweep: removed sandbox {}: {why}",
+                            info.sb.name
+                        ));
                         report.destroyed.push(info.sb.name.clone());
                     }
                     Err(e) => report.errors.push(format!("{}: {e}", info.sb.name)),

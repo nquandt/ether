@@ -1,0 +1,31 @@
+[package]
+name = "ether-sandbox"
+description = "The sandbox drivers of Ether, their egress proxy and their images"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
+ether-aca = { path = "../ether-aca" }
+ether-bucket = { path = "../ether-bucket" }
+ether-data = { path = "../ether-data" }
+ether-os = { path = "../ether-os" }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.11.3"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

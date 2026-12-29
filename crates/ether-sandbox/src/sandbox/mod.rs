@@ -63,7 +63,7 @@ pub const LABEL_NODE: &str = "ether.node";
 /// The backend: `microsandbox`, `host` or `aca`.
 pub const LABEL_KIND: &str = "ether.kind";
 /// Who the sandbox acts as: `agent:<id>` or `person:<id>` (see
-/// [`crate::identity`]). The deployment's record of the binding is the
+/// `ether::identity`). The deployment's record of the binding is the
 /// source of truth; the label shows it on the sandbox itself.
 pub const LABEL_IDENTITY: &str = "ether.identity";
 
@@ -83,7 +83,7 @@ pub fn services_of(sb: &SandboxRef) -> Option<SandboxRef> {
     let base = match sb.name.len() <= keep {
         true => sb.name.clone(),
         false => {
-            let hash = &crate::app::sha256_hex(&sb.name)[..10];
+            let hash = &ether_data::util::sha256_hex(&sb.name)[..10];
             let cut = sb.name[..keep - hash.len() - 1].trim_end_matches('-');
             format!("{cut}-{hash}")
         }
@@ -118,7 +118,7 @@ pub fn sandbox_name(deployment: &str, run: &str, epoch: u64) -> String {
     if full.len() <= NAME_MAX {
         return full;
     }
-    let hash = &crate::app::sha256_hex(&full)[..10];
+    let hash = &ether_data::util::sha256_hex(&full)[..10];
     let keep = NAME_MAX - hash.len() - 1;
     format!("{}-{hash}", full[..keep].trim_end_matches('-'))
 }
@@ -132,7 +132,7 @@ pub fn label_value(v: &str) -> String {
     if v.len() <= LABEL_VALUE_MAX {
         return v.to_string();
     }
-    let hash = &crate::app::sha256_hex(v)[..10];
+    let hash = &ether_data::util::sha256_hex(v)[..10];
     let mut keep = LABEL_VALUE_MAX - hash.len() - 1;
     while !v.is_char_boundary(keep) {
         keep -= 1;
@@ -304,7 +304,7 @@ pub trait SandboxGroup: Send + Sync {
     /// sandbox. Returns when the sandbox is running.
     async fn create(&self, spec: &SandboxSpec) -> Result<SandboxRef, GroupError>;
     /// Whether a sandbox of `kind` can have a services VM (a Docker engine
-    /// for its agent, see [`crate::services`]).
+    /// for its agent, see `ether::services`).
     fn has_services(&self, _kind: SandboxKind) -> bool {
         false
     }
@@ -562,7 +562,7 @@ impl SandboxGroup for LocalGroup {
 }
 
 /// A node's sandbox capacity, in its node record (`nodes/<id>.json` in the
-/// referee), for dispatch across local nodes (see [`crate::dispatch`]).
+/// referee), for dispatch across local nodes (see `ether::dispatch`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capacity {
     pub slots: u32,
@@ -593,85 +593,13 @@ pub struct Capacity {
 }
 
 /// The images that the local group of `kind` has.
-fn images_of(kind: SandboxKind) -> Vec<String> {
+pub fn images_of(kind: SandboxKind) -> Vec<String> {
     match kind {
         // The ACA group's images are named per create (`public:` or
         // `disk:`); none is advertised.
         SandboxKind::Host | SandboxKind::Aca => Vec::new(),
         SandboxKind::Microsandbox => vec![crate::sandbox_image::reference().to_string()],
     }
-}
-
-/// What a node offers runs, from its config alone (before its group's
-/// probe answers), or none for a node with no slots.
-pub fn configured_capacity(cfg: &crate::NodeConfig) -> Option<Capacity> {
-    (cfg.slots > 0).then(|| Capacity {
-        slots: cfg.slots as u32,
-        free: cfg.slots as u32,
-        kinds: vec![cfg.sandbox],
-        images: images_of(cfg.sandbox),
-        labels: cfg.labels.clone(),
-        repos: Vec::new(),
-        idle: 0,
-        suspended: 0,
-        image_missing: cfg.sandbox_image_missing,
-        at: 0,
-    })
-}
-
-/// The local group of this machine for the node config's kind, with the ACA
-/// sandbox group of the config's `aca` as a second backend (kind `aca`), or
-/// none for a node with no slots.
-/// `proxy` is the egress proxy of the local backend.
-pub fn local_group(
-    cfg: &crate::NodeConfig,
-    data_dir: &std::path::Path,
-    proxy: Arc<egress::EgressProxy>,
-) -> Option<Arc<LocalGroup>> {
-    if cfg.slots == 0 {
-        return None;
-    }
-    let mut backends: Vec<(SandboxKind, Arc<dyn SandboxGroup>)> = Vec::new();
-    if let Some(b) = local_backend(cfg, data_dir, proxy) {
-        backends.push((cfg.sandbox, b));
-    }
-    if let Some(a) = &cfg.aca {
-        match aca::AcaGroup::from_config(a) {
-            Ok(g) => backends.push((
-                SandboxKind::Aca,
-                Arc::new(g.delete_after(crate::kept::delete_after(cfg.sandbox_keep_ms))),
-            )),
-            Err(e) => eprintln!("the ACA sandbox group: {e}"),
-        }
-    }
-    if backends.is_empty() {
-        return None;
-    }
-    Some(Arc::new(LocalGroup::new(backends, cfg.slots as u32)))
-}
-
-/// The backend of the config's own kind (none for `aca`, which comes from
-/// the config's `aca`).
-fn local_backend(
-    cfg: &crate::NodeConfig,
-    data_dir: &std::path::Path,
-    proxy: Arc<egress::EgressProxy>,
-) -> Option<Arc<dyn SandboxGroup>> {
-    let backend: Arc<dyn SandboxGroup> = match cfg.sandbox {
-        SandboxKind::Host => Arc::new(host::HostGroup::new(
-            data_dir.join("sandboxes"),
-            proxy,
-            cfg.slots as u32,
-        )),
-        SandboxKind::Microsandbox => Arc::new(msb::MsbGroup::new(
-            cfg.msb_home.clone(),
-            images_of(SandboxKind::Microsandbox),
-            proxy,
-            cfg.slots as u32,
-        )),
-        SandboxKind::Aca => return None,
-    };
-    Some(backend)
 }
 
 #[cfg(test)]

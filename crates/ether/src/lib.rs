@@ -2,7 +2,11 @@
 //! local socket that the CLI uses to talk to a running node.
 
 // The data has its own crate; its modules keep their names here.
+pub use ether_data::log::{log_line, log_to_file};
 pub use ether_data::{failure, model, sandbox_settings, start_steps, types};
+
+// The sandbox drivers too.
+pub use ether_sandbox::{harness, sandbox};
 
 pub mod ado;
 pub mod ado_feeds;
@@ -50,7 +54,6 @@ pub mod github_manifest;
 pub mod github_public;
 pub mod github_user;
 pub mod handover;
-pub mod harness;
 pub mod helpers;
 pub mod html_text;
 pub mod identity;
@@ -62,6 +65,7 @@ pub mod local;
 pub mod local_session;
 pub mod logo;
 pub mod node;
+pub mod node_group;
 pub mod notice;
 pub mod offboard;
 pub mod oidc;
@@ -81,7 +85,6 @@ pub mod runner;
 pub mod runner_conn;
 pub mod runner_protocol;
 pub mod runner_token;
-pub mod sandbox;
 pub mod sandbox_image;
 pub mod seed;
 pub mod service;
@@ -108,26 +111,3 @@ pub use node::Node;
 
 /// The error type of the node and the CLI.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
-
-static LOG_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
-/// Sends the timing lines of a start, a stop and an update also to `path`:
-/// the Windows service has no console, so its lines go to `ether.log`.
-pub fn log_to_file(path: std::path::PathBuf) {
-    let _ = LOG_FILE.set(path);
-}
-
-/// A line for the log: to stderr, and to the log file if one is set.
-pub fn log_line(line: &str) {
-    eprintln!("{line}");
-    if let Some(path) = LOG_FILE.get() {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = writeln!(f, "ether service: {line}");
-        }
-    }
-}

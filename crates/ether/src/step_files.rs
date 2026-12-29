@@ -8,6 +8,7 @@
 //! newest manifest in the run's `runstate`. It encrypts the pieces of secret
 //! files, and removes what no manifest names any more.
 
+pub use ether_sandbox::names::ENV_KEY;
 use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -56,8 +57,6 @@ const RUN_CALLS: usize = 32;
 /// its space (see [`crate::store_key`]). Its ref stays without it.
 pub(crate) const SEALED: &str = ether_store::seal::SEALED;
 
-/// The deployment secret that seals secret files: 32 random bytes, base64.
-pub const ENV_KEY: &str = "ETHER_CHECKPOINT_KEY";
 /// Deletes at the same time.
 const DELETES: usize = 8;
 

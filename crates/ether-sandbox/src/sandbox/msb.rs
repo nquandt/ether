@@ -299,7 +299,7 @@ impl SandboxGroup for MsbGroup {
     }
 
     async fn services_image(&self, _kind: SandboxKind, tmp: &Path) -> Result<(), GroupError> {
-        crate::services::get_image(tmp, self.home.as_deref())
+        crate::services_image::get_image(tmp, self.home.as_deref())
             .await
             .map_err(GroupError::Other)
     }

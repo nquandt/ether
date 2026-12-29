@@ -84,7 +84,7 @@ flowchart LR
 
 Execution today is host-local, and the inference gateway is loopback-only. Both assume that the sandbox runs on the node's own computer.
 
-**Gap 1: execution transport.** The node runs `docker run -i` or `msb run --stream` as a child process ([harness.rs](../../crates/ether/src/harness.rs) `Pi::start`). It:
+**Gap 1: execution transport.** The node runs `docker run -i` or `msb run --stream` as a child process ([harness.rs](../../crates/ether-sandbox/src/harness.rs) `Pi::start`). It:
 
 - clones the repository on the node with the Git credential, then bind-mounts the clone at `/work` and Pi's agent folder at `/root/.pi/agent`;
 - talks to `pi --mode rpc` over the child's stdin and stdout, one JSON value per line (`Pi::send`, `Pi::next`);
@@ -93,9 +93,9 @@ Execution today is host-local, and the inference gateway is loopback-only. Both 
 
 A cloud sandbox has none of this: no child process of the node, no stdin pipe, no bind mount, and no shared disk.
 
-**Gap 2: gateway reachability.** Pi calls models only at `<gateway>/gw/<run token>/...`, and the node adds the real credential ([gateway.rs](../../crates/ether/src/gateway.rs) `handle`; [harness.rs](../../crates/ether/src/harness.rs) `models_json`, `gateway_base`). Since PR #64 the gateway listens on loopback only (plus the Docker bridge on Linux). A cloud sandbox cannot reach the node's loopback.
+**Gap 2: gateway reachability.** Pi calls models only at `<gateway>/gw/<run token>/...`, and the node adds the real credential ([gateway.rs](../../crates/ether/src/gateway.rs) `handle`; [harness.rs](../../crates/ether-sandbox/src/harness.rs) `models_json`, `gateway_base`). Since PR #64 the gateway listens on loopback only (plus the Docker bridge on Linux). A cloud sandbox cannot reach the node's loopback.
 
-**A local gap too (closed on 2026-12-23, [decisions.md](../decisions.md#the-runner-on-every-local-sandbox-2026-12-23)): egress is wide open.** Without the runner, microsandbox runs with `--net public,host` and Docker with the default bridge ([harness.rs](../../crates/ether/src/harness.rs) `Pi::start`). A local sandbox can reach the internet and the host. With the runner it needs only the node's sandbox listener (section 7).
+**A local gap too (closed on 2026-12-23, [decisions.md](../decisions.md#the-runner-on-every-local-sandbox-2026-12-23)): egress is wide open.** Without the runner, microsandbox runs with `--net public,host` and Docker with the default bridge ([harness.rs](../../crates/ether-sandbox/src/harness.rs) `Pi::start`). A local sandbox can reach the internet and the host. With the runner it needs only the node's sandbox listener (section 7).
 
 **What stays.** The inference gateway pattern stays and now covers Git as well:
 
@@ -450,7 +450,7 @@ The only part that differs between the cloud and one computer.
 | Answer after a suspend (~1146) | `harness::with_answer` on the saved session | The answer goes into `stage`, and the adapter applies it |
 | `ship` (~1331, ~1861) | Commit, `ls-remote`, push and open the PR, all from the node's clone | The node sends `ship`. The runner commits and pushes through the Git proxy and answers `shipped`. The node records the Push step from the proxy's audit, checks the branch head through the host API, and opens the PR as an outbox effect (see "Exactly one PR") |
 | `GitCtx` (~866) `auth`, `author` | Builds the clone and push URL and header; the author for the commit | `auth` serves only the Git proxy and the node's host API calls. `author` goes into `stage` |
-| [harness.rs](../../crates/ether/src/harness.rs) `Pi::start`, `send`, `next`, `session`, `stop`, `with_cwd`, `with_answer` | Spawn, stdio, session edits | Move into the runner's Pi adapter (which still spawns `pi --mode rpc -na`, inside the sandbox); removed from the node with the stdio path |
+| [harness.rs](../../crates/ether-sandbox/src/harness.rs) `Pi::start`, `send`, `next`, `session`, `stop`, `with_cwd`, `with_answer` | Spawn, stdio, session edits | Move into the runner's Pi adapter (which still spawns `pi --mode rpc -na`, inside the sandbox); removed from the node with the stdio path |
 | `gateway_base` (~102), [node.rs](../../crates/ether/src/node.rs) (~340) | A host name per kind | The address the runner dials, per kind. Pi and git use the runner's local forward (section 7), the same for every kind |
 | `check_slots` (~529) | `msb doctor`, `docker info` | `group.probe()`; the slot count from section 9, and the node record's capacity (section 5, Dispatch) |
 | [gateway.rs](../../crates/ether/src/gateway.rs) | `/gw/<run token>/...` for models; `ether_tool` (recall over `/gw/.../ether/...`) | Adds `/git/<run token>/...`, the Git proxy (section 6), and `/runner`. Ether tools arrive as `tool_call` on the connection; the recall tools are routed (`model_call` on `ether/recall`, `ether/thread`), so `ether_tool` serves both paths |

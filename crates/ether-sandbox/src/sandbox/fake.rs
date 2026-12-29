@@ -430,7 +430,7 @@ mod tests {
 
     fn env<'a>(faults: Option<&'a dyn conformance::Faults>) -> conformance::Env<'a> {
         conformance::Env {
-            deployment: format!("test{}", crate::app::random_hex(4)),
+            deployment: format!("test{}", ether_data::util::random_hex(4)),
             node: "node_a".into(),
             kind: SandboxKind::Microsandbox,
             image: "ether-sandbox:fake".into(),

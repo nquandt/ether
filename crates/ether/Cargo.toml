@@ -47,6 +47,7 @@ ether-data = { path = "../ether-data" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-os = { path = "../ether-os" }
+ether-sandbox = { path = "../ether-sandbox" }
 ether-speech = { path = "../ether-speech" }
 ether-store = { version = "0.1.0", path = "../ether-store" }
 ether-trust = { version = "0.1.0", path = "../ether-trust" }

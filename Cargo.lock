@@ -1028,6 +1028,7 @@ dependencies = [
  "ether-mesh",
  "ether-os",
  "ether-release",
+ "ether-sandbox",
  "ether-speech",
  "ether-store",
  "ether-supervisor",
@@ -1166,6 +1167,28 @@ dependencies = [
  "thiserror 2.0.21",
  "utoipa",
  "zip",
+]
+
+[[package]]
+name = "ether-sandbox"
+version = "0.1.37"
+dependencies = [
+ "async-trait",
+ "axum",
+ "ether-aca",
+ "ether-bucket",
+ "ether-data",
+ "ether-os",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
