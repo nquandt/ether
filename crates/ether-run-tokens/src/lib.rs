@@ -22,7 +22,7 @@ use ether_data::parts::{GatewayLimits, GitLimits};
 use ether_data::types::{AzureMode, BackendKind, EgressCall, GatewayCall, GitCall, GitHost};
 
 /// What one run token may call.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Route {
     pub kind: BackendKind,
     /// The upstream base URL; the path after the token is appended.
@@ -42,6 +42,33 @@ pub struct Route {
     /// the run may search (`ether/recall`, `ether/thread`). None for every
     /// other run.
     pub recall: Option<String>,
+}
+
+/// Without the credential. The fields by name: a new one must be thought of
+/// here.
+impl std::fmt::Debug for Route {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Route {
+            kind,
+            upstream,
+            secret,
+            provider,
+            backend,
+            person,
+            azure,
+            recall,
+        } = self;
+        f.debug_struct("Route")
+            .field("kind", kind)
+            .field("upstream", upstream)
+            .field("secret", &secret.as_ref().map(|_| format_args!("…")))
+            .field("provider", provider)
+            .field("backend", backend)
+            .field("person", person)
+            .field("azure", azure)
+            .field("recall", recall)
+            .finish()
+    }
 }
 
 /// An audit record of a run token's call.
@@ -269,7 +296,7 @@ pub fn bind_services(token: &str, key: &str, vm: &str, sandbox: &str) -> bool {
 }
 
 /// Whose egress key a call has.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct EgressCaller {
     /// The run token.
     pub token: String,
@@ -277,6 +304,22 @@ pub struct EgressCaller {
     pub sandbox: String,
     /// The services VM, if the call is its own: only package hosts.
     pub services: Option<String>,
+}
+
+/// Without the run token.
+impl std::fmt::Debug for EgressCaller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let EgressCaller {
+            token: _,
+            sandbox,
+            services,
+        } = self;
+        f.debug_struct("EgressCaller")
+            .field("token", &format_args!("…"))
+            .field("sandbox", sandbox)
+            .field("services", services)
+            .finish()
+    }
 }
 
 /// The run token of a sandbox's egress key (compared in constant time).
@@ -690,6 +733,50 @@ mod tests {
     /// The status of a refusal, or 200.
     fn status<T>(r: Result<T, Response>) -> u16 {
         r.map_or_else(|r| r.status().as_u16(), |_| 200)
+    }
+
+    #[test]
+    fn the_debug_text_has_no_secret() {
+        let route = Route {
+            kind: BackendKind::Openai,
+            upstream: "https://models.example.com/v1".into(),
+            secret: Some("key-debug-marker".into()),
+            provider: Some("provider-1".into()),
+            backend: "be-debug".into(),
+            person: Some("pe-sam".into()),
+            azure: Some((AzureMode::Foundry, vec!["m-1".into()])),
+            recall: Some("pe-kim".into()),
+        };
+        let git = GitCred::Header("Bearer git-debug-marker".into());
+        let caller = EgressCaller {
+            token: "tok-debug-marker".into(),
+            sandbox: "sb-debug".into(),
+            services: Some("vm-debug".into()),
+        };
+        for text in [
+            format!("{route:?} {caller:?} {git:?}"),
+            format!("{route:#?} {caller:#?} {git:#?}"),
+        ] {
+            assert!(!text.contains("marker"), "{text}");
+            for kept in [
+                "models.example.com",
+                "Some",
+                "provider-1",
+                "be-debug",
+                "pe-sam",
+                "m-1",
+                "pe-kim",
+                "sb-debug",
+                "vm-debug",
+            ] {
+                assert!(text.contains(kept), "{kept} is not in {text}");
+            }
+        }
+        let none = Route {
+            secret: None,
+            ..route
+        };
+        assert!(format!("{none:?}").contains("secret: None"));
     }
 
     #[test]
