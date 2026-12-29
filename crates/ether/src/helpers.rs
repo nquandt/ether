@@ -21,7 +21,6 @@ use std::time::Duration;
 use data_encoding::BASE64;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use utoipa::ToSchema;
 
 use crate::app::App;
 use crate::runner_protocol::TakeRepo;
@@ -31,6 +30,7 @@ use crate::tools::{No, Out, no};
 use ether_api::tools::Tool;
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
+use ether_core::work::{asks, helpers_of, own_changes, run_of};
 use ether_data::model::{CHANGED, Cmd, DEPLOYMENT, Obj, Query, insert_cmd, put_cmd};
 use ether_data::tool_types::{ToolCall, ToolResult};
 use ether_data::types::*;
@@ -69,38 +69,6 @@ impl Obj for HelperCount {
     fn sort(&self) -> i64 {
         0
     }
-}
-
-/// A helper, as the thread of its parent shows it.
-#[derive(Clone, Debug, Serialize, ToSchema)]
-pub struct HelperInfo {
-    /// Its thread.
-    pub id: String,
-    pub title: String,
-    /// The state of its newest run.
-    pub state: Option<RunState>,
-    pub started: u64,
-    /// None while it works.
-    pub ended: Option<u64>,
-    /// What all its runs cost.
-    pub spent_cents: i64,
-    /// What it asks its parent now.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub question: Option<String>,
-    /// What it does now, or why it failed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub activity: Option<String>,
-    /// The files that it changed itself, each with the folder of its
-    /// repository. None when it changed no file, or that is not known.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub changes: Option<Changes>,
-}
-
-/// A thread that another one belongs to.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
-pub struct ParentThread {
-    pub id: String,
-    pub title: String,
 }
 
 fn text(name: &str, about: &str) -> (String, Value) {
@@ -364,84 +332,9 @@ pub async fn offered(app: &Core, run: &Run) -> Res<Option<u32>> {
     if run.helper.is_some() {
         return Ok(None);
     }
-    let has = of_thread(app, &run.space, &run.thread).await?;
+    let has = helpers_of(app, &run.space, &run.thread).await?;
     let mine = |t: &Thread| t.helper.as_ref().is_some_and(|h| h.parent_run == run.id);
     Ok(has.iter().any(mine).then_some(1))
-}
-
-/// The helpers of a thread, in the order of their start.
-pub async fn of_thread(app: &Core, space: &str, parent: &str) -> Res<Vec<Thread>> {
-    let mut all = app.spaces.every::<Thread>(space, Some(parent)).await?;
-    all.retain(|t| t.helper.as_ref().is_some_and(|h| h.parent == parent));
-    all.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
-    Ok(all)
-}
-
-async fn run_of(app: &Core, t: &Thread) -> Res<Option<Run>> {
-    match &t.run {
-        Some(r) => app.spaces.get::<Run>(&t.space, r).await,
-        None => Ok(None),
-    }
-}
-
-/// What the page of the parent shows.
-pub async fn infos(app: &Core, space: &str, parent: &str) -> Res<Vec<HelperInfo>> {
-    let mut out = Vec::new();
-    for t in of_thread(app, space, parent).await? {
-        let run = run_of(app, &t).await?;
-        out.push(info(&t, run.as_ref()));
-    }
-    Ok(out)
-}
-
-fn info(t: &Thread, run: Option<&Run>) -> HelperInfo {
-    let works = run.is_some_and(|r| r.state.active());
-    HelperInfo {
-        id: t.id.clone(),
-        title: t.title.clone(),
-        state: run.map(|r| r.state),
-        started: t.created,
-        ended: run.filter(|_| !works).map(|r| r.updated),
-        spent_cents: t.helper.as_ref().map_or(0, |h| h.spent_before)
-            + run.map_or(0, |r| r.spent_cents),
-        question: run.and_then(asks).map(|q| q.text.clone()),
-        activity: run.and_then(|r| match works {
-            true => r.activity.clone(),
-            false => r.error.clone(),
-        }),
-        changes: run.and_then(own_changes),
-    }
-}
-
-/// The files that a helper changed itself, in all its repositories.
-fn own_changes(run: &Run) -> Option<Changes> {
-    let mut all = Changes::default();
-    for r in &run.repos {
-        let Some(own) = &r.own else { continue };
-        all.additions += own.additions;
-        all.deletions += own.deletions;
-        all.files.extend(own.files.iter().map(|f| FileChange {
-            path: format!("{}/{}", r.folder, f.path),
-            ..f.clone()
-        }));
-    }
-    (!all.files.is_empty()).then_some(all)
-}
-
-/// The question that a helper waits on.
-fn asks(r: &Run) -> Option<&Question> {
-    let waits = r.state == RunState::NeedsInput && r.answer.is_none();
-    r.question.as_ref().filter(|_| waits)
-}
-
-/// The parent of a helper.
-pub async fn parent(app: &Core, t: &Thread) -> Res<Option<ParentThread>> {
-    let Some(h) = &t.helper else { return Ok(None) };
-    let p = app.spaces.get::<Thread>(&t.space, &h.parent).await?;
-    Ok(p.map(|p| ParentThread {
-        id: p.id,
-        title: p.title,
-    }))
 }
 
 // ---- The tools ----
@@ -626,7 +519,7 @@ async fn place(app: &Core, c: &Caller, mut make: impl FnMut() -> Vec<Cmd>) -> Ou
             version: 0,
         });
         let mut work = 0;
-        for t in of_thread(app, space, &c.run.thread).await? {
+        for t in helpers_of(app, space, &c.run.thread).await? {
             work += u32::from(run_of(app, &t).await?.is_some_and(|r| r.state.active()));
         }
         if work >= most {
@@ -706,7 +599,7 @@ async fn named_repo(app: &App, c: &Caller, args: &Value) -> Out<Option<RunRepo>>
             None => Ok(None),
         };
     };
-    let name = crate::api::repo_name(name);
+    let name = ether_data::util::repo_name(name);
     check_repos([name.as_str()]).map_err(no)?;
     let host = match &args["host"] {
         Value::Null => GitHost::Github,
@@ -1217,7 +1110,7 @@ async fn wait_of(
         }
     }
     if ids.is_empty() {
-        let mine = of_thread(app, &run.space, &run.thread).await?;
+        let mine = helpers_of(app, &run.space, &run.thread).await?;
         let last = |t: &&Thread| t.helper.as_ref().is_some_and(|h| h.parent_run == run.id);
         // Those that work, and those that finished with no word to the parent.
         for t in &mine {
@@ -1460,7 +1353,7 @@ pub async fn parent_ended(app: &App, run: &Run) -> Res<()> {
     if run.helper.is_some() {
         return Ok(());
     }
-    for t in of_thread(app, &run.space, &run.thread).await? {
+    for t in helpers_of(app, &run.space, &run.thread).await? {
         let mine = t.helper.as_ref().is_some_and(|h| h.parent_run == run.id);
         if let Some(r) = run_of(app, &t).await?.filter(|r| mine && r.state.active()) {
             Box::pin(crate::runner::request_stop(app, &t.space, &r.id)).await?;
@@ -1514,6 +1407,7 @@ pub async fn tick(app: &App, spaces: &[String]) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_core::work::helper_info;
 
     fn run(state: &str) -> Run {
         serde_json::from_value(json!({
@@ -1585,7 +1479,7 @@ mod tests {
         r.repos[0].own = own(0).unwrap();
         let s = outcome(&helper(), Some(&r), Some("Done."));
         assert!(s.contains("finished. Its report:\n\nDone."), "{s}");
-        assert!(info(&helper(), Some(&r)).changes.is_none());
+        assert!(helper_info(&helper(), Some(&r)).changes.is_none());
 
         r.repos[1].own = own(1).unwrap();
         let s = outcome(&helper(), Some(&r), Some("Done."));
@@ -1594,7 +1488,14 @@ mod tests {
             s.contains(":\n- web/f0 +2 -1\n\nIts report:\n\nDone."),
             "{s}"
         );
-        assert_eq!(info(&helper(), Some(&r)).changes.unwrap().files.len(), 1);
+        assert_eq!(
+            helper_info(&helper(), Some(&r))
+                .changes
+                .unwrap()
+                .files
+                .len(),
+            1
+        );
 
         r.repos[1].own = own(FILES + 2).unwrap();
         r.state = RunState::Failed;
@@ -1655,9 +1556,9 @@ mod tests {
             1,
         );
         assert_eq!(r.helper.as_deref(), Some("th-1"));
-        let i = info(&t, Some(&run("done")));
+        let i = helper_info(&t, Some(&run("done")));
         assert_eq!((i.spent_cents, i.ended), (12, Some(9)));
-        assert_eq!(info(&t, Some(&run("running"))).ended, None);
+        assert_eq!(helper_info(&t, Some(&run("running"))).ended, None);
     }
 
     #[test]

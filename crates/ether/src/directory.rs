@@ -23,7 +23,7 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{S, team};
+use crate::api::S;
 use crate::app::App;
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
@@ -31,6 +31,7 @@ use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, InboxItem, InboxKind, Person, Project};
 use ether_data::util::now_ms;
+use ether_http::projects::team;
 use ether_http::{Fail, Me, R, bad, not_found, save_edit};
 
 /// The capability of a node that knows the routes of this module.

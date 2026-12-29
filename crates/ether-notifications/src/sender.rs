@@ -11,12 +11,13 @@ use ether_data::notice::{About, Notice};
 use ether_data::tool_types::{CardState, ToolCard};
 use ether_data::types::{Agent, InboxItem, InboxKind, Person, Project, PushTo, Session};
 use ether_data::util::is_seed;
+use ether_http::projects::in_inbox;
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 
 use crate::news::{Fate, look};
 use crate::web_push::{Sent, note, signer};
-use crate::{DELAY_MS, Inbox, Notifications};
+use crate::{DELAY_MS, Notifications};
 
 /// The time between two tries of an item that did not go out.
 const AGAIN_MS: u64 = 60_000;
@@ -91,9 +92,9 @@ impl What {
         }
     }
 
-    fn is_for(&self, p: &Person, projects: &[Project], inbox: &dyn Inbox) -> bool {
+    fn is_for(&self, p: &Person, projects: &[Project]) -> bool {
         match self {
-            What::Item(i) => inbox.shows(i, p, projects),
+            What::Item(i) => in_inbox(i, p, projects),
             What::Card(c) => c.person == p.id,
             What::Notice { n, .. } => n.person == p.id,
         }
@@ -232,7 +233,7 @@ impl Notifications {
             n += list
                 .iter()
                 .filter(|i| i.resolved.is_none() && i.snoozed_until.is_none_or(|t| t <= now))
-                .filter(|i| self.inbox.shows(i, p, projects))
+                .filter(|i| in_inbox(i, p, projects))
                 .count();
         }
         if let Ok(cards) = self.core.spaces.list::<ToolCard>(&p.space, None).await {
@@ -383,9 +384,7 @@ impl Notifications {
             let id = w.id();
             let mut calls = Vec::new();
             for r in &readers {
-                if !app.can_see(&r.person, space, &team)
-                    || !w.is_for(&r.person, &projects, &*self.inbox)
-                {
+                if !app.can_see(&r.person, space, &team) || !w.is_for(&r.person, &projects) {
                     continue;
                 }
                 let mine: Vec<_> = r

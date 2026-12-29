@@ -59,7 +59,7 @@ pub struct Hit {
     pub thread_title: Option<String>,
     /// The thread is a helper's: the thread that it worked for.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent: Option<crate::helpers::ParentThread>,
+    pub parent: Option<ether_data::types::ParentThread>,
     pub project: Option<String>,
     pub project_name: Option<String>,
     /// The project is archived (read-only).
@@ -290,7 +290,7 @@ pub async fn search_in(app: &Core, reach: &Reach, f: &Filter) -> Result<SearchRe
                 .get::<ether_data::types::Thread>(&at.0, &at.1)
                 .await
             {
-                Ok(Some(t)) => crate::helpers::parent(app, &t).await.ok().flatten(),
+                Ok(Some(t)) => ether_core::work::parent_of(app, &t).await.ok().flatten(),
                 _ => None,
             };
             parents.insert(at.clone(), of);

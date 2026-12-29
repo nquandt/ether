@@ -163,7 +163,7 @@ pub async fn from_chat(
     let messages = app.spaces.list::<Message>(&p.space, Some(&chat.id)).await?;
     let brief = brief_of(chat, &messages);
     let brief = brief.ok_or_else(|| bad("ask something first: the chat is empty"))?;
-    let team = crate::api::team(app).await?;
+    let team = ether_http::projects::team(app).await?;
     let plan = act::handover(app, &team, pr, None, &brief)
         .await
         .map_err(fail)?;
