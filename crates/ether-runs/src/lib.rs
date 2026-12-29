@@ -13,12 +13,14 @@
 mod changes;
 mod kept;
 mod number;
+mod spaces;
 mod start;
 mod stop;
 
 pub use changes::{carried, change_of, diff_cmd, diff_entry, diff_key, diff_repos, finished_of};
 pub use kept::{idle_of, waiting_for};
 pub use number::save_new_run;
+pub use spaces::spaces_of;
 pub use start::{
     actor, continues_pr, late_tick, may_start, open_pr, read_late, repos_of, retry, start_fix,
     start_next, start_run, start_run_once,

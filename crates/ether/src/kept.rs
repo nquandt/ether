@@ -958,7 +958,7 @@ impl Keeper {
         let Some(p) = self.group() else {
             return Ok(());
         };
-        for space in crate::runner::spaces_of(app).await? {
+        for space in ether_runs::spaces_of(app).await? {
             let recs = match app.spaces.list::<KeptSandbox>(&space, None).await {
                 Ok(r) => r,
                 Err(SpaceError::Unavailable(_)) => continue,

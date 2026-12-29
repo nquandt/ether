@@ -52,8 +52,8 @@ pub struct App {
     /// The nodes, their certificates, the storage and the updates (see
     /// [`ether_operations`]).
     pub operations: Arc<ether_operations::Operations>,
-    /// The outbox drain of this node (see [`crate::outbox`]).
-    pub outbox: crate::outbox::Ctl,
+    /// The outbox drain of this node (see [`ether_outbox`]).
+    pub outbox: Arc<ether_outbox::Outbox>,
     /// The look for the problems that a person must correct (see [`ether_problems`]).
     pub problems: Arc<ether_problems::Problems>,
     /// The private package feeds (see [`ether_feeds`]).

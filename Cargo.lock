@@ -1047,6 +1047,7 @@ dependencies = [
  "ether-notifications",
  "ether-operations",
  "ether-os",
+ "ether-outbox",
  "ether-people",
  "ether-problems",
  "ether-projects",
@@ -1708,6 +1709,25 @@ dependencies = [
  "tokio",
  "windows-service",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ether-outbox"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-identity",
+ "ether-lease",
+ "ether-runs",
+ "ether-store",
+ "ether-testkit",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

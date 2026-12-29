@@ -309,6 +309,7 @@ impl Node {
         let audit = ether_audit::Audit::new(core.clone(), gate.clone(), cfg.audit_days);
         let files = ether_files::Files::new(core.clone(), gate.clone());
         let import = ether_import::Import::new(core.clone(), gate.clone());
+        let outbox = ether_outbox::Outbox::new(core.clone(), credentials.clone());
         let projects =
             ether_projects::Projects::new(core.clone(), gate.clone(), credentials.clone());
         let connections = ether_connections::Connections::new(gate.clone(), credentials.clone());
@@ -411,7 +412,7 @@ impl Node {
                 shelf: crate::get::Shelf::default(),
                 updater,
                 operations,
-                outbox: Default::default(),
+                outbox,
                 problems,
                 private_feeds,
                 notifications,
@@ -783,7 +784,7 @@ impl Node {
         if cfg.outbox {
             tasks.push((
                 "the outbox",
-                crate::outbox::spawn(app.clone(), stopped.clone()),
+                ether_outbox::spawn(app.outbox.clone(), stopped.clone()),
             ));
         }
         // The runner.

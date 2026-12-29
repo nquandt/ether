@@ -1039,7 +1039,7 @@ async fn answer_inbox(
         if let (InboxKind::Problem, Some(key), Some("Retry")) =
             (item.kind, &item.effect, b.answer.as_deref())
         {
-            crate::outbox::retry(&app, &space, key).await?;
+            ether_outbox::retry(&app.outbox, &space, key).await?;
         }
     }
     app.spaces.put(&space, &item).await?;
