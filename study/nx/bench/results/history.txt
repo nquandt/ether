@@ -1,0 +1,5 @@
+The last 261 commits of main (b337245 and before), by what they change
+170 (65 %) touches the crate ether itself
+40 (15 %) no Rust job needed: docs, deploy, CI only
+35 (13 %) Rust, but not in the crate ether (ether is still affected)
+16 (6 %) no Rust job needed: web
