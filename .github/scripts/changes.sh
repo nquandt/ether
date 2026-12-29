@@ -37,6 +37,8 @@
 #   some slices, so it and what depends on it are selected too, with all their
 #   tests. A change of any other crate that `ether` depends on selects all tests
 #   of `ether`.
+# - A change of Cargo.lock selects the crates that use a changed package, also
+#   through other packages (lock-changes.sh), and all tests of `ether`.
 # - A group of end-to-end tests runs only for the crates that
 #   crates/ether-e2e/groups.txt gives it, and for a change of its own file or of
 #   a file that it uses. The root of these tests (e2e.rs) runs every group. Every
@@ -60,7 +62,8 @@
 #   also tests these crates on Windows and macOS (job `os`).
 #
 # changes.test.sh gives the changed files in CHANGES_FILES, and the diff of the
-# files of a release in CHANGES_DIFF, in place of a base. CHANGES_SERVER_IMAGE is
+# files of a release in CHANGES_DIFF, in place of a base. CHANGES_LOCK is the
+# file with the old Cargo.lock; without it Cargo.lock selects all. CHANGES_SERVER_IMAGE is
 # a different deploy/server/Dockerfile.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -140,9 +143,13 @@ fi
 if [ -n "${CHANGES_FILES+x}" ]; then
   files=$CHANGES_FILES
   versions_diff=${CHANGES_DIFF:-}
+  old_lock=${CHANGES_LOCK:-}
 else
   files=$(git -c core.quotePath=false diff --name-only --no-renames "$base...HEAD")
   versions_diff=$(git diff -U0 --no-renames "$base...HEAD" -- Cargo.toml Cargo.lock web/openapi.json)
+  old_lock=$(mktemp)
+  trap 'rm -f "$old_lock"' EXIT
+  git show "$(git merge-base "$base" HEAD):Cargo.lock" > "$old_lock"
 fi
 
 # The three files with the version, if this is a release. One of them alone, or
@@ -211,6 +218,7 @@ own_groups=""
 every_group=false
 api_file=false
 runner=false
+packages=false
 while IFS= read -r file; do
   [ -n "$file" ] || continue
   case $file in web/* | .github/*) web=true ;; esac
@@ -230,7 +238,20 @@ while IFS= read -r file; do
         if [ -n "$top" ] && ! grep -qxF "COPY $top/ $top/" "$server_image"; then add crates/ether-sandbox/tests/; fi
       done < <([ ! -f "$file" ] || sed -nE 's/.*include_str!\("(\.\.\/)+([^/"]+)\/.*/\2/p' "$file") ;;
     web/* | docs/* | deploy/* | *.md) ;;
-    .github/* | .cargo/* | Cargo.toml | Cargo.lock | clippy.toml | rust-toolchain.toml) everything=true ;;
+    Cargo.lock)
+      # A new package can also change what every other crate gets from the
+      # packages that they share, so the wiring of `ether` is not enough.
+      lock=everything
+      if [ -n "$old_lock" ]; then lock=$(bash .github/scripts/lock-changes.sh "$old_lock"); fi
+      while IFS= read -r crate; do
+        case $crate in
+          "") ;;
+          everything) everything=true ;;
+          packages) packages=true ;;
+          *) add "crates/$crate/Cargo.toml" ;;
+        esac
+      done <<< "$lock" ;;
+    .github/* | .cargo/* | Cargo.toml | clippy.toml | rust-toolchain.toml) everything=true ;;
     # The job `end-to-end` has the typecheck and the tests of the runner, and
     # these two groups start it from its folder. Nobody else does: what other
     # Rust code takes from these folders is in `embeds` and `reads`.
@@ -307,7 +328,7 @@ case $crates in
   *) tests=$(sed 's/-p ether-e2e\b *//; s/ *$//' <<< "$crates") ;;
 esac
 wiring=""
-if $only_wiring && [ -n "$wiring_tests" ]; then
+if $only_wiring && ! $packages && [ -n "$wiring_tests" ]; then
   wiring=$wiring_tests
   tests=$(sed 's/-p ether\( \|$\)//; s/ *$//' <<< "$tests")
 fi

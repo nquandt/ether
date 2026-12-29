@@ -142,9 +142,34 @@ check "a slice and an end-to-end test" $'crates/ether-dictation/src/api.rs\ncrat
 check "a slice and a different end-to-end test" $'crates/ether-dictation/src/api.rs\ncrates/ether-e2e/tests/owner.rs' "" \
   "$slice_tests" "$wiring" "e2e=owner:: dictation::"
 check "the Cargo.toml of a slice, with the same Cargo.lock" crates/ether-dictation/Cargo.toml "" "$slice_tests" "$wiring"
-check "a slice with a new dependency" $'crates/ether-dictation/Cargo.toml\nCargo.lock' \
-  "$(diff_of Cargo.lock '+ "bzip2",')" "${all[@]}"
 # The wiring tests have the test of the API file: it is in the module `api`.
+# The old Cargo.lock is made from the one of now.
+old_lock=$(mktemp)
+trap 'rm -f "$old_lock"' EXIT
+# with_lock <a change of Perl to the text> <check...>
+with_lock() {
+  perl -0pe "$1" Cargo.lock > "$old_lock"
+  if cmp -s Cargo.lock "$old_lock"; then fail "$3: the old Cargo.lock is not different"; fi
+  CHANGES_LOCK=$old_lock "${@:2}"
+}
+# bump <package>: it had a different checksum. uses <crate> <package>: this
+# crate did not have this package. Each is a change for with_lock.
+bump() { echo "s/(name = \"$1\"\n(?:version|source)[^\n]*\n(?:source[^\n]*\n)?checksum = \")[^\"]*/\${1}old/ or die"; }
+uses() { echo "s/(name = \"$1\"\n.*?)^ \"$2\",\n/\$1/sm or die"; }
+with_lock "$(bump bzip2)" check "a package of one crate" Cargo.lock "" +ether-dictation -ether-git wiring= "tests=-p ether -p ether-dictation"
+with_lock "$(bump tokio)" check "a package of nearly all crates" Cargo.lock "" +ether-os +ether-git +ether-core +ether wiring= "e2e=$every_group"
+with_lock "$(bump vt100)" check "a package of the end-to-end tests" Cargo.lock "" +ether-e2e "e2e=$every_group"
+with_lock 's/(name = "bzip2"\n.*?checksum[^\n]*\n)/$1dependencies = [\n "memchr",\n]\n/s' \
+  check "a package that lost a dependency" Cargo.lock "" +ether-dictation +ether wiring=
+with_lock "$(uses ether-dictation serde_json)" check "a slice with a dependency that others have" \
+  $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" "$slice_tests" "$wiring" e2e=dictation::
+with_lock "$(uses ether-dictation bzip2)" check "a slice with a dependency that no other crate has" \
+  $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" +ether-dictation -ether-git wiring= "tests=-p ether -p ether-dictation"
+with_lock "$(uses ether-dictation ether-http)" check "a slice with a dependency on a crate" \
+  $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" "$slice_tests" "$wiring" e2e=dictation::
+with_lock 's/version = 4/version = 3/' check "a new form of Cargo.lock" Cargo.lock "" "${all[@]}"
+with_lock 's/(name = "ether-git"\nversion = ")/${1}9/' check "the version of a crate in Cargo.lock" Cargo.lock "" "${all[@]}"
+with_lock "$(bump bzip2)" check "a package and the root Cargo.toml" $'Cargo.lock\nCargo.toml' "" "${all[@]}"
 check "a slice with a new API" $'crates/ether-dictation/src/api.rs\nweb/openapi.json' "" \
   +ether-dictation +ether -ether-http "$slice_tests" "$wiring" e2e=dictation:: web=true
 check "the API file" web/openapi.json "" rust=false crates= tests= "wiring=$api_file_test" e2e= end_to_end=false web=true
@@ -190,7 +215,7 @@ check "web only" web/src/router.tsx "" "${none[@]}" web=true
 check "deploy only" deploy/azure/main.bicep "" "${none[@]}" web=false
 check "a proof of the sandbox" sandbox/proof/step.ts "" "${none[@]}" web=false
 check "no file" "" "" "${none[@]}" web=false
-check "a new dependency" Cargo.lock \
+check "a Cargo.lock with no old one" Cargo.lock \
   "$(diff_of Cargo.lock "${version[@]}" '-checksum = "aa"' '+checksum = "bb"')" "${all[@]}"
 check "a release" "$release" \
   "$root_and_lock"$'\n'"$(diff_of web/openapi.json "${api_version[@]}")" "${none[@]}" web=true
