@@ -303,7 +303,7 @@ async fn status(app: &Core, c: &Caller, t: &Thread) -> Out<RunStatus> {
 /// No join ticket, no key, no address: only what helps to answer a question.
 async fn deployment(app: &App, c: &Caller) -> Out<DeploymentInfo> {
     let person = c.person()?;
-    let nodes = match crate::api::nodes_of(app).await {
+    let nodes = match ether_operations::nodes_of(&app.operations).await {
         Ok(v) => v.nodes,
         // A company's servers are not a person's computers.
         Err(_) => Vec::new(),

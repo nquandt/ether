@@ -207,7 +207,7 @@ async fn add_backend(State(m): S, p: Me, Json(b): Json<NewBackend>) -> R<Backend
         m.core.set_secret(&backend.id, s.trim()).await?;
     }
     m.core.spaces.put(DEPLOYMENT, &backend).await?;
-    m.refusals.renewed(&backend.id);
+    m.core.refusals.renewed(&backend.id);
     Ok(Json(backend))
 }
 
@@ -221,7 +221,7 @@ async fn delete_backend(State(m): S, p: Me, Path(id): Path<String>) -> Result<St
         None => {}
     }
     remove_backend(&m.core, &id).await?;
-    m.refusals.removed();
+    m.core.refusals.wake();
     if let Some(person) = be.and_then(|b| b.person) {
         m.copilot.forget(&person);
     }

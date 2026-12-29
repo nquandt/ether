@@ -37,7 +37,7 @@ async fn parts(core: TestCore, hub: &str) -> Parts {
         github_git: Some(hub.into()),
         ..Default::default()
     };
-    let creds = Credentials::new(core.clone(), hosts, None, Default::default(), true);
+    let creds = Credentials::new(core.clone(), hosts, None, true);
     let state = Connections::new(gate(&core), creds.clone());
     Parts {
         router: routes().with_state(state).split_for_parts().0,

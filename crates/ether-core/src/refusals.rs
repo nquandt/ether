@@ -1,21 +1,23 @@
-//! Which credentials a service refused.
+//! Which credentials a service refused: those of the Git connections, the
+//! models and the private feeds.
 //!
 //! What a service refuses is known only when it is used. Each node hears the
 //! answers of its own calls ([`Ear`]) and keeps the last refusal as a
 //! [`Fault`] in the deployment space. A new credential (its secret is newer
 //! than the refusal) or a good answer ends it. The Inbox shows it to the
-//! people who can correct it (`ether::problems`).
+//! people who can correct it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use ether_core::Core;
-use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{Secret, obj};
 use ether_data::util::now_ms;
+
+use crate::facts::Core;
+use crate::spaces::Res;
 
 /// The same answer of a service is kept again after this time: another node
 /// can have kept the opposite, or stored a new credential, in the meantime.
@@ -45,7 +47,8 @@ pub struct Refusals {
 }
 
 impl Refusals {
-    /// Looks for problems at once.
+    /// Looks for problems at once. Any change that can start or end one calls
+    /// it, also one that is about no credential.
     pub fn wake(&self) {
         self.wake.notify_one();
     }
@@ -124,8 +127,8 @@ impl Ear {
         }
     }
 
-    /// For a client of a Git host.
-    pub fn hears(self) -> ether_git::hosts::Ear {
+    /// As a function, for a client that takes one (`ether_git::hosts::Ear`).
+    pub fn hears(self) -> Arc<dyn Fn(u16) + Send + Sync> {
         Arc::new(move |status| self.status(status))
     }
 
@@ -136,8 +139,8 @@ impl Ear {
 }
 
 /// Keeps what this node heard, so the leader sees it.
-pub async fn keep(core: &Core, refusals: &Refusals) -> Res<()> {
-    for (subject, good, at) in refusals.not_kept() {
+pub async fn keep(core: &Core) -> Res<()> {
+    for (subject, good, at) in core.refusals.not_kept() {
         let old = core.spaces.get::<Fault>(DEPLOYMENT, &subject).await?;
         match (good, old) {
             (true, Some(_)) => core.spaces.delete::<Fault>(DEPLOYMENT, &subject).await?,
@@ -150,12 +153,18 @@ pub async fn keep(core: &Core, refusals: &Refusals) -> Res<()> {
                 core.spaces.put(DEPLOYMENT, &f).await?;
             }
         }
-        refusals.kept(&subject, at);
+        core.refusals.kept(&subject, at);
     }
     Ok(())
 }
 
-/// The credential of `subject` was refused, and it is still the same one.
+/// The service refused the credential that `subject` has now.
+pub async fn is_refused(core: &Core, subject: &str) -> Res<bool> {
+    let fault = core.spaces.get::<Fault>(DEPLOYMENT, subject).await?;
+    faulty(core, fault.as_slice(), subject).await
+}
+
+/// [`is_refused`], with all the refusals that are kept.
 pub async fn faulty(core: &Core, faults: &[Fault], subject: &str) -> Res<bool> {
     let Some(f) = faults.iter().find(|f| f.id == subject) else {
         return Ok(false);

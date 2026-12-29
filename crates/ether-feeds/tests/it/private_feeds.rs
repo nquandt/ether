@@ -2,13 +2,14 @@
 //! them, which runs read them, and where the credential goes.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::http::{Method, response::Parts};
-use ether_data::types::{ActsAs, Project, Run};
-use ether_feeds::testing::{
-    BASIC, FEED, FILES, FakeCompany, FakeProblems, PUBLIC, TOKEN, problems_contract, tgz,
-};
+use ether_core::refusals::{is_refused, keep};
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::{ActsAs, PrivateFeed, Project, Run};
+use ether_feeds::testing::{BASIC, FEED, FILES, FakeCompany, PUBLIC, TOKEN, tgz};
 use ether_feeds::{CAP_PRIVATE_FEEDS, FORWARD, Found, PrivateFeeds, Reader, closed, routes};
 use ether_http::{Runs, rule};
 use ether_testkit::{Client, Someone, TestCore, core, gate, person};
@@ -20,7 +21,6 @@ struct World {
     core: TestCore,
     up: FakeCompany,
     feeds: Arc<PrivateFeeds>,
-    problems: Arc<FakeProblems>,
     router: Router,
     ana: Someone,
     ben: Someone,
@@ -31,8 +31,7 @@ impl World {
     async fn new(name: &str) -> World {
         let core = core(name).await;
         let up = FakeCompany::start().await;
-        let problems = Arc::new(FakeProblems::default());
-        let feeds = PrivateFeeds::new(core.clone(), gate(&core), problems.clone(), up.resolve());
+        let feeds = PrivateFeeds::new(core.clone(), gate(&core), up.resolve());
         let router = routes().with_state(feeds.clone()).split_for_parts().0;
         let ana = person(&core, "Ana", true).await;
         let ben = person(&core, "Ben", false).await;
@@ -49,7 +48,6 @@ impl World {
             core,
             up,
             feeds,
-            problems,
             router,
             ana,
             ben,
@@ -68,6 +66,25 @@ impl World {
         let (s, v) = self.send(&self.ana, method, path, body).await;
         assert!((200..300).contains(&s), "{method} {path}: {s} {v}");
         v
+    }
+
+    /// The feeds with a refused credential.
+    async fn refused(&self) -> Vec<String> {
+        keep(&self.core).await.unwrap();
+        let mut out = Vec::new();
+        let feeds = self.core.spaces.list::<PrivateFeed>(DEPLOYMENT, None);
+        for f in feeds.await.unwrap() {
+            if is_refused(&self.core, &f.id).await.unwrap() {
+                out.push(f.id);
+            }
+        }
+        out
+    }
+
+    /// Whether something woke the look for problems since the last time.
+    async fn woken(&self) -> bool {
+        let woken = self.core.refusals.woken();
+        tokio::time::timeout(Duration::ZERO, woken).await.is_ok()
     }
 
     /// A run of `project`.
@@ -311,34 +328,31 @@ async fn a_refused_credential_is_a_problem_until_there_is_a_new_one() {
     let web = w.run(Some("web")).await;
     let id = w.feed("/npm", &["web"]).await;
     let at = format!("/private-feeds/{id}");
-    let open = async || w.problems.open(&w.core).await;
+    assert!(!w.woken().await);
     assert_eq!(w.status(&web, "/npm/@acme/ui").await, 200);
     // About one package, not about the credential.
     assert_eq!(w.status(&web, "/npm/forbidden").await, 403);
-    assert_eq!((open().await, w.problems.changes()), (vec![], 0));
+    assert_eq!(w.refused().await, [""; 0]);
+    w.woken().await;
     w.ok("PATCH", &at, json!({"credential": "old"})).await;
-    assert_eq!(w.problems.changes(), 1);
+    assert!(w.woken().await);
     let (h, body) = w.call(&web, "GET", "/npm/@acme/ui").await;
     assert_eq!(h.status, 403);
     assert!(reason(&h, &body).contains("Settings, Private packages"));
-    assert_eq!(open().await, vec![id.clone()]);
+    assert_eq!(w.refused().await, [&*id]);
+    w.woken().await;
     w.ok("PATCH", &at, json!({"credential": TOKEN})).await;
+    assert!(w.woken().await);
     assert_eq!(w.status(&web, "/npm/@acme/ui").await, 200);
-    assert_eq!((open().await, w.problems.changes()), (vec![], 2));
+    assert_eq!(w.refused().await, [""; 0]);
     // The check of an owner says it too.
     w.ok("PATCH", &at, json!({"credential": "old"})).await;
     w.ok("POST", &format!("{at}/check"), json!({})).await;
-    assert_eq!(open().await, [id]);
+    assert_eq!(w.refused().await, [&*id]);
+    w.woken().await;
     w.ok("DELETE", &at, Value::Null).await;
-    assert_eq!((open().await, w.problems.changes()), (vec![], 4));
-}
-
-#[tokio::test]
-async fn the_fake_problems_keep_the_promises() {
-    let core = core("feeds-contract").await;
-    let problems = FakeProblems::default();
-    let open = async || problems.open(&core).await;
-    problems_contract(&problems, &core, "pf_contract", open).await;
+    assert!(w.woken().await);
+    assert_eq!(w.refused().await, [""; 0]);
 }
 
 /// The leader keeps the feeds. The check runs on the node that got the request.

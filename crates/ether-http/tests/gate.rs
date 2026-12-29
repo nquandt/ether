@@ -285,6 +285,7 @@ fn company(core: &TestCore) -> Arc<Core> {
         stopped: core.stopped.clone(),
         deployment_id: core.deployment_id.clone(),
         company: true,
+        refusals: core.refusals.clone(),
     })
 }
 

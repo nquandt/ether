@@ -6,10 +6,10 @@
 use std::path::{Path, PathBuf};
 
 use ether::Node;
-use ether_config::updates::{UpdateSettings, UpdateSource};
 use ether_install::update::source::{self, Upstream};
 use ether_install::update::{mirror, stage};
 use ether_mesh::node_id;
+use ether_operations::updates::{UpdateSettings, UpdateSource};
 use ether_release::{Manifest, PublicKey, SigningKey};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -273,7 +273,7 @@ async fn a_check_without_a_leader_is_not_a_failed_update() {
     app.spaces.set_role("deployment", nobody).await;
     let report = app.updater.check_now(app, T0 * 1000).await;
     assert_eq!(report.error, None);
-    assert_eq!(report.state, ether_install::update::UpdateState::Idle);
+    assert_eq!(report.state, ether_operations::updates::UpdateState::Idle);
     assert_eq!(report.checked, 0, "it did not ask the source");
     node.stop().await;
 }

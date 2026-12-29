@@ -57,18 +57,20 @@ ether-mesh = { path = "../ether-mesh" }
 ether-local-sessions = { path = "../ether-local-sessions" }
 ether-models = { path = "../ether-models" }
 ether-notifications = { path = "../ether-notifications" }
+ether-operations = { path = "../ether-operations" }
 ether-people = { path = "../ether-people" }
 ether-os = { path = "../ether-os" }
+ether-problems = { path = "../ether-problems" }
 ether-runner-protocol = { path = "../ether-runner-protocol" }
 ether-sandbox = { path = "../ether-sandbox" }
 ether-sign-in = { path = "../ether-sign-in" }
 ether-trust = { version = "0.1.0", path = "../ether-trust" }
+ether-usage = { path = "../ether-usage" }
 futures-util = "0.3.34"
 getrandom = "0.3"
 httpdate = "1"
 percent-encoding = "2"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
-semver = "1"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.11.3"
@@ -90,15 +92,13 @@ workspace = true
 [dev-dependencies]
 aws-lc-rs = "1"
 ether-mesh = { path = "../ether-mesh" }
-ether-models = { path = "../ether-models", features = ["testing"] }
 ether-nodekit = { path = "../ether-nodekit" }
 ether-notifications = { path = "../ether-notifications", features = ["testing"] }
+ether-operations = { path = "../ether-operations", features = ["testing"] }
 ether-people = { path = "../ether-people", features = ["testing"] }
 ether-store = { version = "0.1.0", path = "../ether-store" }
 ether-supervisor = { path = "../ether-supervisor" }
 ether-testkit = { path = "../ether-testkit" }
 ether-trust = { path = "../ether-trust" }
-jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }

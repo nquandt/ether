@@ -123,6 +123,7 @@ async fn start(
         stopped,
         deployment_id: mesh.cert().deployment.clone(),
         company: false,
+        refusals: Default::default(),
     };
     change(&mut core);
     TestCore {

@@ -1,0 +1,18 @@
+[package]
+name = "ether-usage"
+description = "What a model call uses: tokens and cost, from the answer of the model service"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = "0.8"
+ether-data = { path = "../ether-data" }
+futures-util = "0.3.34"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

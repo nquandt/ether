@@ -7,8 +7,8 @@ repository.workspace = true
 version.workspace = true
 
 [features]
-# For tests, also those of ether-e2e: the fake feeds, and the promises of the
-# traits with their fakes.
+# For tests, also those of ether-e2e: the fake feeds, and the promises of
+# `AdoIdentity` with its fake.
 testing = [
   "dep:flate2",
   "dep:hyper-util",

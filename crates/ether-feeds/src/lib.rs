@@ -11,8 +11,8 @@
 //!
 //! The egress gateway of `ether` gets each call of a sandbox, and knows its
 //! run. It asks this crate which feed serves the call, and passes the call on.
-//! What this crate needs is in two traits, which `ether` implements:
-//! [`AdoIdentity`] and [`Problems`].
+//! What this crate needs of the run is in a trait, which `ether` implements:
+//! [`AdoIdentity`].
 
 mod ado;
 mod api;
@@ -45,22 +45,3 @@ pub const FORWARD: &[Rule] = &[
         },
     },
 ];
-
-/// Hears what the feeds say about their stored credentials, so that the owners
-/// get a problem in their Inbox. `ether` has the Inbox.
-///
-/// Each implementation keeps these promises. `testing::problems_contract`
-/// checks them, for the fake and, in `ether-e2e`, for the real one.
-///
-/// - Neither function waits or fails.
-/// - After a 401 the feed has a problem. After a 2xx it has none. Every other
-///   status changes nothing: it is about a package, not about the credential.
-/// - A credential that is stored after the 401 ends the problem. So does the
-///   end of the feed.
-pub trait Problems: Send + Sync {
-    /// The feed with this ID answered a call that had its credential.
-    fn answered(&self, feed: &str, status: u16);
-
-    /// An owner changed or removed a feed: look now, not at the next time.
-    fn changed(&self);
-}

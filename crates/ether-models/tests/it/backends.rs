@@ -5,7 +5,6 @@ use ether_data::model::DEPLOYMENT;
 use ether_data::types::{Backend, BackendKind};
 use ether_http::{Runs, rule};
 use ether_models::FORWARD;
-use ether_models::testing::{Around, refusals_contract};
 use ether_testkit::{Client, GUARD};
 use serde_json::{Value, json};
 
@@ -161,17 +160,15 @@ async fn a_new_key_keeps_the_model_whose_key_was_refused() {
     let two = id(&ben.ok("POST", "/backends", key("Work", "k-2")).await);
     assert_ne!(one, two);
     // One was refused: the new key is for it, under any name.
-    w.refusals.refuse(&one);
-    w.refusals.keep().await;
+    w.refuse(&one).await;
     let new = ben.ok("POST", "/backends", key("Claude 3", "k-3")).await;
     assert_eq!((id(&new), &new["name"]), (one.clone(), &json!("Claude 3")));
     let stored = w.core.secret(&one).await.unwrap();
     assert_eq!(stored.as_deref(), Some("k-3"));
     // Both were refused: the name says which one.
     for id in [&one, &two] {
-        w.refusals.refuse(id);
+        w.refuse(id).await;
     }
-    w.refusals.keep().await;
     let other = ben.ok("POST", "/backends", key("Home", "k-4")).await;
     assert!(![&one, &two].contains(&&id(&other)), "{other}");
     let new = ben.ok("POST", "/backends", key("Work", "k-5")).await;
@@ -188,7 +185,7 @@ async fn the_inbox_hears_of_a_new_key_and_of_a_model_that_is_gone() {
     let w = World::new("backends-inbox").await;
     let mut ben = w.client(&w.ben);
     let woken = async |what: &str| {
-        let looked = tokio::time::timeout(GUARD, w.refusals.woken()).await;
+        let looked = tokio::time::timeout(GUARD, w.core.refusals.woken()).await;
         looked.unwrap_or_else(|_| panic!("{what}"));
     };
     let one = id(&ben.ok("POST", "/backends", key("Claude", "k-1")).await);
@@ -196,12 +193,6 @@ async fn the_inbox_hears_of_a_new_key_and_of_a_model_that_is_gone() {
     let path = format!("/backends/{one}");
     ben.ok("DELETE", &path, None).await;
     woken("a model that is gone").await;
-}
-
-#[tokio::test]
-async fn the_fake_keeps_the_promises_of_refusals() {
-    let w = World::new("backends-contract").await;
-    refusals_contract(&w.core, &*w.refusals, &*w.refusals).await;
 }
 
 #[tokio::test]

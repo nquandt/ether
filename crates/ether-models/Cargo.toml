@@ -7,8 +7,7 @@ repository.workspace = true
 version.workspace = true
 
 [features]
-# For tests, also those of ether and ether-e2e: a fake GitHub Copilot, and the
-# check of the promises of `Refusals` with its fake.
+# For tests, also those of ether-e2e: a fake GitHub Copilot.
 testing = []
 
 [dependencies]
@@ -20,7 +19,6 @@ ether-data = { path = "../ether-data" }
 ether-git = { path = "../ether-git" }
 ether-http = { path = "../ether-http" }
 ether-sandbox = { path = "../ether-sandbox" }
-futures-util = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

@@ -13,9 +13,13 @@ use ether::Node;
 use ether::egress_gw::{self, NodeEgress};
 use ether::gateway::{self, Route as GwRoute, RunAudit};
 use ether_config::config::{EgressConfig, FeedHost, GatewayLimits};
+use ether_core::refusals::keep;
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::{ActsAs, BackendKind, Project, Run};
-use ether_feeds::testing::{BASIC, FEED, FILES, FakeCompany, PUBLIC, TOKEN, problems_contract};
+use ether_data::types::{
+    ActsAs, BackendKind, FeedAuth, PrivateFeed, Project, Run, Secret as Stored,
+};
+use ether_data::util::now_ms;
+use ether_feeds::testing::{BASIC, FEED, FILES, FakeCompany, PUBLIC, TOKEN};
 use ether_mesh::node_id;
 use ether_sandbox::sandbox::Secret;
 use ether_sandbox::sandbox::egress::{EgressPolicy, EgressProxy, RuledCall};
@@ -222,10 +226,8 @@ impl World {
     /// The feeds with an open problem, in the Inbox of Ana and of Ben.
     async fn problems(&self) -> (Vec<String>, Vec<String>) {
         let app = self.node.app();
-        ether_identity::refusals::keep(app, &app.problems)
-            .await
-            .unwrap();
-        ether::problems::reconcile(app).await.unwrap();
+        keep(app).await.unwrap();
+        app.problems.reconcile().await.unwrap();
         let of = async |p: &Person| {
             let all = p.ok("GET", "/inbox", Value::Null).await;
             all.as_array()
@@ -268,19 +270,60 @@ async fn the_gateway_reads_the_feeds_of_the_project_of_the_run() {
     w.node.stop().await;
 }
 
-/// The same check runs with the fake in the tests of `ether-feeds`.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_inbox_keeps_the_promises_of_the_problems() {
     let w = World::new().await;
-    let app = w.node.app();
+    let core = &w.node.app().core;
+    let id = "pf_contract";
     let open = async || w.problems().await.0;
-    problems_contract(
-        &ether::feeds::Refused(app.problems.clone()),
-        app,
-        "pf_contract",
-        open,
-    )
-    .await;
+    let feed = PrivateFeed {
+        id: id.into(),
+        name: "Contract".into(),
+        host: "contract.example.com".into(),
+        path: None,
+        auth: FeedAuth::Bearer,
+        user: None,
+        ca: None,
+        everywhere: true,
+        projects: vec![],
+        created: 1,
+    };
+    core.set_secret(id, "first").await.unwrap();
+    core.spaces.put(DEPLOYMENT, &feed).await.unwrap();
+    let has = async || open().await.iter().any(|f| f == id);
+    // What a refusal and a good answer say, and what the others do not.
+    for (status, want) in [
+        (403, false),
+        (404, false),
+        (401, true),
+        (403, true),
+        (500, true),
+        (200, false),
+        (404, false),
+        (401, true),
+    ] {
+        core.refusals.status(id, status);
+        assert_eq!(has().await, want, "after {status}");
+    }
+    // The new credential is newer than the refusal.
+    let refused = now_ms();
+    while now_ms() == refused {
+        tokio::task::yield_now().await;
+    }
+    core.set_secret(id, "second").await.unwrap();
+    core.refusals.wake();
+    assert!(!has().await, "a new credential ends the problem");
+    core.refusals.status(id, 200);
+    assert!(!has().await);
+    core.refusals.status(id, 401);
+    assert!(has().await);
+    core.spaces
+        .delete::<PrivateFeed>(DEPLOYMENT, id)
+        .await
+        .unwrap();
+    core.spaces.delete::<Stored>(DEPLOYMENT, id).await.unwrap();
+    core.refusals.wake();
+    assert!(!has().await, "a feed that is gone has no problem");
     w.node.stop().await;
 }
 

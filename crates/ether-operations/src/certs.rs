@@ -15,7 +15,7 @@
 //!   personal install make it there) renews by itself: its own certificate,
 //!   and those of the nodes that answer ([`renew_by_key`]).
 //! - **The Inbox** warns the owners from 30 days before an end (see
-//!   [`crate::problems`]).
+//!   `ether-problems`).
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,7 +25,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::State;
 use ether_api::certs::*;
-use ether_bucket::Bucket;
+use ether_bucket::{Bucket, Location};
 use ether_lease::{Cond, ObjectStore};
 use ether_mesh::{Cert, CertBody};
 use ether_trust::{DAY, Membership, OwnerKey, RENEW_WITHIN, TrustRoot, Wall};
@@ -33,7 +33,8 @@ use serde::{Deserialize, Serialize};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::app::App;
+use crate::Operations;
+use crate::api::S;
 use ether_api::setup::ApiError;
 use ether_http::{Fail, Me, R, bad, forbidden, not_found};
 
@@ -104,7 +105,7 @@ fn view(b: &CertBody, cert: Cert) -> NodeCert {
 }
 
 /// The newest certificate of each node that is not removed, by name.
-pub async fn list(app: &App) -> Result<Vec<NodeCert>, String> {
+pub async fn list(app: &Operations) -> Result<Vec<NodeCert>, String> {
     let referee = app.certs.referee();
     let mesh = app.spaces.mesh();
     let removed = mesh.removals();
@@ -141,7 +142,7 @@ pub async fn list(app: &App) -> Result<Vec<NodeCert>, String> {
 
 /// The certificates that end soon, or that ended not long ago, for the
 /// Inbox.
-pub async fn ending(app: &App) -> Result<Vec<NodeCert>, String> {
+pub async fn ending(app: &Operations) -> Result<Vec<NodeCert>, String> {
     let now = app.storage.wall();
     let known = app.certs.last.lock().expect("lock").clone();
     let all = match known {
@@ -163,7 +164,7 @@ pub async fn ending(app: &App) -> Result<Vec<NodeCert>, String> {
 
 /// Keeps a renewed certificate for its node. False: the node has one that
 /// lasts as long.
-pub async fn store(app: &App, cert: &Cert) -> Result<bool, Fail> {
+pub async fn store(app: &Operations, cert: &Cert) -> Result<bool, Fail> {
     let mesh = app.spaces.mesh();
     let claimed = cert.body_unchecked().map_err(|e| bad(e.to_string()))?;
     let b = cert
@@ -196,7 +197,7 @@ pub async fn store(app: &App, cert: &Cert) -> Result<bool, Fail> {
         mesh.renew(cert).map_err(|e| bad(e.to_string()))?;
         app.updater.wake.notify_one();
     }
-    app.problems.wake();
+    app.refusals.wake();
     Ok(true)
 }
 
@@ -227,11 +228,12 @@ fn owner_key(dir: &Path, trust: &TrustRoot) -> Option<OwnerKey> {
 
 /// Before the node joins the mesh: the membership to start with. If the
 /// current one ends soon or ended, this is a renewed one, signed with the
-/// owner key of the data folder or found in the referee. Trouble is only
+/// owner key of the data folder or found in the referee at `at`. Trouble is only
 /// logged: the node then starts, or not, with what it has.
 pub async fn at_start(
     dir: &Path,
-    cfg: &ether_config::config::NodeConfig,
+    base_url: Option<&str>,
+    at: &Location,
     given: Option<Membership>,
     wall: &impl Wall,
 ) -> Option<Membership> {
@@ -254,7 +256,7 @@ pub async fn at_start(
             .renew(&current.trust, &current.cert, now)
             .map(Some)
             .map_err(|e| e.to_string()),
-        None => find(dir, cfg, &body).await,
+        None => find(dir, base_url, at, &body).await,
     };
     let cert = match renewed {
         Ok(Some(c)) => c,
@@ -282,23 +284,24 @@ pub async fn at_start(
 /// Reads the renewed certificate from the referee before the node runs.
 async fn find(
     dir: &Path,
-    cfg: &ether_config::config::NodeConfig,
+    base_url: Option<&str>,
+    at: &Location,
     body: &CertBody,
 ) -> Result<Option<Cert>, String> {
-    let url = cfg.base_url.as_deref().unwrap_or_default();
+    let url = base_url.unwrap_or_default();
     let issuer = crate::issuer::Issuer::load(dir, url, &body.deployment, &body.node)
         .map_err(|e| e.to_string())?;
     let ctx = ether_bucket::OpenCtx {
         signer: Some(Arc::new(issuer) as Arc<dyn ether_bucket::AssertionSigner>),
         clock: None,
     };
-    let referee = crate::storage::open(dir, &cfg.referee, &ctx).map_err(|e| e.to_string())?;
+    let referee = crate::storage::open(dir, at, &ctx).map_err(|e| e.to_string())?;
     held(&referee, &key(&body.node)).await
 }
 
 /// One turn of a running node: takes its renewed certificate, and with the
 /// owner key renews what ends soon.
-pub async fn turn(app: &App) {
+pub async fn turn(app: &Operations) {
     let now = app.storage.wall();
     let mesh = app.spaces.mesh();
     let soon = mesh.cert().expires <= now + RENEW_WITHIN;
@@ -321,7 +324,7 @@ pub async fn turn(app: &App) {
 }
 
 /// Uses the renewed certificate of this node, if there is one.
-pub async fn take(app: &App) -> Result<bool, String> {
+pub async fn take(app: &Operations) -> Result<bool, String> {
     let Some(cert) = held(&app.certs.referee(), &key(&app.node_id)).await? else {
         return Ok(false);
     };
@@ -336,7 +339,7 @@ pub async fn take(app: &App) -> Result<bool, String> {
 /// Renews what ends soon, if this node's data folder has the owner key: its
 /// own certificate, and that of each other node that answers. A node that is
 /// gone is not renewed, so its certificate ends.
-pub async fn renew_by_key(app: &App) -> Result<usize, String> {
+pub async fn renew_by_key(app: &Operations) -> Result<usize, String> {
     let mesh = app.spaces.mesh();
     let Some(key) = owner_key(&app.data_dir, mesh.trust()) else {
         return Ok(0);
@@ -396,18 +399,9 @@ pub fn pick<'a>(all: &'a [NodeCert], node: Option<&str>, now: u64) -> Result<Pic
     Ok(Picked { renew, ended })
 }
 
-/// The day of `ms`, for people: `2027-01-15`.
-pub fn day(ms: u64) -> String {
-    time::OffsetDateTime::from_unix_timestamp((ms / 1000) as i64)
-        .map(|t| t.date().to_string())
-        .unwrap_or_default()
-}
-
 // ---- The API ----
 
-type S = State<Arc<App>>;
-
-pub fn routes() -> OpenApiRouter<Arc<App>> {
+pub fn routes() -> OpenApiRouter<Arc<Operations>> {
     OpenApiRouter::new().routes(routes!(certificates, renew_certificate))
 }
 
@@ -462,10 +456,5 @@ mod tests {
         assert_eq!(pick(&all, Some("n4"), now).unwrap().renew, [&all[3]]);
         assert!(pick(&all, Some("desk"), now).is_err(), "two have the name");
         assert!(pick(&all, Some("n9"), now).is_err());
-    }
-
-    #[test]
-    fn a_day_reads_as_a_date() {
-        assert_eq!(day(1_800_000_000_000), "2027-01-15");
     }
 }

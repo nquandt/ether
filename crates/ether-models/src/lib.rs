@@ -27,11 +27,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ether_core::Core;
+use ether_core::refusals::is_refused;
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::Backend;
 use ether_http::{Gate, HasGate, Rule, Runs};
-use futures_util::future::BoxFuture;
 
 use azure::AzureModels;
 use copilot::{Copilot, CopilotHosts};
@@ -40,7 +40,6 @@ use copilot::{Copilot, CopilotHosts};
 pub struct Models {
     core: Arc<Core>,
     gate: Arc<Gate>,
-    refusals: Arc<dyn Refusals>,
     /// The logins to GitHub Copilot: sign-ins in progress and Copilot tokens.
     pub copilot: Copilot,
     /// Azure OpenAI with the managed identity of the node.
@@ -53,14 +52,12 @@ impl Models {
     pub fn new(
         core: Arc<Core>,
         gate: Arc<Gate>,
-        refusals: Arc<dyn Refusals>,
         copilot: CopilotHosts,
         silence: Duration,
     ) -> Arc<Models> {
         Arc::new(Models {
             core,
             gate,
-            refusals,
             copilot: Copilot::new(copilot),
             azure: AzureModels::new(silence),
         })
@@ -71,24 +68,6 @@ impl HasGate for Models {
     fn gate(&self) -> &Gate {
         &self.gate
     }
-}
-
-/// What the node knows of the keys that a model service refused. The calls of
-/// the runs find it, and the Inbox shows it.
-///
-/// Each implementation keeps these promises. `testing::refusals_contract`
-/// checks them, for the fake and for the one of `ether`.
-pub trait Refusals: Send + Sync {
-    /// Whether the service refused the key or login that the model `id` has
-    /// now. A key that was stored after the refusal is not refused.
-    fn refused<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Res<bool>>;
-
-    /// The model `id` has a new key: what this node heard and did not store
-    /// yet is about the old one, so it is forgotten. The Inbox looks at once.
-    fn renewed(&self, id: &str);
-
-    /// A model is gone: the Inbox looks at once, and closes its problem.
-    fn removed(&self);
 }
 
 /// Where the requests run.
@@ -112,7 +91,7 @@ async fn replaced(m: &Models, new: &Backend) -> Res<Option<Backend>> {
     for b in m.core.spaces.list::<Backend>(DEPLOYMENT, None).await? {
         let same = (b.kind, &b.person, &b.base_url, &b.provider)
             == (new.kind, &new.person, &new.base_url, &new.provider);
-        if same && b.has_secret && m.refusals.refused(&b.id).await? {
+        if same && b.has_secret && is_refused(&m.core, &b.id).await? {
             refused.push(b);
         }
     }
