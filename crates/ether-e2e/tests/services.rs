@@ -79,9 +79,10 @@ fn route() -> GwRoute {
 async fn spec(node: &Node, group: Arc<dyn SandboxGroup>, run: &str, token: &str) -> RemoteSpec {
     run_tokens::open(token, route());
     let name = sandbox::sandbox_name("dep-1", run, 1);
-    let runner_token = ether::runner_token::issue(node.app(), "dep-1", "default", run, &name, 1)
-        .await
-        .unwrap();
+    let runner_token =
+        ether_runner_link::token::issue(&node.app().runner_link, "dep-1", "default", run, &name, 1)
+            .await
+            .unwrap();
     RemoteSpec {
         app: Some(node.app().clone()),
         group,
@@ -315,10 +316,16 @@ async fn a_services_vm_that_slept_or_ended_serves_the_next_run() {
             })
             .await
             .expect("the services VM runs");
-            let token =
-                ether::runner_token::issue(node.app(), "dep-1", "default", "x", &vm.name, 1)
-                    .await
-                    .unwrap();
+            let token = ether_runner_link::token::issue(
+                &node.app().runner_link,
+                "dep-1",
+                "default",
+                "x",
+                &vm.name,
+                1,
+            )
+            .await
+            .unwrap();
             let to = async |path: &str| {
                 let mut req = format!("ws://{}{path}", node.gateway())
                     .into_client_request()

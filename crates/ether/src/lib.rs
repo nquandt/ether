@@ -23,8 +23,6 @@ pub mod operations;
 pub mod people;
 pub mod remote;
 pub mod runner;
-pub mod runner_conn;
-pub mod runner_token;
 pub mod sandbox_image;
 pub mod seed;
 pub mod service;

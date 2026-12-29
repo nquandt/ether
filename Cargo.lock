@@ -1058,6 +1058,7 @@ dependencies = [
  "ether-recall",
  "ether-release",
  "ether-run-tokens",
+ "ether-runner-link",
  "ether-runner-protocol",
  "ether-runs",
  "ether-sandbox",
@@ -1369,6 +1370,7 @@ dependencies = [
  "ether-people",
  "ether-release",
  "ether-run-tokens",
+ "ether-runner-link",
  "ether-runner-protocol",
  "ether-runs",
  "ether-sandbox",
@@ -1932,6 +1934,27 @@ dependencies = [
  "ether-sandbox",
  "ether-usage",
  "tokio",
+]
+
+[[package]]
+name = "ether-runner-link"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "data-encoding",
+ "ether-checkpoints",
+ "ether-core",
+ "ether-data",
+ "ether-egress",
+ "ether-model-gateway",
+ "ether-run-tokens",
+ "ether-runner-protocol",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-stream",
 ]
 
 [[package]]

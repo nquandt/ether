@@ -15,7 +15,7 @@
 //! - At most `max_calls` calls per run (429 after it) and requests of at most
 //!   `max_request_bytes` (413), of [`ether_data::parts::GatewayLimits`].
 //! - A run with a runner in its sandbox: only over that runner's connection
-//!   ([`ether_run_tokens::bind_conn`], `/runner` in `ether::runner_conn`); a plain `/gw`
+//!   ([`ether_run_tokens::bind_conn`], `/runner` in `ether-runner-link`); a plain `/gw`
 //!   call with the token is refused.
 //! - Each call of a run leaves an audit record ([`GatewayCall`]): the path,
 //!   the request size, the status and the time, never a header or a body.

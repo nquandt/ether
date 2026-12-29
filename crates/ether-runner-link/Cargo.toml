@@ -1,0 +1,27 @@
+[package]
+name = "ether-runner-link"
+description = "The node's side of the connection to the runner in a sandbox, and the token of a runner"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+data-encoding = "2.11.1"
+ether-checkpoints = { path = "../ether-checkpoints" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-egress = { path = "../ether-egress" }
+ether-model-gateway = { path = "../ether-model-gateway" }
+ether-run-tokens = { path = "../ether-run-tokens" }
+ether-runner-protocol = { path = "../ether-runner-protocol" }
+futures-util = "0.3.34"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.11.3"
+tokio.workspace = true
+tokio-stream = { version = "0.1.19", features = ["sync"] }
+
+[lints]
+workspace = true

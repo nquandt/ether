@@ -22,16 +22,16 @@ all            ether ether-e2e ether-nodekit ether-config ether-core ether-data 
 none           ether-audit ether-speech ether-supervisor
 
 # The run path.
-run_tokens     ether-sandbox ether-run-tokens ether-model-gateway ether-egress
-runner         ether-sandbox ether-run-tokens ether-model-gateway ether-egress
-runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit ether-run-tokens ether-model-gateway ether-outbox ether-egress ether-checkpoints ether-helpers
-owner          ether-sandbox ether-keys ether-checkpoints
+run_tokens     ether-sandbox ether-run-tokens ether-model-gateway ether-egress ether-runner-link
+runner         ether-sandbox ether-run-tokens ether-model-gateway ether-egress ether-runner-link
+runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit ether-run-tokens ether-model-gateway ether-outbox ether-egress ether-checkpoints ether-helpers ether-runner-link
+owner          ether-sandbox ether-keys ether-checkpoints ether-runner-link
 # ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
 # models, people and ado_feeds. A connection of ether-connections carries a
 # whole run in githost; the rest is in its own tests.
 githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-model-hosts ether-testkit ether-outbox ether-egress
 reconcile      ether-sandbox ether-git ether-identity ether-outbox
-services       ether-sandbox ether-run-tokens ether-egress
+services       ether-sandbox ether-run-tokens ether-egress ether-runner-link
 egress         ether-sandbox ether-git ether-identity ether-run-tokens ether-egress
 stop           ether-sandbox ether-git
 
@@ -40,8 +40,8 @@ cluster
 local
 takeover
 slow_open
-nodeloss       ether-sandbox ether-checkpoints
-resume         ether-sandbox ether-checkpoints
+nodeloss       ether-sandbox ether-checkpoints ether-runner-link
+resume         ether-sandbox ether-checkpoints ether-runner-link
 restore        ether-sandbox ether-keys ether-checkpoints
 
 # The stores and their keys.

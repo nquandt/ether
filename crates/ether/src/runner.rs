@@ -1256,7 +1256,7 @@ struct Job {
     keeper: Option<ether_checkpoints::Keeper>,
     /// A released sandbox's connection: it gets `moved` once the lease is
     /// free (a drain).
-    moving: Option<crate::runner_conn::RunnerConn>,
+    moving: Option<ether_runner_link::RunnerConn>,
     /// The kept record of the run's sandbox, if an earlier run of the
     /// thread made it (see [`crate::kept`]).
     kept: Option<KeptSandbox>,
@@ -2210,8 +2210,8 @@ impl Job {
                 let files =
                     ether_checkpoints::stage(&app.step_files, &st, self.run.helper.is_some()).await;
                 instructions.push_str(KEEP_FOLDER);
-                let runner_token = match crate::runner_token::issue(
-                    &app,
+                let runner_token = match ether_runner_link::token::issue(
+                    &app.runner_link,
                     &self.r.deployment,
                     &self.space,
                     origin.unwrap_or(&self.run.id),

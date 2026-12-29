@@ -15,12 +15,12 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use ether::Node;
-use ether::runner_conn::{self, Expect, Incoming, Pins, RunnerConn};
 use ether_api::tools::Tool;
 use ether_data::parts::GatewayLimits;
 use ether_data::types::{BackendKind, GatewayCall};
 use ether_mesh::node_id;
 use ether_run_tokens::{self as run_tokens, Route, RunAudit};
+use ether_runner_link::{self as runner_conn, Expect, Incoming, Pins, RunnerConn};
 use ether_runner_protocol::{Checkpoint, CkptReason, Down, Stage, Up};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use futures_util::{SinkExt, StreamExt};

@@ -91,8 +91,8 @@ pub struct App {
     /// same sandboxes, as on ACA): a sandbox outlives its gateway, so a run
     /// moves by reattach. Set by the group's probe.
     pub group_shared: std::sync::atomic::AtomicBool,
-    /// The deployment's runner key, once read (see [`crate::runner_token::key`]).
-    pub runner_key: std::sync::OnceLock<Vec<u8>>,
+    /// The connections of the runners in the sandboxes (see [`ether_runner_link`]).
+    pub runner_link: Arc<ether_runner_link::RunnerLink>,
     /// The sandboxes that stay between the turns of their threads.
     pub keeper: Arc<crate::kept::Keeper>,
     /// Who may sign in, and with which devices (see [`ether_people`]).

@@ -5,7 +5,7 @@
 //! same commands and gives the same events, in the shape of Pi's RPC mode,
 //! so `drive`, `check` and the step commits do not tell the two apart.
 //!
-//! - **Start.** The node registers the runner ([`runner_conn::expect`]) with a
+//! - **Start.** The node registers the runner ([`ether_runner_link::expect`]) with a
 //!   runner token made for this one sandbox and the run's gateway token,
 //!   removes the run's sandboxes of an older epoch (a node that lost the run,
 //!   for example one that died mid-turn, left them), then creates the
@@ -54,8 +54,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::runner_conn::{self, Expect, Incoming, Pins, RunnerConn};
 use ether_api::tools::Tool;
+use ether_runner_link::{self as runner_conn, Expect, Incoming, Pins, RunnerConn};
 use ether_runner_protocol::{
     Checkpoint, CheckpointRepo, Down, Hello, REPOS, SETUP_COMMAND, SavedDiff, SavedSession,
     SetupState, ShippedRepo, Stage, Up,
@@ -108,7 +108,7 @@ pub struct RemoteSpec {
     pub token_in_env: bool,
     /// The run's gateway token: model and Git calls on the connection use it.
     pub gateway_token: String,
-    /// The runner token of the sandbox: signed ([`crate::runner_token`]) so
+    /// The runner token of the sandbox: signed ([`ether_runner_link::token`]) so
     /// that any gateway node can check it, or a plain random one.
     pub runner_token: String,
     /// The run's sandbox is there already: register it at this epoch with
@@ -633,7 +633,7 @@ impl Remote {
             Some(a) => a.sandbox.clone(),
             None => sandbox::sandbox_name(&spec.deployment, &spec.run, spec.epoch),
         };
-        let signed = crate::runner_token::looks_signed(&runner_token);
+        let signed = ether_runner_link::token::looks_signed(&runner_token);
         let conn = runner_conn::expect(Expect {
             run: spec.run.clone(),
             epoch: spec.epoch,
@@ -946,7 +946,7 @@ impl Remote {
     pub fn reusable(&self) -> bool {
         self.error.is_none()
             && self.down_since.is_none()
-            && crate::runner_token::looks_signed(&self.layer.runner_token)
+            && ether_runner_link::token::looks_signed(&self.layer.runner_token)
             && self
                 .conn
                 .hello()

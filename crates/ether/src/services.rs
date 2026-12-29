@@ -34,7 +34,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::app::App;
 use crate::remote::{Layer, RemoteSpec, Trust};
-use crate::runner_token::{Bad, Claims};
+use ether_runner_link::token::{Bad, Claims};
 use ether_sandbox::sandbox::egress::Secret;
 use ether_sandbox::sandbox::{
     self, DISK_GB, DataDisk, LABEL_IDENTITY, LABEL_SERVES, SandboxGroup, SandboxRef, SandboxSpec,
@@ -218,7 +218,7 @@ impl Site {
         let turn = self.turn.lock().await;
         self.is_open()?;
         let c = &self.claims;
-        let token = crate::runner_token::issue(app, &c.d, &c.s, &c.r, &c.b, c.e)
+        let token = ether_runner_link::token::issue(&app.runner_link, &c.d, &c.s, &c.r, &c.b, c.e)
             .await
             .map_err(|e| format!("no token for it: {e}"))?;
         let egress = self.layer.for_services(token, &self.key);
@@ -341,7 +341,7 @@ async fn caller(app: &App, headers: &HeaderMap) -> Result<Claims, (StatusCode, S
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or((StatusCode::UNAUTHORIZED, "no token\n".to_string()))?;
-    crate::runner_token::check(app, &app.deployment_id, token)
+    ether_runner_link::token::check(&app.runner_link, &app.deployment_id, token)
         .await
         .map_err(|e| match e {
             Bad::Unavailable => (

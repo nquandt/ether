@@ -12,7 +12,7 @@
 //!   token's, an epoch outside the sandbox's (from its create to the lease's
 //!   now), or a slot older than the run's newest epoch gets `refused` and a
 //!   close.
-//! - **No slot here.** A signed token ([`crate::runner_token`]) whose
+//! - **No slot here.** A signed token ([`crate::token`]) whose
 //!   sandbox has no slot on this node is looked up in the store: a run that
 //!   is not running, or that has another current sandbox, is refused
 //!   (`fenced`); a run that another live node holds gets `moved` (dial
@@ -20,7 +20,7 @@
 //!   run placement, which adopts the sandbox, and the connection goes on
 //!   once its slot is there (design/remote-runner.md, section 14).
 //! - **Kept.** A sandbox that stays for its thread's next run
-//!   ([`crate::kept`]) keeps its connection. The next run gets a slot of its
+//!   (`kept.rs` of `ether`) keeps its connection. The next run gets a slot of its
 //!   own with a new gateway token; the runner token still names the run that
 //!   made the sandbox (design/remote-runner.md, section 15).
 //! - **Supersede.** A second connection with the same token, run and epoch
@@ -60,7 +60,7 @@ use futures_util::{SinkExt, StreamExt};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch};
 
-use crate::app::App;
+use crate::RunnerLink;
 use ether_data::types::{KeptSandbox, Run, RunState};
 use ether_run_tokens::{self as run_tokens, Caller};
 use ether_runner_protocol::{
@@ -114,7 +114,7 @@ pub struct Expect {
     /// Whose step files the runner may store and read; none: it has none.
     pub files: Option<ether_checkpoints::Scope>,
     /// The run that made the sandbox, if `run` reuses a kept one (see
-    /// [`crate::kept`]): the runner's token and hello name it.
+    /// `kept.rs` of `ether`): the runner's token and hello name it.
     pub origin: Option<String>,
 }
 
@@ -462,21 +462,21 @@ fn find(key: &str, node: &str) -> Option<Arc<Slot>> {
 enum For {
     Slot(Arc<Slot>),
     /// A good signed token with no slot on this node (yet).
-    Claims(crate::runner_token::Claims),
+    Claims(crate::token::Claims),
 }
 
 /// `GET /runner` on the sandbox listener: the upgrade, with the runner token.
 pub async fn upgrade(
-    State(app): State<Arc<App>>,
+    State(link): State<Arc<RunnerLink>>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
     let Some(token) = bearer(&headers).map(String::from) else {
         return (StatusCode::UNAUTHORIZED, "no runner token").into_response();
     };
-    let target = if crate::runner_token::looks_signed(&token) {
-        match crate::runner_token::check(&app, &app.deployment_id, &token).await {
-            Ok(c) => match find(&format!("sandbox:{}", c.b), &app.node_id) {
+    let target = if crate::token::looks_signed(&token) {
+        match crate::token::check(&link, &link.core.deployment_id, &token).await {
+            Ok(c) => match find(&format!("sandbox:{}", c.b), &link.core.node_id) {
                 Some(s) if s.expect.origin() == c.r => For::Slot(s),
                 Some(_) => {
                     return (StatusCode::UNAUTHORIZED, "unknown runner token").into_response();
@@ -484,7 +484,7 @@ pub async fn upgrade(
                 None => For::Claims(c),
             },
             // The key cannot be read now: the runner dials again.
-            Err(crate::runner_token::Bad::Unavailable) => {
+            Err(crate::token::Bad::Unavailable) => {
                 return (
                     StatusCode::SERVICE_UNAVAILABLE,
                     "the runner key cannot be read now",
@@ -497,14 +497,14 @@ pub async fn upgrade(
             }
         }
     } else {
-        match find(&format!("token:{token}"), &app.node_id) {
+        match find(&format!("token:{token}"), &link.core.node_id) {
             Some(s) => For::Slot(s),
             None => return (StatusCode::UNAUTHORIZED, "unknown runner token").into_response(),
         }
     };
     ws.max_message_size(MAX_FRAME)
         .max_frame_size(MAX_FRAME)
-        .on_upgrade(move |socket| serve(app, target, socket))
+        .on_upgrade(move |socket| serve(link, target, socket))
 }
 
 /// What to do with a good token that has no slot here.
@@ -517,9 +517,9 @@ enum NoSlot {
 /// The slot for a good token with no slot on this node: look the run up in
 /// the store, and wait for the placement to adopt the sandbox if the run is
 /// free here.
-async fn adopt_slot(app: &App, c: &crate::runner_token::Claims) -> Result<Arc<Slot>, NoSlot> {
+async fn adopt_slot(link: &RunnerLink, c: &crate::token::Claims) -> Result<Arc<Slot>, NoSlot> {
     let key = format!("sandbox:{}", c.b);
-    let made_by = match app.spaces.get::<Run>(&c.s, &c.r).await {
+    let made_by = match link.core.spaces.get::<Run>(&c.s, &c.r).await {
         Ok(r) => r,
         Err(_) => return Err(NoSlot::Moved(MOVED_RETRY_MS)),
     };
@@ -528,10 +528,10 @@ async fn adopt_slot(app: &App, c: &crate::runner_token::Claims) -> Result<Arc<Sl
     if !made_by.as_ref().is_some_and(live) {
         // Its run ended, or none made it (it waited for a message). A kept sandbox waits for the next run of its
         // thread, or a later run uses it now.
-        match app.spaces.get::<KeptSandbox>(&c.s, &c.b).await {
+        match link.core.spaces.get::<KeptSandbox>(&c.s, &c.b).await {
             Ok(Some(k)) => match &k.run {
                 None => return Err(NoSlot::Moved(MOVED_MAX_MS)),
-                Some(r) => match app.spaces.get::<Run>(&c.s, r).await {
+                Some(r) => match link.core.spaces.get::<Run>(&c.s, r).await {
                     Ok(Some(r)) if live(&r) => run = Some(r),
                     _ => return Err(NoSlot::Moved(MOVED_RETRY_MS)),
                 },
@@ -555,19 +555,19 @@ async fn adopt_slot(app: &App, c: &crate::runner_token::Claims) -> Result<Arc<Sl
             "the run has another sandbox now".into(),
         ));
     }
-    let now = app.now();
-    if run.holder != app.node_id && run.lease_until >= now {
+    let now = link.core.now();
+    if run.holder != link.core.node_id && run.lease_until >= now {
         // Another live gateway node holds the run.
         return Err(NoSlot::Moved((run.lease_until - now).min(MOVED_MAX_MS)));
     }
     // Free, expired, or this node's own: the placement adopts the sandbox.
-    app.wake_runs.notify_one();
+    link.wake_runs.notify_one();
     let deadline = tokio::time::Instant::now() + HELLO_WAIT;
     loop {
         let registered = REGISTERED.notified();
         tokio::pin!(registered);
         registered.as_mut().enable();
-        if let Some(s) = find(&key, &app.node_id).filter(|s| s.expect.origin() == c.r) {
+        if let Some(s) = find(&key, &link.core.node_id).filter(|s| s.expect.origin() == c.r) {
             return Ok(s);
         }
         tokio::select! {
@@ -634,7 +634,7 @@ fn admit(slot: &Slot, h: &Hello) -> Result<u64, (RefuseCode, String)> {
     Ok(version)
 }
 
-async fn serve(app: Arc<App>, target: For, mut socket: WebSocket) {
+async fn serve(link: Arc<RunnerLink>, target: For, mut socket: WebSocket) {
     let first = match tokio::time::timeout(HELLO_WAIT, socket.recv()).await {
         Ok(Some(Ok(Message::Text(t)))) => parse_up(t.as_str()),
         _ => return,
@@ -671,7 +671,7 @@ async fn serve(app: Arc<App>, target: For, mut socket: WebSocket) {
                 )
                 .await;
             }
-            match adopt_slot(&app, &c).await {
+            match adopt_slot(&link, &c).await {
                 Ok(s) => s,
                 Err(NoSlot::Refuse(code, reason)) => {
                     return refuse(&mut socket, code, reason).await;
@@ -759,7 +759,7 @@ async fn serve(app: Arc<App>, target: For, mut socket: WebSocket) {
             Ok(()) = killed.changed() => break "the connection was dropped".to_string(),
             m = stream.next() => match m {
                 Some(Ok(Message::Text(t))) => {
-                    if let Err(e) = on_text(&app, &slot, id, &tx, t.as_str()) {
+                    if let Err(e) = on_text(&link, &slot, id, &tx, t.as_str()) {
                         eprintln!("runner {}: {e}; closing the connection", slot.expect.run);
                         break e;
                     }
@@ -786,7 +786,7 @@ async fn serve(app: Arc<App>, target: For, mut socket: WebSocket) {
 
 /// One text frame from the runner. `Err` closes the connection.
 fn on_text(
-    app: &Arc<App>,
+    link: &Arc<RunnerLink>,
     slot: &Arc<Slot>,
     conn: u64,
     tx: &mpsc::UnboundedSender<Out>,
@@ -820,9 +820,9 @@ fn on_text(
             headers,
             body,
         } => {
-            let (app, slot, tx) = (app.clone(), slot.clone(), tx.clone());
+            let (link, slot, tx) = (link.clone(), slot.clone(), tx.clone());
             tokio::spawn(async move {
-                model_call(&app, &slot, &tx, call, path, query, headers, body).await;
+                model_call(&link, &slot, &tx, call, path, query, headers, body).await;
             });
             Ok(())
         }
@@ -841,10 +841,10 @@ fn on_text(
                 }
                 inner.git.insert(call.clone(), body_tx);
             }
-            let (app, slot, tx) = (app.clone(), slot.clone(), tx.clone());
+            let (link, slot, tx) = (link.clone(), slot.clone(), tx.clone());
             tokio::spawn(async move {
                 git_call(
-                    &app, &slot, &tx, call, method, path, query, headers, body_rx,
+                    &link, &slot, &tx, call, method, path, query, headers, body_rx,
                 )
                 .await;
             });
@@ -873,10 +873,10 @@ fn on_text(
             Ok(())
         }
         Up::FilePut { call, sealed, data } => {
-            let (app, scope, tx) = (app.clone(), slot.files(), tx.clone());
+            let (link, scope, tx) = (link.clone(), slot.files(), tx.clone());
             tokio::spawn(async move {
                 let d = match scope {
-                    Some(s) => s.on_put(&app.step_files, call, sealed, &data).await,
+                    Some(s) => s.on_put(&link.files, call, sealed, &data).await,
                     None => Down::FileRef {
                         call,
                         r#ref: None,
@@ -888,10 +888,10 @@ fn on_text(
             Ok(())
         }
         Up::FileGet { call, r#ref } => {
-            let (app, scope, tx) = (app.clone(), slot.files(), tx.clone());
+            let (link, scope, tx) = (link.clone(), slot.files(), tx.clone());
             tokio::spawn(async move {
                 let d = match scope {
-                    Some(s) => s.on_get(&app.step_files, call, &r#ref).await,
+                    Some(s) => s.on_get(&link.files, call, &r#ref).await,
                     None => Down::FileData {
                         call,
                         data: None,
@@ -1038,7 +1038,7 @@ pub fn assemble(whole: &[u8], sha256: &str) -> Result<Checkpoint, String> {
 
 #[allow(clippy::too_many_arguments)]
 async fn model_call(
-    app: &App,
+    link: &RunnerLink,
     slot: &Slot,
     tx: &mpsc::UnboundedSender<Out>,
     call: String,
@@ -1083,8 +1083,8 @@ async fn model_call(
         Ok(r) => r,
         Err(_) => return fail(403, "the model gateway does not take this path".into()),
     };
-    let resp = app
-        .model_gateway
+    let resp = link
+        .models
         .serve(Caller::Conn(slot.id), req, tx.closed())
         .await;
     answer(tx, call, resp).await;
@@ -1132,7 +1132,7 @@ async fn answer(tx: &mpsc::UnboundedSender<Out>, call: String, resp: Response) {
 /// token bound to it. The request body streams in from `git_body` frames.
 #[allow(clippy::too_many_arguments)]
 async fn git_call(
-    app: &App,
+    link: &RunnerLink,
     slot: &Slot,
     tx: &mpsc::UnboundedSender<Out>,
     call: String,
@@ -1144,7 +1144,7 @@ async fn git_call(
 ) {
     let fail = |status: StatusCode, e: &str| (status, e.to_string()).into_response();
     let resp = match build_git_request(slot, &method, &path, query.as_deref(), &headers, body) {
-        Ok(req) => app.git_gateway.serve(Caller::Conn(slot.id), req).await,
+        Ok(req) => link.git.serve(Caller::Conn(slot.id), req).await,
         Err(e) => fail(StatusCode::FORBIDDEN, &e),
     };
     answer(tx, call, resp).await;
