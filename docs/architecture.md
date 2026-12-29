@@ -552,13 +552,26 @@ sequenceDiagram
 
 ### Who may ask
 
-Each operation that needs a person takes `Me`, and `Me` asks the gate of the node (`Gate`, [ether-http](../crates/ether-http/src/gate.rs)).
+The gate of the node (`Gate`, [ether-http](../crates/ether-http/src/gate.rs)) checks who asks. An operation gets the person from it in one of three ways:
+
+- **`Me`, a parameter of the handler.** Most operations that need a person take it. With nobody signed in the answer is 401, and the handler does not run.
+- **`me_and_session`.** Three of the four operations on the devices of a person and the five on their notifications need the session too, so they call it. It answers 401 as `Me` does.
+- **`session_of`.** The two pages that GitHub sends the browser back to, and the start of a sign-in that links an account, answer a person who is not signed in with a page or words, not with a 401. So they handle "nobody" themselves.
+
+The last two read the cookie only, so these routes run on the node that the browser asks. The rules for all of them:
 
 - **The gate** looks up the session of the request, renews it when it is due, and only then reads the person. In a company, a session renews only while the person is in one of the groups. If the gate cannot look the session up, the answer is 503, never 401: a 401 signs a person out in the app.
-- **One gate for a node.** Only [node.rs](../crates/ether/src/node.rs) makes one, with `Gate::new`. It fails if a company has no check of its groups, or if a different deployment has one, and then the node does not start. The gate has the same `Core`, with the same clock, and the same Entra client as the features.
+- **One gate for a node.** Only [node.rs](../crates/ether/src/node.rs) makes one, with `Gate::new`; a test takes `ether_testkit::gate`. `Gate::new` fails if a company has no check of its groups, or if a different deployment has one, and then the node does not start. The gate has the same `Core`, with the same clock, and the same Entra client as the features.
 - **A forwarded request** has the person's own session credential as its proof (`ForwardedFor`). Then only the proof counts, never the cookie. Only [forward.rs](../crates/ether/src/forward.rs) sets it.
 - **One place for all routes.** `router_and_doc` merges the router of each feature, also of a feature crate. So each route has the check for requests of other sites and goes to the leader, and it is in the API document, whose test asks each operation with no session ([tests/gate.rs](../crates/ether/tests/gate.rs)). A route that is added in another place has none of this.
-- **What CI refuses.** [crate-boundary.sh](../.github/scripts/crate-boundary.sh) fails on a second `Gate::new`, a `Me` made by hand, a handler with `Result<Me, _>`, and a request marked as forwarded outside of `forward.rs`. `Option<Me>` does not compile.
+
+**What stops a mistake**
+
+- **The types.** Only `ether-http` can make a `Me`: also a test signs a person in. A handler with `Option<Me>` or `Result<Me, Fail>` does not compile. The credential of a session is a `SessionToken`, which no log line and no answer can show.
+- **The lint.** [clippy.toml](../clippy.toml) refuses a call of `Gate::new`, `ForwardedFor::mark`, `SessionToken::expose` and `session_of`, also under another name. Each permitted place has an `#[expect(clippy::disallowed_methods, reason = "…")]`. It fails too when the lint finds nothing there.
+- **The script.** [crate-boundary.sh](../.github/scripts/crate-boundary.sh) has the list of these places, and fails when the lint is off in a different one. It also fails on `Result<Me, E>` where the compiler finds the type `E`, because that compiles.
+
+The script reads the text of the code, and code can still read the cookie or a person from the store by itself. So all of this stops mistakes. Somebody who wants to get around it can, and the review must see that.
 
 ## 6. Failover
 
@@ -837,7 +850,7 @@ A crate depends only on crates of its own layer or of an earlier one. So a chang
 | 5. End to end | `ether-e2e` | The tests of the whole node. Nothing depends on it |
 
 - **No re-exports.** A crate names the crate that has the item. A crate can re-export its own modules at its root. Today `ether`, `ether-config`, `ether-install` and `ether-client` have no item of a different crate under their own name. A few lower crates still have one.
-- **The check.** The CI job `lint` runs [crate-boundary.sh](../.github/scripts/crate-boundary.sh). It checks the layers of all crates and the re-exports of the four crates above, of `ether-http` and of each slice, and who may use the gate ([Who may ask](#who-may-ask)). A new crate needs a place in its list of layers. Its list of exceptions has one entry today, for the tests of `ether-http`, and can only become shorter.
+- **The check.** The CI job `lint` runs [crate-boundary.sh](../.github/scripts/crate-boundary.sh). It checks the layers of all crates and the re-exports of the four crates above, of `ether-http` and of each slice, and who may switch off the lint of the gate ([Who may ask](#who-may-ask)). A new crate needs a place in its list of layers. Its list of exceptions has one entry today, for the tests of `ether-http`, and can only become shorter.
 
 ### How to add or change a slice
 
@@ -850,7 +863,7 @@ A slice is one feature in one crate: its routes, its state, its background work,
 3. **The routes.** `routes()` gives an `OpenApiRouter<Arc<Dictations>>`, with its limit of a body. It takes no state, because the API document is made with no node. Its type says which state it needs. If the feature has loops, one more function starts them. Voice to text has none: its engine starts with the first dictation. It has no setting in the config of a node either.
 4. **What it needs from other parts.** The crate declares a small trait, here [`Nodes`](../crates/ether-dictation/src/nodes.rs), and its comment says what each implementation promises. First look if the base has it already: the answers of the other nodes come from `Core`, so they need no trait.
 5. **The proof of the trait.** One function checks each promise, here `nodes_contract` in [testing.rs](../crates/ether-dictation/src/testing.rs). It is behind the feature `testing`, because the tests of two crates call it and a folder `tests` cannot be shared. It runs for the fake in the tests of the slice, and for the real implementation where that has what it needs: here with real nodes, in `ether-e2e`.
-6. **The tests.** They are one program, `tests/it/main.rs`. It makes a `Core`, people and a `Client::direct` with `ether-testkit`, and a gate with `Gate::new`. Only a test that needs real nodes goes to `ether-e2e`.
+6. **The tests.** They are one program, `tests/it/main.rs`. It makes a `Core`, a gate, people and a `Client::direct` with `ether-testkit`. `forwarded` sends a request as another node does. Only a test that needs real nodes goes to `ether-e2e`.
 
 **What `ether` gets**
 
