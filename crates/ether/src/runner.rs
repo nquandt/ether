@@ -28,7 +28,7 @@ use ether_data::notice::Notice;
 use ether_data::sandbox_settings::{MoreRoom, SandboxLimits};
 use ether_data::start_steps::{Start, StartState, StartWhat};
 use ether_data::types::*;
-use ether_data::util::{is_seed, key_id, new_id, now_ms, random_hex, title_of};
+use ether_data::util::{is_seed, key_id, month_of, new_id, now_ms, random_hex, title_of};
 use ether_sandbox::harness::{Pi, SandboxKind, Spec};
 use ether_sandbox::sandbox::Size;
 
@@ -46,21 +46,6 @@ fn waiting_text(app: &Core) -> &'static str {
 
 /// Ether fixes a PR by itself at most this many times.
 const MAX_FIX_RUNS: u32 = 3;
-
-/// `YYYY-MM` of a time in ms.
-pub fn month_of(ms: u64) -> String {
-    let days = (ms / 86_400_000) as i64;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}")
-}
 
 pub(crate) fn slug(text: &str) -> String {
     let s: String = text
@@ -4252,7 +4237,7 @@ impl Job {
                 .spaces
                 .patch::<Agent>(&a.space, &a.id, json!({"stopped": true}))
                 .await;
-            // The owners get an Inbox item (see `crate::problems`).
+            // The owners get an Inbox item (see `ether_problems`).
             app.refusals.wake();
         } else if spent * 100 >= fresh.budget_cents * 80 && fresh.warned.as_deref() != Some(&month)
         {
@@ -5483,7 +5468,7 @@ fn agent_of(run: &Run) -> Option<String> {
 }
 
 /// The warning at 80% of the budget. What comes at 100% is a problem that
-/// closes by itself: see [`crate::problems`].
+/// closes by itself: see [`ether_problems`].
 fn budget_item(a: &Agent, run: &Run, month: &str) -> InboxItem {
     InboxItem {
         effect: None,
@@ -5858,13 +5843,6 @@ mod tests {
         assert!(!args.iter().any(|a| a.starts_with("--filter")), "{args:?}");
         assert_eq!(&args[..2], &["-c", "http.extraheader=AUTHORIZATION: x"]);
         assert!(args.contains(&"https://h/r.git"));
-    }
-
-    #[test]
-    fn month_of_known_dates() {
-        assert_eq!(month_of(0), "1970-01");
-        assert_eq!(month_of(1_798_675_200_000), "2026-12");
-        assert_eq!(month_of(1_709_164_800_000), "2024-02");
     }
 
     #[test]

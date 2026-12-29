@@ -302,6 +302,20 @@ impl Node {
         );
         let private_feeds =
             ether_feeds::PrivateFeeds::new(core.clone(), gate.clone(), cfg.egress.resolve.clone());
+        let storage = Arc::new(crate::storage::Ctl::new(
+            cfg.referee.clone(),
+            cfg.bucket().clone(),
+        ));
+        let certs = Arc::new(crate::certs::Ctl::new(referee.clone()));
+        let ending = {
+            let (core, storage, certs) = (core.clone(), storage.clone(), certs.clone());
+            move || {
+                let (core, storage, certs) = (core.clone(), storage.clone(), certs.clone());
+                Box::pin(async move { crate::certs::ending(&core, &certs, storage.wall()).await })
+                    as futures_util::future::BoxFuture<_>
+            }
+        };
+        let problems = ether_problems::Problems::new(core.clone(), Arc::new(ending));
         let app = Arc::new(App {
             core,
             gate,
@@ -329,10 +343,10 @@ impl Node {
                 cfg.roles.into(),
                 running,
             ),
-            storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
-            certs: crate::certs::Ctl::new(referee.clone()),
+            storage,
+            certs,
             outbox: Default::default(),
-            problems: Default::default(),
+            problems,
             private_feeds,
             notifications,
             dictations,
@@ -703,7 +717,7 @@ impl Node {
         // The Inbox items of what a person must correct.
         tasks.push((
             "the Inbox problems",
-            tokio::spawn(crate::problems::run(app.clone(), stopped.clone())),
+            tokio::spawn(ether_problems::run(app.problems.clone(), stopped.clone())),
         ));
         // The outbox: the outside effects of the spaces that this node leads.
         if cfg.outbox {

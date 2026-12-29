@@ -227,7 +227,7 @@ impl World {
     async fn problems(&self) -> (Vec<String>, Vec<String>) {
         let app = self.node.app();
         keep(app).await.unwrap();
-        ether::problems::reconcile(app).await.unwrap();
+        app.problems.reconcile().await.unwrap();
         let of = async |p: &Person| {
             let all = p.ok("GET", "/inbox", Value::Null).await;
             all.as_array()

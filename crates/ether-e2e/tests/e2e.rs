@@ -30,6 +30,7 @@ mod nodeloss;
 mod notifications;
 mod owner;
 mod private_feeds;
+mod problems;
 mod reconcile;
 mod restore;
 mod resume;

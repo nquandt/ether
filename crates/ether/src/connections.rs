@@ -24,11 +24,33 @@ use serde_json::json;
 
 use crate::app::App;
 use ether_core::facts::{Core, refused};
-use ether_core::refusals::Ear;
+use ether_core::refusals::{Ear, Fault, faulty};
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::*;
 use ether_data::util::now_ms;
+
+/// The connection whose refused credential `new` replaces: the same account
+/// of the same person on the same host. The caller keeps its ID, so the
+/// problem closes and nothing points to a dead connection.
+pub async fn replaced_git(app: &Core, new: &GitConn) -> Res<Option<String>> {
+    let faults = app.spaces.list::<Fault>(DEPLOYMENT, None).await?;
+    for c in app.spaces.list::<GitConn>(DEPLOYMENT, None).await? {
+        let same = (c.host, c.auth, &c.login, &c.org, &c.person, &c.app_id)
+            == (
+                new.host,
+                new.auth,
+                &new.login,
+                &new.org,
+                &new.person,
+                &new.app_id,
+            );
+        if same && faulty(app, &faults, &c.id).await? {
+            return Ok(Some(c.id));
+        }
+    }
+    Ok(None)
+}
 use ether_git::github::{GhError, Github};
 use ether_git::github_app::{AppAuth, AppKey, TOKENS};
 use ether_git::hosts::{Host, Repo};

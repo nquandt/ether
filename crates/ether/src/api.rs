@@ -2175,7 +2175,7 @@ async fn add_git(State(app): S, p: Me, Json(b): Json<NewGitConn>) -> R<GitConn> 
 /// Stores a new connection and its secret. When the host refused the
 /// credential of the same account before, the connection keeps its ID.
 async fn keep_git(app: &App, conn: &mut GitConn, secret: &str) -> Result<(), Fail> {
-    if let Some(id) = crate::problems::replaced_git(app, conn).await? {
+    if let Some(id) = crate::connections::replaced_git(app, conn).await? {
         conn.id = id;
     }
     app.set_secret(&conn.id, secret).await?;
@@ -3137,7 +3137,7 @@ async fn add_agent(State(app): S, p: Me, Json(b): Json<NewAgent>) -> R<Agent> {
         projects: b.projects,
         budget_cents: b.budget_cents.unwrap_or(5000),
         spent_cents: 0,
-        month: crate::runner::month_of(now_ms()),
+        month: ether_data::util::month_of(now_ms()),
         stopped: false,
         created: now_ms(),
         warned: None,
@@ -3208,11 +3208,8 @@ async fn patch_agent(
     if let Some(x) = b.budget_cents {
         a.budget_cents = x;
         // Ether stopped it at its budget: a higher budget starts it again.
-        let month = crate::runner::month_of(now_ms());
-        if a.stopped
-            && crate::problems::over_budget(&before, &month)
-            && !crate::problems::over_budget(&a, &month)
-        {
+        let month = ether_data::util::month_of(now_ms());
+        if a.stopped && before.over_budget(&month) && !a.over_budget(&month) {
             a.stopped = false;
         }
     }

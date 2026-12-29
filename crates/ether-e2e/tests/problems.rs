@@ -1,4 +1,4 @@
-//! The Inbox items of what a person must correct (see `ether::problems`):
+//! The Inbox items of what a person must correct (see `ether_problems`):
 //! who sees one, that it comes once, and that it closes by itself. A fake
 //! GitHub takes only the tokens that the test did not end.
 
@@ -12,7 +12,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use ether::Node;
 use ether::app::App;
-use ether::problems::reconcile;
 use ether::runner::git_conn;
 use ether_core::refusals::keep;
 use ether_data::model::DEPLOYMENT;
@@ -216,7 +215,7 @@ impl World {
     /// The node keeps what it heard and looks for problems, now.
     async fn look(&self) {
         keep(self.app()).await.unwrap();
-        reconcile(self.app()).await.unwrap();
+        self.app().problems.reconcile().await.unwrap();
     }
 
     async fn agent(&mut self) -> Agent {

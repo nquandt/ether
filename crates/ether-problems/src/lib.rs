@@ -7,7 +7,7 @@
 //!   their own, so a node of an earlier version, which knows only `person`,
 //!   shows it to nobody else.
 //! - **Once.** The leader of the deployment space compares what is wrong now
-//!   with what the Inbox shows ([`reconcile`]). An open problem is one
+//!   with what the Inbox shows ([`Problems::reconcile`]). An open problem is one
 //!   [`OpenProblem`], with the items that it made. A new item comes only
 //!   when the cause went away and came back.
 //! - **It closes by itself.** When the cause is gone, or the person can no
@@ -18,29 +18,35 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 
-use crate::app::App;
+use ether_api::certs::NodeCert;
 use ether_core::facts::Core;
 use ether_core::refusals::{Fault, faulty, keep};
-use ether_core::spaces::Res;
+use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{
     Agent, Backend, BackendKind, GitAuth, GitConn, GitHost, InboxItem, InboxKind, Person,
     PrivateFeed, ProblemAbout, ProblemCause, obj,
 };
-use ether_data::util::{key_id, now_ms};
+use ether_data::util::{day_of, key_id, month_of, now_ms};
 
 /// How often the leader looks for problems when nothing woke it.
 pub const LOOK_EVERY: Duration = Duration::from_secs(15);
 
-/// What the look for problems keeps on this node.
-#[derive(Default)]
-pub struct Ctl {
+/// The certificates of the nodes that end soon, or that ended not long ago.
+/// An error is its reason: the look then changes no item.
+pub type Ending = Arc<dyn Fn() -> BoxFuture<'static, Result<Vec<NodeCert>, String>> + Send + Sync>;
+
+/// The look for problems of this node.
+pub struct Problems {
+    core: Arc<Core>,
+    ending: Ending,
     /// One look at a time.
-    looking: tokio::sync::Mutex<()>,
+    looking: Mutex<()>,
 }
 
 /// A problem that is open now, and its Inbox items.
@@ -70,28 +76,6 @@ struct Problem {
     kind: InboxKind,
     title: String,
     body: String,
-}
-
-/// The connection whose refused credential `new` replaces: the same account
-/// of the same person on the same host. The caller keeps its ID, so the
-/// problem closes and nothing points to a dead connection.
-pub async fn replaced_git(app: &Core, new: &GitConn) -> Res<Option<String>> {
-    let faults = app.spaces.list::<Fault>(DEPLOYMENT, None).await?;
-    for c in app.spaces.list::<GitConn>(DEPLOYMENT, None).await? {
-        let same = (c.host, c.auth, &c.login, &c.org, &c.person, &c.app_id)
-            == (
-                new.host,
-                new.auth,
-                &new.login,
-                &new.org,
-                &new.person,
-                &new.app_id,
-            );
-        if same && faulty(app, &faults, &c.id).await? {
-            return Ok(Some(c.id));
-        }
-    }
-    Ok(None)
 }
 
 fn git_problem(c: &GitConn) -> Problem {
@@ -183,13 +167,8 @@ fn money(cents: i64) -> String {
     format!("${:.2}", cents as f64 / 100.0)
 }
 
-/// The agent used its budget of the month `month`.
-pub fn over_budget(a: &Agent, month: &str) -> bool {
-    a.month == month && a.spent_cents >= a.budget_cents
-}
-
 fn agent_problem(a: &Agent, month: &str) -> Problem {
-    let (cause, kind, title, body) = if over_budget(a, month) {
+    let (cause, kind, title, body) = if a.over_budget(month) {
         (
             ProblemCause::BudgetUsed,
             InboxKind::Budget,
@@ -221,8 +200,8 @@ fn agent_problem(a: &Agent, month: &str) -> Problem {
 
 /// The command is a line of its own: the web app shows it with a copy
 /// button.
-fn certificate_problem(c: &ether_api::certs::NodeCert) -> Problem {
-    let day = crate::certs::day(c.expires);
+fn certificate_problem(c: &NodeCert) -> Problem {
+    let day = day_of(c.expires);
     Problem {
         cause: None,
         subject: c.node.clone(),
@@ -237,45 +216,46 @@ fn certificate_problem(c: &ether_api::certs::NodeCert) -> Problem {
     }
 }
 
-async fn wrong_now(app: &App, team: &str, month: &str) -> Res<Vec<Problem>> {
-    let faults = app.spaces.list::<Fault>(DEPLOYMENT, None).await?;
-    let conns = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
-    let backends = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
-    let feeds = app.spaces.list::<PrivateFeed>(DEPLOYMENT, None).await?;
-    let mut out = Vec::new();
-    for f in &feeds {
-        if faulty(app, &faults, &f.id).await? {
-            out.push(feed_problem(f));
+impl Problems {
+    async fn wrong_now(&self, team: &str, month: &str) -> Res<Vec<Problem>> {
+        let app = &self.core;
+        let faults = app.spaces.list::<Fault>(DEPLOYMENT, None).await?;
+        let conns = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
+        let backends = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
+        let feeds = app.spaces.list::<PrivateFeed>(DEPLOYMENT, None).await?;
+        let mut out = Vec::new();
+        for f in &feeds {
+            if faulty(app, &faults, &f.id).await? {
+                out.push(feed_problem(f));
+            }
         }
-    }
-    for c in &conns {
-        if c.ended || faulty(app, &faults, &c.id).await? {
-            out.push(git_problem(c));
+        for c in &conns {
+            if c.ended || faulty(app, &faults, &c.id).await? {
+                out.push(git_problem(c));
+            }
         }
-    }
-    for b in &backends {
-        if faulty(app, &faults, &b.id).await? {
-            out.push(model_problem(b));
+        for b in &backends {
+            if faulty(app, &faults, &b.id).await? {
+                out.push(model_problem(b));
+            }
         }
-    }
-    for f in &faults {
-        let known = conns.iter().any(|c| c.id == f.id)
-            || backends.iter().any(|b| b.id == f.id)
-            || feeds.iter().any(|p| p.id == f.id);
-        if !known {
-            app.spaces.delete::<Fault>(DEPLOYMENT, &f.id).await?;
+        for f in &faults {
+            let known = conns.iter().any(|c| c.id == f.id)
+                || backends.iter().any(|b| b.id == f.id)
+                || feeds.iter().any(|p| p.id == f.id);
+            if !known {
+                app.spaces.delete::<Fault>(DEPLOYMENT, &f.id).await?;
+            }
         }
-    }
-    let ending = crate::certs::ending(app)
-        .await
-        .map_err(ether_core::spaces::SpaceError::Unavailable)?;
-    out.extend(ending.iter().map(certificate_problem));
-    for a in app.spaces.list::<Agent>(team, None).await? {
-        if a.stopped {
-            out.push(agent_problem(&a, month));
+        let ending = (self.ending)().await.map_err(SpaceError::Unavailable)?;
+        out.extend(ending.iter().map(certificate_problem));
+        for a in app.spaces.list::<Agent>(team, None).await? {
+            if a.stopped {
+                out.push(agent_problem(&a, month));
+            }
         }
+        Ok(out)
     }
-    Ok(out)
 }
 
 // ---- The Inbox ----
@@ -300,76 +280,87 @@ async fn close(app: &Core, space: &str, id: &str, now: u64) -> Res<()> {
     }
 }
 
-/// Makes the Inbox say what is wrong now: a new item for each new problem
-/// and person, and no open item for a problem that is gone. Only the leader
-/// of the deployment space calls it.
-pub async fn reconcile(app: &App) -> Res<()> {
-    let _one = app.problems.looking.lock().await;
-    let Some(team) = app.deployment().await?.map(|d| d.team_space) else {
-        return Ok(());
-    };
-    let now = now_ms();
-    let wrong = wrong_now(app, &team, &crate::runner::month_of(now)).await?;
-    let owners: Vec<String> = app
-        .spaces
-        .list::<Person>(DEPLOYMENT, None)
-        .await?
-        .into_iter()
-        .filter(|p| p.owner && !p.inactive && !p.removed)
-        .map(|p| p.id)
-        .collect();
-    let mut open = app.spaces.list::<OpenProblem>(DEPLOYMENT, None).await?;
-    for p in wrong {
-        let id = problem_id(&p);
-        let old = open
-            .iter()
-            .position(|o| o.id == id)
-            .map(|i| open.swap_remove(i));
-        let mut rec = old.clone().unwrap_or_else(|| OpenProblem {
-            id: id.clone(),
-            since: now,
-            space: team.clone(),
-            items: Vec::new(),
-        });
-        let who = match &p.person {
-            Some(x) => vec![x.clone()],
-            None => owners.clone(),
+impl Problems {
+    pub fn new(core: Arc<Core>, ending: Ending) -> Arc<Problems> {
+        Arc::new(Problems {
+            core,
+            ending,
+            looking: Mutex::default(),
+        })
+    }
+
+    /// Makes the Inbox say what is wrong now: a new item for each new problem
+    /// and person, and no open item for a problem that is gone. Only the leader
+    /// of the deployment space calls it.
+    pub async fn reconcile(&self) -> Res<()> {
+        let app = &self.core;
+        let _one = self.looking.lock().await;
+        let Some(team) = app.deployment().await?.map(|d| d.team_space) else {
+            return Ok(());
         };
-        for (_, item) in rec.items.iter().filter(|(x, _)| !who.contains(x)) {
-            close(app, &rec.space, item, now).await?;
-        }
-        rec.items.retain(|(x, _)| who.contains(x));
-        for person in who {
-            if !rec.items.iter().any(|(x, _)| *x == person) {
-                let item = key_id("ib", &[&id, &rec.since.to_string(), &person]);
-                rec.items.push((person, item));
+        let now = now_ms();
+        let wrong = self.wrong_now(&team, &month_of(now)).await?;
+        let owners: Vec<String> = app
+            .spaces
+            .list::<Person>(DEPLOYMENT, None)
+            .await?
+            .into_iter()
+            .filter(|p| p.owner && !p.inactive && !p.removed)
+            .map(|p| p.id)
+            .collect();
+        let mut open = app.spaces.list::<OpenProblem>(DEPLOYMENT, None).await?;
+        for p in wrong {
+            let id = problem_id(&p);
+            let old = open
+                .iter()
+                .position(|o| o.id == id)
+                .map(|i| open.swap_remove(i));
+            let mut rec = old.clone().unwrap_or_else(|| OpenProblem {
+                id: id.clone(),
+                since: now,
+                space: team.clone(),
+                items: Vec::new(),
+            });
+            let who = match &p.person {
+                Some(x) => vec![x.clone()],
+                None => owners.clone(),
+            };
+            for (_, item) in rec.items.iter().filter(|(x, _)| !who.contains(x)) {
+                close(app, &rec.space, item, now).await?;
+            }
+            rec.items.retain(|(x, _)| who.contains(x));
+            for person in who {
+                if !rec.items.iter().any(|(x, _)| *x == person) {
+                    let item = key_id("ib", &[&id, &rec.since.to_string(), &person]);
+                    rec.items.push((person, item));
+                }
+            }
+            // First the record: an item without a record would never close.
+            if old.as_ref() != Some(&rec) {
+                app.spaces.put(DEPLOYMENT, &rec).await?;
+            }
+            // At each look: a node that stopped after the record made no item.
+            for (person, item) in &rec.items {
+                if app
+                    .spaces
+                    .get::<InboxItem>(&rec.space, item)
+                    .await?
+                    .is_none()
+                {
+                    app.inbox(item_of(&p, &rec, person, item)).await?;
+                }
             }
         }
-        // First the record: an item without a record would never close.
-        if old.as_ref() != Some(&rec) {
-            app.spaces.put(DEPLOYMENT, &rec).await?;
-        }
-        // At each look: a node that stopped after the record made no item.
-        for (person, item) in &rec.items {
-            if app
-                .spaces
-                .get::<InboxItem>(&rec.space, item)
-                .await?
-                .is_none()
-            {
-                app.inbox(item_of(&p, &rec, person, item)).await?;
+        for gone in open {
+            for (_, item) in &gone.items {
+                close(app, &gone.space, item, now).await?;
             }
+            app.spaces
+                .delete::<OpenProblem>(DEPLOYMENT, &gone.id)
+                .await?;
         }
+        Ok(())
     }
-    for gone in open {
-        for (_, item) in &gone.items {
-            close(app, &gone.space, item, now).await?;
-        }
-        app.spaces
-            .delete::<OpenProblem>(DEPLOYMENT, &gone.id)
-            .await?;
-    }
-    Ok(())
 }
 
 fn item_of(p: &Problem, rec: &OpenProblem, person: &str, id: &str) -> InboxItem {
@@ -402,7 +393,8 @@ fn item_of(p: &Problem, rec: &OpenProblem, person: &str, id: &str) -> InboxItem 
 /// The work of a node: it keeps what it heard, and the leader of the
 /// deployment space looks for problems when something woke it and every
 /// [`LOOK_EVERY`].
-pub async fn run(app: Arc<App>, mut stopped: watch::Receiver<bool>) {
+pub async fn run(problems: Arc<Problems>, mut stopped: watch::Receiver<bool>) {
+    let app = &problems.core;
     let mut timer = tokio::time::interval(LOOK_EVERY);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -412,11 +404,11 @@ pub async fn run(app: Arc<App>, mut stopped: watch::Receiver<bool>) {
             _ = stopped.changed() => return,
         }
         let work = async {
-            keep(&app).await?;
+            keep(app).await?;
             if app.spaces.leads(DEPLOYMENT) {
-                reconcile(&app).await?;
+                problems.reconcile().await?;
             }
-            Ok::<(), ether_core::spaces::SpaceError>(())
+            Ok::<(), SpaceError>(())
         };
         // Without the store now: the next turn does it.
         if let Err(e) = work.await {

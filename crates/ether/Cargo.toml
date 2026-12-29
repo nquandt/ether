@@ -55,6 +55,7 @@ ether-mesh = { path = "../ether-mesh" }
 ether-models = { path = "../ether-models" }
 ether-notifications = { path = "../ether-notifications" }
 ether-os = { path = "../ether-os" }
+ether-problems = { path = "../ether-problems" }
 ether-sandbox = { path = "../ether-sandbox" }
 ether-sign-in = { path = "../ether-sign-in" }
 ether-trust = { version = "0.1.0", path = "../ether-trust" }

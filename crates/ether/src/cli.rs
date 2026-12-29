@@ -2111,7 +2111,8 @@ fn removed_nodes(dir: &Path) -> Res<Removals> {
 }
 
 async fn owner_renew(dir: &Path, api: &Api, node: Option<&str>) -> Res {
-    use crate::certs::{day, pick};
+    use crate::certs::pick;
+    use ether_data::util::day_of as day;
     let (key, trust) = load_owner(dir)?;
     let now = SystemWall.unix();
     let all = api.certificates().await?.nodes;

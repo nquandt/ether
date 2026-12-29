@@ -106,6 +106,21 @@ pub fn new_pair_code() -> String {
     format!("{}-{}", &s[..3], &s[3..])
 }
 
+/// `YYYY-MM` of a time in ms.
+pub fn month_of(ms: u64) -> String {
+    let days = (ms / 86_400_000) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}")
+}
+
 /// A time in ms as RFC 3339 in UTC, for example `2026-12-20T10:00:00Z`.
 pub fn iso_of(ms: u64) -> String {
     let secs = ms / 1000;
@@ -126,6 +141,12 @@ pub fn iso_of(ms: u64) -> String {
         rem % 3600 / 60,
         rem % 60
     )
+}
+
+/// The day of `ms`, for people: `2027-01-15`.
+pub fn day_of(ms: u64) -> String {
+    let day = iso_of(ms);
+    day.split('T').next().unwrap_or_default().to_string()
 }
 
 /// Parses an RFC 3339 time (`Z` or an offset, any fraction) into ms.
@@ -205,6 +226,18 @@ pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn month_of_known_dates() {
+        assert_eq!(month_of(0), "1970-01");
+        assert_eq!(month_of(1_798_675_200_000), "2026-12");
+        assert_eq!(month_of(1_709_164_800_000), "2024-02");
+    }
+
+    #[test]
+    fn a_day_reads_as_a_date() {
+        assert_eq!(day_of(1_800_000_000_000), "2027-01-15");
+    }
 
     #[test]
     fn a_cut_never_splits_a_character() {

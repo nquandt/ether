@@ -39,7 +39,6 @@ pub mod notifications;
 pub mod offboard;
 pub mod outbox;
 pub mod outside;
-pub mod problems;
 pub mod progress;
 pub mod quick;
 pub mod reach;

@@ -266,7 +266,7 @@ pub async fn of_agents(
         .spaces
         .list_q::<Run>(team, newest(None, MAX_RUNS))
         .await?;
-    let month = crate::runner::month_of(now_ms());
+    let month = ether_data::util::month_of(now_ms());
     Ok(agents
         .into_iter()
         .map(|agent| listed_agent(agent, &runs, readable, &month))
@@ -291,7 +291,7 @@ fn listed_agent(
         .flat_map(|r| r.repos.iter().filter_map(|x| x.pr.as_ref()))
         .filter(|p| {
             p.merged_at
-                .is_some_and(|t| crate::runner::month_of(t) == month)
+                .is_some_and(|t| ether_data::util::month_of(t) == month)
         })
         .map(|p| (p.repo.to_lowercase(), p.url.as_str(), p.number))
         .collect();

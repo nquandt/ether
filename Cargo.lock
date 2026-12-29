@@ -1037,6 +1037,7 @@ dependencies = [
  "ether-nodekit",
  "ether-notifications",
  "ether-os",
+ "ether-problems",
  "ether-release",
  "ether-sandbox",
  "ether-sign-in",
@@ -1473,6 +1474,21 @@ dependencies = [
  "tokio",
  "windows-service",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ether-problems"
+version = "0.1.37"
+dependencies = [
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-testkit",
+ "ether-trust",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

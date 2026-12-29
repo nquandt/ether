@@ -6,7 +6,6 @@ use std::path::PathBuf;
 
 use ether::Node;
 use ether::certs;
-use ether::problems::reconcile;
 use ether_api::certs::NodeCert;
 use ether_mesh::{Cert, node_id};
 use ether_trust::{CertBody, DAY, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -135,7 +134,7 @@ fn end_day(node: &Node) -> u64 {
 }
 
 async fn cert_of(node: &Node, name: &str) -> NodeCert {
-    let all = certs::list(node.app()).await.unwrap();
+    let all = certs::list(node.app(), &node.app().certs).await.unwrap();
     all.into_iter().find(|c| c.name == name).unwrap()
 }
 
@@ -153,10 +152,10 @@ async fn the_inbox_warns_the_owners_and_a_renewal_needs_no_restart() {
 
     // 31 days before the end: nothing to say.
     w.wall.advance(334 * DAY);
-    reconcile(a.app()).await.unwrap();
+    a.app().problems.reconcile().await.unwrap();
     assert_eq!(ana.warnings().await, []);
     w.wall.advance(2 * DAY);
-    reconcile(a.app()).await.unwrap();
+    a.app().problems.reconcile().await.unwrap();
     let open = ana.warnings().await;
     assert_eq!(open.len(), 1, "{open:?}");
     let command = format!("renew --node {}", a.mesh().id());
@@ -199,7 +198,7 @@ async fn the_inbox_warns_the_owners_and_a_renewal_needs_no_restart() {
     let (s, _) = ana.send("POST", "/certificates", send(&old.cert)).await;
     assert_eq!(s, 200);
     assert_eq!(end_day(&a), 336 + 365);
-    reconcile(a.app()).await.unwrap();
+    a.app().problems.reconcile().await.unwrap();
     let closed = ana.warnings().await;
     assert_eq!(closed.len(), 1);
     assert!(closed[0].1, "{closed:?}");
@@ -265,7 +264,7 @@ async fn a_removed_node_gets_no_new_certificate() {
     let gone = w.owner.remove("dep-1", &id, T0 + 340 * DAY);
     a.mesh().apply_removals(&[gone]).unwrap();
 
-    let all = certs::list(a.app()).await.unwrap();
+    let all = certs::list(a.app(), &a.app().certs).await.unwrap();
     assert!(all.iter().all(|c| c.name != "b"), "{all:?}");
     assert!(certs::store(a.app(), &new).await.is_err());
     a.stop().await;

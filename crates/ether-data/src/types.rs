@@ -952,6 +952,14 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<AgentIdSetup>,
 }
+
+impl Agent {
+    /// It used its budget of the month `month` (see
+    /// [`crate::util::month_of`]).
+    pub fn over_budget(&self, month: &str) -> bool {
+        self.month == month && self.spent_cents >= self.budget_cents
+    }
+}
 obj!(Agent, "agent", sort: created);
 
 /// An agent's Microsoft Entra Agent ID: the agent identity of the

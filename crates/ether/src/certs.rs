@@ -15,7 +15,7 @@
 //!   personal install make it there) renews by itself: its own certificate,
 //!   and those of the nodes that answer ([`renew_by_key`]).
 //! - **The Inbox** warns the owners from 30 days before an end (see
-//!   [`crate::problems`]).
+//!   [`ether_problems`]).
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,6 +35,7 @@ use utoipa_axum::routes;
 
 use crate::app::App;
 use ether_api::setup::ApiError;
+use ether_core::Core;
 use ether_http::{Fail, Me, R, bad, forbidden, not_found};
 
 /// A node with the owner key renews this long before the end, so the Inbox
@@ -104,8 +105,8 @@ fn view(b: &CertBody, cert: Cert) -> NodeCert {
 }
 
 /// The newest certificate of each node that is not removed, by name.
-pub async fn list(app: &App) -> Result<Vec<NodeCert>, String> {
-    let referee = app.certs.referee();
+pub async fn list(app: &Core, certs: &Ctl) -> Result<Vec<NodeCert>, String> {
+    let referee = certs.referee();
     let mesh = app.spaces.mesh();
     let removed = mesh.removals();
     let mut out = Vec::new();
@@ -141,14 +142,13 @@ pub async fn list(app: &App) -> Result<Vec<NodeCert>, String> {
 
 /// The certificates that end soon, or that ended not long ago, for the
 /// Inbox.
-pub async fn ending(app: &App) -> Result<Vec<NodeCert>, String> {
-    let now = app.storage.wall();
-    let known = app.certs.last.lock().expect("lock").clone();
+pub async fn ending(app: &Core, certs: &Ctl, now: u64) -> Result<Vec<NodeCert>, String> {
+    let known = certs.last.lock().expect("lock").clone();
     let all = match known {
         Some((at, l)) if now < at + LIST_FOR => l,
         _ => {
-            let l = list(app).await?;
-            *app.certs.last.lock().expect("lock") = Some((now, l.clone()));
+            let l = list(app, certs).await?;
+            *certs.last.lock().expect("lock") = Some((now, l.clone()));
             l
         }
     };
@@ -174,7 +174,7 @@ pub async fn store(app: &App, cert: &Cert) -> Result<bool, Fail> {
             &mesh.removals(),
         )
         .map_err(|e| bad(e.to_string()))?;
-    let all = list(app).await.map_err(unavailable)?;
+    let all = list(app, &app.certs).await.map_err(unavailable)?;
     let Some(old) = all.iter().find(|c| c.node == b.node) else {
         return Err(not_found("node"));
     };
@@ -343,7 +343,7 @@ pub async fn renew_by_key(app: &App) -> Result<usize, String> {
     };
     let now = app.storage.wall();
     let mut done = 0;
-    for c in list(app).await? {
+    for c in list(app, &app.certs).await? {
         let own = c.node == app.node_id;
         let end = c.expires / 1000;
         if end > now + BY_KEY_WITHIN || (!own && end <= now) {
@@ -396,13 +396,6 @@ pub fn pick<'a>(all: &'a [NodeCert], node: Option<&str>, now: u64) -> Result<Pic
     Ok(Picked { renew, ended })
 }
 
-/// The day of `ms`, for people: `2027-01-15`.
-pub fn day(ms: u64) -> String {
-    time::OffsetDateTime::from_unix_timestamp((ms / 1000) as i64)
-        .map(|t| t.date().to_string())
-        .unwrap_or_default()
-}
-
 // ---- The API ----
 
 type S = State<Arc<App>>;
@@ -418,7 +411,7 @@ async fn certificates(State(app): S, p: Me) -> R<CertsView> {
     if !p.owner {
         return Err(forbidden("only an owner can see the certificates"));
     }
-    let nodes = list(&app).await.map_err(unavailable)?;
+    let nodes = list(&app, &app.certs).await.map_err(unavailable)?;
     Ok(Json(CertsView { nodes }))
 }
 
@@ -431,7 +424,7 @@ async fn renew_certificate(State(app): S, p: Me, Json(b): Json<Renewal>) -> R<Ce
         return Err(forbidden("only an owner can renew a certificate"));
     }
     store(&app, &b.cert).await?;
-    let nodes = list(&app).await.map_err(unavailable)?;
+    let nodes = list(&app, &app.certs).await.map_err(unavailable)?;
     Ok(Json(CertsView { nodes }))
 }
 
@@ -462,10 +455,5 @@ mod tests {
         assert_eq!(pick(&all, Some("n4"), now).unwrap().renew, [&all[3]]);
         assert!(pick(&all, Some("desk"), now).is_err(), "two have the name");
         assert!(pick(&all, Some("n9"), now).is_err());
-    }
-
-    #[test]
-    fn a_day_reads_as_a_date() {
-        assert_eq!(day(1_800_000_000_000), "2027-01-15");
     }
 }

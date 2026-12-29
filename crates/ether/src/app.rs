@@ -40,15 +40,15 @@ pub struct App {
     /// The release that this node gives to computers (see [`crate::get`]).
     pub shelf: crate::get::Shelf,
     /// Where the store is, and a move of it.
-    pub storage: crate::storage::Ctl,
+    pub storage: Arc<crate::storage::Ctl>,
     /// The certificates of the nodes (see [`crate::certs`]).
-    pub certs: crate::certs::Ctl,
+    pub certs: Arc<crate::certs::Ctl>,
     /// The outbox drain of this node (see [`crate::outbox`]).
     pub outbox: crate::outbox::Ctl,
     /// What the Git hosts said about authors (see [`crate::authors`]).
     pub authors: crate::authors::Cache,
-    /// The look for the problems that a person must correct (see [`crate::problems`]).
-    pub problems: crate::problems::Ctl,
+    /// The look for the problems that a person must correct (see [`ether_problems`]).
+    pub problems: Arc<ether_problems::Problems>,
     /// The private package feeds (see [`ether_feeds`]).
     pub private_feeds: Arc<ether_feeds::PrivateFeeds>,
     /// Voice to text (see [`ether_dictation`]).

@@ -38,7 +38,6 @@ mod offboard;
 mod oidc;
 mod outbox;
 mod pairing;
-mod problems;
 mod quick;
 mod reach;
 mod recall;
