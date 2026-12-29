@@ -13,6 +13,10 @@ pub struct App {
     pub gate: Arc<ether_http::Gate>,
     /// The records of the calls of the runs (see [`ether_audit`]).
     pub audit: Arc<ether_audit::Audit>,
+    /// The files that a run saves for people (see [`ether_files`]).
+    pub files: Arc<ether_files::Files>,
+    /// The import of a project from another tool (see [`ether_import`]).
+    pub import: Arc<ether_import::Import>,
     /// Sandbox slots on this node.
     pub slots: usize,
     /// The sandbox image is not on this computer yet: no runs until it is

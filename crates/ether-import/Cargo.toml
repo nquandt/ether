@@ -1,0 +1,25 @@
+[package]
+name = "ether-import"
+description = "The import of a project from another tool: the routes that write threads, files and work items"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = "0.8"
+data-encoding = "2.11.1"
+ether-api = { path = "../ether-api" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-http = { path = "../ether-http" }
+serde_json.workspace = true
+utoipa = { version = "6", features = ["axum_extras"] }
+utoipa-axum = "0.3.0"
+
+[dev-dependencies]
+ether-testkit = { path = "../ether-testkit" }
+tokio.workspace = true
+
+[lints]
+workspace = true

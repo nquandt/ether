@@ -17,7 +17,6 @@ use crate::app::*;
 use crate::gateway;
 use crate::remote::Remote;
 use crate::throttle::Why as Limit;
-use crate::tools::registry::Who;
 use ether_api::tools::tool_title;
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
@@ -26,6 +25,7 @@ use ether_data::model::{Cmd, DEPLOYMENT, Query, merge};
 use ether_data::notice::Notice;
 use ether_data::sandbox_settings::SandboxLimits;
 use ether_data::start_steps::{Start, StartState, StartWhat};
+use ether_data::tool_types::Who;
 use ether_data::types::*;
 use ether_data::util::{is_seed, key_id, month_of, new_id, now_ms, random_hex, title_of};
 use ether_runner_protocol::{CheckpointRepo, StageSetup};
@@ -965,7 +965,7 @@ impl Runner {
                             let others =
                                 item.prs.iter().filter(|p| !p.is_of(next.host, &next.repo));
                             let prs: Vec<PrRef> = others.cloned().chain(open).collect();
-                            crate::work_source::shown(s.column, true, &prs)
+                            ether_data::work_source::shown(s.column, true, &prs)
                         }
                         None => item_state(&item.prs, &next),
                     });
@@ -3011,7 +3011,7 @@ impl Job {
             .await
             .ok()
             .flatten()?;
-        crate::quick::rules(&t)
+        ether_data::quick::rules(&t)
     }
 
     fn instructions(&self, recall: bool, tools: Option<Who>, quick: Option<&str>) -> String {
@@ -4177,11 +4177,11 @@ impl Job {
             let mut effects = Vec::new();
             match &pr_open {
                 Some(pr) if pushed => {
-                    let c = crate::outbox::AddComment {
+                    let c = ether_data::effects::AddComment {
                         host,
                         acts_as: self.run.acts_as.clone(),
                         repo: repo.clone(),
-                        on: crate::outbox::CommentOn::Pr { number: pr.number },
+                        on: ether_data::effects::CommentOn::Pr { number: pr.number },
                         body: format!(
                             "{} pushed `{}` to this PR (run `{}`).",
                             self.run.worker,
@@ -4189,7 +4189,7 @@ impl Job {
                             self.run.id
                         ),
                     };
-                    effects.push(crate::outbox::comment(
+                    effects.push(ether_data::effects::comment(
                         &c,
                         &space,
                         format!("pr:{repo}:{branch}"),
@@ -4203,7 +4203,7 @@ impl Job {
                         "{title}\n\n---\nOpened by {} in Ether (run `{}`).",
                         self.run.worker, self.run.id
                     );
-                    let p = crate::outbox::OpenPr {
+                    let p = ether_data::effects::OpenPr {
                         host,
                         acts_as: self.run.acts_as.clone(),
                         repo: repo.clone(),
@@ -4221,7 +4221,7 @@ impl Job {
                         work_item: thread.as_ref().and_then(|t| t.work_item.clone()),
                         source: thread.as_ref().and_then(|t| t.source.clone()),
                     };
-                    open.push(crate::outbox::open_pr(&p, &space, now));
+                    open.push(ether_data::effects::open_pr(&p, &space, now));
                 }
             }
             if pushed {

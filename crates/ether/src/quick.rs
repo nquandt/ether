@@ -40,22 +40,6 @@ pub fn clean_context(s: Option<&str>) -> Option<String> {
     Some(line.chars().take(CONTEXT_MAX).collect())
 }
 
-/// The rules for the Assistant in a quick chat, for the system prompt.
-pub fn rules(t: &Thread) -> Option<String> {
-    if !t.quick {
-        return None;
-    }
-    let mut s = String::from(
-        "\nThis is a quick chat: the person asked from a page of Ether and wants a short answer.\n\
-         - Answer in a few sentences. Name work items by their key (`BIL-212`), so Ether can show them as cards.\n\
-         - Read only: change no files. When the answer needs a change in code, say so: the person can keep the chat as a thread or start one.\n",
-    );
-    if let Some(c) = &t.context {
-        s.push_str(&format!("- The page: {c}\n"));
-    }
-    Some(s)
-}
-
 /// The open quick chats in `space` at `now`, newest first.
 pub async fn open_in(app: &Core, space: &str, now: u64) -> Res<Vec<Thread>> {
     let mut out: Vec<Thread> = app
@@ -250,16 +234,5 @@ mod tests {
         );
         let long = "x".repeat(500);
         assert_eq!(clean_context(Some(&long)).unwrap().len(), CONTEXT_MAX);
-    }
-
-    #[test]
-    fn the_rules_name_the_page_and_read_only() {
-        let r = rules(&chat(true, Some(1))).unwrap();
-        assert!(r.contains("Read only"), "{r}");
-        assert!(
-            r.contains("The page: Billing · Work board · 29 items"),
-            "{r}"
-        );
-        assert_eq!(rules(&chat(false, None)), None);
     }
 }

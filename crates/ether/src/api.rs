@@ -436,7 +436,7 @@ async fn patch_project(
             .any(|o| o.host == r.host && o.name.eq_ignore_ascii_case(&r.name))
     };
     for r in saved.repos.iter().filter(|r| !had(r)) {
-        let id = crate::triggers::watermark_id(&saved.id, r.host, &r.name);
+        let id = ether_data::types::watermark_id(&saved.id, r.host, &r.name);
         let at = now_ms();
         app.spaces.put(&t, &Watermark { id, at, from: at }).await?;
     }
@@ -1672,31 +1672,21 @@ pub struct SearchParams {
 }
 
 impl SearchParams {
-    pub fn filter(&self) -> Result<crate::recall::Filter, String> {
-        Ok(crate::recall::Filter {
+    pub fn filter(&self) -> Result<ether_recall::Filter, String> {
+        Ok(ether_recall::Filter {
             q: self.q.clone(),
             from: match &self.from {
-                Some(v) if !v.trim().is_empty() => Some(crate::recall::parse_time(v, false)?),
+                Some(v) if !v.trim().is_empty() => Some(ether_recall::parse_time(v, false)?),
                 _ => None,
             },
             to: match &self.to {
-                Some(v) if !v.trim().is_empty() => Some(crate::recall::parse_time(v, true)?),
+                Some(v) if !v.trim().is_empty() => Some(ether_recall::parse_time(v, true)?),
                 _ => None,
             },
             space: self.space.clone(),
-            kinds: crate::recall::parse_kinds(self.kind.as_deref().unwrap_or_default())?,
+            kinds: ether_recall::parse_kinds(self.kind.as_deref().unwrap_or_default())?,
             limit: self.limit,
         })
-    }
-}
-
-impl From<crate::recall::RecallError> for Fail {
-    fn from(e: crate::recall::RecallError) -> Self {
-        match e {
-            crate::recall::RecallError::Bad(w) => bad(w),
-            crate::recall::RecallError::Forbidden(w) => forbidden(w),
-            crate::recall::RecallError::Space(e) => e.into(),
-        }
     }
 }
 
@@ -1704,11 +1694,11 @@ impl From<crate::recall::RecallError> for Fail {
 /// projects that you are a member of, archived ones included. Each hit links
 /// to its thread.
 #[utoipa::path(get, path = "/search", tag = "search", params(SearchParams),
-    responses((status = 200, body = crate::recall::SearchResult), (status = 400, body = ApiError),
+    responses((status = 200, body = ether_recall::SearchResult), (status = 400, body = ApiError),
         (status = 403, body = ApiError)))]
-async fn search(State(app): S, p: Me, Q(q): Q<SearchParams>) -> R<crate::recall::SearchResult> {
+async fn search(State(app): S, p: Me, Q(q): Q<SearchParams>) -> R<ether_recall::SearchResult> {
     let f = q.filter().map_err(bad)?;
-    Ok(Json(crate::recall::search(&app, &p, &f).await?))
+    Ok(Json(ether_recall::search(&app, &p, &f).await?))
 }
 
 // ---- Work ----
@@ -1860,7 +1850,7 @@ async fn start_item(
     };
     let source = item.source.as_ref().filter(|s| s.live);
     let thread = Thread {
-        source: source.map(crate::work_source::source_ref),
+        source: source.map(ether_data::work_source::source_ref),
         id: new_id("th"),
         space: t.into(),
         project: Some(item.project.clone()),
@@ -1895,7 +1885,7 @@ async fn start_item(
     .await?;
     item.thread = Some(thread.id.clone());
     item.state = match source {
-        Some(s) => crate::work_source::shown(s.column, true, &item.prs),
+        Some(s) => ether_data::work_source::shown(s.column, true, &item.prs),
         None => ItemState::Doing,
     };
     item.updated = now;
@@ -1953,7 +1943,7 @@ async fn patch_work(
     writable_thread(&app, Some(&item.project)).await?;
     let before = item.clone();
     if item.is_copy() && (b.title.is_some() || b.body.is_some() || b.state.is_some()) {
-        return Err(bad(crate::work_source::CHANGE_THERE));
+        return Err(bad(ether_data::work_source::CHANGE_THERE));
     }
     if let Some(x) = b.title {
         item.title = x;
@@ -2234,9 +2224,9 @@ pub const FORWARD: &[&[ether_http::Rule]] = &[
     crate::directory::FORWARD,
     crate::work_source::FORWARD,
     ether_local_sessions::FORWARD,
-    crate::files::FORWARD,
+    ether_files::FORWARD,
     crate::typing::FORWARD,
-    crate::import::server::FORWARD,
+    ether_import::FORWARD,
     OWN_FORWARD,
 ];
 
@@ -2330,13 +2320,13 @@ fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi
         .routes(routes!(answer_inbox))
         .routes(routes!(events))
         .merge(crate::tools::api::routes())
-        .merge(crate::files::routes())
+        .merge(slice(ether_files::routes(), app.map(|a| a.files.clone())))
         .merge(crate::typing::routes())
         .merge(slice(
             ether_operations::routes(),
             app.map(|a| a.operations.clone()),
         ))
-        .merge(crate::import::server::routes())
+        .merge(slice(ether_import::routes(), app.map(|a| a.import.clone())))
         .split_for_parts()
 }
 

@@ -8,6 +8,7 @@ use ether::Node;
 use ether_api::certs::NodeCert;
 use ether_mesh::{Cert, node_id};
 use ether_operations::certs;
+use ether_testkit::until;
 use ether_trust::{CertBody, DAY, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -295,7 +296,12 @@ async fn a_node_with_the_owner_key_renews_by_itself() {
     // Before the Inbox warns, for each node that answers.
     w.wall.advance(325 * DAY);
     certs::renew_by_key(&a.app().operations).await.unwrap();
-    assert_eq!(end_day(&a), 325 + 365);
+    // The loop of the node renews too. If it was first, it can still be about
+    // to use the certificate that it stored.
+    until("node a uses its renewed certificate", async || {
+        end_day(&a) == 325 + 365
+    })
+    .await;
     let end = |c: NodeCert| (c.expires / 1000 - T0) / DAY;
     assert_eq!(end(cert_of(&a, "b").await), 325 + 365);
     assert_eq!(end(cert_of(&a, "c").await), 365, "it is off");

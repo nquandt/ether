@@ -41,6 +41,8 @@ ether-release = { path = "../ether-release", features = ["schema"] }
 flate2 = "1.1.11"
 ether-api = { path = "../ether-api" }
 ether-audit = { path = "../ether-audit" }
+ether-files = { path = "../ether-files" }
+ether-import = { path = "../ether-import" }
 ether-bucket = { path = "../ether-bucket" }
 ether-client = { path = "../ether-client" }
 ether-config = { path = "../ether-config" }
@@ -65,6 +67,7 @@ ether-people = { path = "../ether-people" }
 ether-os = { path = "../ether-os" }
 ether-problems = { path = "../ether-problems" }
 ether-runner-protocol = { path = "../ether-runner-protocol" }
+ether-recall = { path = "../ether-recall" }
 ether-runs = { path = "../ether-runs" }
 ether-sandbox = { path = "../ether-sandbox" }
 ether-sign-in = { path = "../ether-sign-in" }

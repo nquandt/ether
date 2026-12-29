@@ -226,10 +226,10 @@ impl Node {
             crate::forward::CAP_PROOF.to_string(),
             ether_keys::store_key::CAP_SEAL.to_string(),
             ether_audit::CAP_AUDIT.to_string(),
-            crate::files::CAP_FILES.to_string(),
+            ether_files::CAP_FILES.to_string(),
             ether_local_sessions::CAP_LOCAL.to_string(),
             ether_local_sessions::CAP_COMPUTERS.to_string(),
-            crate::import::server::CAP_IMPORT.to_string(),
+            ether_import::CAP_IMPORT.to_string(),
             ether_feeds::CAP_PRIVATE_FEEDS.to_string(),
             crate::directory::CAP_DIRECTORY.to_string(),
             crate::work_source::CAP_WORK_SOURCE.to_string(),
@@ -307,6 +307,8 @@ impl Node {
             cfg.roles.gateway,
         );
         let audit = ether_audit::Audit::new(core.clone(), gate.clone(), cfg.audit_days);
+        let files = ether_files::Files::new(core.clone(), gate.clone());
+        let import = ether_import::Import::new(core.clone(), gate.clone());
         let connections = ether_connections::Connections::new(gate.clone(), credentials.clone());
         let model_hosts =
             ether_model_hosts::ModelHosts::new(cfg.copilot_hosts.clone(), crate::gateway::SILENCE);
@@ -375,6 +377,8 @@ impl Node {
             core,
             gate,
             audit,
+            files,
+            import,
             slots: cfg.slots,
             image_missing,
             web_dir,

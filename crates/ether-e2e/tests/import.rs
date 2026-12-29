@@ -1,7 +1,8 @@
 //! The import of a project from another tool, on a running node: a second
-//! import changes only what is new, the threads are history, and only the
-//! people of the project get in.
+//! import changes only what is new, and the threads are history. Who may import,
+//! and what each route takes, is in the tests of `ether-import`.
 
+use ether::Node;
 use ether_api::import::{Counts, ImportMessage};
 use ether_client::client::Api;
 use ether_client::import::apply::{Options, apply};
@@ -9,14 +10,93 @@ use ether_client::import::{
     Bundle, BundleItem, BundleThread, FORMAT, Head, Note, ProjectInfo, ThreadHead,
 };
 use ether_data::parts::ToolLine;
-use ether_data::types::{AuthorKind, GitHost, ItemState};
+use ether_data::types::{AuthorKind, GitHost, ItemState, WorkItem};
+use ether_testkit::{Client, membership};
+use ether_trust::{ManualWall, OwnerKey};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::tools::{Client, World, s, world, world_with};
+use crate::test_node;
 
 const DAY: u64 = 1_700_000_000_000;
+
+/// A node, Ana who owns the deployment, and her project House with Ben. Rook is
+/// an agent.
+pub struct World {
+    /// The key that lets more nodes into the deployment.
+    pub owner: OwnerKey,
+    pub node: Node,
+    pub ana: Client,
+    ben: Client,
+    /// The cookie of Ana's session.
+    pub session: String,
+    /// What `ether import` of Ana asks with.
+    api: Api,
+    team: String,
+    pub house: String,
+}
+
+pub async fn world(tmp: &TempDir) -> World {
+    world_with(tmp, None).await
+}
+
+/// A node of the deployment of `owner`; `seal` as in the config.
+pub async fn start(tmp: &TempDir, name: &str, owner: &OwnerKey, seal: Option<bool>) -> Node {
+    let dir = tmp.path().join(name);
+    let member = membership(owner, &dir, "dep-1", name);
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
+    cfg.slots = 0;
+    cfg.seal_store = seal;
+    Node::start(&dir, &cfg, Some(member), ManualWall::new(1_800_000_000))
+        .await
+        .expect("node starts")
+}
+
+pub async fn world_with(tmp: &TempDir, seal: Option<bool>) -> World {
+    let owner = OwnerKey::generate();
+    let node = start(tmp, "node-1", &owner, seal).await;
+    let base = format!("http://{}", node.http());
+    let client = || Client::new(&format!("{base}/api/v1"));
+    let (mut ana, mut ben) = (client(), client());
+    let (code, _) = node.app().new_claim(true).await.unwrap();
+    let claim = json!({"code": code, "name": "Ana"});
+    ana.ok("POST", "/claim", Some(claim)).await;
+    let session = ana.header("set-cookie").unwrap();
+    let session = session.split(';').next().unwrap().to_string();
+    let token = session.split_once('=').unwrap().1;
+    let api = Api::new(&base, "test", Some(token.into())).unwrap();
+    let inv = ana.ok("POST", "/invites", None).await;
+    let claim = json!({"code": inv["code"], "name": "Ben"});
+    let b = ben.ok("POST", "/claim", Some(claim)).await;
+    node.sync_people().await.unwrap();
+    ana.ok("PATCH", "/deployment", Some(json!({"mode": "team"})))
+        .await;
+    let echo = json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"});
+    let be = ana.ok("POST", "/backends", Some(echo)).await;
+    let rook = json!({"name": "Rook", "backend": be["id"], "projects": [], "budget_cents": 500});
+    let rook = ana.ok("POST", "/agents", Some(rook)).await;
+    let house =
+        json!({"name": "House", "host": "github", "repo": "acme/house", "agent": rook["id"]});
+    let house = ana.ok("POST", "/projects", Some(house)).await;
+    let add = json!({"add_member": b["id"]});
+    let path = format!("/projects/{}", s(&house["id"]));
+    ana.ok("PATCH", &path, Some(add)).await;
+    World {
+        owner,
+        node,
+        ana,
+        ben,
+        session,
+        api,
+        team: s(&house["space"]),
+        house: s(&house["id"]),
+    }
+}
+
+pub fn s(v: &Value) -> String {
+    v.as_str().unwrap_or_else(|| panic!("no text: {v}")).into()
+}
 
 fn message(id: &str, author: AuthorKind, text: &str, at: u64) -> ImportMessage {
     ImportMessage {
@@ -95,11 +175,6 @@ fn bundle() -> Bundle {
     b
 }
 
-fn api(c: &Client) -> Api {
-    let token = c.cookie.as_ref().unwrap().split_once('=').unwrap().1;
-    Api::new(&c.base, "test", Some(token.into())).unwrap()
-}
-
 fn into(project: &str) -> Options {
     Options {
         project: Some(project.into()),
@@ -130,7 +205,6 @@ async fn view(c: &mut Client, t: &Value) -> Value {
 async fn a_second_import_changes_only_what_is_new() {
     let tmp = TempDir::new().unwrap();
     let mut w: World = world(&tmp).await;
-    let api = api(&w.ana);
     let quiet = &mut |_: &str| {};
     let mut b = bundle();
 
@@ -139,17 +213,17 @@ async fn a_second_import_changes_only_what_is_new() {
         dry_run: true,
         ..into("house")
     };
-    let r = apply(&api, &b, &dry, quiet).await.unwrap();
+    let r = apply(&w.api, &b, &dry, quiet).await.unwrap();
     assert_eq!(r.messages, counts(4, 0, 0));
     assert_eq!((r.files, r.items), (counts(1, 0, 0), counts(1, 0, 0)));
     assert!(listed(&mut w.ana).await.is_empty());
 
-    let r = apply(&api, &b, &into("house"), quiet).await.unwrap();
+    let r = apply(&w.api, &b, &into("house"), quiet).await.unwrap();
     assert_eq!((r.project.as_str(), r.new_project), ("House", false));
     assert_eq!((r.threads, r.messages), (3, counts(4, 0, 0)));
     assert_eq!((r.files, r.items), (counts(1, 0, 0), counts(1, 0, 0)));
     assert!(r.skipped.is_empty(), "{:?}", r.skipped);
-    let r = apply(&api, &b, &into("house"), quiet).await.unwrap();
+    let r = apply(&w.api, &b, &into("house"), quiet).await.unwrap();
     assert_eq!(r.messages, counts(0, 0, 4));
     assert_eq!((r.files, r.items), (counts(0, 0, 1), counts(0, 0, 1)));
 
@@ -161,7 +235,7 @@ async fn a_second_import_changes_only_what_is_new() {
     b.threads[0].messages.push(last);
     b.files.clear();
     b.add_file("f2", "main", "plan.html", DAY + 5, b"<h1>two</h1>".to_vec());
-    let r = apply(&api, &b, &into("house"), quiet).await.unwrap();
+    let r = apply(&w.api, &b, &into("house"), quiet).await.unwrap();
     assert_eq!(r.messages, counts(1, 1, 2));
     assert_eq!(r.files, counts(1, 0, 0));
 
@@ -188,7 +262,9 @@ async fn a_second_import_changes_only_what_is_new() {
         .map(|f| f["version"].as_u64().unwrap())
         .collect();
     assert_eq!(versions, [1, 2]);
-    let items = w.items(&w.house).await;
+    let sp = &w.node.app().spaces;
+    let items = sp.list::<WorkItem>(&w.team, Some(&w.house));
+    let items = items.await.unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].body, "Add it\n\nLabels: ui");
     assert_eq!(items[0].state, ItemState::Doing);
@@ -203,8 +279,7 @@ async fn a_second_import_changes_only_what_is_new() {
 async fn an_imported_thread_is_history() {
     let tmp = TempDir::new().unwrap();
     let mut w = world(&tmp).await;
-    let api = api(&w.ana);
-    apply(&api, &bundle(), &into(&w.house), &mut |_| {})
+    apply(&w.api, &bundle(), &into(&w.house), &mut |_| {})
         .await
         .unwrap();
     let t = &listed(&mut w.ana).await[0];
@@ -221,36 +296,6 @@ async fn an_imported_thread_is_history() {
     assert!(v["run"].is_null());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn only_the_people_of_an_open_project_import() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = world(&tmp).await;
-    let body =
-        json!({"kind": "X", "id": "a", "title": "A", "created": 1, "updated": 1, "messages": []});
-    let at = |p: &str| format!("/projects/{p}/import/threads");
-    let (st, _) = w.ben.send("POST", &at(&w.garden), Some(body.clone())).await;
-    assert_eq!(st, StatusCode::FORBIDDEN);
-    w.ben.ok("POST", &at(&w.house), Some(body.clone())).await;
-    let archive = format!("/projects/{}/archive", w.garden);
-    w.ana.ok("POST", &archive, None).await;
-    let (st, v) = w.ana.send("POST", &at(&w.garden), Some(body)).await;
-    assert_eq!(
-        (st, s(&v["code"])),
-        (StatusCode::CONFLICT, "archived".into())
-    );
-
-    // The bytes must be what the bundle says they are.
-    let mut file = json!({"kind": "X", "id": "f", "thread": "a", "name": "a.txt",
-        "sha256": ether_data::util::sha(b"other"), "created": 1, "content": "aGk="});
-    let files = format!("/projects/{}/import/files", w.house);
-    let (st, _) = w.ben.send("POST", &files, Some(file.clone())).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    // Only an imported thread takes one.
-    file["thread"] = "none".into();
-    let (st, _) = w.ben.send("POST", &files, Some(file)).await;
-    assert_eq!(st, StatusCode::NOT_FOUND);
-}
-
 /// Over the limit of one request, and over the default limit of a body.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_long_session_and_a_large_file_come_whole() {
@@ -263,7 +308,7 @@ async fn a_long_session_and_a_large_file_come_whole() {
         .collect();
     let big: Vec<u8> = (0..4_000_000u32).map(|n| (n % 251) as u8).collect();
     b.add_file("big", "main", "big.bin", DAY, big);
-    let r = apply(&api(&w.ana), &b, &into("House"), &mut |_| {})
+    let r = apply(&w.api, &b, &into("House"), &mut |_| {})
         .await
         .unwrap();
     assert_eq!(r.messages, counts(1_051, 0, 0));
@@ -279,23 +324,22 @@ async fn a_long_session_and_a_large_file_come_whole() {
 async fn an_import_makes_the_project_that_is_not_there() {
     let tmp = TempDir::new().unwrap();
     let w = world(&tmp).await;
-    let api = api(&w.ana);
     let quiet = &mut |_: &str| {};
     let mut b = bundle();
     // A team project acts as an agent.
     let o = Options::default();
-    let e = apply(&api, &b, &o, quiet).await.unwrap_err();
+    let e = apply(&w.api, &b, &o, quiet).await.unwrap_err();
     assert!(e.contains("acts as an agent"), "{e}");
     let o = Options {
         agent: Some("rook".into()),
         ..o
     };
-    let r = apply(&api, &b, &o, quiet).await.unwrap();
+    let r = apply(&w.api, &b, &o, quiet).await.unwrap();
     assert_eq!((r.project.as_str(), r.new_project), ("Palette", true));
-    let r = apply(&api, &b, &o, quiet).await.unwrap();
+    let r = apply(&w.api, &b, &o, quiet).await.unwrap();
     assert!(!r.new_project);
     assert_eq!(r.messages.added, 0);
     b.project.repo = None;
-    let e = apply(&api, &b, &into("Other"), quiet).await.unwrap_err();
+    let e = apply(&w.api, &b, &into("Other"), quiet).await.unwrap_err();
     assert!(e.contains("does not say its repository"), "{e}");
 }

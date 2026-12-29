@@ -23,7 +23,7 @@ none           ether-audit ether-speech ether-supervisor
 
 # The run path.
 runner         ether-sandbox
-runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-testkit
+runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit
 owner          ether-sandbox ether-keys
 # ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
 # models, people and ado_feeds. A connection of ether-connections carries a
@@ -79,9 +79,18 @@ private_feeds  ether-feeds ether-problems ether-sandbox ether-git
 # ether-problems.
 problems       ether-problems ether-models ether-connections ether-identity ether-git
 
+# A file that a run saves: the tool of the run, the end of a quick chat, and
+# another node. The rest is in the tests of ether-files.
+files          ether-files
+
+# The command `ether import apply` against a node: what it writes is in the
+# threads, the files, the work and the search. The rules of each route are in
+# the tests of ether-import.
+import         ether-import ether-client
+
 # The program `ether` on a computer of a person, and where it comes from. What
 # the node decides for a session is in the tests of ether-local-sessions.
-local_session  ether-local-sessions ether-client ether-sandbox ether-git ether-install
+local_session  ether-local-sessions ether-recall ether-client ether-sandbox ether-git ether-install
 get            ether-install ether-release ether-client
 updates        ether-operations ether-install ether-release
 

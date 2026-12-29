@@ -312,7 +312,7 @@ pub async fn put(
         let marked = !is_seed(id) && is_marked(&app, &space, &o.kind, id).await?;
         // A file has bytes too: they go to the bucket, after the checks.
         let id = if o.kind == "savedfile" && is_seed(id) {
-            let (f, bytes) = crate::files::demo(o.data).map_err(bad)?;
+            let (f, bytes) = ether_files::demo(o.data).map_err(bad)?;
             let id = f.file.id.clone();
             files.push((space.clone(), f, bytes));
             id

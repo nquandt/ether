@@ -17,9 +17,8 @@ use axum::extract::{Json, Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use ether::outbox::{
-    self, AddComment, CommentOn, Effect, Hosts, MAX_ATTEMPTS, OpenPr, SpaceIo, backoff,
-};
+use ether::outbox::{self, Effect, Hosts, MAX_ATTEMPTS, SpaceIo, backoff};
+use ether_data::effects::{self, AddComment, CommentOn, OpenPr};
 use ether_data::model::{Cmd, Model, NewEffect, Query as Q};
 use ether_data::types::{ActsAs, EventKind, GitHost, SourceRef};
 use ether_git::ado::Ado;
@@ -474,7 +473,7 @@ fn open_pr(host: GitHost, repo: &str, source: Option<SourceRef>) -> NewEffect {
         work_item: None,
         source,
     };
-    outbox::open_pr(&p, SPACE, T)
+    effects::open_pr(&p, SPACE, T)
 }
 
 /// The effect is in the space, shipped: the command that asked for it is
@@ -640,7 +639,7 @@ async fn a_crash_after_the_call_opens_one_pr_and_posts_one_comment_on_azure_devo
         on: CommentOn::Pr { number: 1 },
         body: "Ana pushed `abc` to this PR.".into(),
     };
-    let fx = outbox::comment(&c, SPACE, "pr:proj/app:ether/notes-abc123".into(), "abc", T);
+    let fx = effects::comment(&c, SPACE, "pr:proj/app:ether/notes-abc123".into(), "abc", T);
     let key = fx.key.clone();
     enqueue(&l3, vec![fx]).await;
     call_then_crash(l3, &fake).await;
@@ -760,8 +759,8 @@ async fn effects_of_one_target_go_in_order_and_one_key_is_one_effect() {
         &l,
         vec![
             open_pr(GitHost::Github, "team/app", None),
-            outbox::comment(&c, SPACE, target.clone(), "sha1", T),
-            outbox::comment(&other, SPACE, "src:issue-9".into(), "x", T),
+            effects::comment(&c, SPACE, target.clone(), "sha1", T),
+            effects::comment(&other, SPACE, "src:issue-9".into(), "x", T),
         ],
     )
     .await;
@@ -770,7 +769,7 @@ async fn effects_of_one_target_go_in_order_and_one_key_is_one_effect() {
         &l,
         vec![
             open_pr(GitHost::Github, "team/app", None),
-            outbox::comment(&c, SPACE, target, "sha1", T),
+            effects::comment(&c, SPACE, target, "sha1", T),
         ],
     )
     .await;
@@ -895,7 +894,7 @@ fn a_comment(host: GitHost, repo: &str, on: CommentOn) -> NewEffect {
         on,
         body: "Ana pushed `abc` to this PR.".into(),
     };
-    outbox::comment(&c, SPACE, format!("pr:{repo}"), "abc", T)
+    effects::comment(&c, SPACE, format!("pr:{repo}"), "abc", T)
 }
 
 /// The markers are public: a stranger can copy one into a comment. Only a

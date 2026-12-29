@@ -1,10 +1,9 @@
 //! Who a run is, and what it may see: read again for each tool call.
 
-use super::registry::Who;
-use super::{Out, no};
-use crate::recall::Reach;
+use crate::{Out, Reach, no};
 use ether_core::facts::Core;
 use ether_data::model::DEPLOYMENT;
+use ether_data::tool_types::Who;
 use ether_data::types::{ActsAs, Agent, Person, Project, Run, Thread, WorkItem};
 
 pub struct Caller {

@@ -1,0 +1,31 @@
+[package]
+name = "ether-files"
+description = "The files that a run saves for people: their versions, their limits and how a browser gets them"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = "0.8"
+data-encoding = "2.11.1"
+ether-api = { path = "../ether-api" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-http = { path = "../ether-http" }
+percent-encoding = "2"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.11.3"
+utoipa = { version = "6", features = ["axum_extras"] }
+utoipa-axum = "0.3.0"
+
+[dev-dependencies]
+ether-lease = { path = "../ether-lease" }
+ether-testkit = { path = "../ether-testkit" }
+futures-util = "0.3.34"
+tokio.workspace = true
+tower = { version = "0.5.3", features = ["util"] }
+
+[lints]
+workspace = true
