@@ -24,6 +24,7 @@
 //! did anything with it; else it stays, as an item of Ether. A read that
 //! fails changes nothing: the page of the project says why it failed.
 
+pub use ether_git::work::{MAX_BODY, MAX_ITEMS, Open, Outside, OutsideComment, column, field};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,7 +40,7 @@ use utoipa_axum::routes;
 use crate::api::{ApiError, Fail, Me, R, S, bad, forbidden, readable_project, writable};
 use crate::app::{App, key_id, now_ms};
 use crate::authors::{clip, one_line};
-use crate::html_text::{escape, to_markdown};
+use crate::html_text::escape;
 use crate::model::{Cmd, NewEffect, insert_cmd, patch_cmd};
 use crate::runner::Host;
 use crate::spaces::{Res, SpaceError};
@@ -52,56 +53,12 @@ pub const CAP_WORK_SOURCE: &str = "work-source/1";
 
 /// The time between two reads of a project's items.
 pub const EVERY_MS: u64 = 2 * 60 * 1000;
-/// The most open items of a project: the ones that changed last. It is also
-/// the most that Azure DevOps gives in one call.
-pub const MAX_ITEMS: usize = 200;
 /// A completed item that nobody in Ether worked on goes away after this.
 const KEEP_DONE_MS: u64 = 14 * 24 * 60 * 60 * 1000;
-/// The longest text that Ether takes of an item.
-const MAX_BODY: usize = 20_000;
 /// A read that takes longer than this did not work.
 const TIME_LIMIT: Duration = Duration::from_secs(60);
 
 // ---- What Azure DevOps says ----
-
-/// An item as Azure DevOps has it now.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Outside {
-    pub number: u64,
-    pub kind: String,
-    pub title: String,
-    pub body: String,
-    pub state: String,
-    pub column: ItemState,
-    pub assigned_to: Option<String>,
-    pub created: u64,
-    pub changed: u64,
-    pub url: String,
-}
-
-/// The open items that fit, and whether there are more.
-pub struct Open {
-    pub items: Vec<Outside>,
-    pub more: bool,
-}
-
-/// The column of a state category of Azure DevOps. A state of a category that
-/// Ether does not know (or could not read) goes by its usual name.
-pub fn column(category: Option<&str>, state: &str) -> ItemState {
-    match category {
-        Some("Proposed") => return ItemState::Todo,
-        Some("InProgress") => return ItemState::Doing,
-        Some("Resolved") => return ItemState::Review,
-        Some("Completed" | "Removed") => return ItemState::Done,
-        _ => {}
-    }
-    match state.to_lowercase().as_str() {
-        "new" | "to do" | "proposed" | "approved" => ItemState::Todo,
-        "resolved" => ItemState::Review,
-        "closed" | "done" | "completed" | "removed" => ItemState::Done,
-        _ => ItemState::Doing,
-    }
-}
 
 /// The state that the board shows. Azure DevOps says when an item is done;
 /// Ether knows that a thread works on it, and that a PR waits.
@@ -528,16 +485,6 @@ pub(crate) fn comment_effect(p: &Project, i: &WorkItem, c: &WorkComment) -> Opti
     ))
 }
 
-/// A comment of the item in Azure DevOps.
-#[derive(Clone, Debug, Serialize, ToSchema)]
-pub struct OutsideComment {
-    pub id: u64,
-    pub author_name: String,
-    /// Markdown.
-    pub body: String,
-    pub created: u64,
-}
-
 /// The words of a text, to see that two texts are one comment.
 fn words(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -707,11 +654,6 @@ pub(crate) fn routes() -> OpenApiRouter<Arc<App>> {
 
 /// Why a person cannot change the title, the text or the state of a copy.
 pub const CHANGE_THERE: &str = "this item comes from Azure DevOps: change its title, text and state there. Ether shows the change in a few minutes, or at once with \"Read now\" in the settings of the project";
-
-/// Text of a field of an item, not longer than Ether takes.
-pub(crate) fn field(v: &Value) -> String {
-    clip(&to_markdown(v.as_str().unwrap_or_default()), MAX_BODY).to_string()
-}
 
 #[cfg(test)]
 mod tests {

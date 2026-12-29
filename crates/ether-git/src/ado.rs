@@ -1,6 +1,6 @@
 //! The Azure DevOps adapter, behind the same calls as GitHub. A project's
 //! repository is `project/repo` in the connection's organization, or
-//! `organization/project/repo` ([`crate::connections`] chooses the connection
+//! `organization/project/repo` (`ether::connections` chooses the connection
 //! by the organization).
 //!
 //! Two ways to sign in, the same for REST and for Git over HTTPS:
@@ -10,7 +10,7 @@
 //! - Microsoft Entra (`Bearer`, an Entra token for the Azure DevOps
 //!   resource), for a deployment with Entra sign-in: no secret is stored,
 //!   and the token is the run's acting identity's (an agent's Agent ID
-//!   agent user, or the person). See [`crate::identity`].
+//!   agent user, or the person). See `ether::identity`.
 //!
 //! On the Git route a repository is `<org URL without the scheme>/<project>/<repo>`,
 //! for example `dev.azure.com/acme/web/app` for
@@ -20,14 +20,15 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
-use crate::api::Repo;
-use crate::authors::{Author, Decision, Vote, clip};
-use crate::config::GitHosts;
+use crate::events::HostEvent;
+use crate::events::{Author, Decision, Vote, clip};
 use crate::github::{
     CheckSummary, Comment, GhError, Pull, PullBase, PullHead, PullRepo, ReviewComment, Reviews,
 };
-use crate::triggers::{HostEvent, iso_of, ms_of_iso};
-use crate::types::{EventKind, GitAuth, GitConn};
+use crate::hosts::GitHosts;
+use crate::hosts::Repo;
+use ether_data::types::{EventKind, GitAuth, GitConn};
+use ether_data::util::{iso_of, ms_of_iso};
 
 pub struct Ado {
     org: String,
@@ -38,7 +39,7 @@ pub struct Ado {
     /// The clone base: the organization URL, or the configured one.
     git: String,
     /// Hears whether the host takes the token.
-    ear: Option<crate::problems::Ear>,
+    ear: Option<crate::hosts::Ear>,
 }
 
 type Res<T> = Result<T, GhError>;
@@ -91,7 +92,7 @@ impl Ado {
     }
 
     /// The `Authorization` header value of a call with `token`.
-    pub(crate) fn authorization(&self, token: &str) -> String {
+    pub fn authorization(&self, token: &str) -> String {
         if self.bearer {
             format!("Bearer {token}")
         } else {
@@ -101,7 +102,7 @@ impl Ado {
     }
 
     /// Tells `ear` whether the host takes the token.
-    pub(crate) fn heard_by(mut self, ear: crate::problems::Ear) -> Self {
+    pub fn heard_by(mut self, ear: crate::hosts::Ear) -> Self {
         self.ear = Some(ear);
         self
     }
@@ -117,7 +118,7 @@ impl Ado {
         let resp = req.send().await.map_err(|e| GhError(e.to_string()))?;
         let status = resp.status();
         if let Some(ear) = &self.ear {
-            ear.status(status.as_u16());
+            ear(status.as_u16());
         }
         let text = resp.text().await.map_err(|e| GhError(e.to_string()))?;
         if !status.is_success() {
@@ -284,7 +285,7 @@ impl Ado {
     /// The organization URL: the base of the REST API.
     /// Tells the accounts of two tokens apart, without the token.
     pub fn who(&self) -> String {
-        crate::app::sha256_hex(&self.token)[..16].into()
+        ether_data::util::sha256_hex(&self.token)[..16].into()
     }
 
     /// The clone URL that a sandbox uses through the egress layer: the
@@ -366,7 +367,7 @@ impl Ado {
             .collect())
     }
 
-    /// Opens a PR (no lookup first: see [`crate::outbox`]).
+    /// Opens a PR (no lookup first: see `ether::outbox`).
     pub async fn create_pull(
         &self,
         repo: &str,
@@ -471,7 +472,7 @@ impl Ado {
         &self,
         project: &str,
         id: u64,
-    ) -> Res<Vec<(crate::work_source::OutsideComment, bool)>> {
+    ) -> Res<Vec<(crate::work::OutsideComment, bool)>> {
         let p = seg(last_of(project));
         let url = format!(
             "{}/{p}/_apis/wit/workItems/{id}/comments?$top=200&{WIT_COMMENTS}",
@@ -483,7 +484,7 @@ impl Ado {
             .filter(|c| c["isDeleted"].as_bool() != Some(true))
             .map(|c| {
                 let text = c["text"].as_str().unwrap_or_default();
-                let one = crate::work_source::OutsideComment {
+                let one = crate::work::OutsideComment {
                     id: c["id"].as_u64().or(c["commentId"].as_u64()).unwrap_or(0),
                     author_name: c["createdBy"]["displayName"]
                         .as_str()
@@ -542,8 +543,8 @@ impl Ado {
         area: Option<&str>,
         tag: Option<&str>,
         kinds: &WorkKinds,
-    ) -> Res<crate::work_source::Open> {
-        let most = crate::work_source::MAX_ITEMS;
+    ) -> Res<crate::work::Open> {
+        let most = crate::work::MAX_ITEMS;
         let url = format!(
             "{}/{}/_apis/wit/wiql?$top={}&{V}",
             self.org,
@@ -561,8 +562,8 @@ impl Ado {
         let more = ids.len() > most;
         ids.truncate(most);
         let mut items = self.work_by_number(project, &ids, kinds).await?;
-        items.retain(|i| i.column != crate::types::ItemState::Done);
-        Ok(crate::work_source::Open { items, more })
+        items.retain(|i| i.column != ether_data::types::ItemState::Done);
+        Ok(crate::work::Open { items, more })
     }
 
     /// The work items with these numbers. One that is gone, or that Ether
@@ -572,7 +573,7 @@ impl Ado {
         project: &str,
         ids: &[u64],
         kinds: &WorkKinds,
-    ) -> Res<Vec<crate::work_source::Outside>> {
+    ) -> Res<Vec<crate::work::Outside>> {
         let p = seg(last_of(project));
         let mut out = Vec::new();
         for part in ids.chunks(200) {
@@ -698,7 +699,7 @@ impl Ado {
     }
 
     /// The comments of the PR threads, and the votes of the reviewers, from
-    /// anybody: [`crate::authors::judge`] keeps the trusted ones.
+    /// anybody: `ether::authors::judge` keeps the trusted ones.
     pub async fn reviews(&self, repo: &str, number: u64) -> Res<Reviews> {
         let url = self.api(repo, &format!("pullrequests/{number}/threads?{V}"));
         let v = self.call(reqwest::Method::GET, &url, None).await?;
@@ -914,8 +915,8 @@ fn open_work_query(area: Option<&str>, tag: Option<&str>, kinds: &WorkKinds) -> 
 }
 
 /// A work item of a list; none for one that Azure DevOps left out.
-fn outside(w: &Value, web: &str, kinds: &WorkKinds) -> Option<crate::work_source::Outside> {
-    use crate::work_source::{column, field};
+fn outside(w: &Value, web: &str, kinds: &WorkKinds) -> Option<crate::work::Outside> {
+    use crate::work::{column, field};
     let number = w["id"].as_u64()?;
     let f = &w["fields"];
     let text = |k: &str| f[k].as_str().unwrap_or_default().to_string();
@@ -937,10 +938,10 @@ fn outside(w: &Value, web: &str, kinds: &WorkKinds) -> Option<crate::work_source
         .collect();
     let category = kinds.states.get(&(kind.clone(), state.clone()));
     let at = |k: &str| f[k].as_str().and_then(ms_of_iso).unwrap_or(0);
-    Some(crate::work_source::Outside {
+    Some(crate::work::Outside {
         number,
         column: column(category.map(String::as_str), &state),
-        title: crate::authors::one_line(&text("System.Title")),
+        title: crate::events::one_line(&text("System.Title")),
         body: body.join("\n\n"),
         assigned_to: f["System.AssignedTo"]["displayName"]
             .as_str()
@@ -1193,8 +1194,8 @@ pub fn public_org(org: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authors::review_state;
-    use crate::types::ReviewState;
+    use crate::events::review_state;
+    use ether_data::types::ReviewState;
 
     fn vote_state(list: &[i64]) -> ReviewState {
         let list: Vec<Value> = list

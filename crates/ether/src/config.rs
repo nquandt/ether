@@ -1,6 +1,7 @@
 //! The node config, kept in `config.json` in the data folder.
 
 pub use ether_data::parts::GitLimits;
+pub use ether_git::hosts::GitHosts;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -363,97 +364,6 @@ impl CopilotHosts {
     /// A fixed Copilot API base, if set.
     pub fn api(&self) -> Option<String> {
         GitHosts::pick(&self.api, "ETHER_COPILOT_API")
-    }
-}
-
-/// The addresses of the Git hosts, for a test or a self-hosted host, and the
-/// Azure DevOps organization of a deployment. Each one falls back to its
-/// environment variable (`ETHER_GITHUB_API`, `ETHER_GITHUB_GIT`,
-/// `ETHER_GITHUB_FILES`, `ETHER_ADO_GIT`, `ETHER_ADO_PKGS`,
-/// `ETHER_ADO_ORG`), then to the public host. Who signs in
-/// to Azure DevOps is not here: the run's acting identity decides (see
-/// [`crate::identity`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GitHosts {
-    /// The GitHub REST API base, for example `https://api.github.com`.
-    #[serde(default)]
-    pub github_api: Option<String>,
-    /// The base of GitHub clone URLs: `{base}/{owner}/{repo}.git`.
-    #[serde(default)]
-    pub github_git: Option<String>,
-    /// The base of Azure DevOps clone URLs in place of the organization URL:
-    /// `{base}/{project}/_git/{repo}`. The REST API is the connection's
-    /// organization URL.
-    #[serde(default)]
-    pub ado_git: Option<String>,
-    /// The base of GitHub's file hosts for public reads, in place of
-    /// `https://<host>`: `{base}/{host}/...` (a test, a mirror).
-    #[serde(default)]
-    pub github_files: Option<String>,
-    /// The base of the Azure Artifacts hosts and their storage, in place of
-    /// `https://<host>`: `{base}/{host}/...` (a test).
-    #[serde(default)]
-    pub ado_pkgs: Option<String>,
-    /// The Azure DevOps organization URL of the deployment
-    /// (`https://dev.azure.com/<org>`): the default of a Microsoft Entra
-    /// connection.
-    #[serde(default)]
-    pub ado_org: Option<String>,
-}
-
-impl GitHosts {
-    fn pick(v: &Option<String>, var: &str) -> Option<String> {
-        v.clone()
-            .or_else(|| std::env::var(var).ok())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.trim_end_matches('/').to_string())
-    }
-
-    pub fn github_api(&self) -> String {
-        Self::pick(&self.github_api, "ETHER_GITHUB_API")
-            .unwrap_or_else(|| "https://api.github.com".into())
-    }
-
-    pub fn github_git(&self) -> String {
-        Self::pick(&self.github_git, "ETHER_GITHUB_GIT")
-            .unwrap_or_else(|| "https://github.com".into())
-    }
-
-    /// Where the node calls a public URL of GitHub.
-    pub(crate) fn github_url(&self, public: &reqwest::Url) -> String {
-        let host = public.host_str().unwrap_or_default();
-        let base = match host {
-            crate::egress_gw::GITHUB => self.github_git(),
-            crate::egress_gw::GITHUB_API => self.github_api(),
-            _ => match Self::pick(&self.github_files, "ETHER_GITHUB_FILES") {
-                Some(b) => format!("{b}/{host}"),
-                None => format!("https://{host}"),
-            },
-        };
-        let q = public.query().map(|q| format!("?{q}")).unwrap_or_default();
-        format!("{base}{}{q}", public.path())
-    }
-
-    /// Where the node calls a public URL of Azure Artifacts or its storage.
-    pub(crate) fn ado_pkgs_url(&self, public: &reqwest::Url) -> String {
-        match Self::pick(&self.ado_pkgs, "ETHER_ADO_PKGS") {
-            Some(b) => {
-                let q = public.query().map(|q| format!("?{q}")).unwrap_or_default();
-                let host = public.host_str().unwrap_or_default();
-                format!("{b}/{host}{}{q}", public.path())
-            }
-            None => public.to_string(),
-        }
-    }
-
-    /// The clone base of Azure DevOps, if it is not the organization URL.
-    pub fn ado_git(&self) -> Option<String> {
-        Self::pick(&self.ado_git, "ETHER_ADO_GIT")
-    }
-
-    /// The deployment's Azure DevOps organization URL, if set.
-    pub fn ado_org(&self) -> Option<String> {
-        Self::pick(&self.ado_org, "ETHER_ADO_ORG")
     }
 }
 

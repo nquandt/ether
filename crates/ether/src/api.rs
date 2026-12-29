@@ -4,6 +4,7 @@
 //! Every node serves the same API. A request for a space that another node
 //! leads goes to that node over iroh (see [`crate::spaces`]).
 
+pub use ether_git::hosts::Repo;
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -3260,13 +3261,6 @@ async fn delete_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> Result<
     }
     app.problems.wake();
     Ok(StatusCode::NO_CONTENT)
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Repo {
-    pub full_name: String,
-    pub default_branch: String,
-    pub private: bool,
 }
 
 #[utoipa::path(get, path = "/git/{id}/repos", tag = "git", params(("id" = String, Path)),

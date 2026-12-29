@@ -18,6 +18,7 @@
 //! that fails gives [`Verdict::Unknown`], which is not trusted, is not kept
 //! and is asked again later.
 
+pub use ether_git::events::{Author, Decision, Vote, clip, one_line, review_state};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,37 +40,6 @@ pub const UNTRUSTED_MS: u64 = 30 * 60 * 1000;
 const MAX_FAILS: usize = 5;
 /// The kept answers of a node, at most.
 const MAX_KEPT: usize = 10_000;
-
-/// The account on the Git host that wrote something.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Author {
-    /// The GitHub login, or the Azure DevOps unique name (the sign-in name).
-    pub login: String,
-    /// The Azure DevOps identity ID; empty on GitHub.
-    pub id: String,
-    pub bot: bool,
-}
-
-impl Author {
-    /// From a GitHub `user` (null for a deleted account).
-    pub fn github(user: &serde_json::Value) -> Author {
-        let login = user["login"].as_str().unwrap_or_default().to_string();
-        Author {
-            bot: user["type"].as_str() == Some("Bot") || login.ends_with("[bot]"),
-            login,
-            id: String::new(),
-        }
-    }
-
-    /// From an Azure DevOps identity (`createdBy`, `author`, a reviewer).
-    pub fn ado(identity: &serde_json::Value) -> Author {
-        Author {
-            login: identity["uniqueName"].as_str().unwrap_or_default().into(),
-            id: identity["id"].as_str().unwrap_or_default().into(),
-            bot: false,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -289,39 +259,6 @@ impl<'a> Check<'a> {
 
 // ---- The reviews of a PR ----
 
-/// A reviewer's decision on a PR.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Vote {
-    Approve,
-    Changes,
-    /// Takes back the reviewer's earlier decision.
-    Dismiss,
-}
-
-#[derive(Clone, Debug)]
-pub struct Decision {
-    pub by: Author,
-    pub vote: Vote,
-}
-
-/// The review decision from the decisions in the order they were given: the
-/// latest one of each reviewer counts, and any request for changes wins over
-/// approvals.
-pub fn review_state(decisions: &[Decision]) -> ReviewState {
-    let mut latest: Vec<&Decision> = Vec::new();
-    for d in decisions {
-        latest.retain(|x| x.by != d.by);
-        latest.push(d);
-    }
-    if latest.iter().any(|d| d.vote == Vote::Changes) {
-        ReviewState::ChangesRequested
-    } else if latest.iter().any(|d| d.vote == Vote::Approve) {
-        ReviewState::Approved
-    } else {
-        ReviewState::None
-    }
-}
-
 /// The reviews of a PR after the check of their authors.
 #[derive(Debug)]
 pub struct Judged {
@@ -396,20 +333,6 @@ pub fn as_data(text: &str) -> String {
     )
 }
 
-/// At most `max` bytes of `s`, cut between two characters.
-pub fn clip(s: &str, max: usize) -> &str {
-    let mut n = s.len().min(max);
-    while !s.is_char_boundary(n) {
-        n -= 1;
-    }
-    &s[..n]
-}
-
-/// A name from outside on one line, with no control characters.
-pub fn one_line(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).take(100).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,13 +357,5 @@ mod tests {
         assert!(a.ends_with(&end));
         assert_eq!(a.matches(&end).count(), 1);
         assert_ne!(as_data("x"), as_data("x"));
-    }
-
-    #[test]
-    fn a_cut_never_splits_a_character() {
-        assert_eq!(clip("abc", 10), "abc");
-        assert_eq!(clip("a\u{e9}", 2), "a");
-        assert_eq!(clip("a\u{e9}", 3), "a\u{e9}");
-        assert_eq!(one_line("bui\nld"), "build");
     }
 }

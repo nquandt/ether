@@ -44,6 +44,7 @@ flate2 = "1.1.11"
 ether-aca = { path = "../ether-aca" }
 ether-bucket = { path = "../ether-bucket" }
 ether-data = { path = "../ether-data" }
+ether-git = { path = "../ether-git" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-os = { path = "../ether-os" }

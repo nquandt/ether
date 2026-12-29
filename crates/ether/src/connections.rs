@@ -101,7 +101,7 @@ pub async fn git_conn(
         GitHost::Github => Host::Github(
             Github::new(&app.git_hosts, &token)
                 .acting_as(&conn.login)
-                .heard_by(ear),
+                .heard_by(ear.hears()),
         ),
         GitHost::AzureDevops => {
             let ado = crate::ado::Ado::for_conn(&app.git_hosts, &conn, &token);
@@ -109,7 +109,7 @@ pub async fn git_conn(
             // says nothing about the connection.
             Host::Ado(match conn.auth {
                 GitAuth::Entra => ado,
-                _ => ado.heard_by(ear),
+                _ => ado.heard_by(ear.hears()),
             })
         }
     };
