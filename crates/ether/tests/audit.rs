@@ -2,12 +2,153 @@
 //! long the records stay. The records are put in the store as a gateway
 //! writes them; no run starts.
 
-use crate::offboard::{Client, World, id_of, me, project, team};
 use ether::Node;
 use ether::audit;
 use ether_data::types::*;
+use ether_mesh::node_id;
+use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use crate::test_node;
+
+const T0: u64 = 1_800_000_000;
+
+struct Client {
+    http: reqwest::Client,
+    base: String,
+    cookie: Option<String>,
+}
+
+impl Client {
+    fn new(node: &Node) -> Self {
+        Client {
+            http: reqwest::Client::new(),
+            base: format!("http://{}", node.http()),
+            cookie: None,
+        }
+    }
+
+    async fn send(&mut self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let url = format!("{}/api/v1{path}", self.base);
+        let mut req = self.http.request(method.parse().unwrap(), url);
+        if let Some(c) = &self.cookie {
+            req = req.header("cookie", c);
+        }
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let resp = req.send().await.unwrap();
+        if let Some(c) = resp.headers().get("set-cookie") {
+            let c = c.to_str().unwrap();
+            self.cookie = Some(c.split(';').next().unwrap().to_string());
+        }
+        let status = resp.status();
+        let text = resp.text().await.unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    /// The content type, the content disposition and the text of a file.
+    async fn file(&self, path: &str) -> (String, String, String) {
+        let url = format!("{}/api/v1{path}", self.base);
+        let cookie = self.cookie.clone().unwrap_or_default();
+        let r = self.http.get(url).header("cookie", cookie);
+        let r = r.send().await.unwrap().error_for_status().unwrap();
+        let h = |n: &str| r.headers()[n].to_str().unwrap().to_string();
+        let (kind, name) = (h("content-type"), h("content-disposition"));
+        (kind, name, r.text().await.unwrap())
+    }
+
+    async fn ok(&mut self, method: &str, path: &str, body: Option<Value>) -> Value {
+        let (s, v) = self.send(method, path, body).await;
+        assert!(s.is_success(), "{method} {path}: {s} {v}");
+        v
+    }
+}
+
+struct World {
+    tmp: TempDir,
+    owner: OwnerKey,
+    trust: TrustRoot,
+}
+
+impl World {
+    fn new() -> Self {
+        let owner = OwnerKey::generate();
+        let trust = TrustRoot {
+            deployment: "dep-1".into(),
+            owners: vec![owner.id()],
+        };
+        World {
+            tmp: TempDir::new().unwrap(),
+            owner,
+            trust,
+        }
+    }
+
+    async fn start(&self, name: &str) -> Node {
+        let dir = self.tmp.path().join(name);
+        let id = node_id(&dir).unwrap().to_string();
+        let body = CertBody::new("dep-1", &id, name, Spaces::All, T0);
+        let member = Membership {
+            trust: self.trust.clone(),
+            cert: self.owner.certify(&body),
+        };
+        let mut cfg = test_node::config(self.tmp.path().join("referee"), vec!["default".into()]);
+        cfg.slots = 0;
+        Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
+            .await
+            .expect("node starts")
+    }
+}
+
+/// Ana claims (the owner), Ben is invited; a team with a shared model and an
+/// agent.
+async fn team(node: &Node) -> (Client, Client, Value) {
+    let mut ana = Client::new(node);
+    let (code, _) = node.app().new_claim(true).await.unwrap();
+    ana.ok("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
+        .await;
+    let inv = ana.ok("POST", "/invites", None).await;
+    let mut ben = Client::new(node);
+    ben.ok(
+        "POST",
+        "/claim",
+        Some(json!({"code": inv["code"], "name": "Ben"})),
+    )
+    .await;
+    ana.ok("PATCH", "/deployment", Some(json!({"mode": "team"})))
+        .await;
+    let be = ana
+        .ok(
+            "POST",
+            "/backends",
+            Some(json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"})),
+        )
+        .await;
+    let agent = ana
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({"name": "Rook", "backend": be["id"], "projects": [], "budget_cents": 500})),
+        )
+        .await;
+    (ana, ben, agent)
+}
+
+fn id_of(v: &Value) -> String {
+    v["id"].as_str().unwrap().to_string()
+}
+
+async fn me(c: &mut Client) -> Value {
+    c.ok("GET", "/me", None).await["person"].clone()
+}
+
+async fn project(c: &mut Client, name: &str, agent: &str) -> String {
+    let body = json!({"name": name, "host": "github", "repo": format!("acme/{}", name.to_lowercase()), "agent": agent});
+    id_of(&c.ok("POST", "/projects", Some(body)).await)
+}
 
 /// A run of `project` with its thread, and one record of each kind at the
 /// times `at`, `at + 1` and `at + 2`. The Git call was refused.

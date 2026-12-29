@@ -57,6 +57,7 @@ ether-mesh = { path = "../ether-mesh" }
 ether-local-sessions = { path = "../ether-local-sessions" }
 ether-models = { path = "../ether-models" }
 ether-notifications = { path = "../ether-notifications" }
+ether-people = { path = "../ether-people" }
 ether-os = { path = "../ether-os" }
 ether-sandbox = { path = "../ether-sandbox" }
 ether-sign-in = { path = "../ether-sign-in" }
@@ -91,6 +92,7 @@ ether-mesh = { path = "../ether-mesh" }
 ether-models = { path = "../ether-models", features = ["testing"] }
 ether-nodekit = { path = "../ether-nodekit" }
 ether-notifications = { path = "../ether-notifications", features = ["testing"] }
+ether-people = { path = "../ether-people", features = ["testing"] }
 ether-store = { version = "0.1.0", path = "../ether-store" }
 ether-supervisor = { path = "../ether-supervisor" }
 ether-testkit = { path = "../ether-testkit" }

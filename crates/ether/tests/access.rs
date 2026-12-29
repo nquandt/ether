@@ -1,5 +1,4 @@
-//! Access in V1: project membership, the agent's projects, the personal
-//! space opt-in, and the person's own proof on a forwarded request.
+//! Access in V1: project membership, and the agent's projects.
 //!
 //! Local only: direct addresses, a folder referee in a temp folder, a manual
 //! wall clock for certificates, and no run slots (no run starts, so no
@@ -8,7 +7,7 @@
 
 use ether::Node;
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::{Deployment, Person};
+use ether_data::types::Deployment;
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -23,8 +22,6 @@ struct Client {
     http: reqwest::Client,
     base: String,
     cookie: Option<String>,
-    /// The last answer came from the leader, whole.
-    forwarded: bool,
 }
 
 impl Client {
@@ -33,7 +30,6 @@ impl Client {
             http: reqwest::Client::new(),
             base: format!("http://{}", node.http()),
             cookie: None,
-            forwarded: false,
         }
     }
 
@@ -42,7 +38,6 @@ impl Client {
             http: reqwest::Client::new(),
             base: format!("http://{}", node.http()),
             cookie: self.cookie.clone(),
-            forwarded: false,
         }
     }
 
@@ -60,7 +55,6 @@ impl Client {
             let c = c.to_str().unwrap();
             self.cookie = Some(c.split(';').next().unwrap().to_string());
         }
-        self.forwarded = resp.headers().contains_key("ether-forwarded");
         let status = resp.status();
         let text = resp.text().await.unwrap();
         (status, serde_json::from_str(&text).unwrap_or(Value::Null))
@@ -406,243 +400,6 @@ async fn a_run_starts_only_for_a_project_of_the_agent() {
     assert_eq!(view["run"]["acts_as"]["agent"], agent["id"]);
 
     node.stop().await;
-}
-
-/// Starts the second node, and makes one request through it, so each node
-/// knows the other as a peer.
-async fn second(w: &World, c: &Client) -> Node {
-    let b = w.start("node-b").await;
-    let mut via_b = c.on(&b);
-    via_b.ok("GET", "/me", None).await;
-    assert!(via_b.forwarded);
-    b
-}
-
-/// The node of `c`'s request, by the Nodes page: (this node's ID, the other
-/// node's ID).
-async fn node_ids(c: &mut Client) -> (String, String) {
-    let v = c.ok("GET", "/nodes", None).await;
-    let list = v["nodes"].as_array().unwrap();
-    let this = list.iter().find(|n| n["this_node"] == true).unwrap();
-    let other = list.iter().find(|n| n["this_node"] == false).unwrap();
-    (
-        this["id"].as_str().unwrap().to_string(),
-        other["id"].as_str().unwrap().to_string(),
-    )
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn only_an_opted_in_node_holds_a_personal_space() {
-    let w = World::new();
-    let a = w.start("node-a").await;
-    let (mut ana, mut ben, _) = team(&a).await;
-    let b = second(&w, &ana).await;
-    let me = ana.ok("GET", "/me", None).await;
-    let space = me["person"]["space"].as_str().unwrap().to_string();
-    let (a_id, b_id) = node_ids(&mut ana).await;
-    // The first owner claimed on A: A holds her space.
-    assert_eq!(me["person"]["space_nodes"], json!([a_id]));
-
-    a.sync_people().await.unwrap();
-    b.sync_people().await.unwrap();
-    assert!(a.app().spaces.leads(&space));
-    assert_eq!(
-        b.app().spaces.leader_of(&space),
-        None,
-        "B takes no part in the lease of a space that it may not hold"
-    );
-
-    // Through B, her personal threads still work: B sends them to A.
-    let mut ana_b = ana.on(&b);
-    let t = ana_b
-        .ok("POST", "/threads", Some(json!({"text": "Tidy the README"})))
-        .await;
-    assert_eq!(t["thread"]["space"], json!(space));
-    let id = t["thread"]["id"].as_str().unwrap();
-    let v = ana_b
-        .ok("GET", &format!("/s/{space}/threads/{id}"), None)
-        .await;
-    assert!(ana_b.forwarded, "A served it");
-    assert_eq!(v["thread"]["title"], "Tidy the README");
-    b.sync_people().await.unwrap();
-    assert!(!b.app().spaces.leads(&space));
-    assert_eq!(b.app().spaces.leader_of(&space), None);
-
-    // Ben opted no node in yet: no node holds his space.
-    let (s, v) = ben
-        .send("POST", "/threads", Some(json!({"text": "Mine"})))
-        .await;
-    assert_eq!(s, StatusCode::CONFLICT, "{v}");
-    assert_eq!(v["code"], "no_space_node");
-    let p = ben
-        .ok("PUT", &format!("/me/space-nodes/{b_id}"), None)
-        .await;
-    assert_eq!(p["space_nodes"], json!([b_id]));
-    let (s, _) = ben.send("PUT", "/me/space-nodes/n-unknown", None).await;
-    assert_eq!(s, StatusCode::NOT_FOUND);
-    let (s, _) = ben
-        .send("DELETE", &format!("/me/space-nodes/{b_id}"), None)
-        .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "the last node stays");
-    a.sync_people().await.unwrap();
-    b.sync_people().await.unwrap();
-    let ben_space = p["space"].as_str().unwrap().to_string();
-    assert!(b.app().spaces.leads(&ben_space));
-    assert_eq!(a.app().spaces.leader_of(&ben_space), None);
-    let mut ben_b = ben.on(&b);
-    ben_b
-        .ok("POST", "/threads", Some(json!({"text": "Mine"})))
-        .await;
-
-    // Ana opts B in too: B follows her space.
-    ana.ok("PUT", &format!("/me/space-nodes/{b_id}"), None)
-        .await;
-    b.sync_people().await.unwrap();
-    assert_eq!(b.app().spaces.leader_of(&space), Some(a_id.clone()));
-    // And takes B back out: B leaves the lease.
-    ana.ok("DELETE", &format!("/me/space-nodes/{b_id}"), None)
-        .await;
-    b.sync_people().await.unwrap();
-    assert_eq!(b.app().spaces.leader_of(&space), None);
-    assert!(a.app().spaces.leads(&space));
-
-    b.stop().await;
-    a.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_upgrade_keeps_the_owners_space_where_it_is() {
-    let w = World::new();
-    let a = w.start("node-a").await;
-    let (mut ana, _, _) = team(&a).await;
-    let b = second(&w, &ana).await;
-    let me = ana.ok("GET", "/me", None).await;
-    let pid = me["person"]["id"].as_str().unwrap().to_string();
-    let space = me["person"]["space"].as_str().unwrap().to_string();
-    let t = ana
-        .ok(
-            "POST",
-            "/threads",
-            Some(json!({"text": "Before the upgrade"})),
-        )
-        .await;
-    let th = t["thread"]["id"].as_str().unwrap().to_string();
-    assert!(a.app().spaces.leads(&space));
-
-    // A person from before the opt-in: no list. The theme goes in the same
-    // write and shows that it is there; the list itself is not read here,
-    // because the node's own timer may have recorded the node already.
-    a.app()
-        .spaces
-        .patch::<Person>(
-            DEPLOYMENT,
-            &pid,
-            json!({"space_nodes": null, "theme": "dark"}),
-        )
-        .await
-        .unwrap();
-    let me = ana.ok("GET", "/me", None).await;
-    assert_eq!(me["person"]["theme"], "dark");
-
-    // The node that leads the space records itself, once; the other node
-    // then leaves the space.
-    b.sync_people().await.unwrap();
-    a.sync_people().await.unwrap();
-    b.sync_people().await.unwrap();
-    let (a_id, _) = node_ids(&mut ana).await;
-    let me = ana.ok("GET", "/me", None).await;
-    assert_eq!(me["person"]["space_nodes"], json!([a_id]));
-    assert!(a.app().spaces.leads(&space));
-    assert_eq!(b.app().spaces.leader_of(&space), None);
-
-    // Her space works as before, also through B.
-    let v = ana
-        .ok("GET", &format!("/s/{space}/threads/{th}"), None)
-        .await;
-    assert_eq!(v["thread"]["title"], "Before the upgrade");
-    let mut ana_b = ana.on(&b);
-    ana_b
-        .ok(
-            "POST",
-            "/threads",
-            Some(json!({"text": "After the upgrade"})),
-        )
-        .await;
-    let list = ana.ok("GET", "/threads", None).await;
-    assert_eq!(list.as_array().unwrap().len(), 2);
-
-    b.stop().await;
-    a.stop().await;
-}
-
-/// A forwarded request as a follower sends it, straight on the mesh: the
-/// leader's answer head.
-async fn forward(from: &Node, to: &Node, env: Value) -> Value {
-    let raw = serde_json::to_vec(&env).unwrap();
-    let (head, _) = from
-        .mesh()
-        .http_call(to.mesh().id(), raw, false)
-        .await
-        .expect("the call goes through");
-    serde_json::from_slice(&head).unwrap()
-}
-
-fn envelope(person_or_proof: Value) -> Value {
-    let mut env = json!({
-        "space": "deployment",
-        "method": "PATCH",
-        "uri": "/me",
-        "headers": [["content-type", "application/json"]],
-        "body": serde_json::to_vec(&json!({"name": "Mallory"})).unwrap(),
-    });
-    env.as_object_mut()
-        .unwrap()
-        .extend(person_or_proof.as_object().unwrap().clone());
-    env
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_forwarded_write_needs_the_persons_own_proof() {
-    let w = World::new();
-    let a = w.start("node-a").await;
-    let (mut ana, _, _) = team(&a).await;
-    let b = second(&w, &ana).await;
-    let me = ana.ok("GET", "/me", None).await;
-    let pid = me["person"]["id"].as_str().unwrap().to_string();
-
-    // A node that names a person (as followers did before) gets no run on
-    // the leader.
-    let head = forward(&b, &a, envelope(json!({"person": pid}))).await;
-    assert_eq!(head["moved"], true, "{head}");
-    // A forged or empty proof is refused.
-    for proof in ["forged", ""] {
-        let head = forward(&b, &a, envelope(json!({"proof": proof}))).await;
-        assert_eq!(head["status"], 401, "{proof}: {head}");
-    }
-    let me = ana.ok("GET", "/me", None).await;
-    assert_eq!(me["person"]["name"], "Ana", "no write was made");
-
-    // The person's own session works, straight and through B, which sends
-    // it whole.
-    let token = ana
-        .cookie
-        .as_deref()
-        .unwrap()
-        .split_once('=')
-        .unwrap()
-        .1
-        .to_string();
-    let head = forward(&b, &a, envelope(json!({"proof": token}))).await;
-    assert_eq!(head["status"], 200, "{head}");
-    let me = ana.ok("GET", "/me", None).await;
-    assert_eq!(me["person"]["name"], "Mallory");
-    let mut ana_b = ana.on(&b);
-    ana_b.ok("PATCH", "/me", Some(json!({"name": "Ana"}))).await;
-    assert!(ana_b.forwarded);
-    assert_eq!(ana.ok("GET", "/me", None).await["person"]["name"], "Ana");
-
-    b.stop().await;
-    a.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

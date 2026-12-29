@@ -1,5 +1,5 @@
-//! Sign-in on a new device, and the devices of a person, on a running node
-//! with a test clock:
+//! Sign-in on a new device, and the devices of a person, with a
+//! test clock:
 //!
 //! - device pairing: the happy path, deny, expiry, reuse, a wrong code, an
 //!   approver signs the device in as themselves only, the requester binding
@@ -16,15 +16,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ether::Node;
 use ether_data::model::{Cmd, DEPLOYMENT};
-use ether_mesh::node_id;
-use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tempfile::TempDir;
 
-use crate::test_node;
+use crate::world::Site;
 
 const T0: u64 = 1_800_000_000;
 const MIN: u64 = 60 * 1000;
@@ -101,10 +97,8 @@ impl Browser {
 }
 
 struct World {
-    _tmp: TempDir,
-    node: Node,
+    site: Site,
     clock: Arc<AtomicU64>,
-    base: String,
 }
 
 impl World {
@@ -117,39 +111,17 @@ impl World {
     }
 
     fn browser(&self, ua: &'static str) -> Browser {
-        Browser::new(&self.base, ua)
+        Browser::new(&self.site.base, ua)
     }
 }
 
-async fn start() -> World {
-    let tmp = TempDir::new().unwrap();
-    let owner = OwnerKey::generate();
-    let trust = TrustRoot {
-        deployment: "dep-1".into(),
-        owners: vec![owner.id()],
-    };
-    let dir = tmp.path().join("node-1");
-    let id = node_id(&dir).unwrap().to_string();
-    let body = CertBody::new("dep-1", &id, "node-1", Spaces::All, T0);
-    let member = Membership {
-        trust,
-        cert: owner.certify(&body),
-    };
-    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
-    cfg.slots = 0;
-    let node = Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
-        .await
-        .expect("node starts");
+/// `name` is the name of the node: each test has its own.
+async fn start(name: &str) -> World {
+    let site = Site::new(name).await;
     let clock = Arc::new(AtomicU64::new(T0 * 1000));
     let c = clock.clone();
-    node.app().set_clock(move || c.load(Ordering::SeqCst));
-    let base = format!("http://{}", node.http());
-    World {
-        _tmp: tmp,
-        node,
-        clock,
-        base,
-    }
+    site.core.set_clock(move || c.load(Ordering::SeqCst));
+    World { site, clock }
 }
 
 /// Ana claims the deployment (owner) on Windows; Ben joins with an invite.
@@ -157,11 +129,11 @@ async fn ana_and_ben(w: &World) -> (Browser, Browser) {
     let mut ana = w.browser(WINDOWS);
     // "Claim" is only for the first setup: after it, the link of an owner
     // code or an invite opens the sign-in page.
-    let (code, link) = w.node.app().new_claim(true).await.unwrap();
+    let (code, link) = w.site.people.new_claim(true).await.unwrap();
     assert!(link.contains("/claim?code="), "{link}");
     ana.ok("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
         .await;
-    let (_, link) = w.node.app().new_claim(true).await.unwrap();
+    let (_, link) = w.site.people.new_claim(true).await.unwrap();
     assert!(link.contains("/sign-in?code="), "{link}");
     let inv = ana.ok("POST", "/invites", None).await;
     assert!(inv["link"].as_str().unwrap().contains("/sign-in?code="));
@@ -177,7 +149,7 @@ async fn ana_and_ben(w: &World) -> (Browser, Browser) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_signed_in_device_signs_a_new_one_in() {
-    let w = start().await;
+    let w = start("pair-happy").await;
     let (mut ana, _ben) = ana_and_ben(&w).await;
     let mut phone = w.browser(IPHONE);
     assert_eq!(phone.me().await, StatusCode::UNAUTHORIZED);
@@ -257,7 +229,7 @@ async fn a_signed_in_device_signs_a_new_one_in() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deny_expiry_and_a_wrong_code() {
-    let w = start().await;
+    let w = start("pair-deny").await;
     let (mut ana, mut ben) = ana_and_ben(&w).await;
 
     // Deny.
@@ -325,7 +297,7 @@ async fn deny_expiry_and_a_wrong_code() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn approval_signs_the_device_in_as_the_approver_only() {
-    let w = start().await;
+    let w = start("pair-approver").await;
     let (mut ana, mut ben) = ana_and_ben(&w).await;
     let mut phone = w.browser(IPHONE);
     let req = phone.ok("POST", "/pair", None).await;
@@ -388,7 +360,7 @@ async fn approval_signs_the_device_in_as_the_approver_only() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_requesting_browser_gets_the_session() {
-    let w = start().await;
+    let w = start("pair-requester").await;
     let (mut ana, _ben) = ana_and_ben(&w).await;
     let mut phone = w.browser(IPHONE);
     let req = phone.ok("POST", "/pair", None).await;
@@ -433,7 +405,7 @@ async fn only_the_requesting_browser_gets_the_session() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wait_ends_at_the_approval_and_requests_are_limited() {
-    let w = start().await;
+    let w = start("pair-wait").await;
     let (mut ana, _ben) = ana_and_ben(&w).await;
     let mut phone = w.browser(IPHONE);
     let req = phone.ok("POST", "/pair", None).await;
@@ -495,7 +467,7 @@ async fn a_wait_ends_at_the_approval_and_requests_are_limited() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sessions_renew_on_use_and_expire_when_idle() {
-    let w = start().await;
+    let w = start("pair-renew").await;
     let t = T0 * 1000;
     let (mut ana, _ben) = ana_and_ben(&w).await;
     let first = ana.ok("GET", "/me/devices", None).await;
@@ -521,7 +493,7 @@ async fn sessions_renew_on_use_and_expire_when_idle() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_from_before_renewal_joins_the_device_list() {
-    let w = start().await;
+    let w = start("pair-old-session").await;
     let t = T0 * 1000;
     let (mut ana, _ben) = ana_and_ben(&w).await;
     let ana_id = ana.ok("GET", "/me", None).await["person"]["id"]
@@ -531,8 +503,8 @@ async fn a_session_from_before_renewal_joins_the_device_list() {
     // An old session: no parent, no label, no last use.
     let token = "0f".repeat(32);
     let id = ether_data::util::sha256_hex(&token);
-    w.node
-        .app()
+    w.site
+        .core
         .spaces
         .write(
             DEPLOYMENT,
@@ -564,13 +536,13 @@ async fn a_session_from_before_renewal_joins_the_device_list() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn devices_are_their_persons_only_and_sign_out_works() {
-    let w = start().await;
+    let w = start("pair-devices").await;
     let (mut ana, mut ben) = ana_and_ben(&w).await;
     // Ana signs in on two more browsers with owner sign-in codes.
     let mut a2 = w.browser(IPHONE);
     let mut a3 = w.browser(WINDOWS);
     for b in [&mut a2, &mut a3] {
-        let (code, _) = w.node.app().new_claim(true).await.unwrap();
+        let (code, _) = w.site.people.new_claim(true).await.unwrap();
         b.ok("POST", "/claim", Some(json!({"code": code}))).await;
         assert_eq!(b.ok("GET", "/me", None).await["person"]["name"], "Ana");
     }

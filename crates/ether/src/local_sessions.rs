@@ -9,10 +9,12 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use ether_api::helpers::TAKE;
 use ether_api::local::LocalModel;
+use ether_config::config::GatewayLimits;
+use ether_core::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::types::{ActsAs, Backend, Run};
-use ether_http::Fail;
-use ether_local_sessions::{Calls, Tools, Used};
+use ether_http::{Fail, Gate};
+use ether_local_sessions::{Calls, Limits, LocalSessions, Tools, Used};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
@@ -22,17 +24,35 @@ use crate::helpers;
 use crate::tools::No;
 use crate::tools::registry::{self, Who};
 
-/// The Ether tools of the Assistant, the same as in a sandbox.
-pub fn tools() -> Tools {
-    Tools {
+/// The sessions of the node of `app`, with the Ether tools of the Assistant in a
+/// sandbox.
+pub fn new(
+    app: &Weak<App>,
+    core: &Arc<Core>,
+    gate: &Arc<Gate>,
+    limits: GatewayLimits,
+) -> Arc<LocalSessions> {
+    let runs = Arc::new(Runs(app.clone()));
+    let tools = Tools {
         list: registry::core(Who::Assistant),
         rules: registry::rules(Who::Assistant).into(),
-    }
+    };
+    let limits = Limits {
+        calls: limits.max_calls,
+        request_bytes: limits.max_request_bytes,
+    };
+    LocalSessions::new(
+        core.clone(),
+        gate.clone(),
+        runs.clone(),
+        runs,
+        tools,
+        limits,
+    )
 }
 
 /// The runs of this node. It is weak, because the [`App`] holds the sessions,
 /// and they hold this.
-#[derive(Clone)]
 pub struct Runs(pub Weak<App>);
 
 impl Runs {

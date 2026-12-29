@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ether_bucket::Bucket;
@@ -274,7 +274,7 @@ impl Node {
             company: entra.is_some(),
         });
         let sign_in = match &entra {
-            Some(entra) => ether_http::SignIn::Company(Arc::new(crate::api::EntraGroups {
+            Some(entra) => ether_http::SignIn::Company(Arc::new(ether_people::EntraGroups {
                 core: core.clone(),
                 entra: entra.clone(),
             })),
@@ -318,26 +318,17 @@ impl Node {
             Arc::new(crate::feeds::Refused(problems.clone())),
             cfg.egress.resolve.clone(),
         );
-        let local_sessions = |app: &Weak<App>| {
-            let runs = Arc::new(crate::local_sessions::Runs(app.clone()));
-            let limits = ether_local_sessions::Limits {
-                calls: cfg.gateway_limits.max_calls,
-                request_bytes: cfg.gateway_limits.max_request_bytes,
-            };
-            let tools = crate::local_sessions::tools();
-            ether_local_sessions::LocalSessions::new(
+        // What a removal of a person asks of the other features is in the app too.
+        let app = Arc::new_cyclic(|app| App {
+            people: ether_people::People::new(
                 core.clone(),
                 gate.clone(),
-                runs.clone(),
-                runs,
-                tools,
-                limits,
-            )
-        };
-        let app = Arc::new_cyclic(|app| App {
-            local_sessions: local_sessions(app),
-            core: core.clone(),
-            gate: gate.clone(),
+                credentials.clone(),
+                Arc::new(crate::people::Leavers(app.clone())),
+            ),
+            local_sessions: crate::local_sessions::new(app, &core, &gate, cfg.gateway_limits),
+            core,
+            gate,
             audit_days: cfg.audit_days,
             slots: cfg.slots,
             image_missing: cfg.sandbox_image_missing.into(),
@@ -641,7 +632,7 @@ impl Node {
         // Removals of people that did not come to their end.
         tasks.push((
             "the removed people",
-            tokio::spawn(crate::offboard::run(app.clone(), stopped.clone())),
+            tokio::spawn(ether_people::run(app.people.clone(), stopped.clone())),
         ));
         // The audit records that are too old.
         tasks.push((
@@ -1799,7 +1790,7 @@ impl Inner {
                     Err(e) => LocalResponse::Error(e.to_string()),
                 },
             },
-            LocalRequest::Claim => match self.app.new_claim(true).await {
+            LocalRequest::Claim => match self.app.people.new_claim(true).await {
                 Ok((code, link)) => LocalResponse::Claim {
                     // After the first claim the code signs the owner in.
                     sign_in: matches!(self.app.deployment().await, Ok(Some(_))),

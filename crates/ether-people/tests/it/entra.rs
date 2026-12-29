@@ -6,68 +6,37 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ether::Node;
-use ether::api::{MayStart, may_start};
-use ether::triggers::{GitHosts, tick_with};
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::{ActsAs, Message, Person, Run, Session, Thread, ThreadState};
-use ether_mesh::node_id;
+use ether_data::types::{Person, Session};
+use ether_people::{MayStart, may_start};
 use ether_sign_in::entra_sign_in::GRACE_MS;
-use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
+use ether_testkit::fake_entra::{self, ADMIN, Browser, F, USERS, next_person};
 use serde_json::{Value, json};
-use tempfile::TempDir;
 
-use crate::fake_entra::{self, ADMIN, Browser, F, USERS, next_person};
-use crate::test_node;
+use crate::world::Site;
 
-const T0: u64 = 1_800_000_000;
-const HOUR: u64 = 3600 * 1000;
-const DAY: u64 = 24 * HOUR;
+const DAY: u64 = 24 * 3600 * 1000;
 const DOWN: (u16, &str, &str) = (503, "temporarily_unavailable", "AADSTS90033: try later");
 const EXPIRED: (u16, &str, &str) = (400, "invalid_grant", "AADSTS700082: it has expired");
 const DISABLED: (u16, &str, &str) = (400, "invalid_grant", "AADSTS50057: it is disabled");
 
 struct World {
     f: F,
-    node: Node,
-    base: String,
-    /// Milliseconds that the node's clock is ahead.
+    site: Site,
+    /// Milliseconds that the clock is ahead.
     ahead: Arc<AtomicU64>,
-    _tmp: TempDir,
 }
 
 impl World {
-    async fn new() -> Self {
+    /// `name` is the name of the node: each test has its own.
+    async fn new(name: &str) -> Self {
         let f = fake_entra::start().await;
-        let tmp = TempDir::new().unwrap();
-        let owner = OwnerKey::generate();
-        let dir = tmp.path().join("node-1");
-        let id = node_id(&dir).unwrap().to_string();
-        let member = Membership {
-            trust: TrustRoot {
-                deployment: "dep-1".into(),
-                owners: vec![owner.id()],
-            },
-            cert: owner.certify(&CertBody::new("dep-1", &id, "node-1", Spaces::All, T0)),
-        };
-        let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
-        cfg.slots = 0;
-        cfg.scheduler = false;
-        cfg.entra = Some(fake_entra::config(&f));
-        let node = Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
-            .await
-            .unwrap();
+        let site = Site::of_company(name, &fake_entra::config(&f)).await;
         let ahead = Arc::new(AtomicU64::new(0));
         let a = ahead.clone();
-        node.app()
+        site.core
             .set_clock(move || ether_data::util::now_ms() + a.load(Ordering::SeqCst));
-        World {
-            base: format!("http://{}", node.http()),
-            f,
-            node,
-            ahead,
-            _tmp: tmp,
-        }
+        World { f, site, ahead }
     }
 
     fn pass(&self, ms: u64) {
@@ -77,7 +46,7 @@ impl World {
     /// Signs a person in; gives the browser and the person's ID.
     async fn sign_in(&self, name: &str, group: &str) -> (Browser, String) {
         next_person(&self.f, &format!("sub-{name}"), name, &oid(name), group);
-        let mut b = Browser::new(&self.base);
+        let mut b = Browser::new(&self.site.base);
         b.sign_in().await.unwrap();
         let (_, me) = b.api("GET", "/me", None).await;
         (b, me["person"]["id"].as_str().unwrap().into())
@@ -97,7 +66,7 @@ impl World {
     }
 
     async fn may(&self, person: &str) -> MayStart {
-        may_start(self.node.app(), person).await
+        may_start(&self.site.people, person).await
     }
 
     fn no_mistakes(&self) {
@@ -120,7 +89,7 @@ async fn me(b: &mut Browser) -> Option<Value> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_renews_with_no_graph_and_follows_the_groups() {
-    let w = World::new().await;
+    let w = World::new("entra-renew").await;
     let (mut ana, _) = w.sign_in("ana", ADMIN).await;
     let (mut ben, _) = w.sign_in("ben", USERS).await;
     assert_eq!(me(&mut ana).await.unwrap()["owner"], true);
@@ -158,7 +127,7 @@ async fn a_session_renews_with_no_graph_and_follows_the_groups() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_outage_of_entra_signs_nobody_out_at_once_and_loses_no_account() {
-    let w = World::new().await;
+    let w = World::new("entra-outage").await;
     let (mut ben, _) = w.sign_in("ben", USERS).await;
     let (mut ana, ana_id) = w.sign_in("ana", ADMIN).await;
     w.pass(DAY + 1);
@@ -188,7 +157,7 @@ async fn an_outage_of_entra_signs_nobody_out_at_once_and_loses_no_account() {
 /// not for a person who is inactive since then: Entra is asked again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fresh_answer_does_not_renew_an_inactive_person() {
-    let w = World::new().await;
+    let w = World::new("entra-fresh").await;
     let (mut phone, ben_id) = w.sign_in("ben", USERS).await;
     let (mut laptop, _) = w.sign_in("ben", USERS).await;
     let (mut tablet, _) = w.sign_in("ben", USERS).await;
@@ -198,7 +167,7 @@ async fn a_fresh_answer_does_not_renew_an_inactive_person() {
     assert_eq!(w.renewed(), 1, "one answer for both");
 
     w.groups("ben", &[]);
-    let spaces = &w.node.app().spaces;
+    let spaces = &w.site.core.spaces;
     let inactive = json!({"inactive": true});
     let done = spaces.patch::<Person>(DEPLOYMENT, &ben_id, inactive).await;
     done.unwrap();
@@ -211,7 +180,7 @@ async fn a_fresh_answer_does_not_renew_an_inactive_person() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_schedule_checks_its_person_with_no_session() {
-    let w = World::new().await;
+    let w = World::new("entra-starts").await;
     let (_, ana) = w.sign_in("ana", ADMIN).await;
     let (_, ben) = w.sign_in("ben", USERS).await;
     let (_, cy) = w.sign_in("cy", USERS).await;
@@ -238,95 +207,9 @@ async fn a_schedule_checks_its_person_with_no_session() {
     w.no_mistakes();
 }
 
-/// A project with an agent and an hourly schedule that ana added. Gives the
-/// project's ID and the first time of the schedule.
-async fn scheduled(ana: &mut Browser) -> (String, u64) {
-    let echo = json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"});
-    let (s, v) = ana.api("POST", "/backends", Some(echo)).await;
-    assert_eq!(s, 200, "{v}");
-    let agent = json!({"name": "Fixer", "projects": [], "backend": v["id"]});
-    let (s, a) = ana.api("POST", "/agents", Some(agent)).await;
-    assert_eq!(s, 200, "{a}");
-    let p = json!({"name": "App", "host": "github", "repo": "acme/app", "agent": a["id"]});
-    let (s, p) = ana.api("POST", "/projects", Some(p)).await;
-    assert_eq!(s, 200, "{p}");
-    let id = p["id"].as_str().unwrap().to_string();
-    let first = ether_data::util::now_ms() + DAY;
-    let hourly = json!({"name": "Report", "task": "Write it", "every_minutes": 60, "first": first});
-    let path = format!("/projects/{id}/schedules");
-    let (s, v) = ana.api("POST", &path, Some(hourly)).await;
-    assert_eq!(s, 200, "{v}");
-    (id, first)
-}
-
-/// The one thread that the schedule starts at `at`, and what it says.
-async fn fired(w: &World, at: u64) -> (Thread, String) {
-    let app = w.node.app();
-    let t = tick_with(app, at, &GitHosts).await.unwrap();
-    assert_eq!(t.threads.len(), 1, "{t:?}");
-    let id = &t.threads[0];
-    let thread = app.spaces.get::<Thread>("default", id).await.unwrap();
-    let said = app.spaces.list::<Message>("default", Some(id)).await;
-    let said: Vec<String> = said.unwrap().into_iter().map(|m| m.body).collect();
-    (thread.unwrap(), said.join("\n"))
-}
-
-/// A project that acts as an agent starts its schedules as the agent. The
-/// person who added one may be signed out for long, or have no access: it
-/// goes on, and Ether does not ask Entra about them.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_schedule_of_an_agents_project_depends_on_no_person() {
-    let w = World::new().await;
-    let (mut ana, ana_id) = w.sign_in("ana", ADMIN).await;
-    let (_, first) = scheduled(&mut ana).await;
-
-    // Nobody signed in for a year, and Entra wants them to.
-    w.entra_says(Some(EXPIRED));
-    w.pass(365 * DAY);
-    let (t, said) = fired(&w, first).await;
-    let run = t.run.clone().unwrap_or_else(|| panic!("{said}"));
-    let app = w.node.app();
-    let run = app.spaces.get::<Run>("default", &run).await.unwrap();
-    assert!(matches!(run.unwrap().acts_as, ActsAs::Agent { .. }));
-    // The thread belongs to the project, not to a person.
-    assert_eq!(t.person(), None);
-
-    // The person left the company.
-    w.entra_says(Some(DISABLED));
-    assert_eq!(w.may(&ana_id).await, MayStart::No);
-    let (t, said) = fired(&w, first + HOUR).await;
-    assert!(t.run.is_some(), "{said}");
-    assert_eq!(w.renewed(), 0);
-    w.no_mistakes();
-}
-
-/// A personal project acts as its person. When they must sign in again, its
-/// schedule makes a thread that says so, and no run.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_schedule_of_a_personal_project_says_who_must_sign_in() {
-    let w = World::new().await;
-    let (mut ana, ana_id) = w.sign_in("ana", ADMIN).await;
-    let (id, first) = scheduled(&mut ana).await;
-    let mine = json!({"acts_as_owner": true});
-    let (s, v) = ana
-        .api("PATCH", &format!("/projects/{id}"), Some(mine))
-        .await;
-    assert_eq!(s, 200, "{v}");
-
-    // Entra wants a new sign-in, and the last good check is old.
-    w.entra_says(Some(EXPIRED));
-    w.pass(GRACE_MS + DAY);
-    let (t, said) = fired(&w, first).await;
-    assert!(t.run.is_none());
-    assert_eq!(t.state, ThreadState::Failed);
-    assert_eq!(t.person(), Some(ana_id));
-    assert!(said.contains("ana signs in to Ether again"), "{said}");
-    w.no_mistakes();
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_removes_a_person_at_once() {
-    let w = World::new().await;
+    let w = World::new("entra-removed").await;
     let (mut ana, ana_id) = w.sign_in("ana", ADMIN).await;
     let (mut ben, ben_id) = w.sign_in("ben", USERS).await;
     let access = |id: &str| format!("/people/{id}/access");
