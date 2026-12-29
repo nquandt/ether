@@ -20,8 +20,9 @@ use ether_lease::{Cond, ObjectStore};
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc};
 
-use crate::app::App;
+use ether_core::facts::Core;
 use ether_data::types::{Run, Thread};
+use ether_keys::checkpoint_key::Keys;
 use ether_runner_protocol::{Down, StageFiles, TakeRepo};
 
 /// The largest saved file.
@@ -76,6 +77,19 @@ fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     Some(data)
 }
 
+/// What the step files of a node need: its spaces, and the keys that seal the
+/// secret files.
+pub struct StepFiles {
+    core: Arc<Core>,
+    keys: Arc<Keys>,
+}
+
+impl StepFiles {
+    pub fn new(core: Arc<Core>, keys: Arc<Keys>) -> Arc<StepFiles> {
+        Arc::new(StepFiles { core, keys })
+    }
+}
+
 /// Whose pieces a runner connection may store and read: the run's thread,
 /// and for sealed ones its owner.
 #[derive(Clone, Debug)]
@@ -83,7 +97,7 @@ pub struct Scope {
     pub deployment: String,
     pub space: String,
     pub thread: String,
-    /// Who the run acts as ([`ether_identity::sandbox::label`]).
+    /// Who the run acts as (`sandbox::label` of `ether-identity`).
     pub owner: String,
     /// What the run uses; every copy of the scope shares it.
     pub meter: Arc<Meter>,
@@ -167,7 +181,12 @@ impl Scope {
     }
 
     /// Stores a piece: its new ref, or `no_key`, `size` or `store`.
-    async fn put(&self, app: &App, sealed: bool, data: &str) -> Result<String, &'static str> {
+    async fn put(
+        &self,
+        files: &StepFiles,
+        sealed: bool,
+        data: &str,
+    ) -> Result<String, &'static str> {
         let mut data = BASE64
             .decode(data.as_bytes())
             .map_err(|_| self.log("a piece is not base64"))?;
@@ -180,7 +199,7 @@ impl Scope {
             .at(&r)
             .ok_or_else(|| self.log("no place for the thread"))?;
         if sealed {
-            let k = app.checkpoint_keys.seal_key().await;
+            let k = files.keys.seal_key().await;
             let k = k.map_err(|e| self.log(e))?.ok_or("no_key")?;
             data = seal(&k, &self.aad(&r), data).map_err(|e| self.log(e))?;
         }
@@ -188,11 +207,16 @@ impl Scope {
             return Err(self.log("the run holds too many saved files"));
         }
         let done = match sealed {
-            false => store_plain(app, &self.space, &at, &data).await,
+            false => store_plain(&files.core, &self.space, &at, &data).await,
             true => {
                 // A move of the store copies its keys: no new one meanwhile.
-                let _gate = app.spaces.gate.read().await;
-                let put = app.spaces.bucket().put(&at, &data, Cond::IfAbsent).await;
+                let _gate = files.core.spaces.gate.read().await;
+                let put = files
+                    .core
+                    .spaces
+                    .bucket()
+                    .put(&at, &data, Cond::IfAbsent)
+                    .await;
                 put.map(|_| ()).map_err(|e| e.to_string())
             }
         };
@@ -205,17 +229,17 @@ impl Scope {
 
     /// Reads a piece; `missing`, `sealed` (it does not open for this
     /// owner) or `store`.
-    async fn get(&self, app: &App, r: &str) -> Result<Vec<u8>, &'static str> {
+    async fn get(&self, files: &StepFiles, r: &str) -> Result<Vec<u8>, &'static str> {
         let at = self.at(r).ok_or("missing")?;
         if r.starts_with('p') {
-            return match read_plain(app, &self.space, &at).await {
+            return match read_plain(&files.core, &self.space, &at).await {
                 Ok(d) => d.ok_or("missing"),
                 Err(e) => Err(self.log(e)),
             };
         }
-        let got = app.spaces.bucket().get(&at).await;
+        let got = files.core.spaces.bucket().get(&at).await;
         let (data, _) = got.map_err(|e| self.log(e))?.ok_or("missing")?;
-        let (keys, err) = app.checkpoint_keys.all().await;
+        let (keys, err) = files.keys.all().await;
         let aad = self.aad(r);
         match keys.iter().find_map(|k| open(k, &aad, &data)) {
             Some(d) => Ok(d),
@@ -236,8 +260,8 @@ impl Scope {
     }
 
     /// The answer to `file_put`.
-    pub async fn on_put(&self, app: &App, call: String, sealed: bool, data: &str) -> Down {
-        let (r#ref, error) = match self.turn(self.put(app, sealed, data)).await {
+    pub async fn on_put(&self, files: &StepFiles, call: String, sealed: bool, data: &str) -> Down {
+        let (r#ref, error) = match self.turn(self.put(files, sealed, data)).await {
             Ok(r) => (Some(r), None),
             Err(e) => (None, Some(e.into())),
         };
@@ -245,8 +269,8 @@ impl Scope {
     }
 
     /// The answer to `file_get`.
-    pub async fn on_get(&self, app: &App, call: String, r: &str) -> Down {
-        let (data, error) = match self.turn(self.get(app, r)).await {
+    pub async fn on_get(&self, files: &StepFiles, call: String, r: &str) -> Down {
+        let (data, error) = match self.turn(self.get(files, r)).await {
             Ok(d) => (Some(BASE64.encode(&d)), None),
             Err(e) => (None, Some(e.into())),
         };
@@ -254,20 +278,20 @@ impl Scope {
     }
 
     /// Reads a manifest.
-    async fn manifest(&self, app: &App, refs: &[String]) -> Result<Value, &'static str> {
+    async fn manifest(&self, files: &StepFiles, refs: &[String]) -> Result<Value, &'static str> {
         let mut text = Vec::new();
         for r in refs {
-            text.extend(self.get(app, r).await?);
+            text.extend(self.get(files, r).await?);
         }
         serde_json::from_slice(&text).map_err(|_| self.log("the manifest is no JSON"))
     }
 
     /// The refs that a manifest names, its own pieces included; none when
     /// it cannot be read.
-    async fn named(&self, app: &App, manifest: &[String]) -> Option<BTreeSet<String>> {
+    async fn named(&self, files: &StepFiles, manifest: &[String]) -> Option<BTreeSet<String>> {
         let mut json = Vec::new();
         for r in manifest {
-            json.extend(self.get(app, r).await.ok()?);
+            json.extend(self.get(files, r).await.ok()?);
         }
         let mut out = refs_of(&json)?;
         out.extend(manifest.iter().cloned());
@@ -300,8 +324,8 @@ pub fn manifest_of(state: &Value) -> Option<Vec<String>> {
 }
 
 /// The step files of a stage, for a run with this `runstate`.
-pub async fn stage(app: &App, state: &Value, helper: bool) -> StageFiles {
-    let secrets = match app.checkpoint_keys.seal_key().await {
+pub async fn stage(files: &StepFiles, state: &Value, helper: bool) -> StageFiles {
+    let secrets = match files.keys.seal_key().await {
         Ok(k) => k.is_some(),
         Err(e) => {
             eprintln!("step files: secret files are not saved now: {e}");
@@ -321,7 +345,7 @@ pub async fn stage(app: &App, state: &Value, helper: bool) -> StageFiles {
     }
 }
 
-/// Copies what a helper starts with (see [`crate::helpers`]): the change and
+/// Copies what a helper starts with (`helpers.rs` of `ether`): the change and
 /// the local commits of the repositories in `folders`, from `state`, the
 /// `runstate` of its parent. They become pieces of the helper's own thread `to`, because a later
 /// step of the parent deletes the ones of `from`.
@@ -330,7 +354,7 @@ pub async fn stage(app: &App, state: &Value, helper: bool) -> StageFiles {
 /// patch and the commits go over, the runner puts no secret file in a patch,
 /// and commits that hold one are sealed. None when there is nothing to copy.
 pub async fn for_helper(
-    app: &App,
+    files: &StepFiles,
     from: &Scope,
     to: &Scope,
     state: &Value,
@@ -339,7 +363,7 @@ pub async fn for_helper(
     let Some(manifest) = manifest_of(state).filter(|_| !folders.is_empty()) else {
         return Ok(None);
     };
-    let mut m = from.manifest(app, &manifest).await?;
+    let mut m = from.manifest(files, &manifest).await?;
     let mut any = false;
     for repo in m["repos"].as_array_mut().into_iter().flatten() {
         repo["files"] = json!([]);
@@ -372,8 +396,10 @@ pub async fn for_helper(
                 .pointer_mut(blob)
                 .and_then(|b| b["pieces"].as_array_mut());
             for p in pieces.into_iter().flatten() {
-                let data = from.get(app, p["ref"].as_str().unwrap_or_default()).await?;
-                p["ref"] = json!(to.put(app, false, &BASE64.encode(&data)).await?);
+                let data = from
+                    .get(files, p["ref"].as_str().unwrap_or_default())
+                    .await?;
+                p["ref"] = json!(to.put(files, false, &BASE64.encode(&data)).await?);
             }
         }
         // Its own change is what it has more than this (see [`from_helper`]).
@@ -395,7 +421,7 @@ pub async fn for_helper(
     }
     let mut refs = Vec::new();
     for part in m.to_string().as_bytes().chunks(MAX_PIECE) {
-        refs.push(to.put(app, false, &BASE64.encode(part)).await?);
+        refs.push(to.put(files, false, &BASE64.encode(part)).await?);
     }
     Ok(Some(json!({"manifest": refs, "change": true})))
 }
@@ -409,7 +435,7 @@ pub async fn for_helper(
 /// None when the helper has no saved files, so it changed nothing. The error
 /// is a text for the agent.
 pub async fn from_helper(
-    app: &App,
+    files: &StepFiles,
     from: &Scope,
     to: &Scope,
     state: &Value,
@@ -419,7 +445,7 @@ pub async fn from_helper(
         return Ok(None);
     };
     let lost = lost_change;
-    let m = from.manifest(app, &manifest).await.map_err(lost)?;
+    let m = from.manifest(files, &manifest).await.map_err(lost)?;
     let mut out = Vec::new();
     for (repo, name, start) in own_changes(&m)? {
         let folder = folder_of(repo).ok_or_else(|| format!("you have no repository {name}"))?;
@@ -427,8 +453,8 @@ pub async fn from_helper(
         for (side, blob) in sides.iter_mut().zip([&repo["given"], &repo["patch"]]) {
             for p in blob["pieces"].as_array().into_iter().flatten() {
                 let r = p["ref"].as_str().unwrap_or_default();
-                let data = from.get(app, r).await.map_err(lost)?;
-                let new = to.put(app, false, &BASE64.encode(&data)).await;
+                let data = from.get(files, r).await.map_err(lost)?;
+                let new = to.put(files, false, &BASE64.encode(&data)).await;
                 side.push(new.map_err(lost)?);
             }
         }
@@ -480,7 +506,7 @@ fn own_changes(m: &Value) -> Result<Vec<(&Value, &str, &str)>, String> {
 /// the start commit and the patch on it. None when it changed nothing. The
 /// error is a text for the agent.
 pub async fn own_patch(
-    app: &App,
+    files: &StepFiles,
     from: &Scope,
     state: &Value,
     most: u64,
@@ -488,14 +514,14 @@ pub async fn own_patch(
     let Some(manifest) = manifest_of(state) else {
         return Ok(None);
     };
-    let m = from.manifest(app, &manifest).await.map_err(lost_change)?;
+    let m = from.manifest(files, &manifest).await.map_err(lost_change)?;
     let Some((repo, _, start)) = own_changes(&m)?.into_iter().next() else {
         return Ok(None);
     };
     let mut patch = Vec::new();
     for p in repo["patch"]["pieces"].as_array().into_iter().flatten() {
         let r = p["ref"].as_str().unwrap_or_default();
-        patch.extend(from.get(app, r).await.map_err(lost_change)?);
+        patch.extend(from.get(files, r).await.map_err(lost_change)?);
         if patch.len() as u64 > most {
             return Err(format!(
                 "the change of the helper is larger than {} MB, so it cannot come as a patch: \
@@ -515,7 +541,7 @@ pub struct Keeper(mpsc::UnboundedSender<Vec<String>>);
 
 impl Keeper {
     /// `state` is the run's `runstate` at the start.
-    pub fn start(app: Arc<App>, scope: Scope, state: &Value) -> Keeper {
+    pub fn start(files: Arc<StepFiles>, scope: Scope, state: &Value) -> Keeper {
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<String>>();
         let mut last = manifest_of(state).unwrap_or_default();
         tokio::spawn(async move {
@@ -532,14 +558,14 @@ impl Keeper {
                     continue;
                 }
                 if had.is_none() && !last.is_empty() {
-                    had = scope.named(&app, &last).await;
+                    had = scope.named(&files, &last).await;
                 }
                 // Not to be read now: the older one stays the measure.
-                let Some(now) = scope.named(&app, &next).await else {
+                let Some(now) = scope.named(&files, &next).await else {
                     continue;
                 };
                 if let Some(h) = &had {
-                    delete(&app, &prefix, h.difference(&now).cloned()).await;
+                    delete(&files.core, &prefix, h.difference(&now).cloned()).await;
                     h.difference(&now).for_each(|r| scope.meter.free(r));
                 }
                 had = Some(now);
@@ -559,11 +585,11 @@ impl Keeper {
 /// the newest manifest does not name (of an upload that no commit named).
 /// Only while the run is the thread's newest and this node holds it: read
 /// after the listing, so nothing that another owner stored is in the list.
-pub async fn sweep(app: &App, scope: &Scope, run: &str, epoch: u64, state: &Value) {
+pub async fn sweep(files: &StepFiles, scope: &Scope, run: &str, epoch: u64, state: &Value) {
     let Some(prefix) = prefix(&scope.space, &scope.thread) else {
         return;
     };
-    let keys = match app.spaces.bucket().list(&prefix).await {
+    let keys = match files.core.spaces.bucket().list(&prefix).await {
         Ok(k) if k.is_empty() => return,
         Ok(k) => k,
         Err(e) => {
@@ -571,8 +597,12 @@ pub async fn sweep(app: &App, scope: &Scope, run: &str, epoch: u64, state: &Valu
             return;
         }
     };
-    let thread = app.spaces.get::<Thread>(&scope.space, &scope.thread).await;
-    let held = app.spaces.get::<Run>(&scope.space, run).await;
+    let thread = files
+        .core
+        .spaces
+        .get::<Thread>(&scope.space, &scope.thread)
+        .await;
+    let held = files.core.spaces.get::<Run>(&scope.space, run).await;
     if !matches!(thread, Ok(Some(t)) if t.run.as_deref() == Some(run))
         || !matches!(held, Ok(Some(r)) if r.lease_epoch == epoch)
     {
@@ -580,7 +610,7 @@ pub async fn sweep(app: &App, scope: &Scope, run: &str, epoch: u64, state: &Valu
     }
     let keep = match manifest_of(state) {
         None => BTreeSet::new(),
-        Some(m) => match scope.named(app, &m).await {
+        Some(m) => match scope.named(files, &m).await {
             Some(k) => k,
             None => return,
         },
@@ -592,7 +622,7 @@ pub async fn sweep(app: &App, scope: &Scope, run: &str, epoch: u64, state: &Valu
         .filter(|r| !keep.contains(*r))
         .map(str::to_string)
         .collect();
-    delete(app, &prefix, old).await;
+    delete(&files.core, &prefix, old).await;
 }
 
 #[cfg(test)]

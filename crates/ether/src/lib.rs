@@ -34,7 +34,6 @@ pub mod sandbox_image;
 pub mod seed;
 pub mod service;
 pub mod services;
-pub mod step_files;
 pub mod threads;
 pub mod tools;
 pub mod typing;

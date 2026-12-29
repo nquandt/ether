@@ -112,7 +112,7 @@ pub struct Expect {
     /// runner replays only what comes after.
     pub acked: u64,
     /// Whose step files the runner may store and read; none: it has none.
-    pub files: Option<crate::step_files::Scope>,
+    pub files: Option<ether_checkpoints::Scope>,
     /// The run that made the sandbox, if `run` reuses a kept one (see
     /// [`crate::kept`]): the runner's token and hello name it.
     pub origin: Option<String>,
@@ -248,7 +248,7 @@ struct Slot {
 
 impl Slot {
     /// Whose step files the runner may store and read now.
-    fn files(&self) -> Option<crate::step_files::Scope> {
+    fn files(&self) -> Option<ether_checkpoints::Scope> {
         let open = !self.inner.lock().expect("lock").files_closed;
         self.expect.files.clone().filter(|_| open)
     }
@@ -876,7 +876,7 @@ fn on_text(
             let (app, scope, tx) = (app.clone(), slot.files(), tx.clone());
             tokio::spawn(async move {
                 let d = match scope {
-                    Some(s) => s.on_put(&app, call, sealed, &data).await,
+                    Some(s) => s.on_put(&app.step_files, call, sealed, &data).await,
                     None => Down::FileRef {
                         call,
                         r#ref: None,
@@ -891,7 +891,7 @@ fn on_text(
             let (app, scope, tx) = (app.clone(), slot.files(), tx.clone());
             tokio::spawn(async move {
                 let d = match scope {
-                    Some(s) => s.on_get(&app, call, &r#ref).await,
+                    Some(s) => s.on_get(&app.step_files, call, &r#ref).await,
                     None => Down::FileData {
                         call,
                         data: None,

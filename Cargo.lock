@@ -1024,6 +1024,7 @@ dependencies = [
  "ether-audit",
  "ether-automation",
  "ether-bucket",
+ "ether-checkpoints",
  "ether-client",
  "ether-config",
  "ether-connections",
@@ -1178,6 +1179,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-checkpoints"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "data-encoding",
+ "ether-core",
+ "ether-data",
+ "ether-keys",
+ "ether-lease",
+ "ether-runner-protocol",
+ "futures-util",
+ "getrandom 0.3.4",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ether-client"
 version = "0.1.37"
 dependencies = [
@@ -1323,6 +1341,7 @@ dependencies = [
  "ether-api",
  "ether-automation",
  "ether-bucket",
+ "ether-checkpoints",
  "ether-client",
  "ether-config",
  "ether-core",

@@ -55,7 +55,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use data_encoding::BASE64;
 use ether::Node;
-use ether::step_files::Scope;
+use ether_checkpoints::Scope;
 use ether_config::config::NodeConfig;
 use ether_core::checkpoint::CheckpointKey;
 use ether_data::effects::OPEN_PR;
@@ -1123,7 +1123,7 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
     };
     let mut manifest = Vec::new();
     for r in st["files"]["manifest"].as_array().expect("a manifest") {
-        let piece = scope.on_get(w.node.app(), String::new(), r.as_str().unwrap());
+        let piece = scope.on_get(&w.node.app().step_files, String::new(), r.as_str().unwrap());
         let Down::FileData { data: Some(d), .. } = piece.await else {
             panic!("the piece is not stored");
         };

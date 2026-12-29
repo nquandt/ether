@@ -1263,7 +1263,7 @@ struct Job {
     /// The acks of a run through the runner: each commit holds them.
     acks: Option<Arc<crate::remote::Acks>>,
     /// Removes the step files that no commit names any more.
-    keeper: Option<crate::step_files::Keeper>,
+    keeper: Option<ether_checkpoints::Keeper>,
     /// A released sandbox's connection: it gets `moved` once the lease is
     /// free (a drain).
     moving: Option<crate::runner_conn::RunnerConn>,
@@ -1432,7 +1432,7 @@ impl Job {
         if let Some(h) = held {
             patch["runner_ack"] = json!(h);
         }
-        let files = state.as_ref().and_then(crate::step_files::manifest_of);
+        let files = state.as_ref().and_then(ether_checkpoints::manifest_of);
         let cmd = Cmd::RunCommit {
             id: self.run.id.clone(),
             epoch: self.epoch,
@@ -2195,7 +2195,7 @@ impl Job {
                 // The runner's token names the run that made the sandbox.
                 let origin = adopt.as_ref().and_then(|a| a.origin.as_deref());
                 let since = adopt.as_ref().map_or(self.epoch, |a| a.since);
-                let scope = crate::step_files::Scope {
+                let scope = ether_checkpoints::Scope {
                     deployment: self.r.deployment.clone(),
                     space: self.space.clone(),
                     thread: self.run.thread.clone(),
@@ -2203,14 +2203,22 @@ impl Job {
                     meter: Default::default(),
                 };
                 if adopt.is_none() || fresh {
-                    crate::step_files::sweep(&app, &scope, &self.run.id, self.epoch, &st).await;
+                    ether_checkpoints::sweep(
+                        &app.step_files,
+                        &scope,
+                        &self.run.id,
+                        self.epoch,
+                        &st,
+                    )
+                    .await;
                 }
-                self.keeper = Some(crate::step_files::Keeper::start(
-                    app.clone(),
+                self.keeper = Some(ether_checkpoints::Keeper::start(
+                    app.step_files.clone(),
                     scope.clone(),
                     &st,
                 ));
-                let files = crate::step_files::stage(&app, &st, self.run.helper.is_some()).await;
+                let files =
+                    ether_checkpoints::stage(&app.step_files, &st, self.run.helper.is_some()).await;
                 instructions.push_str(KEEP_FOLDER);
                 let runner_token = match crate::runner_token::issue(
                     &app,
