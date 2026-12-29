@@ -12,6 +12,8 @@ use ether_data::types::*;
 pub struct App {
     /// The facts of this node and its spaces; the features take this part.
     pub core: Arc<Core>,
+    /// Who may ask: the check of each request (see [`crate::api::Me`]).
+    pub gate: Arc<crate::api::Gate>,
     /// See [`ether_config::config::NodeConfig::audit_days`].
     pub audit_days: u32,
     /// Sandbox slots on this node.
@@ -94,6 +96,12 @@ impl std::ops::Deref for App {
     type Target = Core;
     fn deref(&self) -> &Core {
         &self.core
+    }
+}
+
+impl crate::api::HasGate for App {
+    fn gate(&self) -> &crate::api::Gate {
+        &self.gate
     }
 }
 

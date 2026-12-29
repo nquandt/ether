@@ -795,7 +795,7 @@ pub struct PushOn {
 #[utoipa::path(get, path = "/me/push", tag = "setup",
     responses((status = 200, body = PushView), (status = 401, body = ApiError)))]
 async fn my_push(State(app): S, jar: CookieJar) -> R<PushView> {
-    let (s, _) = me_and_session(&app, &jar).await?;
+    let (s, _) = me_and_session(&app.gate, &jar).await?;
     Ok(Json(PushView {
         key: public_key(&signer(&app).await?),
         finished: s.push.as_ref().is_some_and(|p| p.finished),
@@ -811,7 +811,7 @@ async fn turn_push_on(
     jar: CookieJar,
     Json(b): Json<PushOn>,
 ) -> Result<StatusCode, Fail> {
-    let (s, _) = me_and_session(&app, &jar).await?;
+    let (s, _) = me_and_session(&app.gate, &jar).await?;
     if b.endpoint.len() > 2000 || !app.push.may_call(&b.endpoint) {
         return Err(bad(
             "Ether does not know the push service of this browser. It knows those of Apple, Google, Mozilla and Microsoft",
@@ -857,7 +857,7 @@ async fn change_push(
     jar: CookieJar,
     Json(b): Json<PushChange>,
 ) -> Result<StatusCode, Fail> {
-    let (s, _) = me_and_session(&app, &jar).await?;
+    let (s, _) = me_and_session(&app.gate, &jar).await?;
     let Some(to) = s.push else {
         return Err(bad("the notifications are off on this device"));
     };
@@ -875,7 +875,7 @@ async fn change_push(
 #[utoipa::path(delete, path = "/me/push", tag = "setup",
     responses((status = 204), (status = 401, body = ApiError)))]
 async fn turn_push_off(State(app): S, jar: CookieJar) -> Result<StatusCode, Fail> {
-    let (s, _) = me_and_session(&app, &jar).await?;
+    let (s, _) = me_and_session(&app.gate, &jar).await?;
     forget(&app, &s.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -885,7 +885,7 @@ async fn turn_push_off(State(app): S, jar: CookieJar) -> Result<StatusCode, Fail
 #[utoipa::path(post, path = "/me/push/test", tag = "setup",
     responses((status = 204), (status = 400, body = ApiError), (status = 401, body = ApiError)))]
 async fn test_push(State(app): S, jar: CookieJar) -> Result<StatusCode, Fail> {
-    let (s, _) = me_and_session(&app, &jar).await?;
+    let (s, _) = me_and_session(&app.gate, &jar).await?;
     let to = s
         .push
         .ok_or_else(|| bad("the notifications are off on this device"))?;

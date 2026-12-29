@@ -432,7 +432,7 @@ async fn take_step(
         .filter(|s| s.kind == kind)
         .ok_or(no(Note::Old))?;
     let no = |n: Note| (step.first_run, n);
-    let (session, person) = session_of(app, jar)
+    let (session, person) = session_of(&app.gate, jar)
         .await
         .map_err(|_| no(Note::Store))?
         .ok_or(no(Note::OtherSession))?;

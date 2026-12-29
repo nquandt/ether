@@ -46,9 +46,8 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{self, Fail, Me, R};
+use crate::api::{self, Fail, ForwardedFor, Me, R};
 use crate::app::App;
-use crate::forward::ForwardedFor;
 use ether_api::setup::ApiError;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{Deployment, Person};

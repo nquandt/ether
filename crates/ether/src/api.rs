@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
 use axum_extra::extract::cookie::{Cookie, SameSite};
 use futures_util::Stream;
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{IntoParams, OpenApi, ToSchema};
@@ -35,6 +36,7 @@ use ether_data::audit::AuditFilter;
 use ether_data::model::{DEPLOYMENT, Obj, Query};
 use ether_data::types::*;
 use ether_data::util::{new_id, new_pair_code, now_ms, random_hex, sha256_hex};
+use ether_sign_in::entra_sign_in::Entra;
 
 pub(crate) type S = State<Arc<App>>;
 
@@ -65,6 +67,16 @@ impl Fail {
     /// The status and the words, for a caller that is not HTTP (a tool).
     pub(crate) fn parts(self) -> (StatusCode, String) {
         (self.0, self.2)
+    }
+
+    /// The words, for a caller that shows only them.
+    pub(crate) fn words(self) -> String {
+        self.2
+    }
+
+    /// Whether this is the answer of [`changed`].
+    pub(crate) fn is_changed(&self) -> bool {
+        self.1 == "changed" && self.3.is_some()
     }
 }
 
@@ -236,24 +248,98 @@ pub(crate) type R<T> = Result<Json<T>, Fail>;
 
 // ---- Sign-in ----
 
+/// Who may ask: the check of the session of each request. A node makes one,
+/// at its start, and each feature holds that one.
+pub struct Gate {
+    /// The same `Core` as the features have: a session ends on its clock.
+    core: Arc<Core>,
+    sign_in: SignIn,
+}
+
+/// How the people of a deployment sign in.
+pub enum SignIn {
+    /// A code or a provider that an owner set: a session renews by itself.
+    Personal,
+    /// Microsoft Entra: a session renews only while the person is in a group.
+    Company(Arc<dyn Recheck>),
+}
+
+/// The deployment and its sign-in do not match, so no session may renew.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct WrongGate(&'static str);
+
+impl Gate {
+    /// The only way to make a gate. A company with no check of its groups
+    /// would keep each person who left, so the node does not start with one.
+    pub fn new(core: Arc<Core>, sign_in: SignIn) -> Result<Arc<Gate>, WrongGate> {
+        match (core.company(), &sign_in) {
+            (true, SignIn::Personal) => Err(WrongGate(
+                "a company's deployment must check the groups of its people",
+            )),
+            (false, SignIn::Company(_)) => Err(WrongGate(
+                "only a company's deployment checks the groups of its people",
+            )),
+            _ => Ok(Arc::new(Gate { core, sign_in })),
+        }
+    }
+}
+
+/// The state of a router whose handlers take [`Me`].
+pub trait HasGate {
+    /// The gate of the node, never a new one.
+    fn gate(&self) -> &Gate;
+}
+
+impl<T: HasGate> HasGate for Arc<T> {
+    fn gate(&self) -> &Gate {
+        (**self).gate()
+    }
+}
+
+/// Asks the sign-in of a company again, before a session renews.
+pub trait Recheck: Send + Sync {
+    /// The groups of `person`. An answer that is at most `fresh_ms` old is
+    /// good enough. An error is the answer to the request, as it is.
+    fn recheck<'a>(&'a self, person: &'a str, fresh_ms: u64)
+    -> BoxFuture<'a, Result<Groups, Fail>>;
+}
+
+/// The proof of the person, on a request that came from another node: the
+/// person's own session credential. [`Me`] checks it against the session
+/// store. It has no `Debug`, so that no log can show it.
+#[derive(Clone)]
+pub struct ForwardedFor {
+    proof: String,
+}
+
+impl ForwardedFor {
+    /// Marks a request that came over the mesh. Only the leader's side of the
+    /// forwarding calls it: from then on the cookie of `req` does not count.
+    pub fn mark(req: &mut axum::extract::Request, proof: String) {
+        req.extensions_mut().insert(ForwardedFor { proof });
+    }
+}
+
 /// The signed-in person.
 pub struct Me(pub Person);
 
-impl FromRequestParts<Arc<App>> for Me {
+impl<S: HasGate + Send + Sync> FromRequestParts<S> for Me {
     type Rejection = Fail;
 
-    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Fail> {
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Fail> {
+        let app = state.gate();
         let unauth = || Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first");
         // A request that another node forwarded: it carries the person's own
         // session credential (the proof), in the mesh message, never in a
         // header. This node checks it against the session store, as for a
-        // cookie; it never takes a person ID from the forwarding node (see
-        // `crate::forward`).
-        if let Some(f) = parts.extensions.get::<crate::forward::ForwardedFor>() {
+        // cookie; it never takes a person ID from the forwarding node.
+        if let Some(f) = parts.extensions.get::<ForwardedFor>() {
             let Some(s) = checked_token(app, &f.proof).await? else {
                 return Err(unauth());
             };
             return app
+                .core
                 .spaces
                 .get::<Person>(DEPLOYMENT, &s.person)
                 .await?
@@ -267,7 +353,7 @@ impl FromRequestParts<Arc<App>> for Me {
 }
 
 /// The session credential of the cookie, as it is: the proof that a
-/// follower forwards with a whole request (see `crate::forward`).
+/// follower forwards with a whole request. Never log it or store it.
 pub(crate) fn session_token(jar: &CookieJar) -> Option<String> {
     jar.get(COOKIE).map(|c| c.value().to_string())
 }
@@ -275,10 +361,7 @@ pub(crate) fn session_token(jar: &CookieJar) -> Option<String> {
 /// The ID of the session that asks: of the proof of a forwarded request, else
 /// of the cookie. For a stream that ends with its session, see
 /// [`session_over`].
-pub(crate) fn session_id(
-    jar: &CookieJar,
-    forwarded: Option<&crate::forward::ForwardedFor>,
-) -> String {
+pub(crate) fn session_id(jar: &CookieJar, forwarded: Option<&ForwardedFor>) -> String {
     let token = match forwarded {
         Some(f) => Some(f.proof.clone()),
         None => session_token(jar),
@@ -287,7 +370,7 @@ pub(crate) fn session_id(
 }
 
 /// The person of the session cookie, if it is valid.
-async fn signed_in(app: &App, jar: &CookieJar) -> Result<Option<Person>, Fail> {
+async fn signed_in(app: &Gate, jar: &CookieJar) -> Result<Option<Person>, Fail> {
     Ok(session_of(app, jar).await?.map(|(_, p)| p))
 }
 
@@ -295,13 +378,13 @@ async fn signed_in(app: &App, jar: &CookieJar) -> Result<Option<Person>, Fail> {
 /// use renews: at most once a day it gets a new `last_used` and expires 30
 /// days after it, so only a session idle for 30 days expires.
 pub(crate) async fn session_of(
-    app: &App,
+    app: &Gate,
     jar: &CookieJar,
 ) -> Result<Option<(Session, Person)>, Fail> {
     let Some(s) = checked_session(app, jar).await? else {
         return Ok(None);
     };
-    let Some(person) = app.spaces.get::<Person>(DEPLOYMENT, &s.person).await? else {
+    let Some(person) = app.core.spaces.get::<Person>(DEPLOYMENT, &s.person).await? else {
         return Ok(None);
     };
     // A session that a removal did not reach yet.
@@ -313,7 +396,7 @@ pub(crate) async fn session_of(
 
 /// The session of the cookie if it is valid (not expired), renewed when it
 /// is due. One read of the store (and a write once a day).
-async fn checked_session(app: &App, jar: &CookieJar) -> Result<Option<Session>, Fail> {
+async fn checked_session(app: &Gate, jar: &CookieJar) -> Result<Option<Session>, Fail> {
     match session_token(jar) {
         Some(token) => checked_token(app, &token).await,
         None => Ok(None),
@@ -322,18 +405,19 @@ async fn checked_session(app: &App, jar: &CookieJar) -> Result<Option<Session>, 
 
 /// The session of a session credential, if it is valid; see
 /// [`checked_session`].
-async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> {
+async fn checked_token(app: &Gate, token: &str) -> Result<Option<Session>, Fail> {
     if token.is_empty() {
         return Ok(None);
     }
     let Some(mut s) = app
+        .core
         .spaces
         .get::<Session>(DEPLOYMENT, &sha256_hex(token))
         .await?
     else {
         return Ok(None);
     };
-    let now = app.now();
+    let now = app.core.now();
     if s.expires <= now {
         return Ok(None);
     }
@@ -341,9 +425,9 @@ async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> 
         // Entra: the groups are checked again before the session renews. A
         // person in neither group, or who must sign in again at Microsoft, is
         // signed out of this session; the next sign-in reads them again.
-        let groups = match &app.entra {
-            Some(entra) => entra_recheck(app, entra, &s.person, RECHECK_FRESH_MS).await?,
-            None => Groups::In,
+        let groups = match &app.sign_in {
+            SignIn::Company(groups) => groups.recheck(&s.person, RECHECK_FRESH_MS).await?,
+            SignIn::Personal => Groups::In,
         };
         if groups == Groups::LastKnown {
             // Entra gives no answer now: the session goes on, does not renew,
@@ -355,7 +439,7 @@ async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> 
                 parent: Some(s.person.clone()),
                 patch,
             };
-            return match app.spaces.write(DEPLOYMENT, later).await {
+            return match app.core.spaces.write(DEPLOYMENT, later).await {
                 Ok(_) => Ok(Some(s)),
                 // Signed out in the meantime.
                 Err(SpaceError::Refused(_)) => Ok(None),
@@ -364,6 +448,7 @@ async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> 
         }
         if groups != Groups::In {
             match app
+                .core
                 .spaces
                 .write(
                     DEPLOYMENT,
@@ -388,7 +473,7 @@ async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> 
             parent: Some(s.person.clone()),
             patch: json!({"last_used": s.last_used, "expires": s.expires}),
         };
-        match app.spaces.write(DEPLOYMENT, renew).await {
+        match app.core.spaces.write(DEPLOYMENT, renew).await {
             Ok(_) => {}
             // Signed out in the meantime.
             Err(SpaceError::Refused(_)) => return Ok(None),
@@ -1024,7 +1109,7 @@ async fn delete_session(app: &Core, id: &str) -> Result<(), Fail> {
 }
 
 /// The signed-in person and the session of this request.
-pub(crate) async fn me_and_session(app: &App, jar: &CookieJar) -> Result<(Session, Person), Fail> {
+pub(crate) async fn me_and_session(app: &Gate, jar: &CookieJar) -> Result<(Session, Person), Fail> {
     session_of(app, jar)
         .await?
         .ok_or_else(|| Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first"))
@@ -1035,7 +1120,7 @@ pub(crate) async fn me_and_session(app: &App, jar: &CookieJar) -> Result<(Sessio
 #[utoipa::path(get, path = "/me/devices", tag = "setup",
     responses((status = 200, body = Vec<Device>), (status = 401, body = ApiError)))]
 async fn devices(State(app): S, jar: CookieJar) -> R<Vec<Device>> {
-    let (this, p) = me_and_session(&app, &jar).await?;
+    let (this, p) = me_and_session(&app.gate, &jar).await?;
     let mut list: Vec<Device> = my_sessions(&app, &p.id)
         .await?
         .into_iter()
@@ -1113,7 +1198,7 @@ async fn sign_out_device(
     jar: CookieJar,
     Path(id): Path<String>,
 ) -> Result<(CookieJar, StatusCode), Fail> {
-    let (this, p) = me_and_session(&app, &jar).await?;
+    let (this, p) = me_and_session(&app.gate, &jar).await?;
     own_session(&app, &p, &id).await?;
     delete_session(&app, &id).await?;
     let jar = if id == this.id {
@@ -1134,7 +1219,7 @@ pub struct SignedOut {
 #[utoipa::path(post, path = "/me/devices/sign-out-others", tag = "setup",
     responses((status = 200, body = SignedOut), (status = 401, body = ApiError)))]
 async fn sign_out_others(State(app): S, jar: CookieJar) -> R<SignedOut> {
-    let (this, p) = me_and_session(&app, &jar).await?;
+    let (this, p) = me_and_session(&app.gate, &jar).await?;
     let mut count = 0;
     for s in my_sessions(&app, &p.id).await? {
         if s.id != this.id {
@@ -1629,7 +1714,7 @@ async fn set_oidc(State(app): S, Me(p): Me, Json(b): Json<OidcSettings>) -> R<Oi
     let version = b.version.or(Some(before.version));
     match save_edit(&app, DEPLOYMENT, &before, &provider, version).await {
         Ok(_) => {}
-        Err(Fail(_, code, _, Some(_))) if code == "changed" => {
+        Err(e) if e.is_changed() => {
             let now = app.spaces.get::<OidcProvider>(DEPLOYMENT, OIDC_ID).await?;
             return Err(changed(oidc_value(&app, now.as_ref().unwrap_or(&before))));
         }
@@ -1682,7 +1767,7 @@ async fn sign_in_provider(app: &App) -> Result<SignInProvider, String> {
         .spaces
         .get::<OidcProvider>(DEPLOYMENT, OIDC_ID)
         .await
-        .map_err(|e| Fail::from(e).2)?
+        .map_err(|e| Fail::from(e).words())?
         .ok_or("no sign-in provider is set up")?;
     Ok(SignInProvider {
         issuer: p.issuer,
@@ -1703,7 +1788,11 @@ async fn client_auth(
     if !p.has_secret {
         return Ok(ClientAuth::Public);
     }
-    match app.secret(OIDC_ID).await.map_err(|e| Fail::from(e).2)? {
+    match app
+        .secret(OIDC_ID)
+        .await
+        .map_err(|e| Fail::from(e).words())?
+    {
         Some(s) => Ok(ClientAuth::Secret(s)),
         None => Ok(ClientAuth::Public),
     }
@@ -1785,9 +1874,9 @@ async fn drop_expired_logins(app: &Core) -> Result<(), SpaceError> {
 async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String, String), String> {
     let p = sign_in_provider(app).await?;
     let link_person = if q.link {
-        let me = signed_in(app, jar)
+        let (_, me) = session_of(&app.gate, jar)
             .await
-            .map_err(|e| e.2)?
+            .map_err(|e| e.words())?
             .ok_or("sign in first, then link your account")?;
         Some(me.id)
     } else {
@@ -1803,7 +1892,7 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
                 .spaces
                 .get::<Claim>(DEPLOYMENT, &hash)
                 .await
-                .map_err(|e| Fail::from(e).2)?
+                .map_err(|e| Fail::from(e).words())?
                 .is_some_and(|c| !c.used && c.expires > now_ms());
             if !ok {
                 return Err("this code is not valid, was used or expired".into());
@@ -1831,7 +1920,7 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
     )?;
     drop_expired_logins(app)
         .await
-        .map_err(|e| Fail::from(e).2)?;
+        .map_err(|e| Fail::from(e).words())?;
     let login = OidcLogin {
         id: sha256_hex(&state),
         nonce,
@@ -1844,7 +1933,7 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
     app.spaces
         .insert(DEPLOYMENT, &login)
         .await
-        .map_err(|e| Fail::from(e).2)?;
+        .map_err(|e| Fail::from(e).words())?;
     Ok((state, to))
 }
 
@@ -1872,7 +1961,7 @@ async fn oidc_callback(
     match done {
         Ok(person) => match new_session(&app, &person, label_of(&headers), jar.clone()).await {
             Ok(jar) => (jar, to_web(&app, None)),
-            Err(e) => (jar, to_web(&app, Some(&e.2))),
+            Err(e) => (jar, to_web(&app, Some(&e.words()))),
         },
         Err(e) => (jar, to_web(&app, Some(&e))),
     }
@@ -1880,7 +1969,7 @@ async fn oidc_callback(
 
 /// Checks the provider's answer and returns the person to sign in.
 async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<String, String> {
-    let fail = |e: SpaceError| Fail::from(e).2;
+    let fail = |e: SpaceError| Fail::from(e).words();
     if let Some(e) = q.error {
         return Err(format!(
             "the provider refused the sign-in: {}",
@@ -1992,7 +2081,7 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
             claims.email.clone(),
         )
         .await
-        .map_err(|e| e.2)?
+        .map_err(|e| e.words())?
         .id
     } else {
         return Err(
@@ -2024,7 +2113,7 @@ async fn entra_login(
     refresh_token: Option<&str>,
 ) -> Result<String, String> {
     use ether_sign_in::entra_sign_in::role_of;
-    let fail = |e: SpaceError| Fail::from(e).2;
+    let fail = |e: SpaceError| Fail::from(e).words();
     let groups = match &claims.groups {
         Some(g) if !claims.groups_overage() => g.clone(),
         _ if !entra.cfg.graph_groups => {
@@ -2083,7 +2172,7 @@ async fn entra_login(
                 claims.email_guess(),
             )
             .await
-            .map_err(|e| Fail::from(e).2)?,
+            .map_err(|e| Fail::from(e).words())?,
     };
     if person.removed {
         return Err(REMOVED.into());
@@ -2113,7 +2202,7 @@ async fn entra_login(
         eprintln!(
             "the Microsoft account of {} is not kept: {}",
             person.id,
-            Fail::from(e).2
+            Fail::from(e).words()
         );
     }
     Ok(person.id)
@@ -2143,15 +2232,31 @@ async fn set_role(
         .map(|_| ())
 }
 
-/// What the Entra groups say of a person now.
+/// The groups of a company, for its [`Gate`]. It has the `Entra` of the node:
+/// a second one would redeem the same refresh token at the same time.
+pub(crate) struct EntraGroups {
+    pub core: Arc<Core>,
+    pub entra: Arc<Entra>,
+}
+
+impl Recheck for EntraGroups {
+    fn recheck<'a>(
+        &'a self,
+        person: &'a str,
+        fresh_ms: u64,
+    ) -> BoxFuture<'a, Result<Groups, Fail>> {
+        Box::pin(entra_recheck(&self.core, &self.entra, person, fresh_ms))
+    }
+}
+
+/// What the groups of a company say of a person now.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Groups {
+pub enum Groups {
     /// In a group.
     In,
     /// In neither group, or no longer let in by Entra or an owner.
     Out,
-    /// No answer now, and the last one is not older than
-    /// [`ether_sign_in::entra_sign_in::GRACE_MS`]: it counts.
+    /// No answer now, and the last one is not too old: it counts.
     LastKnown,
     /// No Entra account, the person must sign in again, or no answer for
     /// too long.
@@ -2232,13 +2337,13 @@ fn in_grace(app: &Core, l: &OidcLink) -> bool {
 
 /// The person left both Entra groups: nothing starts for them any more,
 /// all their sessions end, and Ether forgets their Microsoft account.
-async fn deactivate(app: &App, p: &Person) -> Result<(), Fail> {
-    end_access(app, p, json!({ "inactive": true, "owner": false })).await
+async fn deactivate(app: &Core, entra: &Entra, p: &Person) -> Result<(), Fail> {
+    end_access(app, entra, p, json!({ "inactive": true, "owner": false })).await
 }
 
 /// Patches the person (first, so that nothing new starts), ends all their
 /// sessions and forgets their Microsoft account.
-async fn end_access(app: &App, p: &Person, patch: Value) -> Result<(), Fail> {
+async fn end_access(app: &Core, entra: &Entra, p: &Person, patch: Value) -> Result<(), Fail> {
     use ether_data::model::Cmd;
     app.spaces
         .write(
@@ -2262,7 +2367,7 @@ async fn end_access(app: &App, p: &Person, patch: Value) -> Result<(), Fail> {
             )
             .await?;
     }
-    Ok(crate::identity::forget_all(app, p).await?)
+    Ok(crate::identity::forget_with_tokens(app, entra, p).await?)
 }
 
 /// At a session renewal, and before a schedule or a trigger starts work: the
@@ -2272,8 +2377,8 @@ async fn end_access(app: &App, p: &Person, patch: Value) -> Result<(), Fail> {
 /// The groups come from a new ID token, made with the person's kept refresh
 /// token. A deployment that turned Graph on asks Graph instead.
 async fn entra_recheck(
-    app: &App,
-    entra: &ether_sign_in::entra_sign_in::Entra,
+    app: &Core,
+    entra: &Entra,
     person: &str,
     fresh_ms: u64,
 ) -> Result<Groups, Fail> {
@@ -2340,7 +2445,7 @@ async fn entra_recheck(
             Ok(Groups::In)
         }
         None => {
-            deactivate(app, &p).await?;
+            deactivate(app, entra, &p).await?;
             Ok(Groups::Out)
         }
     }
@@ -2913,7 +3018,7 @@ async fn add_ado_entra(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn, 
     };
     let token = crate::identity::entra_token(app, &me, &ether_git::ado::ado_scope())
         .await
-        .map_err(|e| bad(Fail::from(e).2))?;
+        .map_err(|e| bad(Fail::from(e).words()))?;
     ether_git::ado::Ado::bearer(&app.git_hosts, &org, &token)
         .login()
         .await
@@ -3976,7 +4081,7 @@ async fn check_agent(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Agen
     let agent = ActsAs::Agent { agent: id };
     let token = crate::identity::entra_token(&app, &agent, &ether_git::ado::ado_scope())
         .await
-        .map_err(|e| bad(Fail::from(e).2))?;
+        .map_err(|e| bad(Fail::from(e).words()))?;
     let (mut acts_as, mut repos) = (String::new(), 0);
     for org in &orgs {
         let ado = ether_git::ado::Ado::bearer(&app.git_hosts, org, &token);
@@ -5961,7 +6066,7 @@ async fn session_ended(app: &Core, session: &str, person: &str) -> bool {
 
 /// Waits until the session of an open stream is over. It looks when the
 /// event stream does: after a change of the deployment space.
-pub(crate) async fn session_over(app: &App, session: &str, person: &str) {
+pub(crate) async fn session_over(app: &Core, session: &str, person: &str) {
     let mut rx = app.spaces.subscribe();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut seen = None;

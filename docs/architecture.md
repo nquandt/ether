@@ -550,6 +550,15 @@ sequenceDiagram
 - **Edit version checks.** Objects that a form edits (person, deployment, backend, project, agent, work item, OIDC settings, update settings) carry a `version`. A `PATCH` (or `PUT /oidc`) that sends a stale version gets 409 `changed` with the current object, and nothing is saved; with no version, the last write wins, so older clients still work. The web form keeps the input and shows "This changed since you opened it", with "Review changes" and "Save mine anyway" ([api.rs](../crates/ether/src/api.rs) `save_edit`, [web/src/ui/changed.tsx](../web/src/ui/changed.tsx)).
 - **Offline outbox.** With no node on, the web app keeps new thread messages in a local queue and sends them later with a `client_id`; a repeat adds nothing ([web/src/lib/outbox.ts](../web/src/lib/outbox.ts)).
 
+### Who may ask
+
+Each operation that needs a person takes `Me`, and `Me` asks the gate of the node (`Gate`, [api.rs](../crates/ether/src/api.rs)).
+
+- **The gate** looks up the session of the request, renews it when it is due, and only then reads the person. In a company, a session renews only while the person is in one of the groups. If the gate cannot look the session up, the answer is 503, never 401: a 401 signs a person out in the app.
+- **One gate for a node.** Only [node.rs](../crates/ether/src/node.rs) makes one, with `Gate::new`. It fails if a company has no check of its groups, or if a different deployment has one, and then the node does not start. The gate has the same `Core`, with the same clock, and the same Entra client as the features.
+- **A forwarded request** has the person's own session credential as its proof (`ForwardedFor`). Then only the proof counts, never the cookie. Only [forward.rs](../crates/ether/src/forward.rs) sets it.
+- **One place for all routes.** `router_and_doc` merges the router of each feature. So each route has the check for requests of other sites and goes to the leader, and it is in the API document, whose test asks each operation with no session ([tests/gate.rs](../crates/ether/tests/gate.rs)). A route that is added in another place has none of this.
+
 ## 6. Failover
 
 ```mermaid

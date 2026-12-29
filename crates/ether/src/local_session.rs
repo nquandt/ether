@@ -40,9 +40,10 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{Fail, Me, R, S, bad, forbidden, not_found, session_id, session_over};
+use crate::api::{
+    Fail, ForwardedFor, Me, R, S, bad, forbidden, not_found, session_id, session_over,
+};
 use crate::app::App;
-use crate::forward::ForwardedFor;
 use crate::gateway;
 use crate::helpers;
 use crate::notice::Notice;
