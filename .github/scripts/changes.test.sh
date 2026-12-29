@@ -74,7 +74,7 @@ check "the node" crates/ether/src/node.rs "" +ether -ether-git end_to_end=true "
 check "an end-to-end test" crates/ether-e2e/tests/owner.rs "" \
   rust=true crates="-p ether-e2e" tests= "e2e=$every_group" end_to_end=true
 check "two crates, one with groups" $'crates/ether-speech/src/lib.rs\ncrates/ether-client/src/lib.rs' "" \
-  +local_session:: -cluster::
+  +local_session:: +get:: -cluster:: -updates::
 check "a crate for one OS" crates/ether-release/src/lib.rs "" \
   +ether-release +ether-supervisor +ether -ether-git os_crates=true
 check "a crate and docs" $'docs/guide/README.md\ncrates/ether-git/src/hosts.rs' "" \
@@ -135,7 +135,6 @@ crate_names=$(jq -r '.packages[].name' <<< "$metadata")
 while read -r group crates; do
   case $group in
     all | none) ;;
-    local_session) grep -qx "mod $group;" crates/ether/tests/it.rs || fail "$groups: no group $group" ;;
     *) grep -qx "mod $group;" crates/ether-e2e/tests/e2e.rs || fail "$groups: no group $group" ;;
   esac
   for crate in $crates; do
@@ -158,7 +157,7 @@ while read -r group; do
 done < <(sed -n 's/^mod \(.*\);/\1/p' crates/ether-e2e/tests/e2e.rs)
 ci=.github/workflows/ci.yml
 skipped=$(grep -oE -- '--skip [a-z_]+::' "$ci" | cut -d' ' -f2 | sort)
-own_step=$(grep -oE 'cargo test --locked \$(E2E|IT) [a-z_]+::' "$ci" | awk '{ print $NF }' | sort)
+own_step=$(grep -oE 'cargo test --locked \$E2E [a-z_]+::' "$ci" | awk '{ print $NF }' | sort)
 [ -n "$skipped" ] && [ "$skipped" = "$own_step" ] ||
   fail "$ci: the groups with a step of their own are not the ones that the first step skips"
 

@@ -326,7 +326,7 @@ Not tested: macOS and Linux, a real model, a long session, Pi's `/new` and `/for
 
 2026-12-26, the window that comes and goes, with the real Pi and a fake model in a pseudo-terminal (`a_session_goes_on_without_its_terminal`), on Windows and Linux: a terminal that closes in the middle of a turn, a question that waits for the next window, a draft that is still there, each key once, another size, the takeover, the list and the end. Not tested: macOS, and by hand in a real terminal program.
 
-2026-12-26, the return after a crash ([tests/local_restart.rs](../../crates/ether/tests/local_restart.rs)), with the real starter and holder and, for the first four, the real Pi, on Windows. The test ends the processes hard:
+2026-12-26, the return after a crash ([tests/local_restart.rs](../../crates/ether-e2e/tests/local_restart.rs)), with the real starter and holder and, for the first four, the real Pi, on Windows. The test ends the processes hard:
 
 | Check | Result |
 | --- | --- |
@@ -341,7 +341,7 @@ Not tested: macOS and Linux, a real model, a long session, Pi's `/new` and `/for
 
 Not tested: a real sign-out or restart of a computer, and the real registration at the sign-in, on any system.
 
-2026-12-26, the start from the web app ([tests/local_web.rs](../../crates/ether/tests/local_web.rs)), on Windows:
+2026-12-26, the start from the web app ([tests/local_web.rs](../../crates/ether-e2e/tests/local_web.rs)), on Windows:
 
 | Check | Result |
 | --- | --- |
@@ -355,7 +355,7 @@ Not tested: macOS and Linux, a real model, and a real phone.
 
 ## Build order
 
-1. **The connection and the thread** (built): `ether chat`, the pinned Pi, the extension, the questions in the terminal, model calls and Ether tools through the API, the thread with its tool lines, resume on the same computer. [tests/local_session.rs](../../crates/ether/tests/local_session.rs) tests it, also with the real Pi in a terminal.
+1. **The connection and the thread** (built): `ether chat`, the pinned Pi, the extension, the questions in the terminal, model calls and Ether tools through the API, the thread with its tool lines, resume on the same computer. [tests/local_session.rs](../../crates/ether-e2e/tests/local_session.rs) tests it, also with the real Pi in a terminal.
 2. **Control from the web** (built): messages, questions, stop, and the states of the terminal.
 3. **Resume** (built): the saved session file, another computer, the takeover, two different files.
 4. **The background process** (built): `/detach`, `list`, `attach`, `kill`.

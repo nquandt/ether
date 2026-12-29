@@ -16,10 +16,10 @@
 all            ether ether-e2e ether-nodekit ether-config ether-core ether-data ether-api ether-bucket ether-store ether-lease ether-trust ether-mesh ether-os ether-http
 
 # - ether-speech: no group uses the voice engine. The tests of `ether` do.
-# - ether-release, ether-supervisor: no group updates a node. The program
-#   `supervised_update` of `ether` does, and it runs for both crates.
+# - ether-supervisor: no group runs under it. The program `supervised_update` of
+#   `ether` does, and it runs for this crate.
 # - ether-testkit: only for tests that start no node.
-none           ether-speech ether-release ether-supervisor ether-testkit
+none           ether-speech ether-supervisor ether-testkit
 
 # The run path.
 runner         ether-sandbox
@@ -49,5 +49,7 @@ checkpoint_key
 sandbox_group  ether-sandbox
 aca_group      ether-sandbox ether-aca
 
-# In the program `it` of ether: it starts the program `ether`.
+# The program `ether` on a computer of a person, and where it comes from.
 local_session  ether-client ether-sandbox ether-git ether-install
+get            ether-install ether-release ether-client
+updates        ether-install ether-release

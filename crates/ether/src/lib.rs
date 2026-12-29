@@ -9,6 +9,7 @@ pub mod authors;
 pub mod azure_models;
 pub mod certs;
 pub mod checkpoint_key;
+pub mod cli;
 pub mod computers;
 pub mod connections;
 pub mod copilot;

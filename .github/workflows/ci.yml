@@ -179,11 +179,9 @@ jobs:
     env:
       MINIO_TAG: RELEASE.2025-10-15T17-29-55Z
       AZURITE_IMAGE: mcr.microsoft.com/azure-storage/azurite:3.38.0
-      # Both crates in each command, with the same features, so that Cargo
-      # compiles nothing twice. `it` is only for local_session, which starts
-      # the program `ether`: Cargo gives that only to the tests of its crate.
+      # Both crates, so that Cargo takes the same features as for the cache of
+      # main. With `ether-e2e` alone it compiles `ether` again.
       E2E: -p ether -p ether-e2e --test e2e
-      IT: -p ether -p ether-e2e --test it
     steps:
       - uses: actions/checkout@v5
       # Node 22, as in the sandbox image.
@@ -229,7 +227,7 @@ jobs:
           ETHER_TEST_PI: "1"
       # `ether chat` in a terminal, with the TUI of Pi.
       - if: contains(needs.changes.outputs.e2e, 'local_session::')
-        run: 'ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked $IT local_session:: -- --nocapture'
+        run: 'ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked $E2E local_session:: -- --nocapture'
         env:
           ETHER_TEST_PI: "1"
       # The sandbox-group conformance suite on host processes.

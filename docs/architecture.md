@@ -857,8 +857,8 @@ What it does not have: a lease, a second node, the gateway, the loops of the nod
 
 A test that starts a node is slow: it opens stores, holds leases and listens on ports. These tests are in two places:
 
-- **[crates/ether/tests](../crates/ether/tests/it.rs), the program `it`:** that the node is put together right (each route, the sign-in in front of it, the command line), and the tests of the features that have no crate of their own yet. They go with the feature when it gets one. The tests of `ether chat` ([local_session.rs](../crates/ether/tests/local_session.rs)) stay here, because Cargo gives the real program `ether` only to the tests of its own crate.
-- **[crates/ether-e2e](../crates/ether-e2e/tests/e2e.rs), the program `e2e`:** what needs a whole node and several features at once: the run path, the owner of a run, failover, restore, the egress layer, the move of a store. Nothing depends on this crate.
+- **[crates/ether/tests](../crates/ether/tests/it.rs), the program `it`:** that the node is put together right (each route, the sign-in in front of it, the command line), and the tests of the features that have no crate of their own yet. They go with the feature when it gets one.
+- **[crates/ether-e2e](../crates/ether-e2e/tests/e2e.rs), the program `e2e`:** what needs a whole node and several features at once: the run path, the owner of a run, failover, restore, the egress layer, the move of a store, `ether chat`, how a computer gets `ether`. Nothing depends on this crate. Some of these tests start the real program. Cargo gives a program only to the tests of its own package, so `ether-e2e` has one too: both are only a call of [`ether::cli::main`](../crates/ether/src/cli.rs).
 
 Both take the settings of a test node and the fakes of Azure and Microsoft Entra from [ether-nodekit](../crates/ether-nodekit/src/lib.rs). It does not depend on `ether`: with that, `ether` and its tests would need each other.
 
