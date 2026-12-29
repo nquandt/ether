@@ -42,6 +42,7 @@
 //! Each sandbox connection leaves an `egresscall` record
 //! ([`crate::types::EgressCall`]).
 
+pub use ether_git::hosts::{GITHUB, GITHUB_API};
 pub use ether_sandbox::names::{HOST_HEADER, KEY_HEADER};
 use std::sync::Arc;
 
@@ -59,9 +60,6 @@ use crate::private_feeds::Found;
 use crate::sandbox::egress::{EgressHooks, EgressRecord, RuledCall, host_matches};
 use crate::types::GitHost;
 
-/// GitHub: Git on `github.com`, REST on `api.github.com`.
-pub const GITHUB: &str = "github.com";
-pub const GITHUB_API: &str = "api.github.com";
 /// Azure DevOps: Git and REST on `dev.azure.com` and the older
 /// `<org>.visualstudio.com`.
 pub const ADO: &str = "dev.azure.com";

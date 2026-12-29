@@ -4,6 +4,7 @@
 //! A run has a session lease with an epoch (`RunTake`). Every commit carries
 //! the epoch, so the leader refuses a commit from a node that lost the run.
 
+pub use ether_git::hosts::Host;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -1774,11 +1775,6 @@ fn watched(run: &Run, pr: &PrRef) -> bool {
 
 /// The connections and their tokens: [`crate::connections`].
 pub use crate::connections::git_conn;
-
-pub enum Host {
-    Github(crate::github::Github),
-    Ado(crate::ado::Ado),
-}
 
 struct GitCtx {
     host: Host,

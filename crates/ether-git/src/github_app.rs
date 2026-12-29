@@ -14,9 +14,9 @@ use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use data_encoding::{BASE64, BASE64URL_NOPAD};
 use serde_json::{Value, json};
 
-use crate::config::GitHosts;
 use crate::github::{GhError, Github};
-use crate::triggers::ms_of_iso;
+use crate::hosts::GitHosts;
+use ether_data::util::ms_of_iso;
 
 /// `iat` is this far in the past, for clock drift.
 pub const JWT_BACKDATE_S: u64 = 60;
@@ -150,7 +150,7 @@ pub async fn installation_token(
 }
 
 /// A token for the reads of public repositories
-/// ([`crate::github_public`]): of `auth`'s installation, but only for `repo`
+/// (`ether::github_public`): of `auth`'s installation, but only for `repo`
 /// (the run's own) and only `metadata: read`. It opens no other private
 /// repository; what it gives is the app's rate limit.
 pub async fn public_token(

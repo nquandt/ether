@@ -5,10 +5,10 @@
 pub use ether_data::log::{log_line, log_to_file};
 pub use ether_data::{failure, model, sandbox_settings, start_steps, types};
 
-// The sandbox drivers too.
+// The clients of the Git hosts and the sandbox drivers too.
+pub use ether_git::{ado, device_flow, github, github_app, html_text};
 pub use ether_sandbox::{harness, sandbox};
 
-pub mod ado;
 pub mod ado_feeds;
 pub mod agent_id;
 pub mod api;
@@ -35,7 +35,6 @@ pub mod config;
 pub mod connections;
 pub mod container;
 pub mod copilot;
-pub mod device_flow;
 pub mod directory;
 pub mod dispatch;
 pub mod egress_ca;
@@ -48,14 +47,11 @@ pub mod forward;
 pub mod gateway;
 pub mod get;
 pub mod git_route;
-pub mod github;
-pub mod github_app;
 pub mod github_manifest;
 pub mod github_public;
 pub mod github_user;
 pub mod handover;
 pub mod helpers;
-pub mod html_text;
 pub mod identity;
 pub mod import;
 pub mod install;

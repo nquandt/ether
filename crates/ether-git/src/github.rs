@@ -5,11 +5,12 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::api::Repo;
-use crate::authors::{Author, Decision, Vote, clip};
-use crate::config::GitHosts;
-use crate::triggers::{HostEvent, iso_of, ms_of_iso};
-use crate::types::{EventKind, GitOwner};
+use crate::events::HostEvent;
+use crate::events::{Author, Decision, Vote, clip};
+use crate::hosts::GitHosts;
+use crate::hosts::Repo;
+use ether_data::types::{EventKind, GitOwner};
+use ether_data::util::{iso_of, ms_of_iso};
 
 pub struct Github {
     token: String,
@@ -19,7 +20,7 @@ pub struct Github {
     /// The account that the token acts as, if the caller knows it.
     me: Option<String>,
     /// Hears whether the host takes the token.
-    ear: Option<crate::problems::Ear>,
+    ear: Option<crate::hosts::Ear>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -89,14 +90,14 @@ pub struct CheckSummary {
 
 impl CheckSummary {
     /// The number of checks in each state; none when there is no check.
-    pub fn counts(&self) -> Option<crate::types::CheckCounts> {
+    pub fn counts(&self) -> Option<ether_data::types::CheckCounts> {
         let (passed, failed, running) = (
             self.passed as u64,
             self.failed.len() as u64,
             self.pending as u64,
         );
         let total = passed + failed + running;
-        (total > 0).then_some(crate::types::CheckCounts {
+        (total > 0).then_some(ether_data::types::CheckCounts {
             passed,
             failed,
             running,
@@ -163,7 +164,7 @@ impl Github {
     }
 
     /// Tells `ear` whether the host takes the token.
-    pub(crate) fn heard_by(mut self, ear: crate::problems::Ear) -> Self {
+    pub fn heard_by(mut self, ear: crate::hosts::Ear) -> Self {
         self.ear = Some(ear);
         self
     }
@@ -181,7 +182,7 @@ impl Github {
         let resp = req.send().await.map_err(|e| GhError(e.to_string()))?;
         let status = resp.status();
         if let Some(ear) = &self.ear {
-            ear.status(status.as_u16());
+            ear(status.as_u16());
         }
         let text = resp.text().await.map_err(|e| GhError(e.to_string()))?;
         if !status.is_success() {
@@ -328,7 +329,7 @@ impl Github {
         serde_json::from_value(v).map_err(|e| GhError(e.to_string()))
     }
 
-    /// Opens a PR (no lookup first: see [`crate::outbox`]).
+    /// Opens a PR (no lookup first: see `ether::outbox`).
     pub async fn create_pull(
         &self,
         repo: &str,
@@ -450,7 +451,7 @@ impl Github {
 
     /// Review comments, reviews with a body and PR comments, by ID; and the
     /// decisions of the reviewers. Anybody can write them on a public
-    /// repository: [`crate::authors::judge`] keeps the trusted ones.
+    /// repository: `ether::authors::judge` keeps the trusted ones.
     pub async fn reviews(&self, repo: &str, number: u64) -> Res<Reviews> {
         let lines = self
             .list(&format!("/repos/{repo}/pulls/{number}/comments"))
@@ -700,8 +701,8 @@ fn decisions(reviews: &[Value]) -> Vec<Decision> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authors::review_state as state_of;
-    use crate::types::ReviewState;
+    use crate::events::review_state as state_of;
+    use ether_data::types::ReviewState;
 
     fn review_state(reviews: &[Value]) -> ReviewState {
         state_of(&decisions(reviews))

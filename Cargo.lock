@@ -1024,6 +1024,7 @@ dependencies = [
  "ether-aca",
  "ether-bucket",
  "ether-data",
+ "ether-git",
  "ether-lease",
  "ether-mesh",
  "ether-os",
@@ -1109,6 +1110,22 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "utoipa",
+]
+
+[[package]]
+name = "ether-git"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "data-encoding",
+ "ether-data",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
  "utoipa",
 ]
 

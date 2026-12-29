@@ -145,6 +145,11 @@ impl Ear {
         }
     }
 
+    /// For a client of a Git host.
+    pub fn hears(self) -> ether_git::hosts::Ear {
+        Arc::new(move |status| self.status(status))
+    }
+
     /// The status of an answer. Only 401 says that the credential itself is
     /// refused; a 403 or a 404 is about what it may do.
     pub fn status(&self, status: u16) {

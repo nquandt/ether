@@ -18,12 +18,13 @@
 //! ([`due`], [`fate`]); [`tick`] takes the time as an argument too.
 
 pub use ether_data::util::{iso_of, ms_of_iso};
+pub use ether_git::events::HostEvent;
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
 use crate::api::MayStart;
 use crate::app::*;
-use crate::authors::{Author, Check, Verdict};
+use crate::authors::{Check, Verdict};
 use crate::model::DEPLOYMENT;
 use crate::outside;
 use crate::runner::{Host, git_conn, start_run_once, title_of};
@@ -113,34 +114,6 @@ pub fn fate(policy: &LateEvent, created: u64, now: u64, pause_limit: u64) -> Fat
 }
 
 // ---- Events from the Git host ----
-
-/// A new issue, work item or PR on the Git host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostEvent {
-    /// Unique per host and repository, for example `github:o/r:issue:7`.
-    pub id: String,
-    pub kind: EventKind,
-    pub number: u64,
-    pub title: String,
-    pub body: String,
-    pub url: String,
-    /// When it happened on the host, in ms.
-    pub created: u64,
-    /// Who opened it.
-    pub author: Author,
-}
-
-impl HostEvent {
-    pub(crate) fn source(&self, r: &ProjectRepo) -> SourceRef {
-        SourceRef {
-            host: r.host,
-            repo: r.name.clone(),
-            kind: self.kind,
-            number: self.number,
-            url: self.url.clone(),
-        }
-    }
-}
 
 /// The repository of the project that the event `id` is from; none if it
 /// left the project. The work items of an Azure DevOps project are of no

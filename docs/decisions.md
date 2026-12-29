@@ -1125,6 +1125,7 @@ New features wait while the crate `ether` becomes several crates. Before this, 9
 - **A split changes nothing for a user.** Each step is a pull request of its own.
 - **`ether-data` has no network, no node and no HTTP.** Code that needs one of them stays out of it.
 - **`ether-sandbox` knows no node and no space.** It gets plain values; `node_group.rs` in `ether` reads the settings of the node for it.
+- **`ether-git` knows no node and no space.** Who acts, and with which connection, stays in `ether`.
 - **The old paths stay.** `ether::types`, `ether::model` and the others are the same items under their old names.
 
 ## Open questions
