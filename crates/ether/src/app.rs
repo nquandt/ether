@@ -37,7 +37,7 @@ pub struct App {
     /// The model services that limit their calls now.
     pub throttle: crate::throttle::Throttle,
     /// The limits of the model calls of one run.
-    pub gateway_limits: ether_config::config::GatewayLimits,
+    pub gateway_limits: ether_data::parts::GatewayLimits,
     /// Self-update of this node.
     pub updater: Arc<ether_install::update::Updater>,
     /// The release that this node gives to computers (see [`crate::get`]).

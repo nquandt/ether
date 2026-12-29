@@ -813,6 +813,7 @@ sequenceDiagram
 | Package feeds: presets and hosts | [crates/ether-config/src/feeds.rs](../crates/ether-config/src/feeds.rs), [sandbox/proof/](../sandbox/proof/) |
 | Private package feeds: Azure Artifacts | [crates/ether-feeds/src/ado.rs](../crates/ether-feeds/src/ado.rs); the setting: [crates/ether-git/src/ado_feeds.rs](../crates/ether-git/src/ado_feeds.rs) |
 | Private package feeds: a stored credential | [crates/ether-feeds/src/private.rs](../crates/ether-feeds/src/private.rs), [api.rs](../crates/ether-feeds/src/api.rs) |
+| The tokens of the runs: what each one may call, for the gateway, the Git route and the egress gateway | [crates/ether/src/run_tokens.rs](../crates/ether/src/run_tokens.rs); [tests/run_tokens.rs](../crates/ether-e2e/tests/run_tokens.rs) |
 | Git route (smart-HTTP proxy, push policy, mirror cache) | [crates/ether/src/git_route.rs](../crates/ether/src/git_route.rs) |
 | Azure DevOps (REST, Git auth, branch policies) | [crates/ether-git/src/ado.rs](../crates/ether-git/src/ado.rs) |
 | Who acts, and with which credential: the Git connection of a repository and its token, the sandbox binding, `token_for_sandbox`, the person's delegated token | [crates/ether-identity/](../crates/ether-identity/src/lib.rs) |

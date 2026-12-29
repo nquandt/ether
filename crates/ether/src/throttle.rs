@@ -11,6 +11,7 @@
 //! goes away when the service keeps up again. The state is in memory, per
 //! node: two nodes find the limit each for itself.
 
+use crate::run_tokens::Why;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -35,15 +36,6 @@ const OPEN: u32 = 16;
 /// The most bytes of a stream held to find its first real event. The first
 /// event of the Responses API repeats the whole instructions and tools.
 const MAX_HELD: usize = 4 * 1024 * 1024;
-
-/// Why the service takes no call now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Why {
-    /// Over the rate limit of the model.
-    Rate,
-    /// The service has no capacity.
-    Busy,
-}
 
 /// A refusal that passes with time.
 #[derive(Clone, Debug, PartialEq)]

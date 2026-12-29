@@ -9,13 +9,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{Request, State};
-use ether::gateway::{self, Route, RunAudit};
-use ether::git_route::{GitCred, GitRoute, Guard};
+use ether::run_tokens::{self, Route, RunAudit};
+use ether::run_tokens::{GitCred, GitRoute, Guard};
 use ether::runner_conn::{self, Expect, RunnerConn};
 use ether::runner_token::{self, Claims};
 use ether::{Node, egress_gw};
-use ether_config::config::{FeedHost, GatewayLimits};
+use ether_config::config::FeedHost;
 use ether_config::github_public::PublicGithub;
+use ether_data::parts::GatewayLimits;
 use ether_data::parts::GitLimits;
 use ether_data::types::BackendKind;
 use ether_mesh::node_id;
@@ -95,12 +96,12 @@ fn open(node: &Node, outside: &str, run: &str) -> String {
         recall: None,
     };
     let audit = RunAudit {
-        app: node.app().clone(),
+        core: node.app().core.clone(),
         space: "default".into(),
         run: format!("run-tokens-{run}"),
         calls: 0,
     };
-    gateway::open_run(&token, route, GatewayLimits::default(), audit);
+    run_tokens::open_run(&token, route, GatewayLimits::default(), audit);
     let git = GitRoute {
         epoch: 1,
         name: format!("git.example/acme/{run}"),
@@ -114,7 +115,7 @@ fn open(node: &Node, outside: &str, run: &str) -> String {
         limits: GitLimits::default(),
         mirror: None,
     };
-    assert!(gateway::open_git(&token, git, 0));
+    assert!(run_tokens::open_git(&token, git, 0));
     token
 }
 
@@ -127,8 +128,8 @@ fn sandbox(run: &str) -> String {
 fn egress_keys(token: &str, run: &str) -> (String, String) {
     let (own, services) = (egress_gw::new_key(), egress_gw::new_key());
     let sb = sandbox(run);
-    assert!(gateway::bind_egress(token, &own, &sb));
-    assert!(gateway::bind_services(
+    assert!(run_tokens::bind_egress(token, &own, &sb));
+    assert!(run_tokens::bind_services(
         token,
         &services,
         &format!("{sb}-svc"),
@@ -249,7 +250,7 @@ async fn each_token_opens_only_its_own_routes() {
     let (egress_b, services_b) = egress_keys(&bound, "b");
     let ended = open(&node, &out, "c");
     let (egress_ended, services_ended) = egress_keys(&ended, "c");
-    gateway::finish(&ended).await;
+    run_tokens::finish(&ended).await;
 
     let key = runner_token::key(node.app()).await.unwrap();
     let now = node.app().now();

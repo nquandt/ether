@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::time::Duration;
 
 use ether::Node;
-use ether::gateway::{self, Route, RunAudit};
-use ether_config::config::GatewayLimits;
+use ether::gateway;
+use ether::run_tokens::{self, Route, RunAudit};
+use ether_data::parts::GatewayLimits;
 use ether_data::types::{ActsAs, Backend, GatewayCall};
 use ether_git::device_flow::SignInState;
 use ether_model_hosts::copilot::CopilotHosts;
@@ -92,7 +93,7 @@ async fn a_run_reaches_azure_with_the_token_of_the_node() {
             b["models"].as_array_mut().unwrap().push(json!(name));
         }
         let run = format!("azure-run-token-{audience}").replace(['/', ':'], "");
-        gateway::open(&run, route(b));
+        run_tokens::open(&run, route(b));
         let gw = format!("http://{}/gw/{run}", node.gateway());
         let post = |input: &str, model: &str| {
             http.post(format!("{gw}/responses"))
@@ -119,7 +120,7 @@ async fn a_run_reaches_azure_with_the_token_of_the_node() {
         assert!(text.contains("Hello from Azure."), "{text}");
         assert!(text.contains("response.completed"), "{text}");
         // Its usage is counted.
-        let used = gateway::meter(&run).book(0, Default::default(), None);
+        let used = run_tokens::meter(&run).book(0, Default::default(), None);
         assert_eq!(used.tokens, 15);
 
         // Azure gets the token of the node, and none of the sandbox's
@@ -200,7 +201,7 @@ async fn a_run_reaches_azure_with_the_token_of_the_node() {
             assert!(r.status().is_client_error(), "{other}: {}", r.status());
         }
         assert_eq!(az.calls().len(), calls);
-        gateway::close(&run);
+        run_tokens::close(&run);
     }
 
     // A stored endpoint of another host gets no token.
@@ -221,7 +222,7 @@ async fn a_call_over_the_rate_limit_waits_and_goes_again() {
     let azure = &node.app().model_hosts.azure;
     let az = Azure::start(|e, id, now, url| azure.set_fake(e, id, now, url)).await;
     let audit = |run: &str| RunAudit {
-        app: node.app().clone(),
+        core: node.app().core.clone(),
         space: "default".into(),
         run: run.into(),
         calls: 0,
@@ -238,7 +239,7 @@ async fn a_call_over_the_rate_limit_waits_and_goes_again() {
         .await;
     let before = az.calls().len();
     for t in ["limit-a", "limit-b", "limit-c"] {
-        gateway::open_run(t, route(backend.clone()), limits, audit(t));
+        run_tokens::open_run(t, route(backend.clone()), limits, audit(t));
     }
     az.state.lock().unwrap().trouble = [
         Trouble::Status(429, Some(5)),
@@ -261,9 +262,9 @@ async fn a_call_over_the_rate_limit_waits_and_goes_again() {
     // One audit record for each call of a sandbox, with the time it waited.
     let mut waited = 0;
     for t in ["limit-a", "limit-b", "limit-c"] {
-        assert_eq!(gateway::waits(t), None);
-        assert!(!gateway::gave_up(t));
-        gateway::finish(t).await;
+        assert_eq!(run_tokens::waits(t), None);
+        assert!(!run_tokens::gave_up(t));
+        run_tokens::finish(t).await;
         let recs = node.app().spaces.list::<GatewayCall>("default", Some(t));
         let recs = recs.await.unwrap();
         assert_eq!(recs.len(), 1, "{recs:?}");
@@ -274,7 +275,7 @@ async fn a_call_over_the_rate_limit_waits_and_goes_again() {
 
     // Longer than a call may wait: the error says what to do.
     let t = "limit-d";
-    gateway::open_run(t, route(backend.clone()), limits, audit(t));
+    run_tokens::open_run(t, route(backend.clone()), limits, audit(t));
     let long = Trouble::Status(429, Some(3 * 3_600_000));
     az.state.lock().unwrap().trouble = [long].into();
     let calls = az.calls().len();
@@ -285,16 +286,16 @@ async fn a_call_over_the_rate_limit_waits_and_goes_again() {
         assert!(e.contains(part), "{part}: {e}");
     }
     assert_eq!(az.calls().len(), calls + 1);
-    assert!(gateway::gave_up(t));
+    assert!(run_tokens::gave_up(t));
 
     // The end of a run ends the wait of its call.
     let t = "limit-e";
-    gateway::open_run(t, route(backend.clone()), limits, audit(t));
+    run_tokens::open_run(t, route(backend.clone()), limits, audit(t));
     let (r, ()) = tokio::join!(post(t), async {
-        while gateway::waits(t).is_none() {
+        while run_tokens::waits(t).is_none() {
             tokio::task::yield_now().await;
         }
-        gateway::finish(t).await;
+        run_tokens::finish(t).await;
     });
     assert_eq!(r.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(az.calls().len(), calls + 1);
@@ -419,7 +420,7 @@ async fn a_person_signs_in_to_copilot_and_only_their_runs_use_it() {
         gateway::route_for(&backend, &acts, "claude-sonnet-4.6", secret.clone()).unwrap();
     assert_eq!(api, "anthropic-messages");
     let run_token = "copilot-test-run-token";
-    gateway::open(run_token, route);
+    run_tokens::open(run_token, route);
 
     let (s, text) = chat_call(&gw, run_token, "user").await;
     assert_eq!(s, StatusCode::OK, "{text}");
@@ -463,7 +464,7 @@ async fn a_person_signs_in_to_copilot_and_only_their_runs_use_it() {
     assert_eq!(app.secret(&be_id).await.unwrap(), None);
     let (s, _) = chat_call(&gw, run_token, "user").await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
-    gateway::close(run_token);
+    run_tokens::close(run_token);
 
     node.stop().await;
 }

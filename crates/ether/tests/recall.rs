@@ -5,7 +5,7 @@
 //! and no Pi.
 
 use ether::Node;
-use ether::gateway::{self, Route};
+use ether::run_tokens::{self, Route};
 use ether_data::types::BackendKind;
 use ether_mesh::node_id;
 use ether_testkit::Client;
@@ -416,9 +416,9 @@ async fn the_assistant_recalls_through_its_run_token() {
         azure: None,
         recall: recall.map(String::from),
     };
-    gateway::open("tok-ana", route(Some(&t.ana_id)));
-    gateway::open("tok-ben", route(Some(&t.ben_id)));
-    gateway::open("tok-agent", route(None));
+    run_tokens::open("tok-ana", route(Some(&t.ana_id)));
+    run_tokens::open("tok-ben", route(Some(&t.ben_id)));
+    run_tokens::open("tok-agent", route(None));
     let http = reqwest::Client::new();
     let call = async |token: &str, tool: &str, body: Value| {
         let r = http
@@ -473,9 +473,9 @@ async fn the_assistant_recalls_through_its_run_token() {
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 
-    gateway::close("tok-ana");
-    gateway::close("tok-ben");
-    gateway::close("tok-agent");
+    run_tokens::close("tok-ana");
+    run_tokens::close("tok-ben");
+    run_tokens::close("tok-agent");
     t.node.stop().await;
 }
 

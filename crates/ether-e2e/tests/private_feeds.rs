@@ -11,10 +11,11 @@ use axum::extract::Request;
 use axum::http::response::Parts;
 use ether::Node;
 use ether::egress_gw::{self, NodeEgress};
-use ether::gateway::{self, Route as GwRoute, RunAudit};
-use ether_config::config::{EgressConfig, FeedHost, GatewayLimits};
+use ether::run_tokens::{self, Route as GwRoute, RunAudit};
+use ether_config::config::{EgressConfig, FeedHost};
 use ether_core::refusals::keep;
 use ether_data::model::DEPLOYMENT;
+use ether_data::parts::GatewayLimits;
 use ether_data::types::{
     ActsAs, BackendKind, FeedAuth, PrivateFeed, Project, Run, Secret as Stored,
 };
@@ -158,7 +159,7 @@ impl World {
         .unwrap();
         self.node.app().spaces.put("default", &r).await.unwrap();
         let token = format!("private-feeds-{run}");
-        gateway::open_run(
+        run_tokens::open_run(
             &token,
             GwRoute {
                 kind: BackendKind::Echo,
@@ -172,14 +173,14 @@ impl World {
             },
             GatewayLimits::default(),
             RunAudit {
-                app: self.node.app().clone(),
+                core: self.node.app().core.clone(),
                 space: "default".into(),
                 run,
                 calls: 0,
             },
         );
         let key = egress_gw::new_key();
-        assert!(gateway::bind_egress(&token, &key, &format!("sb-{key}")));
+        assert!(run_tokens::bind_egress(&token, &key, &format!("sb-{key}")));
         key
     }
 

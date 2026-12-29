@@ -169,3 +169,45 @@ pub const FOR_ITS_PARENT: &str =
     "this agent helps another one: write in the thread of the agent that started it";
 
 pub const WAIT: &str = "ether_helper_wait";
+
+/// The limits of one run on the model gateway. A run over a limit gets an
+/// error with the reason, which its run log shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayLimits {
+    /// The most calls that one run makes on the gateway, over all its
+    /// resumes (429 after it). Default 2,000.
+    #[serde(default = "default_max_calls")]
+    pub max_calls: u64,
+    /// The largest request body, in bytes (413 above it). Default 32 MiB:
+    /// Pi sends the whole conversation at each call and keeps each image up
+    /// to 4.5 MiB, so a few images in the history pass 8 MiB; 32 MB is also
+    /// the most that the Anthropic API takes.
+    #[serde(default = "default_max_request_bytes")]
+    pub max_request_bytes: u64,
+    /// The longest time, in seconds, that one call waits for a model service
+    /// that is over its rate limit (see `ether::throttle`). Then the run
+    /// fails. Default 30 minutes; 0: do not wait.
+    #[serde(default = "default_max_wait_secs")]
+    pub max_wait_secs: u64,
+}
+
+impl Default for GatewayLimits {
+    fn default() -> Self {
+        GatewayLimits {
+            max_calls: default_max_calls(),
+            max_request_bytes: default_max_request_bytes(),
+            max_wait_secs: default_max_wait_secs(),
+        }
+    }
+}
+
+fn default_max_wait_secs() -> u64 {
+    30 * 60
+}
+
+fn default_max_calls() -> u64 {
+    2_000
+}
+fn default_max_request_bytes() -> u64 {
+    32 * 1024 * 1024
+}

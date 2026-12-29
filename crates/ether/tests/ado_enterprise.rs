@@ -35,11 +35,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use ether::Node;
-use ether::gateway::{self, Route, RunAudit};
-use ether::git_route::{GitCred, GitRoute};
+use ether::run_tokens::{self, Route, RunAudit};
+use ether::run_tokens::{GitCred, GitRoute};
 use ether_bucket::token::{BoxFut, Clock};
-use ether_config::config::GatewayLimits;
 use ether_data::model::DEPLOYMENT;
+use ether_data::parts::GatewayLimits;
 use ether_data::parts::GitLimits;
 use ether_data::types::{
     ActsAs, Agent, AgentIdSetup, BackendKind, GitAuth, GitCall, GitHost, MsAccount,
@@ -368,12 +368,12 @@ fn open(
     branch: &str,
     limits: GitLimits,
 ) {
-    gateway::open_run(
+    run_tokens::open_run(
         token,
         echo_route(),
         GatewayLimits::default(),
         RunAudit {
-            app: node.app().clone(),
+            core: node.app().core.clone(),
             space: "default".into(),
             run: run.into(),
             calls: 0,
@@ -396,7 +396,7 @@ fn open(
         limits,
         mirror: None,
     };
-    assert!(gateway::open_git(token, route, 0));
+    assert!(run_tokens::open_git(token, route, 0));
 }
 
 /// Every file under `dir` that holds `needle`.
@@ -750,7 +750,7 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     )
     .await;
     assert!(!good, "{text}");
-    gateway::finish(token3).await;
+    run_tokens::finish(token3).await;
     let cap = app
         .spaces
         .list::<GitCall>("default", Some("run-fixer-3"))
@@ -824,7 +824,7 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     let (good, text) = git(&sandbox, &["clone", "-q", &url5, "new"]).await;
     assert!(!good, "{text}");
     assert_eq!(ado.count(), before, "no call reached Azure DevOps");
-    gateway::finish(token5).await;
+    run_tokens::finish(token5).await;
     let refused = app
         .spaces
         .list::<GitCall>("default", Some("run-new"))
@@ -963,7 +963,7 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
 
     // The audit names the calls, never a token.
     for t in [token, token2, token4, token6] {
-        gateway::finish(t).await;
+        run_tokens::finish(t).await;
     }
     let calls = app
         .spaces

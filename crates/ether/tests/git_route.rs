@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::{Request, State};
 use ether::Node;
-use ether::gateway::{self, Route, RunAudit};
-use ether::git_route::{GitCred, GitRoute, Guard};
-use ether_config::config::GatewayLimits;
+use ether::run_tokens::{self, Route, RunAudit};
+use ether::run_tokens::{GitCred, GitRoute, Guard};
+use ether_data::parts::GatewayLimits;
 use ether_data::parts::GitLimits;
 use ether_data::types::{BackendKind, GitCall};
 use ether_mesh::node_id;
@@ -232,18 +232,18 @@ fn git_route(up: &Upstream, limits: GitLimits, mirror: Option<PathBuf>) -> GitRo
 }
 
 fn open(node: &Node, token: &str, run: &str, route: GitRoute) {
-    gateway::open_run(
+    run_tokens::open_run(
         token,
         echo_route(),
         GatewayLimits::default(),
         RunAudit {
-            app: node.app().clone(),
+            core: node.app().core.clone(),
             space: "default".into(),
             run: run.into(),
             calls: 0,
         },
     );
-    assert!(gateway::open_git(token, route, 0));
+    assert!(run_tokens::open_git(token, route, 0));
 }
 
 async fn audit(node: &Node, run: &str) -> Vec<GitCall> {
@@ -439,7 +439,7 @@ async fn a_sandbox_clones_and_pushes_only_its_run_branch_through_the_node() {
 
     // One audit record per call, with the refs of a push, and no secret,
     // token or body.
-    gateway::finish(token).await;
+    run_tokens::finish(token).await;
     let recs = audit(&node, run).await;
     let seqs: Vec<u64> = recs.iter().map(|r| r.seq).collect();
     assert_eq!(seqs, (1..=recs.len() as u64).collect::<Vec<_>>());
@@ -521,7 +521,7 @@ async fn a_push_or_a_fetch_over_its_cap_fails() {
     .await;
     assert!(!good, "{text}");
     assert_eq!(up.head_of(BRANCH).await, None);
-    gateway::finish(token).await;
+    run_tokens::finish(token).await;
     let recs = audit(&node, "run-git-cap").await;
     let push = recs.iter().find(|r| r.op == "push").expect("a push record");
     assert_eq!(push.status, 413, "{push:?}");
@@ -545,7 +545,7 @@ async fn a_push_or_a_fetch_over_its_cap_fails() {
     let url = format!("http://{gw}/git/{token}/{NAME}.git");
     let (good, text) = git(&sandbox, &["clone", "-q", &url, "cut"]).await;
     assert!(!good, "{text}");
-    gateway::finish(token).await;
+    run_tokens::finish(token).await;
     let recs = audit(&node, "run-git-fetch-cap").await;
     assert!(
         recs.iter()
@@ -583,7 +583,7 @@ async fn a_helper_reads_its_repository_and_pushes_nothing() {
     let (good, text) = git(&work, &["push", "origin", &to]).await;
     assert!(!good, "{text}");
     assert_eq!(up.head_of(BRANCH).await, None);
-    gateway::finish(token).await;
+    run_tokens::finish(token).await;
     let recs = audit(&node, "run-helper").await;
     let push = recs.iter().find(|r| r.op == "push").expect("a push record");
     assert!(push.result.contains("helps another one"), "{push:?}");
@@ -658,7 +658,7 @@ async fn with_the_mirror_cache_fetches_come_from_the_node() {
     ok(&work, &["fetch", "-q", "origin"]).await;
     let heads = ok(&dir, &["for-each-ref", "--format=%(refname)"]).await;
     assert!(heads.contains(&format!("refs/heads/{BRANCH}")), "{heads}");
-    gateway::finish(token).await;
+    run_tokens::finish(token).await;
     node.stop().await;
 }
 
@@ -680,12 +680,12 @@ async fn a_run_reaches_each_repository_of_its_list_and_no_other() {
         ok(tmp.path(), &["clone", "-q", "--bare", &from, &to]).await;
     }
     let token = "git-route-list-token";
-    gateway::open_run(
+    run_tokens::open_run(
         token,
         echo_route(),
         GatewayLimits::default(),
         RunAudit {
-            app: node.app().clone(),
+            core: node.app().core.clone(),
             space: "default".into(),
             run: "run-git-list".into(),
             calls: 0,
@@ -696,7 +696,7 @@ async fn a_run_reaches_each_repository_of_its_list_and_no_other() {
         upstream: format!("{}/acme/{name}.git", up.base),
         ..git_route(&up, GitLimits::default(), None)
     });
-    assert!(gateway::open_gits(token, routes.into(), 0));
+    assert!(run_tokens::open_gits(token, routes.into(), 0));
 
     let url = |name: &str| {
         let gw = node.gateway();
@@ -726,6 +726,6 @@ async fn a_run_reaches_each_repository_of_its_list_and_no_other() {
     assert!(!up.calls().iter().any(|c| c.0.contains("other")));
     let (there, _) = git(&bare("other"), &["rev-parse", "--verify", "-q", BRANCH]).await;
     assert!(!there);
-    gateway::finish(token).await;
+    run_tokens::finish(token).await;
     node.stop().await;
 }

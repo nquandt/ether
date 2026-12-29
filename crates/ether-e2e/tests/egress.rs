@@ -30,10 +30,11 @@ use axum::extract::{Request, State};
 use ether::Node;
 use ether::egress_gw::{self, NodeEgress};
 use ether::egress_gw::{Credential, CredentialSource, Purpose, RuledSandbox};
-use ether::gateway::{self, Route as GwRoute, RunAudit};
-use ether::git_route::{GitCred, GitRoute, Guard};
-use ether_config::config::{EgressConfig, FeedHost, GatewayLimits};
+use ether::run_tokens::{self, Route as GwRoute, RunAudit};
+use ether::run_tokens::{GitCred, GitRoute, Guard};
+use ether_config::config::{EgressConfig, FeedHost};
 use ether_config::github_public::PublicGithub;
+use ether_data::parts::GatewayLimits;
 use ether_data::parts::GitLimits;
 use ether_data::types::{BackendKind, EgressCall, GitCall, GitHost};
 use ether_feeds::AdoIdentity;
@@ -228,7 +229,7 @@ fn open_run(node: &Node, token: &str, run: &str, up: &Upstream) {
 }
 
 fn open_run_as(node: &Node, token: &str, run: &str, up: &Upstream, cred: GitCred) {
-    gateway::open_run(
+    run_tokens::open_run(
         token,
         GwRoute {
             kind: BackendKind::Echo,
@@ -242,7 +243,7 @@ fn open_run_as(node: &Node, token: &str, run: &str, up: &Upstream, cred: GitCred
         },
         GatewayLimits::default(),
         RunAudit {
-            app: node.app().clone(),
+            core: node.app().core.clone(),
             space: "default".into(),
             run: run.into(),
             calls: 0,
@@ -264,7 +265,7 @@ fn open_run_as(node: &Node, token: &str, run: &str, up: &Upstream, cred: GitCred
         limits: GitLimits::default(),
         mirror: None,
     };
-    assert!(gateway::open_git(token, route, 0));
+    assert!(run_tokens::open_git(token, route, 0));
 }
 
 /// The node's egress gateway, with each connection's record also on a
@@ -391,7 +392,7 @@ async fn a_sandbox_reaches_github_with_no_token_and_the_node_adds_it() {
     let (token, run, sandbox) = ("egress-test-token-1", "run-egress-1", "sb-egress-1");
     open_run(&node, token, run, &up);
     let key = egress_gw::new_key();
-    assert!(gateway::bind_egress(token, &key, sandbox));
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
 
     // The node's egress gateway and a proxy with it, as a local group has.
     // This deployment opens no other repository.
@@ -561,7 +562,7 @@ async fn a_sandbox_reaches_github_with_no_token_and_the_node_adds_it() {
     assert!(r.result.starts_with("refused"), "{r:?}");
 
     // The audit: a record of each connection in the run, and the Git calls.
-    gateway::finish(token).await;
+    run_tokens::finish(token).await;
     let recs = node
         .app()
         .spaces
@@ -602,7 +603,7 @@ async fn a_call_that_the_aca_egress_proxy_rewrote_gets_the_credential_at_the_nod
     let (token, run, sandbox) = ("egress-test-token-2", "run-egress-2", "sb-egress-2");
     open_run(&node, token, run, &up);
     let key = egress_gw::new_key();
-    assert!(gateway::bind_egress(token, &key, sandbox));
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
     let gw = node.gateway();
 
     // What the Rewrite rule makes of `https://github.com/acme/app.git/...`:
@@ -710,7 +711,7 @@ async fn a_feed_is_read_only_and_its_redirects_go_back_to_the_sandbox() {
     };
     open_run(&node, token, run, &none);
     let key = egress_gw::new_key();
-    assert!(gateway::bind_egress(token, &key, sandbox));
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
     let feed = |host: &str, path: Option<&str>| FeedHost {
         host: host.into(),
         path: path.map(String::from),
@@ -1025,7 +1026,7 @@ async fn a_sandbox_reads_public_github_and_nothing_private() {
     };
     open_run_as(&node, token, run, &up, conn);
     let key = egress_gw::new_key();
-    assert!(gateway::bind_egress(token, &key, sandbox));
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
     let gw = |cfg: EgressConfig| {
         let api = github_api.clone();
         NodeEgress::with_source(
@@ -1267,7 +1268,7 @@ async fn git_clones_another_public_repository_and_cannot_push_to_it() {
     let (token, run, sandbox) = ("egress-test-token-6", "run-egress-6", "sb-egress-6");
     open_run(&node, token, run, &up);
     let key = egress_gw::new_key();
-    assert!(gateway::bind_egress(token, &key, sandbox));
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
     let cfg = EgressConfig::default();
     let egress = NodeEgress::new(node.app().clone(), "dep-1", cfg.clone());
     let proxy = EgressProxy::new();
@@ -1323,7 +1324,7 @@ async fn git_clones_another_public_repository_and_cannot_push_to_it() {
     ok(&sb, &extra, &["clone", "-q", PUBLIC, "work"]).await;
     assert!(up.calls().iter().all(|(_, a)| a == &cred()));
 
-    gateway::finish(token).await;
+    run_tokens::finish(token).await;
     let calls = node
         .app()
         .spaces
@@ -1395,7 +1396,7 @@ async fn a_command_reaches_the_package_hosts_through_the_presets() {
     };
     open_run_as(&node, token, run, &none, conn);
     let key = egress_gw::new_key();
-    assert!(gateway::bind_egress(token, &key, sandbox));
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
     let github = std::env::var("ETHER_PROOF_GITHUB_TOKEN").ok();
     let egress = NodeEgress::with_source(
         node.app().clone(),
