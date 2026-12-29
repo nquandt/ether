@@ -68,10 +68,20 @@ async fn on(slots: usize, at_once: u32) -> World {
 
 impl World {
     async fn ends(&mut self, path: &str) -> Value {
+        self.ends_and(path, |_| true).await
+    }
+
+    /// The outbox opens the PR, often after the end of the run.
+    async fn ends_with_pr(&mut self, path: &str) -> Value {
+        self.ends_and(path, |v| v["thread"]["prs"][0].is_object())
+            .await
+    }
+
+    async fn ends_and(&mut self, path: &str, and: impl Fn(&Value) -> bool) -> Value {
         let v = self
             .c
             .wait("the end of the parent", path, |v| {
-                v["run"]["state"] == "done" && v["thread"]["state"] != "running"
+                v["run"]["state"] == "done" && v["thread"]["state"] != "running" && and(v)
             })
             .await;
         // A refused call is an error step too, so not `in_one_go`.
@@ -140,7 +150,7 @@ async fn a_helper_reads_the_change_of_its_parent_and_reports() {
             wait(),
         ]))
         .await;
-    let v = w.ends(&path).await;
+    let v = w.ends_with_pr(&path).await;
     let said = last_agent_message(&v);
     assert!(said.contains("\"Read the plan\""), "{said}");
     assert!(said.contains("finished. It changed "), "{said}");
@@ -552,7 +562,7 @@ async fn a_parent_takes_the_change_of_its_helper() {
             take("$2"),
         ]))
         .await;
-    let v = w.ends(&path).await;
+    let v = w.ends_with_pr(&path).await;
     let said = last_agent_message(&v);
     let wait = "It changed 2 files (+3 -0). They are not in your files until you take them with \
                 ether_helper_take:\n- app/late.txt +1 -0\n- app/new.txt +2 -0\n\nIts report:";
@@ -639,7 +649,7 @@ async fn a_change_that_does_not_fit_changes_nothing() {
             take("$1"),
         ]))
         .await;
-    let v = w.ends(&path).await;
+    let v = w.ends_with_pr(&path).await;
     let said = last_agent_message(&v);
     let (no, yes) = said.split_once("is in your files now").expect(&said);
     assert!(no.contains("Nothing was taken"), "{said}");
