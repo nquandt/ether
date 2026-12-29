@@ -324,6 +324,27 @@ async fn recv(ws: &mut Ws) -> Option<Value> {
     }
 }
 
+/// The runner of `run` (its last epoch is `epoch`) connects to the gateway of
+/// `node`: the connection and its welcome. As the real runner, it dials again
+/// at each `moved`: the node says so when the run has no slot there yet.
+async fn welcomed(node: &Node, token: &str, run: &str, epoch: u64) -> (Ws, Value) {
+    let dials = async {
+        loop {
+            let mut ws = dial(node.gateway(), token)
+                .await
+                .expect("the node takes the token");
+            hello(&mut ws, run, epoch).await;
+            let f = recv(&mut ws).await.expect("an answer to the hello");
+            match f["type"].as_str() {
+                Some("welcome") => return (ws, f),
+                Some("moved") => {}
+                _ => panic!("before the welcome: {f}"),
+            }
+        }
+    };
+    tokio::time::timeout(GUARD, dials).await.expect("a welcome")
+}
+
 /// Reads frames until one of type `kind`; every frame read is in `log`.
 async fn until_frame(ws: &mut Ws, kind: &str, log: &mut Vec<Value>) -> Value {
     loop {
@@ -662,22 +683,21 @@ async fn first_half(
 /// On the new owner `b`, as the reattached runner: the welcome at the new
 /// epoch with the store's ack, a replay of two frames that the store holds
 /// (dropped), then the rest of the turn.
-async fn second_half_reattached(ws: &mut Ws, run: &str) -> Vec<Value> {
-    hello(ws, run, 1).await;
+async fn second_half_reattached(b: &Node, token: &str, run: &str) -> (Ws, Vec<Value>) {
+    let (mut ws, w) = welcomed(b, token, run, 1).await;
     let mut log = Vec::new();
-    let w = until_frame(ws, "welcome", &mut log).await;
     assert_eq!(w["version"], 2);
     assert_eq!(w["epoch"], 2, "the welcome names the new epoch");
     assert_eq!(w["ack"], 5, "the new owner starts where the store is");
     // A runner that missed the acks of 4 and 5 sends them again.
-    send(ws, &tool_start(4)).await;
-    send(ws, &tool_end(5)).await;
-    let ack = until_frame(ws, "ack", &mut log).await;
+    send(&mut ws, &tool_start(4)).await;
+    send(&mut ws, &tool_end(5)).await;
+    let ack = until_frame(&mut ws, "ack", &mut log).await;
     assert_eq!(ack["seq"], 5);
-    send(ws, &ckpt(6, S3, CkptReason::Message)).await;
-    send(ws, &message(7, DONE, "stop")).await;
+    send(&mut ws, &ckpt(6, S3, CkptReason::Message)).await;
+    send(&mut ws, &message(7, DONE, "stop")).await;
     send(
-        ws,
+        &mut ws,
         &Up::Settled {
             seq: 8,
             aborted: false,
@@ -685,8 +705,8 @@ async fn second_half_reattached(ws: &mut Ws, run: &str) -> Vec<Value> {
         },
     )
     .await;
-    until_frame(ws, "stop", &mut log).await;
-    log
+    until_frame(&mut ws, "stop", &mut log).await;
+    (ws, log)
 }
 
 async fn done_on(node: &Node, run: &str, thread: &str) -> Run {
@@ -761,10 +781,7 @@ async fn a_gateway_restart_reattaches_the_same_sandbox_at_the_next_epoch() {
 
     // The runner dials the stable name with the same token: node B now.
     key_ready(&b).await;
-    let mut ws_b = dial(b.gateway(), &token_of(&spec))
-        .await
-        .expect("node B takes the same token");
-    let log = second_half_reattached(&mut ws_b, &p.run).await;
+    let (_ws_b, log) = second_half_reattached(&b, &token_of(&spec), &p.run).await;
 
     let done = done_on(&b, &p.run, &p.thread).await;
     assert_eq!(done.state, RunState::Done, "{done:#?}");
@@ -830,12 +847,7 @@ async fn a_failed_model_call_stays_failed_on_the_next_gateway() {
     })
     .await;
     key_ready(&b).await;
-    let mut ws_b = dial(b.gateway(), &token_of(&spec))
-        .await
-        .expect("node B takes the same token");
-    hello(&mut ws_b, rid, 1).await;
-    let mut log = Vec::new();
-    until_frame(&mut ws_b, "welcome", &mut log).await;
+    let (mut ws_b, _) = welcomed(&b, &token_of(&spec), rid, 1).await;
     send(
         &mut ws_b,
         &Up::Settled {
@@ -894,10 +906,7 @@ async fn a_drain_sends_moved_and_the_next_gateway_adopts_at_once() {
     })
     .await;
     key_ready(&b).await;
-    let mut ws_b = dial(b.gateway(), &token_of(&spec))
-        .await
-        .expect("node B takes the same token");
-    second_half_reattached(&mut ws_b, &p.run).await;
+    let _ws_b = second_half_reattached(&b, &token_of(&spec), &p.run).await;
     let done = done_on(&b, &p.run, &p.thread).await;
     assert_eq!(done.state, RunState::Done, "{done:#?}");
     assert_eq!(done.runner_sandbox, spec.name);
