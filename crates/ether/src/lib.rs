@@ -24,7 +24,6 @@ pub mod node;
 pub mod node_group;
 pub mod notifications;
 pub mod operations;
-pub mod outbox;
 pub mod people;
 pub mod progress;
 pub mod quick;

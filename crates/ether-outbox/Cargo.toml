@@ -1,0 +1,27 @@
+[package]
+name = "ether-outbox"
+description = "What Ether does outside: the pull requests and the comments that wait in the store"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-git = { path = "../ether-git" }
+ether-identity = { path = "../ether-identity" }
+ether-runs = { path = "../ether-runs" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+axum = "0.8"
+ether-lease = { path = "../ether-lease" }
+ether-store = { path = "../ether-store" }
+ether-testkit = { path = "../ether-testkit" }
+tempfile.workspace = true
+
+[lints]
+workspace = true

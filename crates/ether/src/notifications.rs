@@ -16,6 +16,6 @@ impl ether_notifications::Inbox for Inbox {
         run: &'a str,
         person: &'a str,
     ) -> BoxFuture<'a, Res<bool>> {
-        Box::pin(crate::outbox::pr_comes(&self.0, space, run, person))
+        Box::pin(ether_outbox::pr_comes(&self.0, space, run, person))
     }
 }

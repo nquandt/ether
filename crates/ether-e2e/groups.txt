@@ -24,13 +24,13 @@ none           ether-audit ether-speech ether-supervisor
 # The run path.
 run_tokens     ether-sandbox ether-run-tokens
 runner         ether-sandbox ether-run-tokens
-runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit ether-run-tokens
+runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit ether-run-tokens ether-outbox
 owner          ether-sandbox ether-keys
 # ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
 # models, people and ado_feeds. A connection of ether-connections carries a
 # whole run in githost; the rest is in its own tests.
-githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-model-hosts ether-testkit
-reconcile      ether-sandbox ether-git ether-identity
+githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-model-hosts ether-testkit ether-outbox
+reconcile      ether-sandbox ether-git ether-identity ether-outbox
 services       ether-sandbox ether-run-tokens
 egress         ether-sandbox ether-git ether-identity ether-run-tokens
 stop           ether-sandbox ether-git
@@ -78,7 +78,7 @@ work           ether-projects ether-work ether-people
 # A work item of Azure DevOps that a person starts and changes, and the comment
 # that the outbox puts there. Who a schedule starts work for is in people. The
 # rest is in the tests of ether-automation.
-automation     ether-automation ether-work ether-identity ether-git ether-testkit
+automation     ether-automation ether-work ether-identity ether-git ether-testkit ether-outbox
 
 # Private feeds through the egress gateway, with the identity of a run, the Inbox
 # and the real npm and dotnet. The rest is in the tests of ether-feeds.
