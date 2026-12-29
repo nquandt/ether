@@ -1130,6 +1130,7 @@ New features wait while the crate `ether` becomes several crates. Before this, 9
 - **`Core` is what each feature uses.** It has the spaces, the clock, the secrets and the messages. `App` holds a `Core` and the features, and gives the `Core` to a feature that needs no other one.
 - **`ether-api` has only what the server and a client share.** A type that only the web app uses stays with its route.
 - **`ether-client` knows no node.** It is the client of the HTTP API and `ether chat`. How the program installs and updates itself comes to it as functions (`Program`), because the installer also knows the node.
+- **`ether-sign-in` asks the providers, and decides nothing.** It gets tokens from Entra, an OpenID Connect provider and Key Vault. People, sessions, and who acts on what stay in `ether`.
 - **The old paths stay.** `ether::types`, `ether::model` and the others are the same items under their old names.
 
 ## Open questions

@@ -27,7 +27,7 @@ pub enum SandboxKind {
     Host,
     /// A sandbox in an Azure Container Apps sandbox group: only through the
     /// sandbox group (`sandbox::aca`) and the runner. The stdio path of
-    /// [`Pi`] does not run on it.
+    /// `Pi` does not run on it.
     Aca,
 }
 

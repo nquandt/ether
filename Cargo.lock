@@ -1033,6 +1033,7 @@ dependencies = [
  "ether-os",
  "ether-release",
  "ether-sandbox",
+ "ether-sign-in",
  "ether-speech",
  "ether-store",
  "ether-supervisor",
@@ -1154,7 +1155,6 @@ dependencies = [
  "getrandom 0.3.4",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1164,6 +1164,7 @@ dependencies = [
 name = "ether-data"
 version = "0.1.37"
 dependencies = [
+ "data-encoding",
  "ether-store",
  "getrandom 0.3.4",
  "rusqlite",
@@ -1266,6 +1267,24 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "ether-sign-in"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "data-encoding",
+ "ether-bucket",
+ "ether-data",
+ "getrandom 0.3.4",
+ "jsonwebtoken",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]

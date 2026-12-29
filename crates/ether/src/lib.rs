@@ -13,9 +13,9 @@ pub use ether_client::{
 pub use ether_core::spaces;
 pub use ether_git::{ado, device_flow, github, github_app, html_text};
 pub use ether_sandbox::{harness, sandbox};
+pub use ether_sign_in::{agent_id, entra_sign_in, oidc};
 
 pub mod ado_feeds;
-pub mod agent_id;
 pub mod api;
 pub mod app;
 pub mod audit;
@@ -34,7 +34,6 @@ pub mod directory;
 pub mod dispatch;
 pub mod egress_ca;
 pub mod egress_gw;
-pub mod entra_sign_in;
 pub mod feeds;
 pub mod files;
 pub mod first_start;
@@ -59,7 +58,6 @@ pub mod node;
 pub mod node_group;
 pub mod notice;
 pub mod offboard;
-pub mod oidc;
 pub mod outbox;
 pub mod outside;
 pub mod pi_models;
