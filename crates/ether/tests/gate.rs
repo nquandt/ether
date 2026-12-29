@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use data_encoding::BASE64;
 use ether::app::sha256_hex;
@@ -29,6 +30,8 @@ use crate::fake_entra::{self, ADMIN, Browser, Hold, USERS};
 const T0: u64 = 1_800_000_000;
 const HOUR: u64 = 3600 * 1000;
 const DAY: u64 = 24 * HOUR;
+/// Turns a hang into a failure. No wait comes near it.
+const GUARD: Duration = Duration::from_secs(60);
 const SIGN_IN_FIRST: &str = r#"{"code":"unauthorized","message":"sign in first"}"#;
 const OTHER_SITE: &str = r#"{"code":"forbidden","message":"this request comes from another site"}"#;
 
@@ -1037,4 +1040,101 @@ async fn each_router_keeps_its_limit_of_a_body() {
     }
     follower.stop().await;
     node.stop().await;
+}
+
+// ---- The streams that stay open ----
+
+/// The two streams of a person's computer: the orders for a terminal, and the
+/// starts for a computer. Both are open when this returns.
+async fn streams(ask: &Ask<'_>, token: &str, who: &str) -> Vec<reqwest::Response> {
+    let me = signed(ask, "GET", "/me", token).await.json();
+    let space = me["person"]["space"].as_str().unwrap().to_string();
+    let c = cookie(token);
+    let head = [("cookie", c.as_str()), JSON];
+    let model = json!({"name": "Own", "kind": "openai", "personal": true, "secret": "k-1",
+        "models": ["small"], "default_model": "small"});
+    let r = ask.send("POST", "/backends", &head, model.to_string());
+    assert_eq!(r.await.status, 200);
+    let start = json!({"key": format!("gate-{who}"), "text": "Hello", "computer": "studio",
+        "folder": "/work/shop", "control": true});
+    let local = format!("/s/{space}/local");
+    let r = ask.send("POST", &local, &head, start.to_string()).await;
+    assert_eq!(r.status, 200, "{r:?}");
+    let v = r.json();
+    let (thread, conn) = (v["thread"].as_str().unwrap(), &v["conn"]);
+    let here = json!({"name": "STUDIO", "folders": ["/work/shop"]}).to_string();
+    let mut open = Vec::new();
+    for (method, path, body) in [
+        ("GET", format!("{local}/{thread}/orders/{conn}"), ""),
+        (
+            "POST",
+            format!("/s/{space}/computers/gate-{who}/orders"),
+            here.as_str(),
+        ),
+    ] {
+        let url = format!("{}/api/v1{path}", ask.base);
+        let req = ask.http.request(method.parse().unwrap(), url);
+        let req = req.header("cookie", &c).header(JSON.0, JSON.1);
+        let mut r = req.body(body.to_string()).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 200, "{path}");
+        assert_eq!(r.chunk().await.unwrap().unwrap(), "\n", "{path}");
+        open.push(r);
+    }
+    open
+}
+
+/// Reads all the streams to their end.
+async fn end(streams: Vec<reqwest::Response>) {
+    let read = streams.into_iter().map(|r| async {
+        let path = r.url().path().to_string();
+        let end = tokio::time::timeout(GUARD, r.bytes()).await;
+        end.is_err().then_some(path)
+    });
+    let left = futures_util::future::join_all(read).await;
+    let left: Vec<_> = left.into_iter().flatten().collect();
+    assert!(left.is_empty(), "these stay open: {left:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_stream_ends_with_the_session() {
+    let w = World::new();
+    let leader = w.start("gate-streams-leader").await;
+    let http = http();
+    let direct = at(&http, &leader);
+    let (sam, sam_id) = owner(&direct, &leader, "Sam").await;
+    let (kim, kim_id) = member(&direct, &sam, "Kim").await;
+    let node = &leader.app().node_id;
+    let path = format!("/me/space-nodes/{node}");
+    let r = signed(&direct, "PUT", &path, &kim).await;
+    assert_eq!(r.status, 200, "{r:?}");
+    leader.sync_people().await.unwrap();
+    let follower = w.start("gate-streams-follower").await;
+    follower.sync_people().await.unwrap();
+    let through = at(&http, &follower);
+    for t in ["gate-stream-1", "gate-stream-2"] {
+        session(&leader, t, &sam_id, leader.app().now()).await;
+    }
+
+    // A sign-out, on this node and through another one. The person's other
+    // device stays signed in.
+    let one = streams(&direct, "gate-stream-1", "one").await;
+    let two = streams(&through, "gate-stream-2", "two").await;
+    let r = signed(&direct, "POST", "/sign-out", "gate-stream-1").await;
+    assert_eq!(r.status, 204);
+    end(one).await;
+    let device = format!("/me/devices/{}", sha256_hex("gate-stream-2"));
+    let r = signed(&direct, "DELETE", &device, &sam).await;
+    assert_eq!(r.status, 204);
+    end(two).await;
+    assert_eq!(by_cookie(&direct, &sam).await, 200);
+
+    // An owner removes the person.
+    let mut all = streams(&direct, &kim, "three").await;
+    all.extend(streams(&through, &kim, "four").await);
+    let path = format!("/people/{kim_id}/access");
+    let r = signed(&direct, "DELETE", &path, &sam).await;
+    assert_eq!(r.status, 200, "{r:?}");
+    end(all).await;
+    follower.stop().await;
+    leader.stop().await;
 }

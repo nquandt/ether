@@ -26,11 +26,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
+use axum::{Extension, Json};
+use axum_extra::extract::CookieJar;
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -39,8 +40,9 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{Fail, Me, R, S, bad, forbidden, not_found};
+use crate::api::{Fail, Me, R, S, bad, forbidden, not_found, session_id, session_over};
 use crate::app::{App, key_id, now_ms, random_hex};
+use crate::forward::ForwardedFor;
 use crate::gateway;
 use crate::helpers;
 use crate::model::{Cmd, DEPLOYMENT, Obj};
@@ -569,6 +571,8 @@ pub struct After {
 async fn orders(
     State(app): S,
     Me(p): Me,
+    jar: CookieJar,
+    forwarded: Option<Extension<ForwardedFor>>,
     Path((space, id, conn)): Path<(String, String, u64)>,
     Query(q): Query<After>,
 ) -> Result<Response, Fail> {
@@ -595,8 +599,11 @@ async fn orders(
             });
         b.news.clone()
     };
+    let asks = session_id(&jar, forwarded.as_deref());
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(1);
     tokio::spawn(async move {
+        let over = session_over(&app, &asks, &p.id);
+        tokio::pin!(over);
         let mut after = q.after;
         loop {
             let told = news.notified();
@@ -633,6 +640,8 @@ async fn orders(
                 _ = told => {}
                 _ = tokio::time::sleep(BEAT) => {}
                 _ = tx.closed() => return,
+                // Signed out, or removed.
+                _ = &mut over => return,
             }
         }
     });

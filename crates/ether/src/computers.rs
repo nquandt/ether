@@ -19,18 +19,20 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use axum::{Extension, Json};
+use axum_extra::extract::CookieJar;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::{Fail, Me, R, S, bad, not_found};
+use crate::api::{Fail, Me, R, S, bad, not_found, session_id, session_over};
 use crate::app::App;
+use crate::forward::ForwardedFor;
 use crate::local_session::{
     AWAY, BEAT, MAX_LABEL, MAX_TEXT, VOID, label, own_space, stream, thread_of,
 };
@@ -293,6 +295,8 @@ async fn started(
 async fn computer_orders(
     State(app): S,
     Me(p): Me,
+    jar: CookieJar,
+    forwarded: Option<Extension<ForwardedFor>>,
     Path((space, id)): Path<(String, String)>,
     Json(b): Json<ComputerHere>,
 ) -> Result<Response, Fail> {
@@ -325,8 +329,11 @@ async fn computer_orders(
         k.news.clone()
     };
     let led = app.spaces.leads(&space);
+    let asks = session_id(&jar, forwarded.as_deref());
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(1);
     tokio::spawn(async move {
+        let over = session_over(&app, &asks, &p.id);
+        tokio::pin!(over);
         let mut told: Vec<String> = Vec::new();
         // A new leader gets its own request.
         while app.spaces.leads(&space) == led {
@@ -360,6 +367,8 @@ async fn computer_orders(
                 _ = more => {}
                 _ = tokio::time::sleep(BEAT) => {}
                 _ = tx.closed() => return,
+                // Signed out, or removed.
+                _ = &mut over => return,
             }
         }
     });
