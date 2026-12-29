@@ -113,12 +113,14 @@ impl ForwardedFor {
     }
 }
 
-/// The signed-in person. A handler that takes it runs only for a person who is
-/// signed in. This works:
+/// The signed-in person: it reads as a [`Person`]. A handler that takes it runs
+/// only for a person who is signed in. This works:
 ///
 /// ```
 /// # use {axum::{Router, routing::get}, ether_http::{HasGate, Me}};
-/// async fn handler(Me(person): Me) {}
+/// async fn handler(me: Me) {
+///     let name: &str = &me.name;
+/// }
 /// fn routes<S: HasGate + Clone + Send + Sync + 'static>() -> Router<S> {
 ///     Router::new().route("/", get(handler))
 /// }
@@ -136,7 +138,30 @@ impl ForwardedFor {
 ///
 /// `Result<Me, Fail>` does compile, because axum gives it to each extractor.
 /// `.github/scripts/crate-boundary.sh` refuses it.
-pub struct Me(pub Person);
+///
+/// Nobody makes one of a [`Person`], also not a test:
+///
+/// ```compile_fail,E0423
+/// # use {ether_data::types::Person, ether_http::Me};
+/// fn me(person: Person) -> Me {
+///     Me(person)
+/// }
+/// ```
+pub struct Me(Person);
+
+impl Me {
+    /// The person, to keep or to change.
+    pub fn into_person(self) -> Person {
+        self.0
+    }
+}
+
+impl std::ops::Deref for Me {
+    type Target = Person;
+    fn deref(&self) -> &Person {
+        &self.0
+    }
+}
 
 impl<S: HasGate + Send + Sync> FromRequestParts<S> for Me {
     type Rejection = Fail;

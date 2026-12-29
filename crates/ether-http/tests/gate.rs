@@ -36,7 +36,7 @@ impl HasGate for Feature {
     }
 }
 
-async fn who(Me(p): Me) -> R<Value> {
+async fn who(p: Me) -> R<Value> {
     Ok(Json(json!({ "id": p.id })))
 }
 

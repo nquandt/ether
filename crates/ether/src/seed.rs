@@ -306,7 +306,7 @@ async fn write_all(app: &Core, cmds: Vec<(String, Cmd)>) -> Result<(), Fail> {
 /// script made through the public API.
 pub async fn put(
     State(app): State<Arc<App>>,
-    Me(p): Me,
+    p: Me,
     Json(b): Json<SeedBody>,
 ) -> Result<Json<SeedDone>, Fail> {
     gate(&p)?;
@@ -418,7 +418,7 @@ fn delete(space: &str, kind: &str, id: &str) -> (String, Cmd) {
 
 /// `DELETE /api/seed`: deletes every marked object, its messages, steps or
 /// sessions, and the marks. Nothing else.
-pub async fn remove(State(app): State<Arc<App>>, Me(p): Me) -> Result<Json<Removed>, Fail> {
+pub async fn remove(State(app): State<Arc<App>>, p: Me) -> Result<Json<Removed>, Fail> {
     gate(&p)?;
     let marks = app
         .spaces

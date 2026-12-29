@@ -47,7 +47,7 @@ pub struct Typing {
     responses((status = 204), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn typing(
     State(app): State<Arc<App>>,
-    Me(p): Me,
+    p: Me,
     forwarded: Option<Extension<ForwardedFor>>,
     headers: HeaderMap,
     Json(b): Json<Typing>,

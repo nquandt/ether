@@ -283,7 +283,7 @@ const OWNERS_ONLY: &str = "only an owner can make a GitHub App for this Ether";
     responses((status = 200, body = GithubAppForm), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
 async fn start(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     jar: CookieJar,
     headers: HeaderMap,
     Json(b): Json<NewGithubApp>,
@@ -328,7 +328,7 @@ pub struct InstallPage {
     responses((status = 200, body = InstallPage), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn install(
     State(app): S,
-    Me(p): Me,
+    p: Me,
     jar: CookieJar,
     Path(id): Path<String>,
     Json(b): Json<InstallApp>,

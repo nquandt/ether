@@ -199,7 +199,7 @@ async fn speech(
     responses((status = 200, body = SpeechInfo), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
 async fn put_speech(
     State(state): S,
-    Me(p): Me,
+    p: Me,
     forwarded: Option<Extension<ForwardedFor>>,
     headers: HeaderMap,
     Json(b): Json<SpeechPlace>,
@@ -267,7 +267,7 @@ const CANNOT: &str = "This node cannot run the speech engine. It needs Windows, 
 /// The nodes that could run the engine, for the settings page.
 #[utoipa::path(get, path = "/speech/nodes", tag = "speech",
     responses((status = 200, body = Vec<SpeechNode>), (status = 403, body = ApiError)))]
-async fn speech_nodes(State(state): S, Me(p): Me) -> R<Vec<SpeechNode>> {
+async fn speech_nodes(State(state): S, p: Me) -> R<Vec<SpeechNode>> {
     if !p.owner {
         return Err(ether_http::forbidden(
             "only an owner can change the deployment",
@@ -310,7 +310,7 @@ async fn mine(state: &Dictations) -> Result<&Arc<Speech>, Fail> {
 /// Starts a dictation. It ends by itself two minutes after its last request.
 #[utoipa::path(post, path = "/speech/dictations", tag = "speech",
     responses((status = 200, body = NewDictation), (status = 429, body = ApiError), (status = 503, body = ApiError)))]
-async fn open(State(state): S, Me(p): Me) -> R<NewDictation> {
+async fn open(State(state): S, p: Me) -> R<NewDictation> {
     let id = mine(&state).await?.open(&state.core, &p)?;
     Ok(Json(NewDictation { id }))
 }
@@ -323,7 +323,7 @@ async fn open(State(state): S, Me(p): Me) -> R<NewDictation> {
     responses((status = 200, body = Dictated), (status = 404, body = ApiError), (status = 409, body = ApiError)))]
 async fn audio(
     State(state): S,
-    Me(p): Me,
+    p: Me,
     Path(id): Path<String>,
     Query(q): Query<Part>,
     body: Bytes,
@@ -342,12 +342,7 @@ async fn audio(
 #[utoipa::path(post, path = "/speech/dictations/{id}/end", tag = "speech",
     params(("id" = String, Path), Have),
     responses((status = 200, body = Dictated), (status = 404, body = ApiError)))]
-async fn end(
-    State(state): S,
-    Me(p): Me,
-    Path(id): Path<String>,
-    Query(q): Query<Have>,
-) -> R<Dictated> {
+async fn end(State(state): S, p: Me, Path(id): Path<String>, Query(q): Query<Have>) -> R<Dictated> {
     let s = mine(&state).await?;
     let d = s.of(&state.core, &p, &id)?;
     s.end(&d, END_WAIT).await;
@@ -359,7 +354,7 @@ async fn end(
 /// Ends a dictation at once. The text that did not come yet is lost.
 #[utoipa::path(delete, path = "/speech/dictations/{id}", tag = "speech",
     params(("id" = String, Path)), responses((status = 204)))]
-async fn cancel(State(state): S, Me(p): Me, Path(id): Path<String>) -> Result<StatusCode, Fail> {
+async fn cancel(State(state): S, p: Me, Path(id): Path<String>) -> Result<StatusCode, Fail> {
     let s = mine(&state).await?;
     if s.of(&state.core, &p, &id).is_ok() {
         s.cancel(&id);
