@@ -6,6 +6,7 @@
 
 pub mod audit;
 pub mod failure;
+pub mod file_kind;
 pub mod log;
 pub mod model;
 pub mod parts;

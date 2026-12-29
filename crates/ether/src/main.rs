@@ -1475,7 +1475,7 @@ async fn ticket(way: Target) -> Res {
 }
 
 fn import(cmd: ImportCmd) -> Res {
-    use ether::import::{claude_code, review};
+    use ether_client::import::{claude_code, review};
     match cmd {
         ImportCmd::ClaudeCode {
             folder,
@@ -1507,7 +1507,7 @@ fn import(cmd: ImportCmd) -> Res {
 }
 
 async fn import_apply(api: &Api, bundle: &Path, a: ApplyArgs) -> Res {
-    use ether::import::{apply, review};
+    use ether_client::import::{apply, review};
     let b = review::reviewed(bundle)?;
     let o = apply::Options {
         project: a.project,

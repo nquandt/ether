@@ -790,7 +790,7 @@ async fn start(
             space: team.clone(),
             project: Some(pr.id.clone()),
             repos: Vec::new(),
-            title: crate::runner::title_of(brief),
+            title: ether_data::util::title_of(brief),
             created_by: p.id.clone(),
             worker: String::new(),
             state: ThreadState::Idle,
@@ -831,7 +831,7 @@ async fn start(
             "Started a thread with",
             &format!("{} in {}", r.worker, pr.name),
             link,
-            &crate::runner::title_of(brief),
+            &ether_data::util::title_of(brief),
             brief.into(),
         )),
         Err(SpaceError::Refused(w)) => {

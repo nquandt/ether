@@ -758,7 +758,7 @@ sequenceDiagram
 | The core crate: the spaces (lease, store, the way to the leader), how a store is sealed, and `Core`: what each feature needs of the node. It has no HTTP, no Git host and no sandbox | [crates/ether-core/](../crates/ether-core/src/lib.rs) |
 | For the tests of a feature: a `Core` with no node, a person, an HTTP client | [crates/ether-testkit/](../crates/ether-testkit/src/lib.rs) |
 | The API crate: the types that the server and its clients share | [crates/ether-api/](../crates/ether-api/src/lib.rs) |
-| The client crate: the client of the HTTP API with its sign-in, and `ether chat` | [crates/ether-client/](../crates/ether-client/src/lib.rs) |
+| The client crate: the client of the HTTP API with its sign-in, `ether chat`, and the import from another tool | [crates/ether-client/](../crates/ether-client/src/lib.rs) |
 | The config crate: `config.json`, the environment of a container, and the values in them. It has no node, no store and no HTTP server | [crates/ether-config/](../crates/ether-config/src/lib.rs) |
 | The install crate: the installer, the doctor and the update of a node and of a computer that only runs `ether chat`. It has no HTTP server and no run | [crates/ether-install/](../crates/ether-install/src/lib.rs) |
 | The sign-in crate: OpenID Connect, Microsoft Entra ID, Agent ID and the Key Vault client. It has no store and no session; who may do what stays in `ether` | [crates/ether-sign-in/](../crates/ether-sign-in/src/lib.rs) |
@@ -791,7 +791,7 @@ sequenceDiagram
 | Work items from Azure DevOps (`work-source/1`) | [crates/ether/src/work_source.rs](../crates/ether/src/work_source.rs), [html_text.rs](../crates/ether-git/src/html_text.rs) (their HTML to Markdown) |
 | Notifications (Web Push) | [crates/ether/src/push.rs](../crates/ether/src/push.rs), [notice.rs](../crates/ether/src/notice.rs), [web/sw.js](../web/sw.js), [web/src/pwa/push.ts](../web/src/pwa/push.ts) |
 | Voice to text: the engine process; its files, limits and routes (`speech/1`); the microphone, the parts, the message box | [crates/ether-speech/](../crates/ether-speech/src/lib.rs); [crates/ether/src/speech/](../crates/ether/src/speech/mod.rs), tests in [tests/speech.rs](../crates/ether/tests/speech.rs); [web/src/lib/dictation.ts](../web/src/lib/dictation.ts), [web/src/lib/mic.ts](../web/src/lib/mic.ts), [web/src/ui/dictate.tsx](../web/src/ui/dictate.tsx) |
-| Import from another tool: the bundle, the cleaner, the Claude Code converter, the review, apply; the routes (`import/1`); the thread page | [crates/ether/src/import/](../crates/ether/src/import/), [web/src/lib/feed.ts](../web/src/lib/feed.ts) (`importedFeed`), [import.md](import.md) |
+| Import from another tool: the bundle, the cleaner, the Claude Code converter, the review, apply; the routes (`import/1`); the thread page | [crates/ether-client/src/import/](../crates/ether-client/src/import/); [crates/ether/src/import/server.rs](../crates/ether/src/import/server.rs); [web/src/lib/feed.ts](../web/src/lib/feed.ts) (`importedFeed`), [import.md](import.md) |
 | Cards in the web app | [web/src/ui/ToolCards.tsx](../web/src/ui/ToolCards.tsx), [web/src/lib/cards.ts](../web/src/lib/cards.ts) |
 | Schedules and triggers | [crates/ether/src/triggers.rs](../crates/ether/src/triggers.rs) |
 | Trusted authors, items from outside | [crates/ether/src/authors.rs](../crates/ether/src/authors.rs), [crates/ether/src/outside.rs](../crates/ether/src/outside.rs) |

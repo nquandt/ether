@@ -27,7 +27,7 @@ use ether_data::model::{Cmd, DEPLOYMENT, Query, merge};
 use ether_data::sandbox_settings::{MoreRoom, SandboxLimits};
 use ether_data::start_steps::{Start, StartState, StartWhat};
 use ether_data::types::*;
-use ether_data::util::{key_id, new_id, now_ms, random_hex};
+use ether_data::util::{key_id, new_id, now_ms, random_hex, title_of};
 use ether_sandbox::harness::{Pi, SandboxKind, Spec};
 use ether_sandbox::sandbox::Size;
 
@@ -45,19 +45,6 @@ fn waiting_text(app: &Core) -> &'static str {
 
 /// Ether fixes a PR by itself at most this many times.
 const MAX_FIX_RUNS: u32 = 3;
-
-pub fn title_of(text: &str) -> String {
-    let line = text
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("New thread")
-        .trim();
-    let mut t: String = line.chars().take(60).collect();
-    if line.chars().count() > 60 {
-        t.push('…');
-    }
-    t
-}
 
 /// `YYYY-MM` of a time in ms.
 pub fn month_of(ms: u64) -> String {

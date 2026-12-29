@@ -149,7 +149,7 @@ fn unavailable(msg: impl Into<String>) -> Response {
         StatusCode::SERVICE_UNAVAILABLE,
         [(
             axum::http::header::RETRY_AFTER,
-            crate::api::RETRY_AFTER_SECS.to_string(),
+            ether_api::setup::RETRY_AFTER_SECS.to_string(),
         )],
         axum::Json(body),
     )

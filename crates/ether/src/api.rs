@@ -197,10 +197,6 @@ impl From<SpaceError> for Fail {
     }
 }
 
-/// The `Retry-After` of a 503: no node can answer for a space now, for
-/// example while a lease changes hands. A new request is routed again.
-pub const RETRY_AFTER_SECS: u64 = 2;
-
 impl IntoResponse for Fail {
     fn into_response(self) -> Response {
         let retry = (self.0 == StatusCode::SERVICE_UNAVAILABLE).then(|| {
@@ -4524,7 +4520,7 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
     }
     let (space, project, repos) =
         place_of(&app, &p, b.project.as_deref(), b.agent.as_deref(), &repos).await?;
-    let title = crate::runner::title_of(text);
+    let title = ether_data::util::title_of(text);
     let now = now_ms();
     let thread = Thread {
         source: None,
@@ -4832,7 +4828,7 @@ async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -
         space: space.clone(),
         project: None,
         repos: Vec::new(),
-        title: crate::runner::title_of(text),
+        title: ether_data::util::title_of(text),
         created_by: p.id.clone(),
         worker: String::new(),
         state: ThreadState::Idle,

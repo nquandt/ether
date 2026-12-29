@@ -26,12 +26,12 @@ use crate::api::MayStart;
 use crate::app::*;
 use crate::authors::{Check, Verdict};
 use crate::outside;
-use crate::runner::{git_conn, start_run_once, title_of};
+use crate::runner::{git_conn, start_run_once};
 use ether_core::facts::refused;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::*;
-use ether_data::util::{key_id, now_ms, sha256_hex};
+use ether_data::util::{key_id, now_ms, sha256_hex, title_of};
 use ether_git::hosts::Host;
 
 /// A gap longer than this is a pause, not a failover. A schedule time or an

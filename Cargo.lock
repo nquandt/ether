@@ -1051,7 +1051,6 @@ dependencies = [
  "percent-encoding",
  "portable-pty",
  "rcgen",
- "regex",
  "reqwest",
  "rustls",
  "semver",
@@ -1134,11 +1133,14 @@ dependencies = [
  "futures-util",
  "percent-encoding",
  "portable-pty",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
 ]
 
