@@ -63,6 +63,7 @@ ether-testkit = { path = "../ether-testkit" }
 ether-threads = { path = "../ether-threads" }
 ether-tools = { path = "../ether-tools", features = ["testing"] }
 ether-trust = { path = "../ether-trust" }
+ether-usage = { path = "../ether-usage" }
 flate2 = "1.1.11"
 futures-util = "0.3.34"
 getrandom = "0.3"

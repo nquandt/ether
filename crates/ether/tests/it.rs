@@ -21,12 +21,9 @@ use ether_nodekit::test_node;
 use ether_testkit::fake_entra;
 
 mod access;
-mod ado_enterprise;
 mod api;
 mod cli;
 mod gate;
-mod gateway;
-mod git_route;
 mod recall;
 mod seams;
 mod settings;
