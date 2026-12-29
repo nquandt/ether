@@ -1030,6 +1030,7 @@ dependencies = [
  "ether-data",
  "ether-dictation",
  "ether-feeds",
+ "ether-files",
  "ether-git",
  "ether-http",
  "ether-identity",
@@ -1361,6 +1362,29 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "zip",
+]
+
+[[package]]
+name = "ether-files"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "data-encoding",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "ether-lease",
+ "ether-testkit",
+ "futures-util",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tower",
+ "utoipa",
+ "utoipa-axum",
 ]
 
 [[package]]

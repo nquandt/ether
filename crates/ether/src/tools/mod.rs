@@ -230,7 +230,8 @@ async fn go(app: &App, c: &Caller, row: &'static Row, args: &Value, key: &str) -
         return cards::propose(app, c, args).await;
     }
     if row.name == SAVE {
-        return crate::files::save(app, c, args).await;
+        let saved = ether_files::save(app, &c.run, args).await?;
+        return Ok(done(ToolResult::Ok, saved.text, Some(saved.link)));
     }
     if !row.write {
         return read::run(app, c, row.name, args).await;

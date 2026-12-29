@@ -10,7 +10,6 @@ pub mod dispatch;
 pub mod egress_ca;
 pub mod egress_gw;
 pub mod feeds;
-pub mod files;
 pub mod first_start;
 pub mod forward;
 pub mod gateway;

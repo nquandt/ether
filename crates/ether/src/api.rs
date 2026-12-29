@@ -2234,7 +2234,7 @@ pub const FORWARD: &[&[ether_http::Rule]] = &[
     crate::directory::FORWARD,
     crate::work_source::FORWARD,
     ether_local_sessions::FORWARD,
-    crate::files::FORWARD,
+    ether_files::FORWARD,
     crate::typing::FORWARD,
     ether_import::FORWARD,
     OWN_FORWARD,
@@ -2330,7 +2330,7 @@ fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi
         .routes(routes!(answer_inbox))
         .routes(routes!(events))
         .merge(crate::tools::api::routes())
-        .merge(crate::files::routes())
+        .merge(slice(ether_files::routes(), app.map(|a| a.files.clone())))
         .merge(crate::typing::routes())
         .merge(slice(
             ether_operations::routes(),

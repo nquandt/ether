@@ -24,7 +24,6 @@ mod access;
 mod ado_enterprise;
 mod api;
 mod cli;
-mod files;
 mod gate;
 mod gateway;
 mod git_route;

@@ -22,6 +22,7 @@ mod checkpoint_key;
 mod cluster;
 mod dictation;
 mod egress;
+mod files;
 mod get;
 mod githost;
 mod import;

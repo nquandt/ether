@@ -41,6 +41,7 @@ ether-release = { path = "../ether-release", features = ["schema"] }
 flate2 = "1.1.11"
 ether-api = { path = "../ether-api" }
 ether-audit = { path = "../ether-audit" }
+ether-files = { path = "../ether-files" }
 ether-import = { path = "../ether-import" }
 ether-bucket = { path = "../ether-bucket" }
 ether-client = { path = "../ether-client" }

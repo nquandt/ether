@@ -87,8 +87,6 @@ pub async fn start(tmp: &TempDir, name: &str, owner: &OwnerKey, seal: Option<boo
 }
 
 pub struct World {
-    /// The key that lets more nodes into the deployment.
-    pub owner: OwnerKey,
     pub node: Node,
     pub ana: Client,
     pub ben: Client,
@@ -226,7 +224,6 @@ pub async fn world_with(tmp: &TempDir, seal: Option<bool>) -> World {
         .ok("POST", "/threads", Some(json!({"text": "Ben asks"})))
         .await;
     World {
-        owner,
         agent_run: open(&node, &agent),
         ana_run: open(&node, &ana_t),
         ben_run: open(&node, &ben_t),
