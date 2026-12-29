@@ -6,13 +6,23 @@ license-file.workspace = true
 repository.workspace = true
 version.workspace = true
 
+[features]
+# For tests, also those of the crates above: the fakes of what this crate asks
+# of the node, and what each implementation promises.
+testing = []
+
 [dependencies]
+async-trait = "0.1"
+axum = "0.8"
+ether-data = { path = "../ether-data" }
 ether-git = { path = "../ether-git" }
 ether-sandbox = { path = "../ether-sandbox" }
+hyper = { version = "1", features = ["server", "http1"] }
 serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

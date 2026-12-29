@@ -37,10 +37,11 @@ use axum::response::{IntoResponse, Response};
 use percent_encoding::percent_decode_str;
 use reqwest::Url;
 
+use ether_egress::{AdoIdentity, refuse};
 use ether_git::ado_feeds::{AdoFeed, PKGS, is_host, is_name, is_org, org_of};
 use ether_git::hosts::GitHosts;
 
-use crate::wire::{BACK, SENT, refuse};
+use crate::wire::{BACK, SENT};
 
 /// Where the package files are, as suffixes of a host. Never open to a
 /// sandbox: only the gateway goes there, after a redirect from the feed.
@@ -178,26 +179,6 @@ fn next(at: &Url, to: &str) -> Next {
         Next::Back
     } else {
         Next::No
-    }
-}
-
-/// Gives the Azure DevOps identity of a sandbox. `ether` knows who a sandbox
-/// acts as, and has the connections.
-///
-/// Each implementation keeps these promises. `testing::identity_contract`
-/// checks them, for the fake and, in `ether-e2e`, for the real one.
-///
-/// - The value is a whole `Authorization` header (`Bearer` or `Basic`), of the
-///   identity that the sandbox acts as: never of the deployment itself.
-/// - A sandbox with no such identity gets an error, and so does one that is not
-///   known. Its text says what is missing, and a person reads it: it has no
-///   credential.
-#[async_trait::async_trait]
-pub trait AdoIdentity: Send + Sync {
-    /// The value for reads of the feeds of the organization `org` by `sandbox`.
-    /// By default there is none.
-    async fn authorization(&self, _sandbox: &str, _org: &str) -> Result<String, String> {
-        Err("this node has no Azure DevOps identity for a sandbox".into())
     }
 }
 

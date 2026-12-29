@@ -9,8 +9,11 @@ use axum::http::{Method, response::Parts};
 use ether_core::refusals::{is_refused, keep};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, PrivateFeed, Project, Run};
-use ether_feeds::testing::{BASIC, FEED, FILES, FakeCompany, PUBLIC, TOKEN, tgz};
-use ether_feeds::{CAP_PRIVATE_FEEDS, FORWARD, Found, PrivateFeeds, Reader, closed, routes};
+use ether_egress::testing::{FakeIdentity, PackagesWorld, private_packages_contract};
+use ether_egress::{Reader, closed};
+use ether_feeds::testing::{BASIC, FEED, FILES, FakeAzure, FakeCompany, PUBLIC, TOKEN, tgz};
+use ether_feeds::{CAP_PRIVATE_FEEDS, FORWARD, Found, PrivateFeeds, SandboxFeeds, routes};
+use ether_git::ado_feeds::{PKGS, parse};
 use ether_http::{Runs, rule};
 use ether_testkit::{Client, Someone, TestCore, core, gate, person};
 use serde_json::{Value, json};
@@ -353,6 +356,35 @@ async fn a_refused_credential_is_a_problem_until_there_is_a_new_one() {
     w.ok("DELETE", &at, Value::Null).await;
     assert!(w.woken().await);
     assert_eq!(w.refused().await, [""; 0]);
+}
+
+/// What the egress gateway asks, with the real feeds and fake servers.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_feeds_keep_their_promises_to_the_egress_gateway() {
+    let w = World::new("feeds-contract").await;
+    let azure = FakeAzure::start(|a| a == "Bearer run-token-5e1f").await;
+    let open = parse("acme/web/packages").unwrap();
+    let feeds = SandboxFeeds::new(w.feeds.clone(), open, azure.hosts());
+    w.feed("/npm", &["web"]).await;
+    let (company, seen) = (&w.up, std::cell::Cell::new(0));
+    let world = PackagesWorld {
+        host: FEED,
+        path: "/npm/@acme%2fui",
+        outside: "/nuget/index.json",
+        may: w.run(Some("web")).await,
+        other: w.run(Some("api")).await,
+        azure: PKGS,
+        open: "/acme/web/_packaging/packages/npm/registry/@acme%2fui",
+        not_open: "/acme/web/_packaging/secret/npm/registry/@acme%2fui",
+        ids: &FakeIdentity::new([("sb-1", "Bearer run-token-5e1f")]),
+        with: "sb-1",
+        without: "sb-2",
+    };
+    private_packages_contract(&*feeds, &world, || {
+        seen.set(seen.get() + company.take().len() + azure.take().len());
+        seen.get()
+    })
+    .await;
 }
 
 /// The leader keeps the feeds. The check runs on the node that got the request.

@@ -1380,10 +1380,15 @@ dependencies = [
 name = "ether-egress"
 version = "0.1.37"
 dependencies = [
+ "async-trait",
+ "axum",
+ "ether-data",
  "ether-git",
  "ether-sandbox",
+ "hyper",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1395,6 +1400,7 @@ dependencies = [
  "ether-api",
  "ether-core",
  "ether-data",
+ "ether-egress",
  "ether-feeds",
  "ether-git",
  "ether-http",

@@ -31,10 +31,10 @@
 //!   sandbox does, and only to another ruled host.
 //! - **A private Azure Artifacts feed** that the deployment allows: reads
 //!   only, with the Azure DevOps token of the run's identity
-//!   ([`ether_feeds::AdoFeeds`]).
+//!   ([`ether_egress::PrivatePackages`]).
 //! - **A private feed that an owner connected**: reads only, with the stored
 //!   credential of the feed, for the projects of the feed
-//!   ([`ether_feeds::PrivateFeeds`]). It comes before the other kinds.
+//!   ([`ether_egress::PrivatePackages`]). It comes before the other kinds.
 //! - **Any other public GitHub repository**: to read only, by the rules of
 //!   [`crate::github_public`].
 //! - anything else on a ruled host: 403.
@@ -58,7 +58,8 @@ use crate::github_public::{self, Kind};
 use ether_data::types::GitHost;
 use ether_egress::settings::github::{FILE_HOSTS, SIGNING_HOSTS};
 use ether_egress::settings::{EgressConfig, FeedHost};
-use ether_feeds::{AdoFeeds, AdoIdentity, Found, Reader};
+use ether_egress::{AdoIdentity, Found, PrivatePackages, Reader};
+use ether_feeds::SandboxFeeds;
 use ether_run_tokens::GitCred;
 use ether_sandbox::sandbox::egress::{EgressHooks, EgressRecord, RuledCall, host_matches};
 
@@ -437,7 +438,7 @@ pub struct NodeEgress {
     /// For the feeds and public GitHub: a redirect goes back to the sandbox, so a feed cannot
     /// send the node to a host that is not allowed.
     feeds: reqwest::Client,
-    ado_feeds: AdoFeeds,
+    packages: Arc<dyn PrivatePackages>,
 }
 
 impl NodeEgress {
@@ -466,10 +467,10 @@ impl NodeEgress {
             .build()
             .expect("the HTTP client builds");
         Arc::new(NodeEgress {
-            ado_feeds: AdoFeeds::new(
+            packages: SandboxFeeds::new(
+                app.private_feeds.clone(),
                 cfg.ado_feeds.clone(),
                 app.credentials.git_hosts.clone(),
-                feeds.clone(),
             ),
             app,
             deployment: deployment.to_string(),
@@ -543,10 +544,10 @@ impl NodeEgress {
                 "the egress key is not this sandbox's".into(),
             );
         }
-        let feeds = &self.app.private_feeds;
         let reader = ether_run_tokens::run_of(&token).map(|(space, run)| Reader { space, run });
         let kind = kind_in(&call.host, &self.cfg);
-        let private = match feeds
+        let private = match self
+            .packages
             .find(reader.as_ref(), &call.host, req.uri().path())
             .await
         {
@@ -555,7 +556,7 @@ impl NodeEgress {
             Err(_) if kind.is_some() => Found::None,
             Err(e) => {
                 let why = format!("the private feeds are not known now: {e}");
-                return ether_feeds::refuse(&call.host, StatusCode::SERVICE_UNAVAILABLE, &why);
+                return ether_egress::refuse(&call.host, StatusCode::SERVICE_UNAVAILABLE, &why);
             }
         };
         let package = matches!(&private, Found::Feed(_))
@@ -603,11 +604,11 @@ impl NodeEgress {
                         Some(RuledKind::Feed(_) | RuledKind::AdoFeed)
                     )
                 };
-                let resp = feeds.read(reader.as_ref(), &o, public, req).await;
+                let resp = o.read(reader.as_ref(), &public, req).await;
                 return self.filters.response(&ctx, resp);
             }
             (_, Some(k)) => k,
-            (Found::Closed, None) => return ether_feeds::closed(&call.host),
+            (Found::Closed, None) => return ether_egress::closed(&call.host),
             (Found::None, None) => {
                 return refuse(StatusCode::FORBIDDEN, "not a ruled host".into());
             }
@@ -812,7 +813,7 @@ impl NodeEgress {
 
     /// A read of a private Azure Artifacts feed, as the sandbox's identity.
     async fn ado_feed(&self, sandbox: &str, host: &str, req: Request) -> Response {
-        let names = match self.ado_feeds.check(host, req.method(), req.uri().path()) {
+        let names = match self.packages.azure(host, req.method(), req.uri().path()) {
             Ok(n) => n,
             Err((status, why)) => {
                 // A deployment may have the host as a public feed too: the
@@ -820,11 +821,11 @@ impl NodeEgress {
                 if let Some(RuledKind::Feed(f)) = kind_of(host, &self.cfg.feeds) {
                     return self.feed(host, &f, req).await;
                 }
-                return ether_feeds::refuse(host, status, &why);
+                return ether_egress::refuse(host, status, &why);
             }
         };
-        self.ado_feeds
-            .read(&*self.source, sandbox, host, names, req)
+        self.packages
+            .read_azure(&*self.source, sandbox, host, names, req)
             .await
     }
 

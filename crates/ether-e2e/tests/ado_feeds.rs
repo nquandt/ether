@@ -23,9 +23,10 @@ use ether::egress_gw::{
 use ether_data::model::DEPLOYMENT;
 use ether_data::parts::GatewayLimits;
 use ether_data::types::{ActsAs, Agent, AgentIdSetup, BackendKind, GitAuth, GitConn, GitHost};
+use ether_egress::AdoIdentity;
 use ether_egress::settings::{EgressConfig, FeedHost};
-use ether_feeds::AdoIdentity;
-use ether_feeds::testing::{FakeAzure, STORE, identity_contract, tgz};
+use ether_egress::testing::identity_contract;
+use ether_feeds::testing::{FakeAzure, STORE, tgz};
 use ether_git::ado_feeds::PKGS;
 use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;

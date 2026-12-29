@@ -30,7 +30,7 @@ ether-config = { path = "../ether-config" }
 ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-dictation = { path = "../ether-dictation", features = ["testing"] }
-ether-egress = { path = "../ether-egress" }
+ether-egress = { path = "../ether-egress", features = ["testing"] }
 ether-feeds = { path = "../ether-feeds", features = ["testing"] }
 ether-git = { path = "../ether-git" }
 ether-identity = { path = "../ether-identity" }

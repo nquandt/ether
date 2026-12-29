@@ -9,10 +9,10 @@
 //!   back.
 
 use axum::http::{Method, response::Parts};
-use ether_feeds::testing::{
-    FEED_ID, FakeAzure, FakeIdentity, OLD, PROJECT_ID, SECRET_ID, STORE, identity_contract, nupkg,
-};
-use ether_feeds::{AdoFeeds, refuse};
+use ether_egress::refuse;
+use ether_egress::testing::FakeIdentity;
+use ether_feeds::AdoFeeds;
+use ether_feeds::testing::{FEED_ID, FakeAzure, OLD, PROJECT_ID, SECRET_ID, STORE, nupkg};
 use ether_git::ado_feeds::{PKGS, parse};
 
 use crate::{answer, from_sandbox, reason};
@@ -217,10 +217,4 @@ async fn a_run_that_may_not_read_the_feed_gets_the_reason() {
         up.take(),
         [(format!("GET {PKGS} {by_id}"), TOKEN.to_string())]
     );
-}
-
-#[tokio::test]
-async fn the_fake_identity_keeps_the_promises() {
-    let ids = FakeIdentity::new([("sb-1", TOKEN)]);
-    identity_contract(&ids, "sb-1", "sb-2", "acme").await;
 }
