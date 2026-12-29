@@ -1134,15 +1134,16 @@ New features wait while the crate `ether` becomes several crates. Before this, 9
 - **`ether-sign-in` asks the providers, and decides nothing.** It gets tokens from Entra, an OpenID Connect provider and Key Vault. People, sessions, and who acts on what stay in `ether`.
 - **`ether-config` has the settings, not what they do.** A new setting of a feature goes there. A feature crate gets the values that it needs, not the whole config, so a new setting does not compile all features again.
 - **`ether-install` has no HTTP server and no run.** It has the installer, the doctor and the update. It reads and writes the spaces through `Core`, and the node gives it the count of its runs. The calls to the OS stay in `ether-os`.
+- **`ether-dictation` is voice to text in the message box.** It has the routes, the files and the process of the engine, and the limits. `ether-speech` is only the engine and what it says over its pipes. `ether` gives the way to the other nodes (`Nodes`).
 - **The tests of a feature start no node.** They use `ether-testkit`, a crate for tests only that never depends on `ether`. It makes a person and a session with the code of the product, which is in `ether-core` for this.
 - **The tests of the whole node have their own crate, `ether-e2e`.** A pull request runs only the groups that [groups.txt](../crates/ether-e2e/groups.txt) gives the changed crates; `main` runs all of them. So a feature is proved by its own fast tests, and a pull request can miss a fault between two features until its merge.
 - **No re-exports.** A crate names the crate that has the item. There is no second path under an old name. A crate can re-export its own modules at its root.
 
-**The layers.** A crate depends only on crates of its own layer or of an earlier one. No slice has its own crate today: the features are still modules of `ether`. The slices are the plan.
+**The layers.** A crate depends only on crates of its own layer or of an earlier one. The first slice is `ether-dictation`. The other features are still modules of `ether`; their slices are the plan.
 
 1. **Base:** `ether-data`, `ether-core`, `ether-api`, `ether-os`, `ether-lease`, `ether-store`, `ether-bucket`, `ether-trust`, `ether-mesh`, `ether-http`.
 2. **Adapters:** `ether-git`, `ether-sandbox`, `ether-aca`, `ether-sign-in`, `ether-speech`, `ether-release`, `ether-supervisor`. Each one talks to one outside system. They know no feature.
-3. **Slices (planned):** one crate for each feature, with its routes, state, settings, types and tests. A slice never depends on a different slice, on `ether` or on `ether-config`. If it needs something from a different slice, it declares a small trait, and `ether` connects the two.
+3. **Slices:** `ether-dictation`, and more in the plan. One crate for each feature, with its routes, state, settings, types and tests. A slice never depends on a different slice, on `ether` or on `ether-config`. If it needs something from a different slice, it declares a small trait, and `ether` connects the two. One check of the promises of the trait runs for the fake and for the real implementation.
 4. **Assembly:** `ether-config`, `ether-install`, `ether-client`, `ether`. In the plan, `ether` only makes each slice, gives it what it needs and merges its router.
 
 `ether-testkit` is for tests only. It has its own layer between the adapters and the slices, and other crates use it only as a dev-dependency. `ether-nodekit` is for tests only too, but it uses `ether-config`, so it is in the assembly and no slice can use it. `ether-e2e` is above everything, and only it depends on `ether`.
