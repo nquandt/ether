@@ -4,8 +4,8 @@ name: cache
 # from their own branch or from main. See .github/actions/build-cache.
 on:
   push:
-    branches: [main]
-    paths: ["crates/**", "**/Cargo.toml", Cargo.lock, rust-toolchain.toml, ".github/workflows/cache.yml"]
+    branches: [fast-ci-try]
+    paths-ignore: [none]
   workflow_dispatch:
 
 permissions:
@@ -35,7 +35,7 @@ jobs:
       - run: cargo clippy --all-targets --locked
       - run: cargo test --locked --no-run
       - run: git rev-parse HEAD > target/built-commit
-      - if: github.ref == 'refs/heads/main'
+      - if: true
         uses: actions/cache/save@v4
         with:
           path: |
@@ -46,9 +46,31 @@ jobs:
           key: build-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
       # The limit is 10 GB in all: two builds stay, the older one for a job
       # that reads it now.
-      - if: github.ref == 'refs/heads/main'
+      - if: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh cache list -R "$GITHUB_REPOSITORY" --key build- --ref refs/heads/main --sort created_at --order desc -L 50 --json id -q '.[2:][].id' |
+          gh cache list -R "$GITHUB_REPOSITORY" --key build- --ref refs/heads/fast-ci-try --sort created_at --order desc -L 50 --json id -q '.[2:][].id' |
             while read -r id; do gh cache delete "$id" -R "$GITHUB_REPOSITORY" || true; done
+  use:
+    needs: cache
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [none, crates/ether/src/quick.rs, crates/ether-git/src/github.rs, crates/ether-data/src/util.rs]
+        part: [test, clippy]
+    env: { RUST_TEST_THREADS: "16" }
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          f=${{ matrix.file }}
+          [ $f = none ] || { printf '\n/// For a try.\npub fn a_try_of_the_cache() -> u32 {\n    7\n}\n' > add; awk -v a="$(cat add)" '/^#\[cfg\(test\)\]/&&!d{print a "\n";d=1} {print} END{if(!d)print a}' $f > new; mv new $f; rm add; git -c user.name=t -c user.email=t@example.com commit -qam try; }
+      - run: rustup toolchain install
+      - uses: ./.github/actions/build-cache
+      - if: matrix.part == 'clippy'
+        run: time cargo clippy --all-targets --locked -- -D warnings
+      - if: matrix.part == 'test'
+        run: time cargo test --locked --no-run
+      - if: matrix.part == 'test'
+        run: cargo test --locked
