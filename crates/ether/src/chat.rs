@@ -386,7 +386,7 @@ fn tail(s: &str, max: usize) -> String {
 
 /// A tool call as a line of the thread.
 fn tool_line(name: &str, args: &Value, failed: bool, output: &str) -> ToolLine {
-    let title = cleaned(&crate::runner::tool_title(&json!(name), args, true));
+    let title = cleaned(&ether_api::tools::tool_title(&json!(name), args, true));
     let command = args["command"].as_str().map(cleaned);
     // The text of a file that the agent read is not for the thread.
     let shown = (failed || name == "bash") && !output.trim().is_empty();

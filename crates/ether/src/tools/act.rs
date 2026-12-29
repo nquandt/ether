@@ -9,6 +9,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use ether_api::file_names::clean;
+
 use super::access::{Actor, Caller};
 use super::registry::Who;
 use super::types::*;
@@ -92,23 +94,6 @@ pub struct Did {
 
 const MAX_TITLE: usize = 200;
 const MAX_TEXT: usize = 20_000;
-
-/// Text of a model as a person reads it on a card: with no characters that
-/// hide something or change the order of the words.
-pub fn clean(s: &str) -> String {
-    s.replace("\r\n", "\n")
-        .chars()
-        .filter(|c| {
-            let hidden = matches!(*c,
-                '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
-                | '\u{e0000}'..='\u{e007f}');
-            !hidden && (!c.is_control() || matches!(c, '\n' | '\t'))
-        })
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
 
 fn one_line(s: &str, what: &str) -> Out<String> {
     let s = clean(s).split_whitespace().collect::<Vec<_>>().join(" ");

@@ -60,8 +60,7 @@ use crate::types::{Agent, InboxItem, InboxKind, Person, Project, PushTo, Secret,
 /// An item waits this long: one that closes at once disturbs nobody.
 pub const DELAY_MS: u64 = 10_000;
 
-/// An item that is older than this goes out no more.
-pub const LATE_MS: u64 = 60 * 60 * 1000;
+pub use ether_api::local::LATE_MS;
 
 /// The time between two tries of an item that did not go out.
 const AGAIN_MS: u64 = 60_000;

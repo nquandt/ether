@@ -7,6 +7,7 @@
 //! Changes are additive only: a new frame type or a new optional field. A
 //! frame of a type that a side does not know gets `unknown`.
 
+pub use ether_api::tools::Tool;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -545,20 +546,6 @@ pub struct StageFiles {
     /// The run is a helper: the runner keeps the change that it started with.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub helper: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Tool {
-    pub name: String,
-    pub description: String,
-    pub parameters: Value,
-    /// The node's gateway tool that answers this tool (`ether/<route>` on
-    /// the gateway, such as `recall`): the runner sends each call as a
-    /// `model_call` on that path, which the node answers with the run token
-    /// bound to the connection. None: a durable `tool_call` that the run
-    /// answers (such as `ask_person`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub route: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

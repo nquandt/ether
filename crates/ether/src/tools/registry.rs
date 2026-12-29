@@ -9,6 +9,8 @@
 use serde_json::{Value, json};
 use utoipa::PartialSchema;
 
+pub use ether_api::tools::{CALL, PROPOSE, SAVE, SEARCH};
+
 use super::types::*;
 use crate::runner_protocol::Tool;
 
@@ -43,12 +45,6 @@ pub struct Row {
     /// that only find or call other tools.
     pub route: &'static str,
 }
-
-pub const SEARCH: &str = "ether_tools_search";
-pub const CALL: &str = "ether_tool_call";
-pub const PROPOSE: &str = "ether_action_propose";
-/// The runner puts the bytes of the file in its call.
-pub const SAVE: &str = "ether_file_save";
 
 /// The schema of a type as JSON Schema that every model service takes: one
 /// line for each description, and no `null` in a field that can be left out.

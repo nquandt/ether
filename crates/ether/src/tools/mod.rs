@@ -11,6 +11,7 @@
 //! A tool that the run may not use and a tool that does not exist give the
 //! same answer.
 
+pub use ether_api::tools::title;
 pub use ether_data::tool_types as types;
 use std::time::Instant;
 
@@ -242,131 +243,6 @@ async fn go(app: &App, c: &Caller, row: &'static Row, args: &Value, key: &str) -
     // The folded line in the thread: what was made, with a link.
     act::say(app, &c.run.space, &c.run.thread, key, &did).await?;
     Ok(done(ToolResult::Ok, did.text, Some(did.link)))
-}
-
-/// What a step of a run says about a tool call.
-pub fn title(name: &str, args: &Value, done: bool) -> Option<String> {
-    let of = |k: &str| {
-        let s = args[k].as_str().unwrap_or_default();
-        let s: String = s.chars().take(60).collect();
-        s.split_whitespace().collect::<Vec<_>>().join(" ")
-    };
-    let (now, was, what) = match name {
-        CALL => return title(args["name"].as_str()?, &args["input"], done),
-        SEARCH => ("Looking for a tool", "Looked for a tool", of("words")),
-        PROPOSE => (
-            "Showing the next steps",
-            "Showed the next steps",
-            String::new(),
-        ),
-        SAVE => {
-            let name = args["name"].as_str().filter(|n| !n.trim().is_empty());
-            let name = name.or(args["path"].as_str()).unwrap_or_default();
-            let name: String = match name.is_empty() {
-                true => String::new(),
-                false => crate::files::clean_name(name),
-            };
-            (
-                "Saving the file",
-                "Saved the file",
-                name.chars().take(60).collect(),
-            )
-        }
-        crate::helpers::START => ("Starting a helper", "Started a helper", of("title")),
-        crate::helpers::WAIT => ("Waiting for a helper", "Waited for a helper", String::new()),
-        crate::helpers::MESSAGE => ("Writing to a helper", "Wrote to a helper", String::new()),
-        crate::helpers::TAKE => (
-            "Taking the change of a helper",
-            "Took the change of a helper",
-            String::new(),
-        ),
-        crate::helpers::STOP => ("Stopping a helper", "Stopped a helper", String::new()),
-        "ether_project_list" => (
-            "Looking at the projects",
-            "Looked at the projects",
-            String::new(),
-        ),
-        "ether_project_read" => ("Reading the project", "Read the project", of("project")),
-        "ether_project_create" => (
-            "Asking to make a project",
-            "Asked to make a project",
-            of("name"),
-        ),
-        "ether_project_archive" => (
-            "Asking to archive a project",
-            "Asked to archive a project",
-            of("project"),
-        ),
-        "ether_work_list" => (
-            "Looking at the work items",
-            "Looked at the work items",
-            of("project"),
-        ),
-        "ether_work_read" => ("Reading work item", "Read work item", of("item")),
-        "ether_work_create" => ("Adding a work item", "Added a work item", of("title")),
-        "ether_work_comment" => ("Commenting on", "Commented on", of("item")),
-        "ether_thread_list" => (
-            "Looking at the threads",
-            "Looked at the threads",
-            of("project"),
-        ),
-        "ether_thread_read" | "recall_read_thread" => {
-            ("Reading a thread", "Read a thread", String::new())
-        }
-        "ether_run_status" => (
-            "Looking how a thread goes",
-            "Looked how a thread goes",
-            String::new(),
-        ),
-        "ether_recall_search" | "recall_search" => (
-            "Searching the history for",
-            "Searched the history for",
-            of("q"),
-        ),
-        "ether_handover" => (
-            "Asking to hand over work to",
-            "Asked to hand over work to",
-            of("project"),
-        ),
-        "ether_schedule_list" => (
-            "Looking at the schedules",
-            "Looked at the schedules",
-            of("project"),
-        ),
-        "ether_schedule_create" => (
-            "Asking to add a schedule",
-            "Asked to add a schedule",
-            of("name"),
-        ),
-        "ether_schedule_delete" => (
-            "Asking to delete a schedule",
-            "Asked to delete a schedule",
-            String::new(),
-        ),
-        "ether_trigger_list" => (
-            "Looking at the triggers",
-            "Looked at the triggers",
-            of("project"),
-        ),
-        "ether_trigger_create" => (
-            "Asking to add a trigger",
-            "Asked to add a trigger",
-            of("name"),
-        ),
-        "ether_trigger_delete" => (
-            "Asking to delete a trigger",
-            "Asked to delete a trigger",
-            String::new(),
-        ),
-        "ether_deployment_read" => (
-            "Looking at this Ether",
-            "Looked at this Ether",
-            String::new(),
-        ),
-        _ => return None,
-    };
-    let verb = if done { was } else { now };
-    Some(format!("{verb} {what}").trim_end().to_string())
 }
 
 #[cfg(test)]

@@ -35,15 +35,9 @@ use crate::types::*;
 pub(crate) type S = State<Arc<App>>;
 const COOKIE: &str = "ether_session";
 
-// ---- Errors ----
+pub use ether_api::setup::*;
 
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct ApiError {
-    /// `refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden`,
-    /// `too_many` or `archived` (a write in an archived project).
-    pub code: String,
-    pub message: String,
-}
+// ---- Errors ----
 
 /// The answer to a save with an old `version` (409 `changed`): the object
 /// as it is now, so the form can show what changed.
@@ -441,13 +435,6 @@ fn time_days(d: i64) -> time::Duration {
     time::Duration::days(d)
 }
 
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct VersionInfo {
-    pub version: String,
-    pub node: String,
-    pub node_name: String,
-}
-
 #[utoipa::path(get, path = "/version", tag = "node", responses((status = 200, body = VersionInfo)))]
 async fn version(State(app): S) -> Json<VersionInfo> {
     Json(VersionInfo {
@@ -709,42 +696,6 @@ async fn sign_out(State(app): S, jar: CookieJar) -> Result<(CookieJar, StatusCod
             .await?;
     }
     Ok((jar.remove(Cookie::from(COOKIE)), StatusCode::NO_CONTENT))
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct MeInfo {
-    pub person: Person,
-    pub deployment: Deployment,
-    /// The spaces that this person sees: the team space first.
-    pub spaces: Vec<String>,
-    /// The person can sign in with the deployment's OIDC provider.
-    pub oidc_linked: bool,
-    /// With Microsoft Entra sign-in: the person's Microsoft account for
-    /// their delegated calls (Azure DevOps), and whether the deployment has
-    /// Agent ID. None without Entra.
-    #[serde(default)]
-    pub microsoft: Option<MicrosoftInfo>,
-    /// The leader of the deployment space cannot save to the store: for how
-    /// long, in ms. None while saves go through. The reason is for an owner
-    /// only (`GET /deployment/storage`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub store_unsaved_ms: Option<u64>,
-}
-
-/// The Microsoft Entra state of a person and of the deployment.
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct MicrosoftInfo {
-    /// The deployment keeps people's Microsoft account tokens (it has a
-    /// token key). False: personal runs cannot reach Azure DevOps.
-    pub keeps_accounts: bool,
-    /// The person's Microsoft account is connected: Ether can act as them
-    /// on Azure DevOps. False: sign in again with Microsoft to connect it.
-    pub connected: bool,
-    /// The connected account's name.
-    pub account: Option<String>,
-    /// The deployment has an Agent ID blueprint: an owner can give agents
-    /// an Agent ID.
-    pub agent_id: bool,
 }
 
 #[utoipa::path(get, path = "/me", tag = "setup", responses((status = 200, body = MeInfo), (status = 401, body = ApiError)))]
@@ -1258,24 +1209,6 @@ async fn sign_out_others(State(app): S, jar: CookieJar) -> R<SignedOut> {
 const PAIR_COOKIE: &str = "ether_pair";
 const PAIR_PATH: &str = "/api/v1/pair";
 
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct PairStart {
-    /// The request ID, for the approval link `/pair/<id>`.
-    pub id: String,
-    /// The code to compare on both devices, `K7F-29Q`.
-    pub code: String,
-    /// This device, as approvers see it.
-    pub label: String,
-    pub expires: u64,
-    /// The approval link with the deployment's public base URL
-    /// (`--base-url`), `<base>/pair/<id>`. None when the node has no base URL
-    /// set: the client then uses the address it reached the node at. A
-    /// browser is signed in at the public address, not at the node's local
-    /// one.
-    #[serde(default)]
-    pub link: Option<String>,
-}
-
 /// A pairing request as signed-in people see it: never its secret.
 #[derive(Serialize, ToSchema)]
 pub struct PairRequest {
@@ -1425,25 +1358,6 @@ pub struct PairWait {
     /// at once.
     #[serde(default)]
     pub wait: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum PairOutcome {
-    /// Nobody answered yet.
-    Pending,
-    /// Approved: this answer signed the browser in.
-    SignedIn,
-    Denied,
-    /// It expired, was used, or this browser holds no request: start again.
-    Expired,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct PairStatus {
-    pub outcome: PairOutcome,
-    /// The person this browser is now signed in as.
-    pub person: Option<Person>,
 }
 
 /// The new device asks how its request is. When it is approved, this answer
@@ -5724,29 +5638,6 @@ async fn storage_move(
 }
 
 // ---- Nodes ----
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct NodeInfo {
-    pub id: String,
-    pub name: String,
-    pub this_node: bool,
-    pub online: bool,
-    pub problem: Option<String>,
-    /// The spaces it leads.
-    pub leads: Vec<String>,
-    /// When the node certificate expires, in ms.
-    pub cert_expires: Option<u64>,
-    pub slots: Option<usize>,
-    pub running: Option<usize>,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct NodesView {
-    pub nodes: Vec<NodeInfo>,
-    pub deployment_id: String,
-    /// A join ticket of this node, for `ether join` on a new node.
-    pub ticket: String,
-}
 
 // ---- Updates ----
 
