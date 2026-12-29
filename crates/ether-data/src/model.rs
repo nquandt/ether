@@ -17,6 +17,9 @@ use serde_json::Value;
 /// may forward requests to it.
 pub const DEPLOYMENT: &str = "deployment";
 
+/// The refusal of an `OutboxDone` for an effect that is done.
+pub const ALREADY_DONE: &str = "is done already";
+
 /// A stored object kind.
 pub trait Obj: Serialize + DeserializeOwned {
     const KIND: &'static str;
@@ -89,7 +92,7 @@ pub enum Cmd {
         #[serde(default)]
         state: Option<Value>,
         /// Outside effects of this step, added to the outbox in the same
-        /// write (see [`crate::outbox`]).
+        /// write (see `ether::outbox`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         effects: Vec<NewEffect>,
     },
@@ -208,7 +211,7 @@ pub type Out = Value;
 pub const CHANGED: &str = "changed since you opened it";
 
 /// An outside effect to add to the outbox of the space (see
-/// [`crate::outbox`]). A key that is in the outbox already adds nothing: the
+/// `ether::outbox`). A key that is in the outbox already adds nothing: the
 /// same effect is carried out once.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NewEffect {
@@ -632,7 +635,7 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
         }
         Cmd::OutboxDone { key, result, now } => {
             if outbox_row(tx, key)?["state"].as_str() == Some("done") {
-                return refuse(format!("effect {key} {}", crate::outbox::ALREADY_DONE));
+                return refuse(format!("effect {key} {}", ALREADY_DONE));
             }
             tx.execute(
                 "UPDATE outbox SET state = 'done', result = ?2, updated = ?3, last_error = NULL

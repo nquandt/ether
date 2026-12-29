@@ -17,6 +17,7 @@
 //! The decisions are pure functions of the time that the caller gives
 //! ([`due`], [`fate`]); [`tick`] takes the time as an argument too.
 
+pub use ether_data::util::{iso_of, ms_of_iso};
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
@@ -386,7 +387,7 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
                 .iter_mut()
                 .filter(|i| i.unchecked && i.resolved.is_none() && repo_of(p, &i.event) == Some(r))
             {
-                let ev = i.event();
+                let ev = crate::outside::event_of(i);
                 let patch = match check.verdict(&ev.author).await {
                     Verdict::Unknown => continue,
                     Verdict::Untrusted => json!({"unchecked": false}),
@@ -661,73 +662,6 @@ pub(crate) async fn fire(
 }
 
 // ---- Times as text ----
-
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// A time in ms as RFC 3339 in UTC, for example `2026-12-20T10:00:00Z`.
-pub fn iso_of(ms: u64) -> String {
-    let secs = ms / 1000;
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
-}
-
-/// Parses an RFC 3339 time (`Z` or an offset, any fraction) into ms.
-pub fn ms_of_iso(s: &str) -> Option<u64> {
-    let b = s.as_bytes();
-    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[13] != b':' || b[16] != b':' {
-        return None;
-    }
-    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
-    let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
-    let (h, mi, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    let mut rest = &s[19..];
-    let mut ms = 0i64;
-    if let Some(frac) = rest.strip_prefix('.') {
-        let n = frac.bytes().take_while(u8::is_ascii_digit).count();
-        let digits = &frac[..n];
-        let first3: String = digits.chars().chain("000".chars()).take(3).collect();
-        ms = first3.parse().ok()?;
-        rest = &frac[n..];
-    }
-    let offset = match rest {
-        "Z" | "z" => 0,
-        o if o.len() == 6 => {
-            let sign = match &o[..1] {
-                "+" => 1,
-                "-" => -1,
-                _ => return None,
-            };
-            sign * (o[1..3].parse::<i64>().ok()? * 60 + o[4..6].parse::<i64>().ok()?)
-        }
-        _ => return None,
-    };
-    let t =
-        ((days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + sec) - offset * 60) * 1000 + ms;
-    u64::try_from(t).ok()
-}
 
 #[cfg(test)]
 mod tests {

@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::app::{App, key_id};
-use crate::model::{Obj, Query};
+use crate::model::Query;
 use crate::outbox::OPEN_PR;
 use crate::spaces::Res;
 use crate::tools::types::ToolCard;

@@ -18,6 +18,7 @@ pub mod clean;
 pub mod review;
 pub mod server;
 
+pub use ether_data::parts::{READ_ONLY, ToolLine};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -32,10 +33,6 @@ use crate::types::{AuthorKind, GitHost, ItemState};
 
 /// The version of the bundle format that this program writes and reads.
 pub const FORMAT: u32 = 1;
-
-/// Why nothing is written in an imported thread.
-pub const READ_ONLY: &str =
-    "this thread is history from another tool: start a new thread to go on with it";
 
 pub type Fault = String;
 pub type Done<T = ()> = Result<T, Fault>;
@@ -98,28 +95,6 @@ pub struct ImportMessage {
     pub at: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolLine>,
-}
-
-/// A tool call of an imported thread, as a line.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct ToolLine {
-    /// What it did, in one line: "Ran `cargo test`".
-    pub title: String,
-    /// The whole shell command, when the title has only its start.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
-    #[serde(default)]
-    pub failed: bool,
-    /// The size of the output in bytes.
-    #[serde(default)]
-    pub size: u64,
-    /// The output, only if the person asked the converter for it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output: Option<String>,
-    /// The thread that this call started: its source ID in a bundle, its
-    /// thread ID in Ether.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread: Option<String>,
 }
 
 #[derive(Clone, Debug)]

@@ -11,6 +11,7 @@
 //! A tool that the run may not use and a tool that does not exist give the
 //! same answer.
 
+pub use ether_data::tool_types as types;
 use std::time::Instant;
 
 use axum::http::StatusCode;
@@ -27,7 +28,6 @@ pub mod api;
 pub mod cards;
 pub mod read;
 pub mod registry;
-pub mod types;
 
 use access::Caller;
 use registry::{CALL, PROPOSE, Row, SAVE, SEARCH};

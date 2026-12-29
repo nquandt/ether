@@ -1023,6 +1023,7 @@ dependencies = [
  "data-encoding",
  "ether-aca",
  "ether-bucket",
+ "ether-data",
  "ether-lease",
  "ether-mesh",
  "ether-os",
@@ -1095,6 +1096,19 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+]
+
+[[package]]
+name = "ether-data"
+version = "0.1.37"
+dependencies = [
+ "ether-store",
+ "getrandom 0.3.4",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "utoipa",
 ]
 
 [[package]]

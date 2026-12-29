@@ -10,6 +10,7 @@
 //! books ([`Counted`]). Only the difference is booked, so a call counts once
 //! over retries, a resume and a change of node.
 
+pub use ether_data::parts::Counted;
 use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -18,7 +19,7 @@ use std::task::{Context, Poll};
 use axum::body::{Body, Bytes};
 use axum::response::Response;
 use futures_util::Stream;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
@@ -129,16 +130,6 @@ impl Usage {
             cache_write_1h: 0,
         };
     }
-}
-
-/// How much of the gateway's count is in a run's books.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Counted {
-    pub tokens: u64,
-    pub micros: u64,
-    /// The run's `tokens` after the last booking. Another value then: a node
-    /// of a version before this count booked the calls since.
-    pub run_tokens: u64,
 }
 
 /// What a booking adds to a run.

@@ -30,6 +30,7 @@
 //! mounts and stdio ([`crate::harness`]). The runner in the sandbox moves it
 //! here. See `docs/design/remote-runner.md`, section 5.
 
+pub use ether_data::sandbox::{DISK_GB, Size, kind_name, kind_of};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -156,53 +157,6 @@ pub fn labels(
         (LABEL_NODE.into(), node.into()),
         (LABEL_KIND.into(), kind_name(kind).into()),
     ])
-}
-
-/// The label value of a kind.
-pub fn kind_name(kind: SandboxKind) -> &'static str {
-    match kind {
-        SandboxKind::Microsandbox => "microsandbox",
-        SandboxKind::Host => "host",
-        SandboxKind::Aca => "aca",
-    }
-}
-
-/// The kind of a label value.
-pub fn kind_of(name: &str) -> Option<SandboxKind> {
-    match name {
-        "microsandbox" => Some(SandboxKind::Microsandbox),
-        "host" => Some(SandboxKind::Host),
-        "aca" => Some(SandboxKind::Aca),
-        _ => None,
-    }
-}
-
-/// The disk of a sandbox when nobody set a size, in GB: what the Azure service
-/// gives, so a project has the same room in each kind.
-pub const DISK_GB: u32 = 20;
-
-/// The size of a sandbox. The local default: 2 CPUs, 4 GiB of memory and
-/// 512 processes (section 9 of the design).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Size {
-    /// CPUs in thousandths (2000 = 2 CPUs).
-    pub cpu_milli: u32,
-    pub memory_mib: u64,
-    /// The disk, where the backend has one; else [`DISK_GB`].
-    pub disk_mib: Option<u64>,
-    /// A process cap, where the backend has one.
-    pub pids: Option<u32>,
-}
-
-impl Default for Size {
-    fn default() -> Self {
-        Size {
-            cpu_milli: 2000,
-            memory_mib: 4096,
-            disk_mib: None,
-            pids: Some(512),
-        }
-    }
 }
 
 /// What to make.

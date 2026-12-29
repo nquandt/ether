@@ -1,5 +1,6 @@
 //! The node config, kept in `config.json` in the data folder.
 
+pub use ether_data::parts::GitLimits;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -308,56 +309,6 @@ impl Default for GatewayLimits {
             max_wait_secs: default_max_wait_secs(),
         }
     }
-}
-
-/// The limits of one run on the Git route. A call over a limit fails with
-/// the reason (413 or 429), and a stream over its cap is cut.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct GitLimits {
-    /// The largest push request body, in bytes. Default 512 MiB.
-    #[serde(default = "default_max_push_bytes")]
-    pub max_push_bytes: u64,
-    /// The largest answer to one fetch, in bytes. Default 4 GiB.
-    #[serde(default = "default_max_fetch_bytes")]
-    pub max_fetch_bytes: u64,
-    /// The most Git calls of one run open at the same time. Default 4.
-    #[serde(default = "default_max_open")]
-    pub max_open: u32,
-}
-
-impl Default for GitLimits {
-    fn default() -> Self {
-        GitLimits {
-            max_push_bytes: default_max_push_bytes(),
-            max_fetch_bytes: default_max_fetch_bytes(),
-            max_open: default_max_open(),
-        }
-    }
-}
-
-impl GitLimits {
-    /// These limits, narrowed by `other`: the lower value of each. A setting
-    /// can only narrow, never widen.
-    pub fn narrow(self, other: Option<GitLimits>) -> GitLimits {
-        match other {
-            None => self,
-            Some(o) => GitLimits {
-                max_push_bytes: self.max_push_bytes.min(o.max_push_bytes),
-                max_fetch_bytes: self.max_fetch_bytes.min(o.max_fetch_bytes),
-                max_open: self.max_open.min(o.max_open),
-            },
-        }
-    }
-}
-
-fn default_max_push_bytes() -> u64 {
-    512 * 1024 * 1024
-}
-fn default_max_fetch_bytes() -> u64 {
-    4 * 1024 * 1024 * 1024
-}
-fn default_max_open() -> u32 {
-    4
 }
 
 fn default_true() -> bool {

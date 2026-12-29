@@ -6,13 +6,12 @@
 //! GitHub, and Ether polls GitHub until they approve. It needs the client ID
 //! of an app and no secret.
 
+pub use ether_data::parts::SignInState;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use reqwest::RequestBuilder;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use utoipa::ToSchema;
 
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// RFC 8628: the poll interval when GitHub names none, and the step that
@@ -21,19 +20,6 @@ const DEFAULT_INTERVAL_S: u64 = 5;
 const SLOW_DOWN_STEP_S: u64 = 5;
 /// How long one call to GitHub may take.
 pub const CALL_LIMIT: Duration = Duration::from_secs(15);
-
-/// The state of a device sign-in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SignInState {
-    /// Waiting for the person to enter the code on GitHub.
-    Pending,
-    SignedIn,
-    Failed,
-    /// The code expired before the person entered it.
-    Expired,
-    Cancelled,
-}
 
 /// What GitHub gave for a new sign-in.
 pub struct DeviceCode {

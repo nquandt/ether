@@ -1,11 +1,12 @@
 //! The app state that the HTTP API and the runner share, and small helpers.
 
+pub use ether_data::util::{
+    key_id, new_code, new_id, new_pair_code, now_ms, random_hex, sha256_hex,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::model::DEPLOYMENT;
 use crate::spaces::{Res, SpaceError, Spaces};
@@ -107,64 +108,6 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 /// The wall clock, for [`App::clock`].
 pub fn wall_clock() -> std::sync::Mutex<Clock> {
     std::sync::Mutex::new(Arc::new(now_ms))
-}
-
-/// Milliseconds since 1970. App objects use it for times.
-pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-pub fn random_hex(bytes: usize) -> String {
-    let mut b = vec![0u8; bytes];
-    getrandom::fill(&mut b).expect("the OS random source works");
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// A new object ID: a prefix, the time and a random part, so IDs sort by
-/// time.
-pub fn new_id(prefix: &str) -> String {
-    format!("{prefix}_{:011x}{}", now_ms(), random_hex(5))
-}
-
-/// The ID of an object that one step makes once: the same `parts` give the
-/// same ID, so a step that runs again (after a restart, a retry or a new
-/// leader) finds the object of its first run instead of making a second.
-pub fn key_id(prefix: &str, parts: &[&str]) -> String {
-    format!("{prefix}_k{}", &sha256_hex(&parts.join("\u{1f}"))[..20])
-}
-
-pub fn sha256_hex(s: &str) -> String {
-    let d = Sha256::digest(s.as_bytes());
-    d.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// A one-time code that is easy to type: 8 characters from an alphabet
-/// without 0, O, 1 and I.
-pub fn new_code() -> String {
-    const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut b = [0u8; 8];
-    getrandom::fill(&mut b).expect("the OS random source works");
-    let s: String = b
-        .iter()
-        .map(|x| A[(*x as usize) % A.len()] as char)
-        .collect();
-    format!("{}-{}", &s[..4], &s[4..])
-}
-
-/// A short code to compare on two screens: 6 characters from the same
-/// alphabet, `K7F-29Q`. It is not a secret.
-pub fn new_pair_code() -> String {
-    const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut b = [0u8; 6];
-    getrandom::fill(&mut b).expect("the OS random source works");
-    let s: String = b
-        .iter()
-        .map(|x| A[(*x as usize) % A.len()] as char)
-        .collect();
-    format!("{}-{}", &s[..3], &s[3..])
 }
 
 pub const CLAIM_LIFE_MS: u64 = 10 * 60 * 1000;

@@ -27,7 +27,7 @@ use serde_json::json;
 use tokio::sync::watch;
 
 use crate::app::{App, key_id, now_ms};
-use crate::model::{DEPLOYMENT, Obj};
+use crate::model::DEPLOYMENT;
 use crate::spaces::Res;
 use crate::types::{
     Agent, Backend, BackendKind, GitAuth, GitConn, GitHost, InboxItem, InboxKind, Person,

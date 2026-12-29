@@ -1117,6 +1117,15 @@ A laptop that only runs `ether chat` got `ether` from GitHub by hand, and no upd
 - **It says so, and does not update by itself.** A session can be open, and the person decides. `ether chat` shows one line when there is a newer version.
 - **The script is small.** It checks the SHA-256 and starts the new program, which does the rest. So one tested code puts the program in place on each OS.
 
+## The crates (owner, 2026-12-28)
+
+New features wait while the crate `ether` becomes several crates. Before this, 95 of its modules were in one dependency circle, so each change compiled and tested all of it.
+
+- **The order.** First the data and the small helpers (`ether-data`). Then each feature keeps its own routes, settings and state. Then the features get their own crates: the sandbox first, then the Git hosts, install and update, and the terminal chat.
+- **A split changes nothing for a user.** Each step is a pull request of its own.
+- **`ether-data` has no network, no node and no HTTP.** Code that needs one of them stays out of it.
+- **The old paths stay.** `ether::types`, `ether::model` and the others are the same items under their old names.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):

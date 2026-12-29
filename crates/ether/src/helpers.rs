@@ -15,6 +15,7 @@
 //! and its take gives a patch file. Its run never works on a node, so a wait
 //! ends after a time ([`wait_here`]).
 
+pub use ether_data::parts::{FOR_ITS_PARENT, MOST, most};
 use std::time::Duration;
 
 use data_encoding::BASE64;
@@ -33,13 +34,6 @@ use crate::tools::types::{ToolCall, ToolResult};
 use crate::tools::{No, Out, no};
 use crate::types::*;
 
-/// The most helpers that a setting can allow at the same time.
-pub const MOST: u32 = 3;
-
-pub fn most() -> u32 {
-    MOST
-}
-
 pub const START: &str = "ether_helper_start";
 pub const WAIT: &str = "ether_helper_wait";
 pub const MESSAGE: &str = "ether_helper_message";
@@ -49,10 +43,6 @@ pub const STOP: &str = "ether_helper_stop";
 pub fn is_tool(name: &str) -> bool {
     matches!(name, START | WAIT | MESSAGE | TAKE | STOP)
 }
-
-/// Why a person cannot write to a helper.
-pub const FOR_ITS_PARENT: &str =
-    "this agent helps another one: write in the thread of the agent that started it";
 
 /// The longest title and task, and the longest report in the answer of a
 /// wait (characters).

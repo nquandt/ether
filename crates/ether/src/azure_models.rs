@@ -40,31 +40,29 @@ const FOUNDRY_HOSTS: [&str; 3] = [
 ];
 const GATEWAY_HOST: &str = ".ai.gateway.azure.com";
 
-impl AzureMode {
-    /// The resource of the managed identity token.
-    pub fn resource(self) -> &'static str {
-        match self {
-            AzureMode::Foundry => "https://cognitiveservices.azure.com",
-            AzureMode::AiGateway => "https://ai.gateway.azure.com",
-        }
+/// The resource of the managed identity token.
+pub fn resource(mode: AzureMode) -> &'static str {
+    match mode {
+        AzureMode::Foundry => "https://cognitiveservices.azure.com",
+        AzureMode::AiGateway => "https://ai.gateway.azure.com",
     }
+}
 
-    /// Whether `host` belongs to the service that [`Self::resource`] names.
-    fn owns(self, host: &str) -> bool {
-        let label = |s: &str| {
-            !s.is_empty()
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        };
-        match self {
-            AzureMode::Foundry => FOUNDRY_HOSTS
-                .iter()
-                .any(|h| host.strip_suffix(h).is_some_and(label)),
-            // A gateway name, with or without a region part.
-            AzureMode::AiGateway => host
-                .strip_suffix(GATEWAY_HOST)
-                .is_some_and(|name| name.split('.').all(label)),
-        }
+/// Whether `host` belongs to the service that [`resource`] names.
+fn owns(mode: AzureMode, host: &str) -> bool {
+    let label = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    match mode {
+        AzureMode::Foundry => FOUNDRY_HOSTS
+            .iter()
+            .any(|h| host.strip_suffix(h).is_some_and(label)),
+        // A gateway name, with or without a region part.
+        AzureMode::AiGateway => host
+            .strip_suffix(GATEWAY_HOST)
+            .is_some_and(|name| name.split('.').all(label)),
     }
 }
 
@@ -92,12 +90,12 @@ pub fn endpoint(mode: AzureMode, url: &str) -> Result<String, String> {
         return refuse("the endpoint must have no query");
     }
     let host = u.host_str().unwrap_or_default();
-    if !mode.owns(host) {
+    if !owns(mode, host) {
         let other = match mode {
             AzureMode::Foundry => AzureMode::AiGateway,
             AzureMode::AiGateway => AzureMode::Foundry,
         };
-        return refuse(match (other.owns(host), mode) {
+        return refuse(match (owns(other, host), mode) {
             (true, AzureMode::Foundry) => {
                 "this is the address of an Azure AI Gateway, not of a Foundry resource"
             }
@@ -402,7 +400,7 @@ fn setup(
                 http: http.clone(),
                 endpoint: endpoint.clone(),
                 client_id: client_id.clone(),
-                resource: Some(mode.resource().into()),
+                resource: Some(resource(mode).into()),
                 clock: clock.clone(),
             },
             clock.clone(),

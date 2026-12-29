@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::harness::SandboxKind;
 use crate::sandbox::DISK_GB;
+use crate::sandbox::SandboxKind;
 use crate::sandbox::Size;
 use crate::sandbox_settings::{MoreRoom, SandboxLimits, has_size};
 
