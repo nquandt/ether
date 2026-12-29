@@ -18,7 +18,6 @@
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::app::App;
 use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::model::Query;
@@ -167,12 +166,12 @@ impl Reach {
 /// Searches every space that `person` reads now: their own space, and in
 /// the team space the projects that they are a member of, archived ones
 /// included. A person who left a project finds nothing of it.
-pub async fn search(app: &App, person: &Person, f: &Filter) -> Result<SearchResult, RecallError> {
+pub async fn search(app: &Core, person: &Person, f: &Filter) -> Result<SearchResult, RecallError> {
     search_in(app, &Reach::of(app, person).await?, f).await
 }
 
 /// [`search`] within `reach`, and nothing else.
-pub async fn search_in(app: &App, reach: &Reach, f: &Filter) -> Result<SearchResult, RecallError> {
+pub async fn search_in(app: &Core, reach: &Reach, f: &Filter) -> Result<SearchResult, RecallError> {
     let expr = match_expr(&f.q).ok_or_else(|| RecallError::Bad("type a word to search".into()))?;
     if let (Some(a), Some(b)) = (f.from, f.to)
         && a >= b

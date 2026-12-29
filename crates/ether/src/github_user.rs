@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::connections::repo_owners;
-use ether_core::facts::refused;
+use ether_core::facts::{Core, refused};
 use ether_core::spaces::{Res, SpaceError, Spaces};
 use ether_data::model::{Cmd, DEPLOYMENT, put_cmd};
 use ether_data::types::{GitAuth, GitConn, GitHost, GithubSignIn, Secret, TokenRenewal};
@@ -145,7 +145,7 @@ pub async fn start(
 
 /// The sign-in of `person`, if there is one. A pending one whose node is
 /// gone ends with its code.
-pub async fn status(app: &App, person: &str) -> Res<Option<GithubSignIn>> {
+pub async fn status(app: &Core, person: &str) -> Res<Option<GithubSignIn>> {
     let s = app.spaces.get::<GithubSignIn>(DEPLOYMENT, person).await?;
     Ok(s.map(|mut s| {
         if s.state == SignInState::Pending && app.now() >= s.expires_at {
@@ -159,7 +159,7 @@ pub async fn status(app: &App, person: &str) -> Res<Option<GithubSignIn>> {
 const EXPIRED: &str = "the code expired before it was entered: start again";
 
 /// Ends the sign-in of `person`.
-pub async fn cancel(app: &App, person: &str) -> Res<()> {
+pub async fn cancel(app: &Core, person: &str) -> Res<()> {
     app.spaces
         .delete::<GithubSignIn>(DEPLOYMENT, person)
         .await
@@ -167,7 +167,7 @@ pub async fn cancel(app: &App, person: &str) -> Res<()> {
 }
 
 /// The try `s` is still the one of its person.
-async fn current(app: &App, s: &GithubSignIn) -> Res<bool> {
+async fn current(app: &Core, s: &GithubSignIn) -> Res<bool> {
     let now = app.spaces.get::<GithubSignIn>(DEPLOYMENT, &s.id).await?;
     Ok(now.is_some_and(|n| n.attempt == s.attempt))
 }

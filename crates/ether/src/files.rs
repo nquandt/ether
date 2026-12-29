@@ -217,7 +217,7 @@ struct SaveCall {
 }
 
 /// `ether_file_save`: saves a file in the thread of the run.
-pub async fn save(app: &App, c: &Caller, args: &Value) -> Out<Value> {
+pub async fn save(app: &Core, c: &Caller, args: &Value) -> Out<Value> {
     let i: SaveCall = input(args)?;
     let Some(data) = i.data else {
         return Err(no(
@@ -373,7 +373,7 @@ fn used(files: &[SavedFile]) -> u64 {
     files.iter().map(|f| f.file.size).sum()
 }
 
-async fn remove(app: &App, space: &str, f: &SavedFile) -> Res<()> {
+async fn remove(app: &Core, space: &str, f: &SavedFile) -> Res<()> {
     app.spaces.delete::<SavedFile>(space, &f.file.id).await?;
     step_files::drop_out(app, space, &f.file.thread, f.pieces.clone()).await;
     Ok(())

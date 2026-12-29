@@ -15,6 +15,7 @@ use ether_data::util::hmac;
 use serde::{Deserialize, Serialize};
 
 use crate::app::App;
+use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{Cmd, DEPLOYMENT};
 use ether_data::types::Secret;
@@ -120,7 +121,7 @@ pub async fn key(app: &App) -> Res<Vec<u8>> {
     Ok(app.runner_key.get_or_init(|| k).clone())
 }
 
-async fn read_or_make(app: &App) -> Res<Vec<u8>> {
+async fn read_or_make(app: &Core) -> Res<Vec<u8>> {
     if let Some(k) = app.secret(KEY_ID).await? {
         return decode_key(&k);
     }

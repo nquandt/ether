@@ -29,6 +29,7 @@ use crate::step_files::Scope;
 use crate::tools::access::{self, Caller};
 use crate::tools::{No, Out, no};
 use ether_api::tools::Tool;
+use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{CHANGED, Cmd, DEPLOYMENT, Obj, Query, insert_cmd, put_cmd};
 use ether_data::tool_types::{ToolCall, ToolResult};
@@ -306,7 +307,7 @@ const OFF: &str = "helpers are off here";
 
 /// How many helpers the thread of `run` may have at work at the same time;
 /// or why it may start none.
-pub async fn limit(app: &App, run: &Run) -> Res<Result<u32, String>> {
+pub async fn limit(app: &Core, run: &Run) -> Res<Result<u32, String>> {
     let no = |why: &str| Ok(Err(why.to_string()));
     if run.helper.is_some() {
         return no("a helper cannot start a helper");
@@ -323,7 +324,7 @@ pub async fn limit(app: &App, run: &Run) -> Res<Result<u32, String>> {
 /// How many helpers the settings allow at the same time: those of the project,
 /// or of the person for their own space, and those of the deployment.
 pub async fn allowed(
-    app: &App,
+    app: &Core,
     project: Option<&str>,
     acts_as: &ActsAs,
 ) -> Res<Result<u32, String>> {
@@ -356,7 +357,7 @@ pub async fn allowed(
 
 /// Whether `run` gets the tools, and how many helpers it may have. A run that
 /// has helpers keeps the tools when the setting goes off.
-pub async fn offered(app: &App, run: &Run) -> Res<Option<u32>> {
+pub async fn offered(app: &Core, run: &Run) -> Res<Option<u32>> {
     if let Ok(n) = limit(app, run).await? {
         return Ok(Some(n));
     }
@@ -369,14 +370,14 @@ pub async fn offered(app: &App, run: &Run) -> Res<Option<u32>> {
 }
 
 /// The helpers of a thread, in the order of their start.
-pub async fn of_thread(app: &App, space: &str, parent: &str) -> Res<Vec<Thread>> {
+pub async fn of_thread(app: &Core, space: &str, parent: &str) -> Res<Vec<Thread>> {
     let mut all = app.spaces.every::<Thread>(space, Some(parent)).await?;
     all.retain(|t| t.helper.as_ref().is_some_and(|h| h.parent == parent));
     all.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
     Ok(all)
 }
 
-async fn run_of(app: &App, t: &Thread) -> Res<Option<Run>> {
+async fn run_of(app: &Core, t: &Thread) -> Res<Option<Run>> {
     match &t.run {
         Some(r) => app.spaces.get::<Run>(&t.space, r).await,
         None => Ok(None),
@@ -384,7 +385,7 @@ async fn run_of(app: &App, t: &Thread) -> Res<Option<Run>> {
 }
 
 /// What the page of the parent shows.
-pub async fn infos(app: &App, space: &str, parent: &str) -> Res<Vec<HelperInfo>> {
+pub async fn infos(app: &Core, space: &str, parent: &str) -> Res<Vec<HelperInfo>> {
     let mut out = Vec::new();
     for t in of_thread(app, space, parent).await? {
         let run = run_of(app, &t).await?;
@@ -434,7 +435,7 @@ fn asks(r: &Run) -> Option<&Question> {
 }
 
 /// The parent of a helper.
-pub async fn parent(app: &App, t: &Thread) -> Res<Option<ParentThread>> {
+pub async fn parent(app: &Core, t: &Thread) -> Res<Option<ParentThread>> {
     let Some(h) = &t.helper else { return Ok(None) };
     let p = app.spaces.get::<Thread>(&t.space, &h.parent).await?;
     Ok(p.map(|p| ParentThread {
@@ -492,7 +493,7 @@ pub async fn answer(
 
 /// The record of a call, once for each call.
 pub async fn record(
-    app: &App,
+    app: &Core,
     c: &Caller,
     call: &str,
     name: &str,
@@ -541,7 +542,7 @@ fn word<'a>(args: &'a Value, name: &str, most: usize) -> Out<&'a str> {
 }
 
 /// The helper that the call names, by its ID.
-async fn named(app: &App, run: &Run, id: &str) -> Out<Thread> {
+async fn named(app: &Core, run: &Run, id: &str) -> Out<Thread> {
     let t = app.spaces.get::<Thread>(&run.space, id.trim()).await?;
     let mine = |t: &Thread| t.helper.as_ref().is_some_and(|h| h.parent == run.thread);
     t.filter(mine)
@@ -602,7 +603,7 @@ fn note(c: &Caller, id: String, thread: &str, body: &str, now: u64) -> Message {
 
 /// Whether a person, an agent and a model still let this run start work: the
 /// same checks as for a new run of the thread.
-async fn may_start(app: &App, c: &Caller, thread: &Thread) -> Out<()> {
+async fn may_start(app: &Core, c: &Caller, thread: &Thread) -> Out<()> {
     let starter = match thread.person() {
         Some(p) => app.spaces.get::<Person>(DEPLOYMENT, &p).await?,
         None => None,
@@ -614,7 +615,7 @@ async fn may_start(app: &App, c: &Caller, thread: &Thread) -> Out<()> {
 
 /// Writes `cmds` if one more helper of the caller's thread may work now. Two
 /// calls at the same moment take turns: the second counts the first.
-async fn place(app: &App, c: &Caller, mut make: impl FnMut() -> Vec<Cmd>) -> Out<()> {
+async fn place(app: &Core, c: &Caller, mut make: impl FnMut() -> Vec<Cmd>) -> Out<()> {
     let space = &c.run.space;
     loop {
         let most = limit(app, &c.run).await?.map_err(no)?;
@@ -675,7 +676,7 @@ fn runstate(run: &str, data: Value) -> Cmd {
     }
 }
 
-async fn object(app: &App, space: &str, kind: &str, id: &str) -> Res<Value> {
+async fn object(app: &Core, space: &str, kind: &str, id: &str) -> Res<Value> {
     let q = Query::Get {
         kind: kind.into(),
         id: id.into(),
@@ -989,7 +990,7 @@ pub async fn take(
 }
 
 /// The helper that a take names, with its last run, which works no more.
-async fn over(app: &App, run: &Run, args: &Value) -> Out<(Thread, Run)> {
+async fn over(app: &Core, run: &Run, args: &Value) -> Out<(Thread, Run)> {
     let t = named(app, run, word(args, "helper", 200)?).await?;
     let last = run_of(app, &t).await?;
     let last = last.ok_or_else(|| no("the run of this helper is gone"))?;
@@ -1178,7 +1179,7 @@ fn told(all: &[Waited]) -> Vec<Run> {
 /// The parent heard with `call` that `runs` finished, or of their command
 /// with no output. The first call stays: when it comes again after a lost
 /// connection, it gets the same answer.
-pub async fn heard(app: &App, space: &str, call: &str, runs: &[Run]) -> Res<()> {
+pub async fn heard(app: &Core, space: &str, call: &str, runs: &[Run]) -> Res<()> {
     for r in runs {
         let patch = match hangs(r) {
             Some(q) if r.heard_quiet.as_ref().is_none_or(|h| h.command != q.call) => {
@@ -1197,7 +1198,13 @@ fn hangs(r: &Run) -> Option<&QuietCommand> {
     r.quiet.as_ref().filter(|_| r.state == RunState::Running)
 }
 
-async fn wait_of(app: &App, run: &Run, call: &str, args: &Value, newest: usize) -> Out<HelperWait> {
+async fn wait_of(
+    app: &Core,
+    run: &Run,
+    call: &str,
+    args: &Value,
+    newest: usize,
+) -> Out<HelperWait> {
     let all = args["all"].as_bool().unwrap_or(false);
     let mut ids: Vec<String> = Vec::new();
     for id in args["helpers"].as_array().into_iter().flatten() {
@@ -1255,7 +1262,7 @@ type Waited = (String, Option<Thread>, Option<Run>);
 /// Between what two helpers say.
 const BETWEEN: &str = "\n\n---\n\n";
 
-async fn waited(app: &App, space: &str, w: &HelperWait) -> Res<Vec<Waited>> {
+async fn waited(app: &Core, space: &str, w: &HelperWait) -> Res<Vec<Waited>> {
     let mut all = Vec::new();
     for id in &w.helpers {
         let t = app.spaces.get::<Thread>(space, id).await?;
@@ -1291,7 +1298,7 @@ fn ended(w: &HelperWait, all: &[Waited], call: &str) -> bool {
 }
 
 /// What the parent hears of each of them.
-async fn outcomes(app: &App, all: &[Waited]) -> Res<Vec<String>> {
+async fn outcomes(app: &Core, all: &[Waited]) -> Res<Vec<String>> {
     let mut parts = Vec::new();
     for (id, t, r) in all {
         let Some(t) = t else {
@@ -1310,7 +1317,7 @@ async fn outcomes(app: &App, all: &[Waited]) -> Res<Vec<String>> {
 /// The end of the wait of `run`, if there is one. It reads only what the
 /// store has, so each node finds the same, at any time and as often as it
 /// looks.
-pub async fn wait_end(app: &App, run: &Run) -> Res<Option<WaitEnd>> {
+pub async fn wait_end(app: &Core, run: &Run) -> Res<Option<WaitEnd>> {
     let Some(w) = &run.waits_on else {
         return Ok(None);
     };
@@ -1345,7 +1352,7 @@ pub async fn wait_end(app: &App, run: &Run) -> Res<Option<WaitEnd>> {
 }
 
 /// The last thing that the agent of a run said.
-async fn report(app: &App, r: &Run) -> Res<Option<String>> {
+async fn report(app: &Core, r: &Run) -> Res<Option<String>> {
     let all = app
         .spaces
         .every::<Message>(&r.space, Some(&r.thread))
@@ -1462,7 +1469,7 @@ pub async fn parent_ended(app: &App, run: &Run) -> Res<()> {
 
 /// The run of a local session is `done` all the time: its parent works until
 /// the person closes the session. One whose terminal is silent is still open.
-async fn parent_works(app: &App, run: Option<Run>) -> Res<bool> {
+async fn parent_works(app: &Core, run: Option<Run>) -> Res<bool> {
     let Some(run) = run else { return Ok(false) };
     if run.state.active() {
         return Ok(true);

@@ -45,6 +45,7 @@ use utoipa_axum::routes;
 use crate::api::{Fail, Me, R, S, bad, forbidden, not_found, session_of, session_token};
 use crate::app::App;
 use ether_api::setup::ApiError;
+use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::model::{Cmd, DEPLOYMENT, put_cmd};
 use ether_data::types::{
@@ -227,7 +228,7 @@ fn same_address(headers: &HeaderMap, base_url: &str) -> Result<(), String> {
 
 /// Keeps a new step of `person` in `session` and gives its `state`.
 async fn new_step(
-    app: &App,
+    app: &Core,
     person: &str,
     session: &str,
     kind: GithubAppStepKind,
@@ -403,7 +404,7 @@ fn go(to: &str) -> Response {
     (StatusCode::SEE_OTHER, headers).into_response()
 }
 
-fn to_web(app: &App, first_run: bool, note: Note) -> Response {
+fn to_web(app: &Core, first_run: bool, note: Note) -> Response {
     let page = if first_run { "" } else { "settings/shared-git" };
     go(&format!(
         "{}/{page}?github_app={}",

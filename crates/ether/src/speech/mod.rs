@@ -690,7 +690,7 @@ fn here(app: &App) -> SpeechInfo {
 }
 
 /// Asks the node of the engine for its state.
-async fn ask(app: &Arc<App>, node: &str, how: Method, body: Vec<u8>, h: &HeaderMap) -> SpeechInfo {
+async fn ask(app: &Core, node: &str, how: Method, body: Vec<u8>, h: &HeaderMap) -> SpeechInfo {
     let proof = api::session_token(&CookieJar::from_headers(h)).unwrap_or_default();
     match crate::forward::ask::<SpeechInfo>(app, node, how, "/speech", body, proof).await {
         Some(i) => SpeechInfo {
