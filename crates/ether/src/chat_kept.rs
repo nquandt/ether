@@ -16,6 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ether_os::files::Locked;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
@@ -160,7 +161,7 @@ pub fn all(dir: &Path) -> Vec<Kept> {
 /// The right to run a session. It ends with the process, also after a crash.
 #[derive(Debug)]
 pub struct Lock {
-    _file: File,
+    _file: Locked,
     dir: PathBuf,
     key: String,
 }
@@ -186,16 +187,16 @@ fn open(file: &Path) -> io::Result<File> {
 }
 
 /// `f` when it got its lock. None: somebody has it.
-fn got(f: File, tried: Result<(), TryLockError>) -> io::Result<Option<File>> {
+fn got(f: File, tried: Result<(), TryLockError>) -> io::Result<Option<Locked>> {
     match tried {
-        Ok(()) => Ok(Some(f)),
+        Ok(()) => Ok(Some(Locked::new(f))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
     }
 }
 
 /// One try. None: somebody has it, or looks at it just now.
-fn one_try(file: &Path) -> io::Result<Option<File>> {
+fn one_try(file: &Path) -> io::Result<Option<Locked>> {
     let f = open(file)?;
     let tried = f.try_lock();
     got(f, tried)
@@ -203,14 +204,14 @@ fn one_try(file: &Path) -> io::Result<Option<File>> {
 
 /// One look, with a lock that others who look can have at the same time:
 /// they do not take each other for the process that has it.
-fn one_look(file: &Path) -> io::Result<Option<File>> {
+fn one_look(file: &Path) -> io::Result<Option<Locked>> {
     let f = open(file)?;
     let tried = f.try_lock_shared();
     got(f, tried)
 }
 
 /// Takes the lock at `file`. None: another process has it.
-pub async fn take(file: &Path) -> io::Result<Option<File>> {
+pub async fn take(file: &Path) -> io::Result<Option<Locked>> {
     let until = tokio::time::Instant::now() + TAKE;
     loop {
         let got = one_try(file)?;

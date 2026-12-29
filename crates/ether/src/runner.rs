@@ -1265,6 +1265,12 @@ impl Runner {
         now: u64,
         adopt: Option<crate::remote::Adopt>,
     ) {
+        // A node that stops frees its runs for the others. The list that `r`
+        // comes from can show that already: taken again here, the run would
+        // only hand over a second time.
+        if *stop.borrow() {
+            return;
+        }
         let take = Cmd::RunTake {
             id: r.id.clone(),
             node: self.app.node_id.clone(),
