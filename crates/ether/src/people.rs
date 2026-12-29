@@ -25,8 +25,8 @@ impl Leavers {
 impl Leaving for Leavers {
     fn forget_model_sign_in(&self, person: &str) {
         if let Ok(app) = self.app() {
-            app.copilot.cancel(person);
-            app.copilot.forget(person);
+            app.models.copilot.cancel(person);
+            app.models.copilot.forget(person);
         }
     }
 

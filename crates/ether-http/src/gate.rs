@@ -414,3 +414,12 @@ pub async fn session_over(app: &Core, session: &str, person: &str) {
         }
     }
 }
+
+/// A personal object (a login, a token) belongs to its person: only they see
+/// and change it, an owner included. A shared one has no person.
+pub fn visible_to(person: Option<&str>, personal_kind: bool, me: &Person) -> bool {
+    match person {
+        Some(x) => x == me.id,
+        None => !personal_kind,
+    }
+}

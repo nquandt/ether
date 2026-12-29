@@ -294,7 +294,7 @@ fn local_model(be: &Backend, acts_as: &ActsAs, model: &str) -> Result<LocalModel
         backend: be.id.clone(),
         backend_name: be.name.clone(),
         model: model.into(),
-        entry: crate::pi_models::entry(
+        entry: ether_models::pi_models::entry(
             route.kind,
             route.provider.as_deref(),
             api,

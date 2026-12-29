@@ -8,11 +8,12 @@ use axum::Json;
 use axum::routing::post;
 use ether::Node;
 use ether::outbox::{OpenPr, open_pr};
-use ether_config::config::{CopilotHosts, NodeConfig};
+use ether_config::config::NodeConfig;
 use ether_data::model::{Cmd, DEFAULT_SPACE};
 use ether_data::types::{ActsAs, GitHost, Project};
 use ether_git::device_flow::SignInState;
 use ether_mesh::node_id;
+use ether_models::copilot::{CopilotHosts, start_sign_in};
 use ether_notifications::testing::{InboxWorld, inbox_contract};
 use ether_people::testing::{LeavingWorld, leaving_contract};
 use ether_testkit::{core, person, serve};
@@ -544,7 +545,7 @@ async fn the_other_features_keep_the_contract_of_a_removal() {
     .unwrap();
     app.spaces.insert(DEFAULT_SPACE, &project).await.unwrap();
     let copilot_waits = |p: &str| {
-        let sign_in = app.copilot.status(p);
+        let sign_in = app.models.copilot.status(p);
         sign_in.is_some_and(|s| s.state == SignInState::Pending)
     };
     let world = LeavingWorld {
@@ -554,7 +555,7 @@ async fn the_other_features_keep_the_contract_of_a_removal() {
         project: "pr-leaving",
         sign_in: &|p| {
             Box::pin(async move {
-                ether::copilot::start_sign_in(app, p).await.unwrap();
+                start_sign_in(&app.models, p).await.unwrap();
             })
         },
         signs_in: &copilot_waits,

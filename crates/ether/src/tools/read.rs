@@ -322,7 +322,7 @@ async fn deployment(app: &App, c: &Caller) -> Out<DeploymentInfo> {
             .collect(),
         models: models
             .into_iter()
-            .filter(|b| crate::api::visible_to(b.person.as_deref(), b.kind.is_personal(), person))
+            .filter(|b| ether_http::visible_to(b.person.as_deref(), b.kind.is_personal(), person))
             .map(|b| ModelBrief {
                 shared: b.person.is_none(),
                 name: b.name,

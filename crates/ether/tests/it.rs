@@ -17,7 +17,7 @@
 //!
 //! One file: `cargo test -p ether --test it gate::`.
 
-use ether_nodekit::{fake_azure, test_node};
+use ether_nodekit::test_node;
 use ether_testkit::fake_entra;
 
 mod access;
@@ -25,11 +25,9 @@ mod ado_enterprise;
 mod ado_feeds;
 mod api;
 mod audit;
-mod azure_models;
 mod certs;
 mod cli;
 mod connections;
-mod copilot;
 mod entra;
 mod files;
 mod gate;
@@ -43,6 +41,7 @@ mod problems;
 mod quick;
 mod reach;
 mod recall;
+mod seams;
 mod settings;
 mod system;
 mod tools;

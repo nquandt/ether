@@ -18,14 +18,15 @@ all            ether ether-e2e ether-nodekit ether-config ether-core ether-data 
 # - ether-speech: no group uses the voice engine. The tests of `ether` do.
 # - ether-supervisor: no group runs under it. The program `supervised_update` of
 #   `ether` does, and it runs for this crate.
-# - ether-testkit: only for tests that start no node.
-none           ether-speech ether-supervisor ether-testkit
+none           ether-speech ether-supervisor
 
 # The run path.
 runner         ether-sandbox
-runpath        ether-sandbox ether-git ether-sign-in ether-client
+runpath        ether-sandbox ether-git ether-sign-in ether-client ether-testkit
 owner          ether-sandbox
-githost        ether-sandbox ether-git
+# ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
+# models and people.
+githost        ether-sandbox ether-git ether-models ether-testkit
 reconcile      ether-sandbox ether-git
 services       ether-sandbox
 egress         ether-sandbox ether-git
@@ -53,6 +54,10 @@ aca_group      ether-sandbox ether-aca
 # and the engine of ether-speech, is in the tests of ether-dictation.
 dictation      ether-dictation
 
+# The model calls of a run: the gateway of a node, with the tokens and the
+# checks of ether-models. The rest is in the tests of ether-models.
+models         ether-models ether-git ether-testkit
+
 # Notifications: what writes a notice, and the loop of the node. The rest is in
 # the tests of ether-notifications.
 notifications  ether-notifications
@@ -60,7 +65,7 @@ notifications  ether-notifications
 # People: what a removal does to the work and the projects, a schedule of a
 # person of a company, and the node that holds a personal space. The rest is in
 # the tests of ether-people.
-people         ether-people ether-sign-in
+people         ether-people ether-sign-in ether-testkit
 
 # The program `ether` on a computer of a person, and where it comes from.
 local_session  ether-client ether-sandbox ether-git ether-install

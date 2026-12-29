@@ -255,26 +255,22 @@ pub struct AzureModels {
     setup: Mutex<Arc<Setup>>,
 }
 
-impl Default for AzureModels {
-    fn default() -> Self {
-        Self::from_env(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
-    }
-}
-
 impl AzureModels {
-    /// The managed identity of `env`: `IDENTITY_ENDPOINT` on Container Apps,
-    /// else the metadata service of the machine.
-    pub fn from_env(env: impl Fn(&str) -> Option<String>) -> Self {
+    /// The managed identity of the environment: `IDENTITY_ENDPOINT` on
+    /// Container Apps, else the metadata service of the machine. A service that
+    /// sends nothing for `silence` is gone.
+    pub fn new(silence: Duration) -> Self {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
         AzureModels {
             // No redirects: the token is only for the host of the endpoint.
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
-                .read_timeout(crate::gateway::SILENCE)
+                .read_timeout(silence)
                 .build()
                 .expect("the HTTP client builds"),
             setup: Mutex::new(Arc::new(setup(
-                ManagedEndpoint::from_env(&env),
+                ManagedEndpoint::from_env(env),
                 env("ETHER_AZURE_CLIENT_ID"),
                 system_clock(),
                 None,

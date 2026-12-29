@@ -1032,6 +1032,7 @@ dependencies = [
  "ether-install",
  "ether-lease",
  "ether-mesh",
+ "ether-models",
  "ether-nodekit",
  "ether-notifications",
  "ether-os",
@@ -1153,6 +1154,7 @@ dependencies = [
  "ether-core",
  "ether-data",
  "ether-git",
+ "ether-models",
  "ether-os",
  "ether-release",
  "ether-sandbox",
@@ -1249,6 +1251,7 @@ dependencies = [
  "ether-install",
  "ether-lease",
  "ether-mesh",
+ "ether-models",
  "ether-nodekit",
  "ether-notifications",
  "ether-os",
@@ -1370,13 +1373,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-models"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-api",
+ "ether-bucket",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-http",
+ "ether-models",
+ "ether-sandbox",
+ "ether-testkit",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
 name = "ether-nodekit"
 version = "0.1.37"
 dependencies = [
  "axum",
  "ether-bucket",
  "ether-config",
- "futures-util",
  "serde_json",
  "tokio",
 ]

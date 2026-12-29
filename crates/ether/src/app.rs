@@ -24,12 +24,10 @@ pub struct App {
     pub web_dir: Option<PathBuf>,
     /// Where the Git hosts are.
     pub git_hosts: ether_git::hosts::GitHosts,
-    /// GitHub Copilot logins: sign-ins in progress and Copilot tokens.
-    pub copilot: crate::copilot::Copilot,
     /// The sign-in to GitHub with the deployment's GitHub App.
     pub github_device: Arc<ether_git::device_flow::DeviceFlow>,
-    /// Azure OpenAI with the node's managed identity.
-    pub azure_models: crate::azure_models::AzureModels,
+    /// The models: their routes, GitHub Copilot and Azure OpenAI.
+    pub models: Arc<ether_models::Models>,
     /// The model services that limit their calls now.
     pub throttle: crate::throttle::Throttle,
     /// The limits of the model calls of one run.

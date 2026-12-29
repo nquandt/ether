@@ -442,7 +442,7 @@ pub struct Stage {
     pub work: String,
     pub instructions: String,
     pub model: String,
-    /// The model in Pi's `models.json` (see [`crate::pi_models::entry`]).
+    /// The model in Pi's `models.json` (see [`ether_models::pi_models::entry`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_entry: Option<Value>,
     pub api: String,
