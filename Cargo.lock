@@ -1035,6 +1035,7 @@ dependencies = [
  "ether-feeds",
  "ether-files",
  "ether-git",
+ "ether-helpers",
  "ether-http",
  "ether-identity",
  "ether-import",
@@ -1350,6 +1351,7 @@ dependencies = [
  "ether-egress",
  "ether-feeds",
  "ether-git",
+ "ether-helpers",
  "ether-http",
  "ether-identity",
  "ether-install",
@@ -1491,6 +1493,25 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "utoipa",
+]
+
+[[package]]
+name = "ether-helpers"
+version = "0.1.37"
+dependencies = [
+ "data-encoding",
+ "ether-api",
+ "ether-checkpoints",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-identity",
+ "ether-recall",
+ "ether-runner-protocol",
+ "ether-runs",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

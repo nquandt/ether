@@ -57,6 +57,7 @@ ether-connections = { path = "../ether-connections" }
 ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-install = { path = "../ether-install" }
+ether-helpers = { path = "../ether-helpers" }
 ether-http = { path = "../ether-http" }
 ether-dictation = { path = "../ether-dictation" }
 ether-feeds = { path = "../ether-feeds" }

@@ -1,9 +1,20 @@
 //! What a run saved of its change, for the run after it: the diff object, with
-//! one entry for each repository, and the `files` of its `runstate`.
+//! one entry for each repository, and the `files` of its `runstate`; and the words in the name of its branch.
 
 use ether_data::model::Cmd;
 use ether_data::types::{Run, RunRepo};
 use serde_json::{Value, json};
+
+/// The first words of a title, as a part of the name of a branch.
+pub fn slug(text: &str) -> String {
+    let s: String = text
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let parts: Vec<&str> = s.split('-').filter(|p| !p.is_empty()).take(5).collect();
+    parts.join("-")
+}
 
 /// The entries of a run's diff object, one for each repository with a saved
 /// change. The one text of an older version is that of the run's one

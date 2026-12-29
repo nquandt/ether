@@ -16,15 +16,16 @@
 //! ends after a time ([`wait_here`]).
 
 use ether_data::parts::MOST;
+use std::sync::Arc;
 use std::time::Duration;
 
 use data_encoding::BASE64;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
-use crate::app::App;
 use ether_api::tools::Tool;
-use ether_checkpoints::Scope;
+use ether_checkpoints::{Scope, StepFiles};
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_core::work::{asks, helpers_of, own_changes, run_of};
@@ -33,6 +34,7 @@ use ether_data::tool_types::{ToolCall, ToolResult};
 use ether_data::types::*;
 use ether_data::util::{key_id, now_ms, sha256_hex};
 use ether_git::hosts::Host;
+use ether_identity::Credentials;
 use ether_recall::{self as access, Caller, No, Out, no};
 use ether_runner_protocol::TakeRepo;
 
@@ -45,6 +47,40 @@ const TASK: usize = 50_000;
 const REPORT: usize = 12_000;
 /// The changed files of a helper that the answer of a wait names.
 const FILES: usize = 50;
+
+/// What the helpers of a node need besides the store.
+pub struct Helpers {
+    core: Arc<Core>,
+    /// What a helper starts with, and what its parent takes.
+    files: Arc<StepFiles>,
+    /// To look at a repository that a local session names.
+    credentials: Arc<Credentials>,
+    /// Wakes the placement of the runs: a new run waits, or one must stop.
+    wake_runs: Arc<Notify>,
+}
+
+impl Helpers {
+    pub fn new(
+        core: Arc<Core>,
+        files: Arc<StepFiles>,
+        credentials: Arc<Credentials>,
+        wake_runs: Arc<Notify>,
+    ) -> Arc<Helpers> {
+        Arc::new(Helpers {
+            core,
+            files,
+            credentials,
+            wake_runs,
+        })
+    }
+}
+
+impl std::ops::Deref for Helpers {
+    type Target = Core;
+    fn deref(&self) -> &Core {
+        &self.core
+    }
+}
 
 /// Counts the starts of the helpers of one thread, so that two starts at the
 /// same moment do not both take the last place.
@@ -343,7 +379,7 @@ pub async fn offered(app: &Core, run: &Run) -> Res<Option<u32>> {
 /// newest `runstate` of the parent, if its node has one that is not stored
 /// yet.
 pub async fn on_call(
-    app: &App,
+    app: &Helpers,
     deployment: &str,
     run: &Run,
     call: &str,
@@ -357,7 +393,7 @@ pub async fn on_call(
 
 /// [`on_call`], with the kind of a refusal.
 pub async fn answer(
-    app: &App,
+    app: &Helpers,
     deployment: &str,
     run: &Run,
     call: &str,
@@ -590,7 +626,7 @@ fn scope(deployment: &str, run: &Run, thread: &str) -> Scope {
 /// The repository that a local session names for a helper, if the person can
 /// use it: the same connection as for a chat of theirs. Its base is the
 /// default branch, or the branch that the call names.
-async fn named_repo(app: &App, c: &Caller, args: &Value) -> Out<Option<RunRepo>> {
+async fn named_repo(app: &Helpers, c: &Caller, args: &Value) -> Out<Option<RunRepo>> {
     let given = |name: &str| args[name].as_str().map(str::trim).filter(|s| !s.is_empty());
     let Some(name) = given("repository") else {
         return match given("branch") {
@@ -649,7 +685,7 @@ fn branch_name(b: &str) -> bool {
 }
 
 async fn start(
-    app: &App,
+    app: &Helpers,
     deployment: &str,
     c: &Caller,
     call: &str,
@@ -727,7 +763,7 @@ async fn start(
             .filter(|r| ether_runs::change_of(&state, &r.key()))
             .map(|r| r.folder.clone())
             .collect();
-        match ether_checkpoints::for_helper(&app.step_files, &from, &to, &state, &folders).await {
+        match ether_checkpoints::for_helper(&app.files, &from, &to, &state, &folders).await {
             Ok(f) => break f,
             Err(e) => {
                 // A commit of the parent came between, and took a piece away.
@@ -765,7 +801,7 @@ async fn start(
     Ok(said)
 }
 
-async fn message(app: &App, c: &Caller, call: &str, args: &Value) -> Out<String> {
+async fn message(app: &Helpers, c: &Caller, call: &str, args: &Value) -> Out<String> {
     let body = word(args, "message", TASK)?;
     let space = &c.run.space;
     let t = named(app, &c.run, word(args, "helper", 200)?).await?;
@@ -864,7 +900,7 @@ pub enum Taken {
 /// change. It writes only pieces that the next sweep removes, so the same call
 /// can come again.
 pub async fn take(
-    app: &App,
+    app: &Helpers,
     deployment: &str,
     run: &Run,
     call: &str,
@@ -905,13 +941,19 @@ fn no_change(t: &Thread) -> String {
 fn branch_of(t: &Thread) -> String {
     let id: String = t.id.chars().filter(char::is_ascii_alphanumeric).collect();
     let end = &id[id.len().saturating_sub(4)..];
-    let title = crate::runner::slug(&t.title);
+    let title = ether_runs::slug(&t.title);
     let parts = [title.as_str(), end];
     let parts: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
     format!("ether/helper-{}", parts.join("-"))
 }
 
-async fn take_of(app: &App, deployment: &str, run: &Run, args: &Value, can: bool) -> Out<Taken> {
+async fn take_of(
+    app: &Helpers,
+    deployment: &str,
+    run: &Run,
+    args: &Value,
+    can: bool,
+) -> Out<Taken> {
     if !can {
         return Err(no(
             "the runner of your sandbox is too old to take a change: make the changes yourself from the report",
@@ -927,7 +969,7 @@ async fn take_of(app: &App, deployment: &str, run: &Run, args: &Value, can: bool
         run.repos.iter().find(mine).map(|m| m.folder.clone())
     };
     let (from, to) = (scope(&t.id), scope(&run.thread));
-    let change = ether_checkpoints::from_helper(&app.step_files, &from, &to, &state, folder).await;
+    let change = ether_checkpoints::from_helper(&app.files, &from, &to, &state, folder).await;
     Ok(match change.map_err(no)?.filter(|c| !c.is_empty()) {
         Some(mut c) => {
             let name = branch_of(&t);
@@ -940,7 +982,7 @@ async fn take_of(app: &App, deployment: &str, run: &Run, args: &Value, can: bool
 
 /// What a local session takes from a helper. It reads only.
 pub async fn take_here(
-    app: &App,
+    app: &Helpers,
     deployment: &str,
     run: &Run,
     call: &str,
@@ -957,11 +999,11 @@ pub async fn take_here(
     out
 }
 
-async fn patch_of(app: &App, deployment: &str, run: &Run, args: &Value) -> Out<LocalTake> {
+async fn patch_of(app: &Helpers, deployment: &str, run: &Run, args: &Value) -> Out<LocalTake> {
     let (t, last) = over(app, run, args).await?;
     let state = object(app, &run.space, "runstate", &last.id).await?;
     let from = scope(deployment, run, &t.id);
-    let patch = ether_checkpoints::own_patch(&app.step_files, &from, &state, MAX_PATCH).await;
+    let patch = ether_checkpoints::own_patch(&app.files, &from, &state, MAX_PATCH).await;
     // A helper of a local session has at most one repository.
     let (Some((start, patch)), Some(repo)) = (patch.map_err(no)?, last.repos.first()) else {
         return Ok(LocalTake {
@@ -984,7 +1026,7 @@ async fn patch_of(app: &App, deployment: &str, run: &Run, args: &Value) -> Out<L
     })
 }
 
-async fn stop(app: &App, c: &Caller, args: &Value) -> Out<String> {
+async fn stop(app: &Helpers, c: &Caller, args: &Value) -> Out<String> {
     let t = named(app, &c.run, word(args, "helper", 200)?).await?;
     match run_of(app, &t).await? {
         Some(r) if r.state.active() => {
@@ -1361,7 +1403,7 @@ async fn parent_works(app: &Core, run: Option<Run>) -> Res<bool> {
 /// this node leads. [`ether_runs::parent_ended`] does it at once; this finds the ones that
 /// a stop of a node left. One with a request too: its node can have died
 /// before it did it.
-pub async fn tick(app: &App, spaces: &[String]) -> Res<()> {
+pub async fn tick(app: &Helpers, spaces: &[String]) -> Res<()> {
     for space in spaces.iter().filter(|s| app.spaces.leads(s)) {
         let q = Query::List {
             kind: Run::KIND.into(),

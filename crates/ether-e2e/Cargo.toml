@@ -35,6 +35,7 @@ ether-egress = { path = "../ether-egress", features = ["testing"] }
 ether-feeds = { path = "../ether-feeds", features = ["testing"] }
 ether-git = { path = "../ether-git" }
 ether-identity = { path = "../ether-identity" }
+ether-helpers = { path = "../ether-helpers" }
 ether-http = { path = "../ether-http" }
 ether-install = { path = "../ether-install" }
 ether-keys = { path = "../ether-keys" }

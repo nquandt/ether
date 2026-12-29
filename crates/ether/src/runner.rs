@@ -46,16 +46,6 @@ pub fn running_count(app: &App) -> usize {
 /// Ether fixes a PR by itself at most this many times.
 const MAX_FIX_RUNS: u32 = 3;
 
-pub(crate) fn slug(text: &str) -> String {
-    let s: String = text
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let parts: Vec<&str> = s.split('-').filter(|p| !p.is_empty()).take(5).collect();
-    parts.join("-")
-}
-
 // ---- Starting and controlling runs (any node, through the store) ----
 
 /// The print of a kept change: equal while the change is the same, also when
@@ -436,9 +426,9 @@ impl Runner {
         late_tick(&self.app, &self.spaces().await?).await
     }
 
-    /// See [`crate::helpers::tick`]. The loop does it each 30 seconds.
+    /// See [`ether_helpers::tick`]. The loop does it each 30 seconds.
     pub async fn stop_lost_helpers(&self) -> Res<()> {
-        crate::helpers::tick(&self.app, &self.spaces().await?).await
+        ether_helpers::tick(&self.app.helpers, &self.spaces().await?).await
     }
 
     async fn place(
@@ -490,7 +480,7 @@ impl Runner {
                     let waits = r.parked && r.waits_on.is_some() && r.lease_until < now;
                     if !waits
                         || !r.state.active()
-                        || crate::helpers::wait_end(&self.app, &r).await?.is_none()
+                        || ether_helpers::wait_end(&self.app, &r).await?.is_none()
                     {
                         continue;
                     }
@@ -1603,7 +1593,7 @@ impl Job {
         // brings the run back. A wait for helpers has its answer in the
         // store too.
         let wait = match &cur.waits_on {
-            Some(_) => match crate::helpers::wait_end(&app, &cur).await {
+            Some(_) => match ether_helpers::wait_end(&app, &cur).await {
                 Ok(Some(end)) => Some(end),
                 Ok(None) => return Ok(Some(End::Parked)),
                 Err(e) => return Err(e.to_string()),
@@ -1657,9 +1647,9 @@ impl Job {
 
     /// The agent has the answer of its wait. If this write fails, it hears
     /// the same report once more.
-    async fn heard(&self, run: &Run, wait: Option<&crate::helpers::WaitEnd>) {
+    async fn heard(&self, run: &Run, wait: Option<&ether_helpers::WaitEnd>) {
         if let (Some(w), Some(call)) = (wait, &run.ui_request) {
-            let done = crate::helpers::heard(&self.r.app, &self.space, call, &w.told).await;
+            let done = ether_helpers::heard(&self.r.app, &self.space, call, &w.told).await;
             if let Err(e) = done {
                 ether_data::log::log_line(&format!("[{}] the wait has no mark: {e}", run.id));
             }
@@ -1674,7 +1664,7 @@ impl Job {
     /// The activity of a run that waits.
     fn waiting_activity(&self) -> String {
         match &self.run.waits_on {
-            Some(w) => crate::helpers::waits_for(w.helpers.len()),
+            Some(w) => ether_helpers::waits_for(w.helpers.len()),
             None if self.run.helper.is_some() => "Waits for an answer".into(),
             None => "Waiting for you".into(),
         }
@@ -1685,11 +1675,11 @@ impl Job {
     fn answered(
         &mut self,
         answer: &str,
-        wait: Option<&crate::helpers::WaitEnd>,
+        wait: Option<&ether_helpers::WaitEnd>,
     ) -> ((StepKind, String, Option<String>), Value) {
         let step = match (wait, &self.run.waits_on) {
             (Some(_), Some(w)) => {
-                let title = crate::helpers::waited_for(w.helpers.len());
+                let title = ether_helpers::waited_for(w.helpers.len());
                 let detail = match answer.len() > 4000 {
                     true => format!("{}\n…", &answer[..floor(answer, 4000)]),
                     false => answer.to_string(),
@@ -2180,12 +2170,12 @@ impl Job {
         let mut run_tools = crate::tools::for_run(who, !self.run.repos.is_empty());
         // Only through the runner: a wait must last over a stop of the node.
         if remote.is_some()
-            && let Some(n) = crate::helpers::offered(&app, &self.run)
+            && let Some(n) = ether_helpers::offered(&app, &self.run)
                 .await
                 .map_err(|e| e.to_string())?
         {
-            run_tools.extend(crate::helpers::tools());
-            instructions.push_str(&crate::helpers::rules(n));
+            run_tools.extend(ether_helpers::tools());
+            instructions.push_str(&ether_helpers::rules(n));
         }
         let has_session = session.is_some();
         let mut pi = match remote {
@@ -2509,7 +2499,7 @@ impl Job {
             let t = title_of_run(app, &self.space, &self.run.thread).await;
             let id = &self.run.id[self.run.id.len() - 6..];
             for g in gits.iter_mut().filter(|g| g.repo.branch.is_none()) {
-                g.repo.branch = Some(format!("ether/{}-{id}", slug(&t)));
+                g.repo.branch = Some(format!("ether/{}-{id}", ether_runs::slug(&t)));
             }
         }
         Ok((gits, failed))
@@ -3014,7 +3004,7 @@ impl Job {
         let mut s = String::from("You work inside Ether, in a sandbox, in the folder /work.\n");
         s.push_str(&repos_text(&self.run.repos));
         if self.run.helper.is_some() {
-            s.push_str(crate::helpers::OWN_RULES);
+            s.push_str(ether_helpers::OWN_RULES);
         }
         s.push_str(match self.run.helper {
             Some(_) => "",
@@ -3254,7 +3244,7 @@ impl Job {
 
     /// The person who waits for the run: the one whose message started it,
     /// else the one of the thread. None when the project itself started it,
-    /// and for a helper: its parent hears of it (see [`crate::helpers`]).
+    /// and for a helper: its parent hears of it (see [`ether_helpers`]).
     async fn who_waits(&self) -> Result<Option<String>, String> {
         if let Some(p) = &self.run.starter {
             return Ok(Some(p.clone()));
@@ -3352,7 +3342,7 @@ impl Job {
                 .await?;
         }
         let wait = match self.waits_now() {
-            true => crate::helpers::wait_end(&app, &cur)
+            true => ether_helpers::wait_end(&app, &cur)
                 .await
                 .map_err(|e| e.to_string())?,
             false => None,
@@ -3627,7 +3617,7 @@ impl Job {
             .await
     }
 
-    /// A call of one of the tools of [`crate::helpers`]. The answer goes to
+    /// A call of one of the tools of [`ether_helpers`]. The answer goes to
     /// the runner first: the next commit acks the call, so a call with no
     /// answer comes again after a stop of this node.
     async fn on_helper_tool(&mut self, ev: &Value, pi: &mut Harness) -> Result<(), String> {
@@ -3640,7 +3630,7 @@ impl Job {
         let answer = if name == ether_api::helpers::WAIT {
             let waits = match self.waits_now() {
                 true => Err(ONE_WAIT.to_string()),
-                false => crate::helpers::wait(&app, &self.run, &call, &ev["args"]).await,
+                false => ether_helpers::wait(&app, &self.run, &call, &ev["args"]).await,
             };
             match waits {
                 Ok(w) => return self.wait_for_helpers(call, w).await,
@@ -3649,10 +3639,10 @@ impl Job {
         } else if name == ether_api::helpers::TAKE {
             let can = matches!(&*pi, Harness::Remote(r) if r.can(ether_runner_protocol::TAKE));
             let to = &self.r.deployment;
-            match crate::helpers::take(&app, to, &self.run, &call, &ev["args"], can).await {
-                Ok(crate::helpers::Taken::Nothing(t)) => Ok(t),
+            match ether_helpers::take(&app.helpers, to, &self.run, &call, &ev["args"], can).await {
+                Ok(ether_helpers::Taken::Nothing(t)) => Ok(t),
                 // The runner says how the merge ended.
-                Ok(crate::helpers::Taken::Change(c)) => {
+                Ok(ether_helpers::Taken::Change(c)) => {
                     take = Some(c);
                     Ok(String::new())
                 }
@@ -3660,8 +3650,8 @@ impl Job {
             }
         } else {
             let state = pi.state();
-            crate::helpers::on_call(
-                &app,
+            ether_helpers::on_call(
+                &app.helpers,
                 &self.r.deployment,
                 &self.run,
                 &call,
@@ -3686,7 +3676,7 @@ impl Job {
     /// The run waits for helpers: as on a question, but no person has to do
     /// anything, so there is no Inbox item and the thread still works.
     async fn wait_for_helpers(&mut self, call: String, w: HelperWait) -> Result<(), String> {
-        let activity = crate::helpers::waits_for(w.helpers.len());
+        let activity = ether_helpers::waits_for(w.helpers.len());
         self.commit(
             None,
             json!({"state": RunState::NeedsInput, "waits_on": w, "ui_request": call,
@@ -4456,7 +4446,7 @@ impl Job {
     }
 
     /// The run ended: its helpers too. What this does not reach, the tick
-    /// does (see [`crate::helpers::tick`]).
+    /// does (see [`ether_helpers::tick`]).
     async fn stop_helpers(&self) {
         if let Err(e) = parent_ended(self.app(), &self.app().wake_runs, &self.run).await {
             eprintln!("[{}] its helpers still work: {e}", self.run.id);
@@ -5098,7 +5088,7 @@ mod tests {
             "Retry failed payouts"
         );
         assert_eq!(
-            slug("Retry failed payouts, please!"),
+            ether_runs::slug("Retry failed payouts, please!"),
             "retry-failed-payouts-please"
         );
     }
