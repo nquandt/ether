@@ -678,6 +678,21 @@ pub struct FeedCheck {
     pub text: String,
 }
 
+/// Where the requests run.
+pub const FORWARD: &[ether_http::Rule] = &[
+    // This node calls the feed.
+    ether_http::Rule {
+        paths: &["/private-feeds/*/check"],
+        runs: ether_http::Runs::Here,
+    },
+    ether_http::Rule {
+        paths: &["/private-feeds/**"],
+        runs: ether_http::Runs::Leader {
+            cap: Some(CAP_PRIVATE_FEEDS),
+        },
+    },
+];
+
 pub(crate) fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
         .routes(routes!(list_private_feeds, add_private_feed))

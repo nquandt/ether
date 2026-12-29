@@ -200,6 +200,12 @@ async fn end_elsewhere(app: &Core, p: &Person) {
     }
 }
 
+/// Where the requests run. A node that starts no sandbox passes the hint on.
+pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
+    paths: &["/typing"],
+    runs: ether_http::Runs::Asked,
+}];
+
 pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new().routes(routes!(typing))
 }

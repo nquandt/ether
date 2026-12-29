@@ -75,6 +75,13 @@ pub const CREATED_PATH: &str = "/api/v1/git/github-app/created";
 /// The return address after an installation, under the base URL.
 pub const INSTALLED_PATH: &str = "/api/v1/git/github-app/installed";
 
+/// Where the requests run. The return addresses are of this node's base URL, and
+/// the way back needs the cookie.
+pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
+    paths: &["/git/github-app/**"],
+    runs: ether_http::Runs::Here,
+}];
+
 pub(crate) fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
         .routes(routes!(start))

@@ -10,6 +10,8 @@
 //!   request extension carries it, which no client can set). So a node can
 //!   act as a person only with that person's own session. The mesh checked
 //!   the calling node's certificate.
+//! - Each feature says where its requests run, as a [`Rule`](ether_http::Rule) beside its
+//!   routes; `api.rs` collects them. No feature has its name in this file.
 //! - Only the paths that serve shared data go (see [`target`]). What is
 //!   about this node (its version, its updates, its storage, the Nodes
 //!   page), the event stream, the sign-in steps that set cookies or build
@@ -40,7 +42,7 @@ use crate::app::App;
 use ether_core::facts::Core;
 use ether_core::spaces::FORWARD_LIMIT;
 use ether_data::model::DEPLOYMENT;
-use ether_http::ForwardedFor;
+use ether_http::{Chosen, ForwardedFor, Runs};
 
 /// The capability of a node that takes whole requests with the person's
 /// proof (see `Envelope::proof`).
@@ -91,47 +93,36 @@ fn hop(name: &str) -> bool {
     )
 }
 
+/// The rule of a feature for the request at `path` (under `/api/v1`).
+fn rule_of(method: &Method, path: &str) -> Option<Runs> {
+    let rules = crate::api::FORWARD.iter().copied().flatten();
+    Some(ether_http::rule(rules, method, path)?.runs)
+}
+
 /// The space whose leader serves the request at `path` (under `/api/v1`),
 /// or None if it is served on this node.
 pub fn target(method: &Method, path: &str) -> Option<String> {
-    let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    match seg.as_slice() {
-        ["s", space, ..] if !space.is_empty() => Some((*space).to_string()),
-        ["me"] if method == Method::GET || method == Method::PATCH => Some(DEPLOYMENT.into()),
-        ["me", "space-nodes", _] => Some(DEPLOYMENT.into()),
-        // The return addresses are of this node's base URL, and the way back
-        // needs the cookie.
-        ["git", "github-app", ..] => None,
-        // The deletion of a model also forgets this node's Copilot tokens.
-        ["backends", _] if method == Method::DELETE => None,
-        // This node calls the feed.
-        ["private-feeds", _, "check"] => None,
-        [
-            "people" | "backends" | "git" | "private-feeds" | "projects" | "agents" | "threads"
-            | "quick" | "work" | "inbox",
-            ..,
-        ] => Some(DEPLOYMENT.into()),
-        _ => None,
-    }
+    to_leader(method, path).map(|(space, _)| space)
 }
 
-/// What the leader must know besides whole requests, for the request at
-/// `path`: a leader of an earlier version answers a path that it does not
-/// know with the page of the web app.
-fn needs(path: &str) -> Option<&'static str> {
-    let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    match seg.as_slice() {
-        ["s", _, "threads", _, "files", ..] => Some(crate::files::CAP_FILES),
-        ["s", _, "local", ..] => Some(crate::local_session::CAP_LOCAL),
-        ["s", _, "computers", ..] => Some(crate::computers::CAP_COMPUTERS),
-        ["projects", _, "import", ..] => Some(crate::import::server::CAP_IMPORT),
-        ["private-feeds", ..] => Some(crate::private_feeds::CAP_PRIVATE_FEEDS),
-        ["projects", _, "join"] => Some(crate::directory::CAP_DIRECTORY),
-        ["projects", _, "work-source", ..] | ["work", _, "source-comments"] => {
-            Some(crate::work_source::CAP_WORK_SOURCE)
-        }
-        _ => None,
-    }
+/// As [`target`], and what the leader must know besides whole requests.
+fn to_leader(method: &Method, path: &str) -> Option<(String, Option<&'static str>)> {
+    // More than one slash in front counts as one.
+    let path = format!("/{}", path.trim_start_matches('/'));
+    let Runs::Leader { cap } = rule_of(method, &path)? else {
+        return None;
+    };
+    let space = match path.strip_prefix("/s/") {
+        Some(rest) => rest.split('/').next().unwrap_or_default(),
+        None => DEPLOYMENT,
+    };
+    (!space.is_empty()).then(|| (space.to_string(), cap))
+}
+
+/// Whether a request that another node sent here runs here, whoever leads.
+fn takes(method: &str, uri: &str) -> bool {
+    let runs = method.parse().ok().and_then(|m| rule_of(&m, uri));
+    matches!(runs, Some(Runs::Asked | Runs::Chosen(_)))
 }
 
 fn unavailable(msg: impl Into<String>) -> Response {
@@ -162,13 +153,14 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     if req.extensions().get::<ForwardedFor>().is_some() {
         return next.run(req).await;
     }
-    if let Some(node) = ether_dictation::elsewhere(&app, req.uri().path()).await {
-        return to_node(&app, &node, req).await;
+    if let Some(Runs::Chosen(chosen)) = rule_of(req.method(), req.uri().path())
+        && let Some(node) = chosen.other(&app).await
+    {
+        return to_node(&app, &node, &chosen, req).await;
     }
-    let Some(space) = target(req.method(), req.uri().path()) else {
+    let Some((space, needs)) = to_leader(req.method(), req.uri().path()) else {
         return next.run(req).await;
     };
-    let needs = needs(req.uri().path());
     let role = app.spaces.role_of(&space);
     let Some(id) = whole_leader(&app, &space, needs).await else {
         return next.run(req).await;
@@ -323,7 +315,7 @@ const ROUTE_TRIES: u32 = 3;
 /// None to serve the request here (this node leads, no leader is known, or
 /// the leader is of an earlier version); a 503 if that leader did not
 /// answer just now.
-/// `needs` is one more capability that the request needs (see [`needs`]).
+/// `needs` is one more capability that the request needs ([`Runs::Leader`]).
 async fn whole_leader(
     app: &Core,
     space: &str,
@@ -385,9 +377,8 @@ impl Leader {
         let Some(proof) = env.proof else {
             return Ok(moved());
         };
-        // A hint and a dictation are for this node, whoever leads (see
-        // [`tell`] and [`to_node`]).
-        let here = env.uri == HINT || ether_dictation::forwards(&env.uri);
+        // Some requests are for this node, whoever leads.
+        let here = takes(&env.method, &env.uri);
         if !here && !self.app.spaces.leads(&env.space) {
             return Ok(moved());
         }
@@ -468,10 +459,11 @@ async fn node_with(app: &Core, node: &str, cap: &str) -> Option<EndpointId> {
 async fn send_to(
     app: &Core,
     node: &str,
+    cap: &str,
     env: &Envelope,
     again: bool,
 ) -> Result<(Head, BodyStream), String> {
-    let id = node_with(app, node, ether_dictation::CAP_SPEECH)
+    let id = node_with(app, node, cap)
         .await
         .ok_or("it does not answer")?;
     let raw = serde_json::to_vec(env).expect("envelopes serialize");
@@ -527,7 +519,9 @@ async fn ask(
         body,
         proof: Some(proof),
     };
-    let (head, mut stream) = send_to(app, node, &env, again).await.ok()?;
+    let (head, mut stream) = send_to(app, node, ether_dictation::CAP_SPEECH, &env, again)
+        .await
+        .ok()?;
     let mut all = Vec::new();
     while let Some(c) = stream.next().await {
         all.extend(c.ok()?);
@@ -535,13 +529,15 @@ async fn ask(
     (head.status == 200).then_some(all)
 }
 
-/// Passes the request of a dictation to `node`, which has the engine.
-async fn to_node(app: &Core, node: &str, req: Request) -> Response {
+/// Passes a request to `node`, the one that the settings choose for it.
+async fn to_node(app: &Core, node: &str, chosen: &Chosen, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    let body = match axum::body::to_bytes(body, ether_dictation::MAX_PART).await {
+    let body = match axum::body::to_bytes(body, chosen.max_body).await {
         Ok(b) => b,
         Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response(),
     };
+    let kind = parts.headers.get(axum::http::header::CONTENT_TYPE);
+    let kind = kind.and_then(|v| Some(("content-type".into(), v.to_str().ok()?.into())));
     let jar = axum_extra::extract::CookieJar::from_headers(&parts.headers);
     let env = Envelope {
         space: DEPLOYMENT.into(),
@@ -550,11 +546,11 @@ async fn to_node(app: &Core, node: &str, req: Request) -> Response {
             .uri
             .path_and_query()
             .map_or_else(|| parts.uri.path().to_string(), |p| p.as_str().to_string()),
-        headers: vec![("content-type".into(), "application/octet-stream".into())],
+        headers: kind.into_iter().collect(),
         body: body.to_vec(),
         proof: Some(ether_http::session_token(&jar).unwrap_or_default()),
     };
-    match send_to(app, node, &env, false).await {
+    match send_to(app, node, chosen.cap, &env, false).await {
         Ok((head, stream)) => {
             let body = Body::from_stream(
                 stream.map(|c| c.map(Bytes::from).map_err(std::io::Error::other)),
@@ -573,7 +569,7 @@ async fn to_node(app: &Core, node: &str, req: Request) -> Response {
                 .insert(FORWARDED_HEADER, HeaderValue::from_static("1"));
             resp
         }
-        Err(e) => unavailable(format!("the node with the speech engine: {e}")),
+        Err(e) => unavailable(format!("{}: {e}", chosen.name)),
     }
 }
 
@@ -661,35 +657,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_leader_without_a_part_of_the_api_does_not_get_it() {
-        let files = Some(crate::files::CAP_FILES);
-        assert_eq!(needs("/s/sam/threads/th_1/files"), files);
-        assert_eq!(needs("/s/sam/threads/th_1/files/sf_1/content"), files);
-        let computers = Some(crate::computers::CAP_COMPUTERS);
-        assert_eq!(needs("/s/sam/computers"), computers);
-        assert_eq!(needs("/s/sam/computers/c1/starts/s1/take"), computers);
-        assert_eq!(needs("/s/sam/threads/th_1"), None);
-        assert_eq!(needs("/threads"), None);
-    }
-
     /// Where a request goes, as text: `here`; the space whose leader serves
     /// it, with what that leader must know; the capability of the node that
     /// the settings choose. `, asked`: a node that does not lead the
     /// deployment space takes it too, from another node.
     fn way(method: &str, path: &str) -> String {
         let method = method.parse().unwrap();
-        let chosen = path.starts_with("/speech/dictations");
-        let to = match target(&method, path) {
-            _ if chosen => format!("chosen {}", ether_dictation::CAP_SPEECH),
-            Some(space) => match needs(path) {
-                Some(cap) => format!("{space} {cap}"),
-                None => space,
-            },
-            None => "here".into(),
+        let to = match (rule_of(&method, path), to_leader(&method, path)) {
+            (Some(Runs::Chosen(c)), None) => format!("chosen {}", c.cap),
+            (_, Some((space, Some(cap)))) => format!("{space} {cap}"),
+            (_, Some((space, None))) => space,
+            (_, None) => "here".into(),
         };
-        let asked = path == HINT || ether_dictation::forwards(path);
-        if asked { format!("{to}, asked") } else { to }
+        if takes(method.as_str(), path) {
+            format!("{to}, asked")
+        } else {
+            to
+        }
     }
 
     #[test]

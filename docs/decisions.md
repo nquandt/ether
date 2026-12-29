@@ -1128,7 +1128,7 @@ New features wait while the crate `ether` becomes several crates. Before this, 9
 - **`ether-git` knows no node and no space.** Who acts, and with which connection, stays in `ether`.
 - **`ether-core` has the spaces and no feature.** It has no HTTP, no Git host and no sandbox. A feature crate reads and writes the data through it. Where a node gets its keys stays in `ether`.
 - **`Core` is what each feature uses.** It has the spaces, the clock, the secrets and the messages. `App` holds a `Core` and the features, and gives the `Core` to a feature that needs no other one.
-- **`ether-http` has what the routes of every feature share: who asks, and the errors.** It knows no feature and no provider of a sign-in. `ether` makes its one gate and gives it to each feature.
+- **`ether-http` has what the routes of every feature share: who asks, the errors, and the form in which a feature says which node runs its requests.** It knows no feature and no provider of a sign-in. `ether` makes its one gate and gives it to each feature. `ether` sends the requests to the other nodes by the rules of the features, and its code for that names no feature.
 - **`ether-api` has only what the server and a client share.** A type that only the web app uses stays with its route.
 - **`ether-client` knows no node.** It is the client of the HTTP API and `ether chat`. It also has the import from another tool, up to the requests that it sends; the routes are in `ether`. How the program installs and updates itself comes to it as functions (`Program`), because the installer also knows the node.
 - **`ether-sign-in` asks the providers, and decides nothing.** It gets tokens from Entra, an OpenID Connect provider and Key Vault. People, sessions, and who acts on what stay in `ether`.

@@ -649,6 +649,14 @@ async fn sync_work_source(State(app): S, Me(p): Me, Path(id): Path<String>) -> R
     Ok(Json(view(&app, &t, &pr).await?))
 }
 
+/// Where the requests run.
+pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
+    paths: &["/projects/*/work-source/**", "/work/*/source-comments"],
+    runs: ether_http::Runs::Leader {
+        cap: Some(CAP_WORK_SOURCE),
+    },
+}];
+
 pub(crate) fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
         .routes(routes!(work_source, set_work_source, stop_work_source))

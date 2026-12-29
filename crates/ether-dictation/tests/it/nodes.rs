@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use axum::http::{Method, StatusCode};
 use ether_core::Core;
 use ether_dictation::testing::{World, nodes_contract};
-use ether_dictation::{Nodes, SpeechInfo, SpeechPlace, SpeechState, elsewhere};
+use ether_dictation::{FORWARD, Nodes, SpeechInfo, SpeechPlace, SpeechState};
+use ether_http::{Runs, rule};
 use ether_testkit::{Someone, core, person};
 use futures_util::future::BoxFuture;
 use serde_json::json;
@@ -104,6 +105,14 @@ impl Nodes for FakeNodes {
             };
             Some(serde_json::to_vec(&info).unwrap())
         })
+    }
+}
+
+/// The other node that gets the request, if the rules send it to one.
+async fn elsewhere(core: &Core, path: &str) -> Option<String> {
+    match rule(FORWARD, &Method::POST, path)?.runs {
+        Runs::Chosen(chosen) => chosen.other(core).await,
+        _ => None,
     }
 }
 

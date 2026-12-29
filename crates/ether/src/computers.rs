@@ -52,6 +52,14 @@ const FORGET: Duration = Duration::from_secs(24 * 3600);
 /// agent program from npm.
 const SLOW: Duration = Duration::from_secs(5 * 60);
 
+/// Where the requests run.
+pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
+    paths: &["/s/*/computers/**"],
+    runs: ether_http::Runs::Leader {
+        cap: Some(CAP_COMPUTERS),
+    },
+}];
+
 pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
         .routes(routes!(list_computers))
