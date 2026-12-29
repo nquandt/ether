@@ -1,8 +1,4 @@
-//! The API that `apply` of the crate `ether-client` writes through. The person
-//! must be able to write in the project; everything is written as that person.
-//!
-//! The ID of each object comes from the project and the ID in the source, so
-//! a request that comes again changes nothing. `dry_run` only counts.
+//! The routes of the import.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,7 +10,7 @@ use serde_json::json;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::app::App;
+use crate::Import;
 use ether_api::import::{
     Counts, ImportDone, ImportFile, ImportItem, ImportMessage, ImportThread, MAX_FILE, MAX_MESSAGES,
 };
@@ -33,24 +29,14 @@ use ether_data::util::{cut, key_id, now_ms, sha};
 use ether_http::projects::readable_project;
 use ether_http::{Fail, Me, R, bad, not_found, writable};
 
-/// The capability of a node that knows these paths.
-pub const CAP_IMPORT: &str = "import/1";
 /// A request may go on to the leader, which takes no more.
 const MAX_BODY: usize = 8 << 20;
 const MAX_TITLE: usize = 200;
 const MAX_ID: usize = 500;
 
-type S = State<Arc<App>>;
+type S = State<Arc<Import>>;
 
-/// Where the requests run.
-pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
-    paths: &["/projects/*/import/**"],
-    runs: ether_http::Runs::Leader {
-        cap: Some(CAP_IMPORT),
-    },
-}];
-
-pub fn routes() -> OpenApiRouter<Arc<App>> {
+pub(crate) fn routes() -> OpenApiRouter<Arc<Import>> {
     OpenApiRouter::new()
         .routes(routes!(import_thread))
         .routes(routes!(import_file))
@@ -92,12 +78,13 @@ fn title(s: &str) -> Result<String, Fail> {
     params(("id" = String, Path)), request_body = ImportThread,
     responses((status = 200, body = ImportDone), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
 async fn import_thread(
-    State(app): S,
+    State(state): S,
     p: Me,
     Path(id): Path<String>,
     Json(b): Json<ImportThread>,
 ) -> R<ImportDone> {
-    let (space, pr) = target(&app, &p, &id).await?;
+    let app = &state.core;
+    let (space, pr) = target(app, &p, &id).await?;
     check_id(&b.id)?;
     let kind = title(&b.kind)?;
     if b.messages.len() > MAX_MESSAGES {
@@ -218,12 +205,13 @@ fn message(pr: &Project, p: &Person, thread: &str, m: ImportMessage, now: u64) -
     params(("id" = String, Path)), request_body = ImportFile,
     responses((status = 200, body = ImportDone), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
 async fn import_file(
-    State(app): S,
+    State(state): S,
     p: Me,
     Path(id): Path<String>,
     Json(b): Json<ImportFile>,
 ) -> R<ImportDone> {
-    let (space, pr) = target(&app, &p, &id).await?;
+    let app = &state.core;
+    let (space, pr) = target(app, &p, &id).await?;
     check_id(&b.id)?;
     let tid = thread_id(&pr.id, &b.thread);
     let fid = key_id("sf", &["import", &tid, &b.id, &b.sha256]);
@@ -277,7 +265,7 @@ async fn import_file(
         return Err(bad("this thread has no room for more files"));
     }
     let (kind, content_type) = kind_of(&name, &data);
-    let pieces = pieces::save_out(&app, &space, &tid, &data)
+    let pieces = pieces::save_out(app, &space, &tid, &data)
         .await
         .map_err(|e| {
             eprintln!("an imported file of {tid}: {e}");
@@ -304,7 +292,7 @@ async fn import_file(
         // The answer of a store that did not answer may be lost: the bytes
         // stay then.
         if matches!(e, SpaceError::Refused(_)) {
-            pieces::drop_out(&app, &space, &tid, pieces).await;
+            pieces::drop_out(app, &space, &tid, pieces).await;
             // The same request on another connection was first.
             if app.spaces.get::<SavedFile>(&space, &fid).await?.is_some() {
                 return done(0, 1);
@@ -321,12 +309,13 @@ async fn import_file(
     params(("id" = String, Path)), request_body = ImportItem,
     responses((status = 200, body = ImportDone), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
 async fn import_item(
-    State(app): S,
+    State(state): S,
     p: Me,
     Path(id): Path<String>,
     Json(b): Json<ImportItem>,
 ) -> R<ImportDone> {
-    let (space, pr) = target(&app, &p, &id).await?;
+    let app = &state.core;
+    let (space, pr) = target(app, &p, &id).await?;
     check_id(&b.id)?;
     let wid = key_id("wi", &["import", &pr.id, &b.id]);
     let done = |added, same| {

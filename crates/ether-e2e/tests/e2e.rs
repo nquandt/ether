@@ -24,6 +24,7 @@ mod dictation;
 mod egress;
 mod get;
 mod githost;
+mod import;
 mod local;
 mod local_session;
 mod models;
