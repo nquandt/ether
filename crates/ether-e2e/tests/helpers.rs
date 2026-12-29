@@ -109,6 +109,16 @@ impl World {
         format!("/s/{}/threads/{id}", self.space)
     }
 
+    /// The first tool step of the helper is saved.
+    async fn works(&mut self, helper: &str) {
+        self.c
+            .wait("the step of the helper", helper, |v| {
+                let steps = v["steps"].as_array();
+                steps.is_some_and(|s| s.iter().any(|s| s["kind"] == "tool"))
+            })
+            .await;
+    }
+
     async fn stopped(&mut self, helper: &str) {
         self.c
             .wait("the stop of the helper", helper, |v| {
@@ -821,6 +831,8 @@ async fn a_command_with_no_output_of_a_helper_ends_the_wait() {
     let path = w.thread(&task(&[endless("One"), wait()])).await;
     let v = w.waits(&path, 1).await;
     let helper = w.helper(&v, 0);
+    // Its first writes are done: the set-up of a run clears `quiet`.
+    w.works(&helper).await;
     let h = w.c.ok("GET", &helper, Value::Null).await;
     let id = h["run"]["id"].as_str().unwrap();
     let since = ether_data::util::now_ms() - 600_000;
@@ -846,12 +858,8 @@ async fn a_wait_outlives_its_node() {
     let path = w.thread(&task(&[endless("One"), wait()])).await;
     let v = w.waits(&path, 1).await;
     let helper = w.helper(&v, 0);
-    // The step of the helper is saved: its next turn ends.
-    w.c.wait("the step of the helper", &helper, |v| {
-        let steps = v["steps"].as_array();
-        steps.is_some_and(|s| s.iter().any(|s| s["kind"] == "tool"))
-    })
-    .await;
+    // Its next turn ends.
+    w.works(&helper).await;
     move_to_node_b(&mut w).await;
     let v = w.ends(&path).await;
     let said = last_agent_message(&v);
