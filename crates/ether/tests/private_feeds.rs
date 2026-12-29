@@ -561,7 +561,9 @@ async fn a_refused_credential_is_in_the_inbox_until_there_is_a_new_one() {
     let at = format!("/private-feeds/{id}");
     let look = async || {
         let app = w.node.app();
-        ether::problems::keep(app, &app.problems).await.unwrap();
+        ether_identity::refusals::keep(app, &app.problems)
+            .await
+            .unwrap();
         ether::problems::reconcile(app).await.unwrap();
         let of = async |p: &Person| {
             let all = p.ok("GET", "/inbox", Value::Null).await;

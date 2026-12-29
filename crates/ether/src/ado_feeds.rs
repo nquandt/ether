@@ -3,7 +3,7 @@
 //! gateway, and no credential is in the sandbox.
 //!
 //! **Who reads.** The run's own acting identity
-//! ([`crate::identity::ado_authorization`]): the same Azure DevOps token as
+//! ([`ether_identity::sandbox::ado_authorization`]): the same Azure DevOps token as
 //! for Git, also when the run's repository is on GitHub. So the permissions
 //! of the feed in Azure decide. The setting (`egress.ado_feeds`,
 //! `ETHER_EGRESS_ADO_FEEDS`) is a second limit: the feeds that a token may be

@@ -1,6 +1,6 @@
 //! The GitHub device flow (RFC 8628): the calls that the sign-in to GitHub
 //! Copilot (`ether_models::copilot`) and the sign-in to GitHub with the
-//! deployment's app (`ether::github_user`) share.
+//! deployment's app (`ether_connections`) share.
 //!
 //! Ether asks GitHub for a device code, the person enters the user code on
 //! GitHub, and Ether polls GitHub until they approve. It needs the client ID

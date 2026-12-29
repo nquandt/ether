@@ -452,7 +452,7 @@ impl Github {
 
     /// Review comments, reviews with a body and PR comments, by ID; and the
     /// decisions of the reviewers. Anybody can write them on a public
-    /// repository: `ether::authors::judge` keeps the trusted ones.
+    /// repository: `ether_identity::authors::judge` keeps the trusted ones.
     pub async fn reviews(&self, repo: &str, number: u64) -> Res<Reviews> {
         let lines = self
             .list(&format!("/repos/{repo}/pulls/{number}/comments"))

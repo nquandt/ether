@@ -513,7 +513,7 @@ Git follows the same rule as models: the sandbox gets a run token and a path on 
 - `GET info/refs?service=git-upload-pack` and `POST git-upload-pack` (fetch, clone, `ls-remote`);
 - `GET info/refs?service=git-receive-pack` and `POST git-receive-pack` (push).
 
-Every other path is a 404. The dumb HTTP protocol, other services and Git LFS are refused for now. The node sends the request to the real remote of the run's Git connection. It drops any `Authorization` header from the sandbox and adds the credential that `git_conn` and `GitCtx::auth` pick today: a GitHub app or personal token, an ADO token, or on an Entra connection the token of the sandbox's acting identity (an Agent ID agent user or the person; built: [identity.rs](../../crates/ether/src/identity.rs) `token_for_sandbox`, minted from the deployment's identity). The `Git-Protocol` header passes through, so protocol v2 works for fetch.
+Every other path is a 404. The dumb HTTP protocol, other services and Git LFS are refused for now. The node sends the request to the real remote of the run's Git connection. It drops any `Authorization` header from the sandbox and adds the credential that `git_conn` and `GitCtx::auth` pick today: a GitHub app or personal token, an ADO token, or on an Entra connection the token of the sandbox's acting identity (an Agent ID agent user or the person; built: [sandbox.rs](../../crates/ether-identity/src/sandbox.rs) `token_for_sandbox`, minted from the deployment's identity). The `Git-Protocol` header passes through, so protocol v2 works for fetch.
 
 **Policy, per run token:**
 
@@ -930,7 +930,7 @@ All of these must hold; else the run gets a new sandbox:
 - the fingerprint is equal: deployment, space, thread, project and its settings (the list of repositories with host and base branch, acting identity, Git policy, needs), repository, agent and its Agent ID, acting identity and person, sandbox kind, image, node version, the gateway's stable name, and egress policy;
 - the project is not archived, and the person or the agent still has access.
 
-The claim then binds the sandbox to the new run ([identity.rs](../../crates/ether/src/identity.rs)), and only within the same space and acting identity.
+The claim then binds the sandbox to the new run ([sandbox.rs](../../crates/ether-identity/src/sandbox.rs)), and only within the same space and acting identity.
 
 **The working tree.** The node sends `next` with the new stage. The runner stops the old harness, and brings each repository to what a new clone would have: it fetches the base, asks the remote for the run branch, and checks out the pushed branch, or the base if the branch is gone (merged and deleted). A push or a merge by a person is thus taken in. The tree must be clean before and after (Git-ignored files stay), with no merge or rebase under way. Then it answers `ready` with the head, runs the project's setup and starts the harness with the session of the checkpoint. The setup costs little in a kept sandbox: it asks mise what is missing, and installs nothing when the tools are there. The agent's instructions still have the install hint. An error in `ready`, a runner that does not connect in 45 s, or no `ready` in 120 s ends in a new sandbox.
 

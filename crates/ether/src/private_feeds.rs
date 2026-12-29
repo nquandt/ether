@@ -38,7 +38,6 @@ use utoipa_axum::routes;
 use crate::ado_feeds::{BACK, SENT, refuse};
 use crate::api::S;
 use crate::app::App;
-use crate::problems::Ear;
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
 use ether_core::spaces::Res;
@@ -46,6 +45,7 @@ use ether_data::model::{Cmd, DEPLOYMENT};
 use ether_data::types::{FeedAuth, Person, PrivateFeed, Project, Run};
 use ether_data::util::{new_id, now_ms};
 use ether_http::{Fail, Me, R, bad, forbidden, not_found};
+use ether_identity::refusals::Ear;
 
 /// The capability of a node that knows the routes of this module.
 pub const CAP_PRIVATE_FEEDS: &str = "private-feeds/1";
@@ -275,7 +275,7 @@ impl PrivateFeeds {
             }
         };
         if o.credential.is_some() {
-            Ear::new(app, &feed.id).status(r.status().as_u16());
+            Ear::new(&app.problems, &feed.id).status(r.status().as_u16());
         }
         if let Some(why) = refused(o, r.status()) {
             return refuse(host, StatusCode::FORBIDDEN, &why);
@@ -858,7 +858,7 @@ async fn check_private_feed(State(app): S, p: Me, Path(id): Path<String>) -> R<F
     }
     let status = said.expect("a feed was called");
     if o.credential.is_some() {
-        Ear::new(&app, &o.feed.id).status(status.as_u16());
+        Ear::new(&app.problems, &o.feed.id).status(status.as_u16());
     }
     let (result, text) = match refused(&o, status) {
         Some(_) if o.credential.is_none() => (

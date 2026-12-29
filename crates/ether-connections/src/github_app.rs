@@ -26,7 +26,7 @@
 //!   names no webhook: Ether polls, and GitHub refuses a webhook address that
 //!   it cannot reach.
 //! - **What a manifest cannot say:** "Enable Device Flow", which the sign-in
-//!   of people needs ([`crate::github_user`]). The owner turns it on.
+//!   of people needs (`sign_in.rs`). The owner turns it on.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,10 +42,9 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::S;
-use crate::app::App;
+use crate::{Connections, S};
 use ether_api::setup::ApiError;
-use ether_core::facts::Core;
+use ether_core::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::model::{Cmd, DEPLOYMENT, put_cmd};
 use ether_data::types::{
@@ -56,6 +55,8 @@ use ether_git::github::Github;
 use ether_git::github_app::AppKey;
 use ether_git::hosts::GitHosts;
 use ether_http::{Fail, Me, R, bad, forbidden, not_found, session_id, session_of};
+use ether_identity::Credentials;
+use ether_identity::connections::keep_owners;
 
 /// How long a step may take. GitHub's limit for the whole flow is one hour.
 /// With less, an app could be made on GitHub whose key Ether then refuses.
@@ -75,14 +76,7 @@ pub const CREATED_PATH: &str = "/api/v1/git/github-app/created";
 /// The return address after an installation, under the base URL.
 pub const INSTALLED_PATH: &str = "/api/v1/git/github-app/installed";
 
-/// Where the requests run. The return addresses are of this node's base URL, and
-/// the way back needs the cookie.
-pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
-    paths: &["/git/github-app/**"],
-    runs: ether_http::Runs::Here,
-}];
-
-pub(crate) fn routes() -> OpenApiRouter<Arc<App>> {
+pub(crate) fn routes() -> OpenApiRouter<Arc<Connections>> {
     OpenApiRouter::new()
         .routes(routes!(start))
         .routes(routes!(created))
@@ -236,15 +230,15 @@ fn same_address(headers: &HeaderMap, base_url: &str) -> Result<(), String> {
 
 /// Keeps a new step of `person` in `session` and gives its `state`.
 async fn new_step(
-    app: &Core,
+    core: &Core,
     person: &str,
     session: &str,
     kind: GithubAppStepKind,
     connection: Option<String>,
     first_run: bool,
 ) -> Result<String, SpaceError> {
-    let now = app.now();
-    let old = app
+    let now = core.now();
+    let old = core
         .spaces
         .list::<GithubAppStep>(DEPLOYMENT, None)
         .await?
@@ -266,7 +260,7 @@ async fn new_step(
         used: false,
     };
     let cmds = old.chain([put_cmd(&step)]).collect();
-    app.spaces.write(DEPLOYMENT, batch(cmds)).await?;
+    core.spaces.write(DEPLOYMENT, batch(cmds)).await?;
     Ok(state)
 }
 
@@ -284,7 +278,7 @@ const OWNERS_ONLY: &str = "only an owner can make a GitHub App for this Ether";
 #[utoipa::path(post, path = "/git/github-app", tag = "git", request_body = NewGithubApp,
     responses((status = 200, body = GithubAppForm), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
 async fn start(
-    State(app): S,
+    State(conns): S,
     p: Me,
     jar: CookieJar,
     headers: HeaderMap,
@@ -294,12 +288,17 @@ async fn start(
         return Err(forbidden(OWNERS_ONLY));
     }
     let org = org_name(b.org.as_deref()).map_err(bad)?;
-    same_address(&headers, &app.base_url).map_err(bad)?;
-    let name = app.deployment().await?.map(|d: Deployment| d.name);
+    same_address(&headers, &conns.creds.core.base_url).map_err(bad)?;
+    let name = conns
+        .creds
+        .core
+        .deployment()
+        .await?
+        .map(|d: Deployment| d.name);
     let name = app_name(name.as_deref().unwrap_or_default(), &random_hex(2));
     let kind = GithubAppStepKind::Create;
     let state = new_step(
-        &app,
+        &conns.creds.core,
         &p.id,
         &session_id(&jar, None),
         kind,
@@ -313,9 +312,9 @@ async fn start(
     Ok(Json(GithubAppForm {
         action: format!(
             "{}{of}/settings/apps/new?state={state}",
-            app.git_hosts.github_git()
+            conns.creds.git_hosts.github_git()
         ),
-        manifest: manifest(&name, &app.base_url).to_string(),
+        manifest: manifest(&name, &conns.creds.core.base_url).to_string(),
     }))
 }
 
@@ -337,7 +336,7 @@ pub struct InstallPage {
 #[utoipa::path(post, path = "/git/github-app/{id}/install", tag = "git", params(("id" = String, Path)), request_body = InstallApp,
     responses((status = 200, body = InstallPage), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn install(
-    State(app): S,
+    State(conns): S,
     p: Me,
     jar: CookieJar,
     Path(id): Path<String>,
@@ -346,24 +345,26 @@ async fn install(
     if !p.owner {
         return Err(forbidden("only an owner can install the GitHub App"));
     }
-    let conn = app
+    let conn = conns
+        .creds
+        .core
         .spaces
         .get::<GitConn>(DEPLOYMENT, &id)
         .await?
         .filter(|c| c.auth == GitAuth::App)
         .ok_or_else(|| not_found("GitHub App"))?;
     let said = |e: String| Fail::new(StatusCode::BAD_GATEWAY, "unavailable", e);
-    let (slug, html) = as_app(&app, &conn)
+    let (slug, html) = as_app(&conns.creds, &conn)
         .await
         .map_err(said)?
         .app_page()
         .await
         .map_err(|e| said(format!("GitHub did not say where the app is: {e}")))?;
-    let page = app_page(&app.git_hosts, &slug, html.as_deref())
+    let page = app_page(&conns.creds.git_hosts, &slug, html.as_deref())
         .ok_or_else(|| said("GitHub gave an app name that is not usable".into()))?;
     let kind = GithubAppStepKind::Install;
     let state = new_step(
-        &app,
+        &conns.creds.core,
         &p.id,
         &session_id(&jar, None),
         kind,
@@ -377,8 +378,9 @@ async fn install(
 }
 
 /// GitHub's API as the app of `conn`.
-async fn as_app(app: &App, conn: &GitConn) -> Result<Github, String> {
-    let pem = app
+async fn as_app(creds: &Credentials, conn: &GitConn) -> Result<Github, String> {
+    let pem = creds
+        .core
         .secret(&conn.id)
         .await
         .map_err(|e| e.to_string())?
@@ -386,7 +388,7 @@ async fn as_app(app: &App, conn: &GitConn) -> Result<Github, String> {
     let jwt = AppKey::from_pem(conn.app_id.as_deref().unwrap_or_default(), &pem)
         .and_then(|k| k.jwt(now_ms() / 1000))
         .map_err(|e| e.to_string())?;
-    Ok(Github::new(&app.git_hosts, &jwt))
+    Ok(Github::new(&creds.git_hosts, &jwt))
 }
 
 /// The public page of an app. GitHub names it itself (GitHub Enterprise
@@ -423,11 +425,11 @@ fn go(to: &str) -> Response {
     (StatusCode::SEE_OTHER, headers).into_response()
 }
 
-fn to_web(app: &Core, first_run: bool, note: Note) -> Response {
+fn to_web(core: &Core, first_run: bool, note: Note) -> Response {
     let page = if first_run { "" } else { "settings/shared-git" };
     go(&format!(
         "{}/{page}?github_app={}",
-        app.base_url.trim_end_matches('/'),
+        core.base_url.trim_end_matches('/'),
         note.code()
     ))
 }
@@ -435,15 +437,16 @@ fn to_web(app: &Core, first_run: bool, note: Note) -> Response {
 /// The step of `state` that the browser of `jar` may do now. It is used
 /// after this.
 async fn take_step(
-    app: &App,
+    conns: &Connections,
     jar: &CookieJar,
     state: Option<&str>,
     kind: GithubAppStepKind,
 ) -> Result<GithubAppStep, (bool, Note)> {
+    let core = &conns.creds.core;
     let no = |n: Note| (false, n);
     let store = |e: SpaceError| no(e.into());
     let id = sha256_hex(state.unwrap_or_default());
-    let step = app
+    let step = core
         .spaces
         .get::<GithubAppStep>(DEPLOYMENT, &id)
         .await
@@ -455,7 +458,7 @@ async fn take_step(
         clippy::disallowed_methods,
         reason = "GitHub sends the browser here: the answer is a page"
     )]
-    let (session, person) = session_of(&app.gate, jar)
+    let (session, person) = session_of(&conns.gate, jar)
         .await
         .map_err(|_| no(Note::Store))?
         .ok_or(no(Note::OtherSession))?;
@@ -465,7 +468,7 @@ async fn take_step(
     if step.used {
         return Err(no(Note::Used));
     }
-    if step.expires <= app.now() {
+    if step.expires <= core.now() {
         return Err(no(Note::Old));
     }
     if !person.owner {
@@ -474,9 +477,9 @@ async fn take_step(
     let used = Cmd::UseOnce {
         kind: "githubappstep".into(),
         id,
-        now: app.now(),
+        now: core.now(),
     };
-    match app.spaces.write(DEPLOYMENT, used).await {
+    match core.spaces.write(DEPLOYMENT, used).await {
         Ok(_) => Ok(step),
         // Another request came first.
         Err(SpaceError::Refused(_)) => Err(no(Note::Used)),
@@ -497,19 +500,19 @@ pub struct AppCreated {
 /// redirects to the web client with `github_app`.
 #[utoipa::path(get, path = "/git/github-app/created", tag = "git", params(AppCreated),
     responses((status = 303, description = "To GitHub, to install the app, or back with `github_app`")))]
-async fn created(State(app): S, jar: CookieJar, Query(q): Query<AppCreated>) -> Response {
+async fn created(State(conns): S, jar: CookieJar, Query(q): Query<AppCreated>) -> Response {
     let kind = GithubAppStepKind::Create;
-    let step = match take_step(&app, &jar, q.state.as_deref(), kind).await {
+    let step = match take_step(&conns, &jar, q.state.as_deref(), kind).await {
         Ok(s) => s,
-        Err((first_run, n)) => return to_web(&app, first_run, n),
+        Err((first_run, n)) => return to_web(&conns.creds.core, first_run, n),
     };
-    let back = |n: Note| to_web(&app, step.first_run, n);
+    let back = |n: Note| to_web(&conns.creds.core, step.first_run, n);
     let code = q.code.unwrap_or_default();
     // A task of its own: GitHub gives the key one time, so Ether keeps it
     // also when the browser is gone.
     let work = {
-        let app = app.clone();
-        tokio::spawn(async move { take_app(&app, &code).await })
+        let creds = conns.creds.clone();
+        tokio::spawn(async move { take_app(&creds, &code).await })
     };
     let (conn, page) = match work.await {
         Ok(Ok(x)) => x,
@@ -518,7 +521,16 @@ async fn created(State(app): S, jar: CookieJar, Query(q): Query<AppCreated>) -> 
     };
     let next = GithubAppStepKind::Install;
     let (person, session) = (&step.person, &step.session);
-    match new_step(&app, person, session, next, Some(conn), step.first_run).await {
+    match new_step(
+        &conns.creds.core,
+        person,
+        session,
+        next,
+        Some(conn),
+        step.first_run,
+    )
+    .await
+    {
         Ok(state) => go(&install_url(&page, &state)),
         Err(e) => back(e.into()),
     }
@@ -542,8 +554,8 @@ struct NewApp {
 
 /// Changes the code for the app, keeps it as a connection that covers no
 /// account yet, and gives the connection's ID and the app's page.
-async fn take_app(app: &App, code: &str) -> Result<(String, String), Note> {
-    let made = convert(&app.git_hosts, code).await.map_err(|e| {
+async fn take_app(creds: &Credentials, code: &str) -> Result<(String, String), Note> {
+    let made = convert(&creds.git_hosts, code).await.map_err(|e| {
         ether_data::log::log_line(&format!("git: GitHub gave no new GitHub App: {e}"));
         Note::Github
     })?;
@@ -552,7 +564,7 @@ async fn take_app(app: &App, code: &str) -> Result<(String, String), Note> {
         Note::Github
     };
     let app_id = made.id.to_string();
-    let page = app_page(&app.git_hosts, &made.slug, made.html_url.as_deref())
+    let page = app_page(&creds.git_hosts, &made.slug, made.html_url.as_deref())
         .ok_or_else(|| unusable("a name that is not usable"))?;
     AppKey::from_pem(&app_id, &made.pem).map_err(|_| unusable("a key that is not usable"))?;
     let now = now_ms();
@@ -588,7 +600,12 @@ async fn take_app(app: &App, code: &str) -> Result<(String, String), Note> {
     ];
     let mut tries = 0;
     loop {
-        match app.spaces.write(DEPLOYMENT, batch(cmds.clone())).await {
+        match creds
+            .core
+            .spaces
+            .write(DEPLOYMENT, batch(cmds.clone()))
+            .await
+        {
             Ok(_) => return Ok((conn.id, page)),
             Err(SpaceError::Unavailable(_)) if tries < STORE_TRIES => {
                 tries += 1;
@@ -657,26 +674,26 @@ pub struct AppInstalled {
 /// the web client with `github_app`.
 #[utoipa::path(get, path = "/git/github-app/installed", tag = "git", params(AppInstalled),
     responses((status = 303, description = "To the web client with `github_app`")))]
-async fn installed(State(app): S, jar: CookieJar, Query(q): Query<AppInstalled>) -> Response {
+async fn installed(State(conns): S, jar: CookieJar, Query(q): Query<AppInstalled>) -> Response {
     // Installed from GitHub's own pages, not from a step of Ether: nothing
     // says who asks, so nothing changes here.
     if q.state.as_deref().unwrap_or_default().is_empty() {
-        return to_web(&app, false, Note::Refresh);
+        return to_web(&conns.creds.core, false, Note::Refresh);
     }
     let kind = GithubAppStepKind::Install;
-    match take_step(&app, &jar, q.state.as_deref(), kind).await {
+    match take_step(&conns, &jar, q.state.as_deref(), kind).await {
         Ok(step) => {
-            let note = keep_installation(&app, &step, &q)
+            let note = keep_installation(&conns.creds, &step, &q)
                 .await
                 .unwrap_or_else(|n| n);
-            to_web(&app, step.first_run, note)
+            to_web(&conns.creds.core, step.first_run, note)
         }
-        Err((first_run, n)) => to_web(&app, first_run, n),
+        Err((first_run, n)) => to_web(&conns.creds.core, first_run, n),
     }
 }
 
 async fn keep_installation(
-    app: &App,
+    creds: &Credentials,
     step: &GithubAppStep,
     q: &AppInstalled,
 ) -> Result<Note, Note> {
@@ -688,7 +705,8 @@ async fn keep_installation(
         .as_deref()
         .and_then(|i| i.parse().ok())
         .ok_or(Note::Github)?;
-    let conn = app
+    let conn = creds
+        .core
         .spaces
         .get::<GitConn>(DEPLOYMENT, step.connection.as_deref().unwrap_or_default())
         .await?
@@ -699,7 +717,7 @@ async fn keep_installation(
         Note::Github
     };
     // GitHub answers the app only for its own installations.
-    let owner = as_app(app, &conn)
+    let owner = as_app(creds, &conn)
         .await
         .map_err(said)?
         .installation(id)
@@ -708,8 +726,8 @@ async fn keep_installation(
     let mut owners = conn.owners.clone().unwrap_or_default();
     owners.retain(|o| !o.name.eq_ignore_ascii_case(&owner.name));
     owners.push(owner);
-    crate::connections::keep_owners(app, &conn, owners).await?;
-    app.problems.wake();
+    keep_owners(&creds.core, &conn, owners).await?;
+    creds.refusals.wake();
     Ok(Note::Installed)
 }
 

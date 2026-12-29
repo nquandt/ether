@@ -13,13 +13,9 @@
 //! - **It closes by itself.** When the cause is gone, or the person can no
 //!   longer correct it, the item closes.
 //!
-//! What a service refuses is known only when it is used. Each node hears the
-//! answers of its own calls ([`Ear`]) and keeps the last refusal as a
-//! [`Fault`] in the deployment space. A new credential (its secret is newer
-//! than the refusal) or a good answer ends it.
+//! Which credentials a service refused is in [`ether_identity::refusals`].
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -33,25 +29,13 @@ use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{
     Agent, Backend, BackendKind, GitAuth, GitConn, GitHost, InboxItem, InboxKind, Person,
-    PrivateFeed, ProblemAbout, ProblemCause, Secret, obj,
+    PrivateFeed, ProblemAbout, ProblemCause, obj,
 };
 use ether_data::util::{key_id, now_ms};
+use ether_identity::refusals::{Fault, Refusals, faulty, keep};
 
 /// How often the leader looks for problems when nothing woke it.
 pub const LOOK_EVERY: Duration = Duration::from_secs(15);
-
-/// The same answer of a service is kept again after this time: another node
-/// can have kept the opposite, or stored a new credential, in the meantime.
-const KNOWN_FOR_MS: u64 = 60_000;
-
-/// The last refusal of a connection's credential (kind `fault`), by the ID
-/// of the connection. No secret and no text of the service.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Fault {
-    pub id: String,
-    pub at: u64,
-}
-obj!(Fault, "fault", sort: at);
 
 /// A problem that is open now, and its Inbox items.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,129 +49,6 @@ pub struct OpenProblem {
     pub items: Vec<(String, String)>,
 }
 obj!(OpenProblem, "openproblem", sort: since);
-
-// ---- What the services answer ----
-
-struct Heard {
-    good: bool,
-    at: u64,
-    /// It is in the store.
-    kept: bool,
-}
-
-/// What this node heard about the credentials of the connections.
-#[derive(Default)]
-pub struct Ctl {
-    heard: Mutex<HashMap<String, Heard>>,
-    wake: tokio::sync::Notify,
-    /// One look at a time.
-    looking: tokio::sync::Mutex<()>,
-}
-
-impl Ctl {
-    /// Looks for problems at once.
-    pub fn wake(&self) {
-        self.wake.notify_one();
-    }
-
-    /// The service took (`good`) or refused the credential of `subject`.
-    pub fn hear(&self, subject: &str, good: bool, at: u64) {
-        let mut heard = self.heard.lock().expect("lock");
-        let known = heard
-            .get(subject)
-            .is_some_and(|h| h.good == good && at < h.at + KNOWN_FOR_MS);
-        if known {
-            return;
-        }
-        let new = Heard {
-            good,
-            at,
-            kept: false,
-        };
-        heard.insert(subject.into(), new);
-        drop(heard);
-        self.wake();
-    }
-
-    /// `subject` has a new credential: what was heard is about the old one.
-    pub fn renewed(&self, subject: &str) {
-        self.heard.lock().expect("lock").remove(subject);
-        self.wake();
-    }
-
-    /// Waits until something woke the look, since the last time.
-    pub async fn woken(&self) {
-        self.wake.notified().await;
-    }
-
-    fn not_kept(&self) -> Vec<(String, bool, u64)> {
-        let heard = self.heard.lock().expect("lock");
-        heard
-            .iter()
-            .filter(|(_, h)| !h.kept)
-            .map(|(k, h)| (k.clone(), h.good, h.at))
-            .collect()
-    }
-
-    fn kept(&self, subject: &str, at: u64) {
-        if let Some(h) = self.heard.lock().expect("lock").get_mut(subject)
-            && h.at == at
-        {
-            h.kept = true;
-        }
-    }
-}
-
-/// Hears the answers of the calls with one connection's credential.
-#[derive(Clone)]
-pub struct Ear {
-    ctl: Arc<Ctl>,
-    subject: String,
-}
-
-impl Ear {
-    pub fn new(app: &App, subject: &str) -> Self {
-        Ear {
-            ctl: app.problems.clone(),
-            subject: subject.into(),
-        }
-    }
-
-    /// For a client of a Git host.
-    pub fn hears(self) -> ether_git::hosts::Ear {
-        Arc::new(move |status| self.status(status))
-    }
-
-    /// The status of an answer. Only 401 says that the credential itself is
-    /// refused; a 403 or a 404 is about what it may do.
-    pub fn status(&self, status: u16) {
-        match status {
-            401 => self.ctl.hear(&self.subject, false, now_ms()),
-            200..300 => self.ctl.hear(&self.subject, true, now_ms()),
-            _ => {}
-        }
-    }
-}
-
-/// Keeps what this node heard, so the leader sees it.
-pub async fn keep(core: &Core, ctl: &Ctl) -> Res<()> {
-    for (subject, good, at) in ctl.not_kept() {
-        let old = core.spaces.get::<Fault>(DEPLOYMENT, &subject).await?;
-        match (good, old) {
-            (true, Some(_)) => core.spaces.delete::<Fault>(DEPLOYMENT, &subject).await?,
-            (true, None) => {}
-            (false, _) => {
-                let f = Fault {
-                    id: subject.clone(),
-                    at,
-                };
-                core.spaces.put(DEPLOYMENT, &f).await?;
-            }
-        }
-        ctl.kept(&subject, at);
-    }
-    Ok(())
-}
 
 // ---- What is wrong now ----
 
@@ -205,19 +66,10 @@ struct Problem {
     body: String,
 }
 
-/// The credential of `subject` was refused, and it is still the same one.
-async fn faulty(app: &Core, faults: &[Fault], subject: &str) -> Res<bool> {
-    let Some(f) = faults.iter().find(|f| f.id == subject) else {
-        return Ok(false);
-    };
-    let secret = app.spaces.get::<Secret>(DEPLOYMENT, subject).await?;
-    Ok(secret.is_none_or(|s| s.created <= f.at))
-}
-
 /// What `ether-models` asks of the refused keys.
 pub struct ModelKeys {
     pub core: Arc<Core>,
-    pub ctl: Arc<Ctl>,
+    pub refusals: Arc<Refusals>,
 }
 
 impl ether_models::Refusals for ModelKeys {
@@ -229,34 +81,12 @@ impl ether_models::Refusals for ModelKeys {
     }
 
     fn renewed(&self, id: &str) {
-        self.ctl.renewed(id);
+        self.refusals.renewed(id);
     }
 
     fn removed(&self) {
-        self.ctl.wake();
+        self.refusals.wake();
     }
-}
-
-/// The connection whose refused credential `new` replaces: the same account
-/// of the same person on the same host. The caller keeps its ID, so the
-/// problem closes and nothing points to a dead connection.
-pub async fn replaced_git(app: &Core, new: &GitConn) -> Res<Option<String>> {
-    let faults = app.spaces.list::<Fault>(DEPLOYMENT, None).await?;
-    for c in app.spaces.list::<GitConn>(DEPLOYMENT, None).await? {
-        let same = (c.host, c.auth, &c.login, &c.org, &c.person, &c.app_id)
-            == (
-                new.host,
-                new.auth,
-                &new.login,
-                &new.org,
-                &new.person,
-                &new.app_id,
-            );
-        if same && faulty(app, &faults, &c.id).await? {
-            return Ok(Some(c.id));
-        }
-    }
-    Ok(None)
 }
 
 fn git_problem(c: &GitConn) -> Problem {
@@ -469,7 +299,7 @@ async fn close(app: &Core, space: &str, id: &str, now: u64) -> Res<()> {
 /// and person, and no open item for a problem that is gone. Only the leader
 /// of the deployment space calls it.
 pub async fn reconcile(app: &App) -> Res<()> {
-    let _one = app.problems.looking.lock().await;
+    let _one = app.problems_look.lock().await;
     let Some(team) = app.deployment().await?.map(|d| d.team_space) else {
         return Ok(());
     };
@@ -587,40 +417,5 @@ pub async fn run(app: Arc<App>, mut stopped: watch::Receiver<bool>) {
         if let Err(e) = work.await {
             app.spaces.log_failed("the problems of the Inbox", &e);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_change_of_the_answer_is_kept_once() {
-        let c = Ctl::default();
-        c.hear("git_1", true, 10);
-        assert_eq!(c.not_kept(), [("git_1".to_string(), true, 10)]);
-        c.kept("git_1", 10);
-        c.hear("git_1", true, 20);
-        assert!(c.not_kept().is_empty(), "good again: nothing new");
-        c.hear("git_1", false, 30);
-        assert_eq!(c.not_kept(), [("git_1".to_string(), false, 30)]);
-        c.hear("git_1", false, 40);
-        c.kept("git_1", 30);
-        assert!(c.not_kept().is_empty(), "refused again: nothing new");
-        c.hear("git_1", true, 50);
-        c.kept("git_1", 50);
-        // Another node can have kept a refusal since.
-        c.hear("git_1", true, 50 + KNOWN_FOR_MS);
-        assert_eq!(c.not_kept().len(), 1);
-    }
-
-    #[test]
-    fn a_new_credential_is_heard_from_the_start() {
-        let c = Ctl::default();
-        c.hear("git_1", false, 10);
-        c.kept("git_1", 10);
-        c.renewed("git_1");
-        c.hear("git_1", false, 20);
-        assert_eq!(c.not_kept(), [("git_1".to_string(), false, 20)]);
     }
 }

@@ -1,10 +1,9 @@
 //! New issues, work items and PRs from authors who are not trusted (see
-//! [`crate::authors`]). A trigger starts nothing for them. They wait on the
+//! [`ether_identity::authors`]). A trigger starts nothing for them. They wait on the
 //! project's page: a person of the project starts one by hand or dismisses
 //! it. The Inbox gets one line per project, however many wait.
 
 use crate::app::*;
-use crate::authors::as_data;
 use crate::triggers::{Fired, PAUSE_LIMIT_MS, event_line, fire, repo_of, thread_id};
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
@@ -12,6 +11,7 @@ use ether_data::model::Cmd;
 use ether_data::types::*;
 use ether_data::util::{clip, iso_of, key_id};
 use ether_git::events::{Author, HostEvent, one_line};
+use ether_identity::authors::as_data;
 
 /// So many checked items wait per project; the oldest leave first.
 pub const MAX_OPEN: usize = 100;

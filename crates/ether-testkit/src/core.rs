@@ -10,7 +10,7 @@ use ether_bucket::Bucket;
 use ether_core::Core;
 use ether_core::facts::wall_clock;
 use ether_core::people::SESSION_COOKIE;
-use ether_core::spaces::Spaces;
+use ether_core::spaces::{SHIP_GROUP, Spaces};
 use ether_data::model::{DEFAULT_SPACE, DEPLOYMENT};
 use ether_data::types::Person;
 use ether_lease::{MemStore, Role};
@@ -61,6 +61,17 @@ pub async fn core(name: &str) -> TestCore {
 /// the ship loop. There is no lease and no wait to group writes, because one
 /// node leads and a test writes one thing at a time.
 pub async fn core_on(name: &str, bucket: Bucket) -> TestCore {
+    start(name, bucket, Duration::ZERO).await
+}
+
+/// [`core()`] that groups writes as a real node does. For a test of what happens
+/// while a write waits for its ship: with no wait, two requests at the same time
+/// can miss each other, and a mistake goes unseen.
+pub async fn core_grouped(name: &str) -> TestCore {
+    start(name, Bucket::Memory(MemStore::new()), SHIP_GROUP).await
+}
+
+async fn start(name: &str, bucket: Bucket, group: Duration) -> TestCore {
     let dir = TempDir::new().expect("a temp folder");
     let data_dir = dir.path().join("node");
     let member = membership(&OwnerKey::generate(), &data_dir, "dep-test", name);
@@ -78,7 +89,7 @@ pub async fn core_on(name: &str, bucket: Bucket) -> TestCore {
     let (want, wanted) = mpsc::unbounded_channel();
     spaces.on_want(want);
     tokio::spawn(lead(spaces.clone(), wanted, epoch, stopped.clone()));
-    tokio::spawn(spaces.clone().ship_loop(Duration::ZERO, stopped.clone()));
+    tokio::spawn(spaces.clone().ship_loop(group, stopped.clone()));
     for space in [DEPLOYMENT, DEFAULT_SPACE] {
         spaces.set_role(space, Role::Leader { epoch }).await;
         assert!(spaces.leads(space), "{name} does not lead {space}");

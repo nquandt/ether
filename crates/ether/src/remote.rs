@@ -95,7 +95,7 @@ pub struct RemoteSpec {
     pub space: String,
     pub run: String,
     pub epoch: u64,
-    /// Who the sandbox acts as ([`crate::identity::label`]): a label, never
+    /// Who the sandbox acts as ([`ether_identity::sandbox::label`]): a label, never
     /// a credential.
     pub identity: String,
     /// The node's sandbox listener (the gateway listener), as the sandbox's
