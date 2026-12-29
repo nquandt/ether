@@ -94,8 +94,12 @@ impl World {
     /// A member of the deployment that is only the caller of `to`: it takes
     /// no lease and serves nothing.
     async fn caller(&self, name: &str, to: &Node) -> Mesh {
+        self.caller_with(name, Spaces::All, to).await
+    }
+
+    async fn caller_with(&self, name: &str, spaces: Spaces, to: &Node) -> Mesh {
         let dir = self.tmp.path().join(name);
-        let member = self.member(&dir, name, Spaces::All);
+        let member = self.member(&dir, name, spaces);
         let cfg = MeshConfig {
             data_dir: dir,
             network: Network::Direct,
@@ -508,6 +512,59 @@ async fn a_proof_counts_as_the_cookie_does() {
     assert_eq!(head["status"], 200, "{head}");
     assert_eq!(body["person"]["id"], json!(sam_id));
     peer.shutdown().await;
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forwarded_request_runs_only_for_the_space_that_it_names() {
+    let w = World::new();
+    let node = w.start("gate-space").await;
+    let http = http();
+    let (sam, _) = owner(&at(&http, &node), &node, "Sam").await;
+    for space in [DEPLOYMENT, "default"] {
+        assert!(node.app().spaces.leads(space), "{space}");
+    }
+    let all = w.caller("gate-space-all", &node).await;
+    let only = Spaces::Only(vec!["other".into()]);
+    let some = w.caller_with("gate-space-some", only, &node).await;
+
+    let files = "/s/default/threads/none/files";
+    let table = [
+        // As a node sends them.
+        (&all, "default", files, false),
+        (
+            &all,
+            "default",
+            "/s/default/threads/none/files?a=/me",
+            false,
+        ),
+        (&all, DEPLOYMENT, "/me", false),
+        (&some, DEPLOYMENT, "/me", false),
+        (&some, DEPLOYMENT, "/me?a=1", false),
+        (&some, DEPLOYMENT, "/speech", false),
+        (&some, DEPLOYMENT, "/speech/dictations/none?a=1", false),
+        (&some, DEPLOYMENT, "/typing", false),
+        // Another space, or none.
+        (&all, DEPLOYMENT, files, true),
+        (&all, "default", "/me", true),
+        (&some, DEPLOYMENT, files, true),
+        (&some, DEPLOYMENT, "/s/default/local", true),
+        (&some, DEPLOYMENT, "/me/devices", true),
+        (&some, DEPLOYMENT, "/version", true),
+    ];
+    let mut wrong = Vec::new();
+    for (from, space, uri, moved) in table {
+        let mut env = get_me(json!(sam), json!([]));
+        env["space"] = json!(space);
+        env["uri"] = json!(uri);
+        let (head, _) = forward(from, &node, env).await;
+        if head["moved"] != moved {
+            wrong.push(format!("{} {space} {uri}: {head}", from.name()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    all.shutdown().await;
+    some.shutdown().await;
     node.stop().await;
 }
 

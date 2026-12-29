@@ -89,9 +89,8 @@ fn to_leader(method: &Method, path: &str) -> Option<(String, Option<&'static str
 }
 
 /// Whether a request that another node sent here runs here, whoever leads.
-fn takes(method: &str, uri: &str) -> bool {
-    let runs = method.parse().ok().and_then(|m| rule_of(&m, uri));
-    matches!(runs, Some(Runs::Asked | Runs::Chosen(_)))
+fn takes(method: &Method, path: &str) -> bool {
+    matches!(rule_of(method, path), Some(Runs::Asked | Runs::Chosen(_)))
 }
 
 fn unavailable(msg: impl Into<String>) -> Response {
@@ -336,13 +335,19 @@ impl Leader {
         let Some(proof) = env.proof else {
             return Ok(moved());
         };
-        // Some requests are for this node, whoever leads.
-        let here = takes(&env.method, &env.uri);
-        if !here && !self.app.spaces.leads(&env.space) {
+        let method: Method = env.method.parse().map_err(|_| "a bad method")?;
+        let path = env.uri.split('?').next().unwrap_or_default();
+        // Some requests are for this node, whoever leads. Each other one is for
+        // the leader of the space that its path has: the checks above were for
+        // the space that the message names, so the two must be the same.
+        let ours = || {
+            self.app.spaces.leads(&env.space) && target(&method, path).as_ref() == Some(&env.space)
+        };
+        if !takes(&method, path) && !ours() {
             return Ok(moved());
         }
         let mut req = Request::builder()
-            .method(env.method.as_str())
+            .method(method)
             .uri(format!("/api/v1{}", env.uri));
         for (n, v) in &env.headers {
             if !hop(&n.to_ascii_lowercase()) {
@@ -515,7 +520,7 @@ mod tests {
             (_, Some((space, None))) => space,
             (_, None) => "here".into(),
         };
-        if takes(method.as_str(), path) {
+        if takes(&method, path) {
             format!("{to}, asked")
         } else {
             to
