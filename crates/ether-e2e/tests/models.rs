@@ -1,14 +1,22 @@
-//! Azure OpenAI with the node's managed identity, direct to Foundry and
-//! through an Azure AI Gateway, against a fake Azure on loopback
-//! (support/fake_azure.rs). The scheduled run of a project with the real Pi
-//! is in githost.rs.
+//! The model calls of a run through the gateway of a node: Azure OpenAI with
+//! the managed identity of the node, a service that limits its calls, and a
+//! personal login to GitHub Copilot. The services are fakes on loopback. What
+//! needs no run is in the tests of `ether-models`, and the scheduled run of a
+//! project on Azure with the real Pi is in githost.rs.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::time::Duration;
 
 use ether::Node;
 use ether::gateway::{self, Route, RunAudit};
 use ether_config::config::GatewayLimits;
 use ether_data::types::{ActsAs, Backend, GatewayCall};
-use ether_mesh::node_id;
-use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
+use ether_git::device_flow::SignInState;
+use ether_models::copilot::CopilotHosts;
+use ether_models::testing::{GitHub, TOKEN_LIFE_MS, has_copilot_headers};
+use ether_testkit::{Client, GUARD, membership};
+use ether_trust::{ManualWall, OwnerKey};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -20,74 +28,28 @@ const T0: u64 = 1_800_000_000;
 const COGNITIVE: &str = "https://cognitiveservices.azure.com";
 const AI_GATEWAY: &str = "https://ai.gateway.azure.com";
 
-struct Client {
-    http: reqwest::Client,
-    base: String,
-    cookie: Option<String>,
-}
-
-impl Client {
-    fn new(node: &Node) -> Self {
-        Client {
-            http: reqwest::Client::new(),
-            base: format!("http://{}", node.http()),
-            cookie: None,
-        }
-    }
-
-    async fn send(&mut self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
-        let url = format!("{}/api/v1{path}", self.base);
-        let mut req = self.http.request(method.parse().unwrap(), url);
-        if let Some(c) = &self.cookie {
-            req = req.header("cookie", c);
-        }
-        let resp = req.json(&body).send().await.unwrap();
-        if let Some(c) = resp.headers().get("set-cookie") {
-            let c = c.to_str().unwrap();
-            self.cookie = Some(c.split(';').next().unwrap().to_string());
-        }
-        let status = resp.status();
-        let text = resp.text().await.unwrap();
-        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
-    }
-
-    async fn ok(&mut self, method: &str, path: &str, body: Value) -> Value {
-        let (s, v) = self.send(method, path, body).await;
-        assert!(s.is_success(), "{method} {path}: {s} {v}");
-        v
-    }
-
-    /// The message of a refused POST /backends.
-    async fn refused(&mut self, body: Value) -> String {
-        let (s, v) = self.send("POST", "/backends", body.clone()).await;
-        assert!(s.is_client_error(), "{body}: {s} {v}");
-        v.to_string()
-    }
-}
-
-async fn start(tmp: &TempDir) -> (Node, Client) {
-    let owner = OwnerKey::generate();
-    let trust = TrustRoot {
-        deployment: "dep-1".into(),
-        owners: vec![owner.id()],
-    };
+/// A node with no place for a run, its owner, and the ID of the owner.
+async fn start(tmp: &TempDir, copilot: CopilotHosts) -> (Node, Client, String) {
     let dir = tmp.path().join("node-1");
-    let id = node_id(&dir).unwrap().to_string();
-    let body = CertBody::new("dep-1", &id, "node-1", Spaces::All, T0);
-    let member = Membership {
-        trust,
-        cert: owner.certify(&body),
-    };
+    let member = membership(&OwnerKey::generate(), &dir, "dep-1", "node-1");
     let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
+    cfg.copilot_hosts = copilot;
     let node = Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await
         .expect("node starts");
-    let mut ana = Client::new(&node);
     let (code, _) = node.app().new_claim(true).await.unwrap();
-    ana.ok("POST", "/claim", json!({"code": code, "name": "Ana"}))
-        .await;
-    (node, ana)
+    let (ana, id) = claim(&node, json!(code), "Ana").await;
+    (node, ana, id)
+}
+
+/// A person who comes in with a code, and their ID.
+async fn claim(node: &Node, code: Value, name: &str) -> (Client, String) {
+    let mut c = Client::new(&format!("http://{}/api/v1", node.http()));
+    let body = json!({"code": code, "name": name});
+    let me = c.ok("POST", "/claim", Some(body)).await;
+    let id = me["id"].as_str().unwrap().to_string();
+    (c, id)
 }
 
 fn direct(model: &str) -> Value {
@@ -108,143 +70,13 @@ fn route(b: Value) -> Route {
     route
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_owner_connects_a_shared_azure_model_without_a_key() {
-    let tmp = TempDir::new().unwrap();
-    let (node, mut ana) = start(&tmp).await;
-    let az =
-        Azure::start(|e, id, now, url| node.app().azure_models.set_fake(e, id, now, url)).await;
-
-    // Direct to Foundry: the name is a known one, so there is no choice.
-    let mut b = direct("gpt-6-luna");
-    b["catalog"] = json!({});
-    let b = ana.ok("POST", "/backends", b).await;
-    assert_eq!(b["base_url"], format!("{FOUNDRY}/openai/v1"));
-    assert_eq!(b["azure"], "foundry");
-    assert_eq!(b["catalog"], json!({"gpt-6-luna": "gpt-6-luna"}));
-    assert_eq!(
-        (&b["has_secret"], &b["person"]),
-        (&json!(false), &Value::Null)
-    );
-    assert_eq!(az.asked(), [COGNITIVE]);
-
-    // Through the gateway, with an alias and the full URL of its catalog.
-    let mut g = through_gateway("support/assistant");
-    g["base_url"] = format!("{GATEWAY}/default/models/openai/v1/responses").into();
-    let g = ana.ok("POST", "/backends", g).await;
-    assert_eq!(g["base_url"], format!("{GATEWAY}/default/models/openai/v1"));
-    assert_eq!(g["azure"], "ai_gateway");
-    assert_eq!(g["catalog"], json!({"support/assistant": "gpt-6-luna"}));
-    assert_eq!(az.asked(), [COGNITIVE, AI_GATEWAY]);
-
-    // Refused before any call to Azure.
-    let calls = az.calls().len();
-    assert_eq!(calls, 2);
-    let with = |k: &str, v: Value| {
-        let mut b = direct("fast");
-        b[k] = v;
-        b
-    };
-    for (body, why) in [
-        (with("azure", Value::Null), "choose the connection"),
-        (with("base_url", Value::Null), "not a URL"),
-        (
-            with("base_url", json!(GATEWAY)),
-            "Azure AI Gateway, not of a Foundry",
-        ),
-        (
-            with("base_url", json!("https://evil.example.com")),
-            "not the address of a Foundry",
-        ),
-        (
-            with("azure", json!("ai_gateway")),
-            "Foundry resource, not of an Azure AI Gateway",
-        ),
-        (with("secret", json!("sk-1")), "takes no API key"),
-        (with("personal", json!(true)), "a model of your own"),
-        (
-            with("catalog", json!({})),
-            "choose which Azure OpenAI model fast is",
-        ),
-        (with("catalog", json!({"fast": "claude-9"})), "choose which"),
-        (with("default_model", json!("")), "deployment name"),
-    ] {
-        let said = ana.refused(body.clone()).await;
-        assert!(said.contains(why), "{body}: {said}");
-    }
-    let inv = ana.ok("POST", "/invites", Value::Null).await;
-    let mut ben = Client::new(&node);
-    ben.ok(
-        "POST",
-        "/claim",
-        json!({"code": inv["code"], "name": "Ben"}),
-    )
-    .await;
-    let said = ben.refused(direct("fast")).await;
-    assert!(said.contains("only an owner"), "{said}");
-    assert_eq!(az.calls().len(), calls);
-
-    // The answers of Azure say what to do.
-    for (body, why) in [
-        (direct("nope"), vec!["(404)", "Check the deployment name"]),
-        (
-            direct("denied"),
-            vec!["(403)", "data action", "Cognitive Services OpenAI User"],
-        ),
-        (
-            through_gateway("denied"),
-            vec!["(403)", "AI Gateway Models User"],
-        ),
-        (
-            through_gateway("nope"),
-            vec!["(404)", "lists the Responses API"],
-        ),
-        (direct("broken"), vec!["(500)", "The backend failed."]),
-        (direct("moved"), vec!["redirect (307)"]),
-    ] {
-        let said = ana.refused(body.clone()).await;
-        for w in why {
-            assert!(said.contains(w), "{body}: {said}");
-        }
-        assert!(!said.contains("az-token"), "{said}");
-    }
-    // The gateway's failures never became a direct call.
-    let paths: Vec<String> = az.calls()[calls..].iter().map(|c| c.path.clone()).collect();
-    let (f, g) = (
-        "/openai/v1/responses",
-        "/default/models/openai/v1/responses",
-    );
-    assert_eq!(paths, [f, f, g, g, f, f]);
-
-    // Nothing of a refused one is kept.
-    let list = ana.ok("GET", "/backends", Value::Null).await;
-    assert_eq!(list.as_array().unwrap().len(), 2);
-    let known = ana.ok("GET", "/azure-models", Value::Null).await;
-    assert!(known.as_array().unwrap().contains(&json!("gpt-6-luna")));
-    node.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_node_with_no_managed_identity_says_so() {
-    let tmp = TempDir::new().unwrap();
-    let (node, mut ana) = start(&tmp).await;
-    let az =
-        Azure::start(|e, id, now, url| node.app().azure_models.set_fake(e, id, now, url)).await;
-    az.state.lock().unwrap().no_identity = true;
-    let said = ana.refused(direct("gpt-6-luna")).await;
-    assert!(said.contains("no Azure token"), "{said}");
-    assert!(said.contains("Identity not found"), "{said}");
-    assert!(az.calls().is_empty());
-    node.stop().await;
-}
-
 /// The gateway route of a run, for both connections.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_reaches_azure_with_the_token_of_the_node() {
     let tmp = TempDir::new().unwrap();
-    let (node, mut ana) = start(&tmp).await;
-    let az =
-        Azure::start(|e, id, now, url| node.app().azure_models.set_fake(e, id, now, url)).await;
+    let (node, mut ana, _) = start(&tmp, CopilotHosts::default()).await;
+    let azure = &node.app().models.azure;
+    let az = Azure::start(|e, id, now, url| azure.set_fake(e, id, now, url)).await;
     let http = reqwest::Client::new();
     for (body, model, audience, path) in [
         (direct("fast"), "fast", COGNITIVE, "/openai/v1/responses"),
@@ -255,7 +87,7 @@ async fn a_run_reaches_azure_with_the_token_of_the_node() {
             "/default/models/openai/v1/responses",
         ),
     ] {
-        let mut b = ana.ok("POST", "/backends", body).await;
+        let mut b = ana.ok("POST", "/backends", Some(body)).await;
         for name in ["broken", "moved", "refused"] {
             b["models"].as_array_mut().unwrap().push(json!(name));
         }
@@ -372,7 +204,7 @@ async fn a_run_reaches_azure_with_the_token_of_the_node() {
     }
 
     // A stored endpoint of another host gets no token.
-    let mut b = ana.ok("GET", "/backends", Value::Null).await[0].clone();
+    let mut b = ana.ok("GET", "/backends", None).await[0].clone();
     b["base_url"] = "https://evil.example.com/openai/v1".into();
     let b: Backend = serde_json::from_value(b).unwrap();
     let agent = ActsAs::Agent { agent: "a".into() };
@@ -385,9 +217,9 @@ async fn a_run_reaches_azure_with_the_token_of_the_node() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_over_the_rate_limit_waits_and_goes_again() {
     let tmp = TempDir::new().unwrap();
-    let (node, mut ana) = start(&tmp).await;
-    let az =
-        Azure::start(|e, id, now, url| node.app().azure_models.set_fake(e, id, now, url)).await;
+    let (node, mut ana, _) = start(&tmp, CopilotHosts::default()).await;
+    let azure = &node.app().models.azure;
+    let az = Azure::start(|e, id, now, url| azure.set_fake(e, id, now, url)).await;
     let audit = |run: &str| RunAudit {
         app: node.app().clone(),
         space: "default".into(),
@@ -401,7 +233,9 @@ async fn a_call_over_the_rate_limit_waits_and_goes_again() {
             .send()
     };
     let limits = GatewayLimits::default();
-    let backend = ana.ok("POST", "/backends", direct("gpt-6-luna")).await;
+    let backend = ana
+        .ok("POST", "/backends", Some(direct("gpt-6-luna")))
+        .await;
     let before = az.calls().len();
     for t in ["limit-a", "limit-b", "limit-c"] {
         gateway::open_run(t, route(backend.clone()), limits, audit(t));
@@ -464,5 +298,172 @@ async fn a_call_over_the_rate_limit_waits_and_goes_again() {
     });
     assert_eq!(r.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(az.calls().len(), calls + 1);
+    node.stop().await;
+}
+
+// ---- GitHub Copilot ----
+
+/// One chat call through the gateway with a run token.
+async fn chat_call(base: &str, token: &str, last_role: &str) -> (StatusCode, String) {
+    let mut messages = vec![json!({"role": "user", "content": "Hello"})];
+    if last_role == "tool" {
+        messages.push(json!({"role": "assistant", "content": null,
+            "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]}));
+        messages.push(json!({"role": "tool", "tool_call_id": "t1", "content": "ok"}));
+    }
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/gw/{token}/chat/completions"))
+        .header("authorization", "Bearer the-run-token-not-a-credential")
+        .json(&json!({"model": "gemini-3.8-flash", "messages": messages}))
+        .send()
+        .await
+        .unwrap();
+    (resp.status(), resp.text().await.unwrap())
+}
+
+/// The login is the person's own: a run of another person or of an agent never
+/// has it. The gateway sends the Copilot token, and gets a new one in time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_signs_in_to_copilot_and_only_their_runs_use_it() {
+    /// When the clock of the tokens starts, in ms.
+    const T0_MS: u64 = T0 * 1000;
+    let github = GitHub::start(T0_MS).await;
+    let tmp = TempDir::new().unwrap();
+    let (node, mut ana, ana_id) = start(&tmp, github.hosts()).await;
+    let app = node.app().clone();
+    let copilot = &app.models.copilot;
+    let clock = Arc::new(AtomicU64::new(T0_MS));
+    let now = clock.clone();
+    copilot.set_clock(move || now.load(SeqCst));
+    copilot.set_poll_unit(Duration::ZERO);
+    let gw = format!("http://{}", node.gateway());
+    let inv = ana.ok("POST", "/invites", None).await;
+    let (mut ben, ben_id) = claim(&node, inv["code"].clone(), "Ben").await;
+    // Ben lets this node hold his personal space.
+    ben.ok("PUT", &format!("/me/space-nodes/{}", app.node_id), None)
+        .await;
+    node.sync_people().await.unwrap();
+
+    ana.ok("POST", "/copilot/sign-in", None).await;
+    let mut rx = copilot.watch(&ana_id).expect("a sign-in");
+    let settled = rx.wait_for(|s| s.state != SignInState::Pending);
+    let settled = tokio::time::timeout(GUARD, settled).await;
+    let settled = settled.expect("the sign-in settles").unwrap().clone();
+    assert_eq!(settled.state, SignInState::SignedIn, "{settled:?}");
+    let be_id = settled.backend.unwrap();
+    let to = json!({"default_model": "gemini-3.8-flash"});
+    ana.ok("PATCH", &format!("/backends/{be_id}"), Some(to))
+        .await;
+
+    // ---- Runs: Ana's own runs pick it; Ben's and agents' cannot ----
+    let view = ana
+        .ok("POST", "/threads", Some(json!({"text": "Fix the bug"})))
+        .await;
+    assert_eq!(view["run"]["backend"], be_id.as_str(), "{view}");
+    assert_eq!(view["run"]["model"], "gemini-3.8-flash");
+    let (s, v) = ben
+        .send(
+            "POST",
+            "/threads",
+            Some(json!({"text": "Use Ana's login", "backend": be_id})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["message"].as_str().unwrap().contains("another person"),
+        "{v}"
+    );
+    let (s, v) = ana
+        .send(
+            "POST",
+            "/agents",
+            Some(json!({"name": "Rook", "backend": be_id, "projects": []})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (s, _) = ben
+        .send("DELETE", &format!("/backends/{be_id}"), None)
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    let backend: Backend = app
+        .spaces
+        .get(ether_data::model::DEPLOYMENT, &be_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let secret = app.secret(&be_id).await.unwrap();
+    for other in [
+        ActsAs::Owner {
+            person: ben_id.clone(),
+        },
+        ActsAs::Agent {
+            agent: "ag_1".into(),
+        },
+    ] {
+        assert!(gateway::route_for(&backend, &other, "gemini-3.8-flash", secret.clone()).is_err());
+    }
+
+    // ---- The gateway ----
+    let acts = ActsAs::Owner {
+        person: ana_id.clone(),
+    };
+    let (api, route) =
+        gateway::route_for(&backend, &acts, "gemini-3.8-flash", secret.clone()).unwrap();
+    assert_eq!(api, "openai-completions");
+    assert!(
+        route.secret.is_none(),
+        "the GitHub token is not in the route"
+    );
+    let (api, _) =
+        gateway::route_for(&backend, &acts, "claude-sonnet-4.6", secret.clone()).unwrap();
+    assert_eq!(api, "anthropic-messages");
+    let run_token = "copilot-test-run-token";
+    gateway::open(run_token, route);
+
+    let (s, text) = chat_call(&gw, run_token, "user").await;
+    assert_eq!(s, StatusCode::OK, "{text}");
+    let (s, text) = chat_call(&gw, run_token, "tool").await;
+    assert_eq!(s, StatusCode::OK, "{text}");
+    // The token from the sign-in is still valid: no new exchange.
+    assert_eq!(github.exchanges(), 1);
+    {
+        let chats = github.chats.lock().unwrap();
+        assert_eq!(chats.len(), 2);
+        for (h, body) in chats.iter() {
+            assert_eq!(
+                h["authorization"],
+                "Bearer cop-1;exp=1;proxy-ep=proxy.example.invalid"
+            );
+            assert!(has_copilot_headers(h), "{h:?}");
+            assert_eq!(h["openai-intent"], "conversation-edits");
+            assert_eq!(body["model"], "gemini-3.8-flash");
+        }
+        assert_eq!(chats[0].0["x-initiator"], "user");
+        assert_eq!(chats[1].0["x-initiator"], "agent");
+    }
+
+    // 26 minutes later the token is within 5 minutes of its expiry: the
+    // gateway gets a new one.
+    clock.store(T0_MS + TOKEN_LIFE_MS - 4 * 60 * 1000, SeqCst);
+    let (s, text) = chat_call(&gw, run_token, "user").await;
+    assert_eq!(s, StatusCode::OK, "{text}");
+    assert_eq!(github.exchanges(), 2);
+    assert_eq!(
+        github.chats.lock().unwrap()[2].0["authorization"],
+        "Bearer cop-2;exp=1;proxy-ep=proxy.example.invalid"
+    );
+    let (s, _) = chat_call(&gw, run_token, "user").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(github.exchanges(), 2);
+
+    // ---- Signed out ----
+    let (s, _) = ana.send("DELETE", "/copilot", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(app.secret(&be_id).await.unwrap(), None);
+    let (s, _) = chat_call(&gw, run_token, "user").await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    gateway::close(run_token);
+
     node.stop().await;
 }

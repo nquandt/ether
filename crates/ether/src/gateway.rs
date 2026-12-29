@@ -600,14 +600,14 @@ pub async fn finish(token: &str) {
 }
 
 /// The model endpoints, after the run token, that Pi calls for a backend:
-/// the `api` values that [`shape`] and [`crate::copilot::api_of`] give.
+/// the `api` values that [`shape`] and [`ether_models::copilot::api_of`] give.
 /// `anthropic-messages` is `v1/messages` (with the query `beta=true`),
 /// `openai-completions` is `chat/completions`, `openai-responses` is
 /// `responses`. Pi counts tokens itself and reads no model list.
 pub fn allowed_paths(kind: BackendKind, provider: Option<&str>) -> &'static [&'static str] {
     const MESSAGES: &[&str] = &["v1/messages"];
     const CHAT: &[&str] = &["chat/completions"];
-    const RESPONSES: &[&str] = &[crate::azure_models::RESPONSES];
+    const RESPONSES: &[&str] = &[ether_models::azure::RESPONSES];
     const COPILOT: &[&str] = &["chat/completions", "responses", "v1/messages"];
     match kind {
         BackendKind::Anthropic => MESSAGES,
@@ -734,11 +734,11 @@ pub fn route_for(
         let mode = backend
             .azure
             .ok_or_else(|| format!("{} does not say how it connects to Azure", backend.name))?;
-        crate::azure_models::endpoint(mode, &upstream)?;
+        ether_models::azure::endpoint(mode, &upstream)?;
     }
     let mut secret = secret;
     if backend.kind == BackendKind::GithubCopilot {
-        api = crate::copilot::api_of(model);
+        api = ether_models::copilot::api_of(model);
         secret = None;
     }
     Ok((
@@ -1201,11 +1201,11 @@ async fn ask(
         let Some((mode, models)) = &route.azure else {
             return Err((StatusCode::BAD_GATEWAY, "no Azure connection").into_response());
         };
-        if let Err(e) = crate::azure_models::allowed(models, &body) {
+        if let Err(e) = ether_models::azure::allowed(models, &body) {
             return Err((StatusCode::FORBIDDEN, e).into_response());
         }
         // None of the sandbox's headers: the node sets all of them.
-        let sent = app.azure_models.send(*mode, &route.upstream, body).await;
+        let sent = app.models.azure.send(*mode, &route.upstream, body).await;
         return sent.map_err(|e| {
             eprintln!("gateway: {e}");
             (StatusCode::BAD_GATEWAY, e).into_response()
@@ -1228,7 +1228,7 @@ async fn ask(
                 return Err((StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response());
             }
         };
-        match app.copilot.token(&person, &github_token).await {
+        match app.models.copilot.token(&person, &github_token).await {
             Ok(t) => {
                 upstream = t.api.clone();
                 copilot = Some(t.token);
@@ -1263,7 +1263,7 @@ async fn ask(
         (BackendKind::Openai | BackendKind::OpenaiCompatible, Some(k)) => out.bearer_auth(k),
         (BackendKind::GithubCopilot, _) => {
             let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let mut o = crate::copilot::with_copilot_headers(out)
+            let mut o = ether_models::copilot::with_copilot_headers(out)
                 .bearer_auth(copilot.unwrap_or_default())
                 .header("Openai-Intent", "conversation-edits")
                 .header("X-Initiator", initiator(&v));

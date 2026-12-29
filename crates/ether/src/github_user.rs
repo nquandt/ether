@@ -248,7 +248,7 @@ async fn approved(
 async fn keep(app: &App, person: &str, t: Tokens) -> Result<(String, String), String> {
     let said = |e: SpaceError| e.to_string();
     // An owner removed them while GitHub waited for the code.
-    crate::offboard::still_here(app, person).await?;
+    app.still_here(person).await?;
     let gh = Github::new(&app.git_hosts, &t.access);
     let login = gh
         .login()

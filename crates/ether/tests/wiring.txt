@@ -12,4 +12,5 @@
 
 gate  each route is there and asks for the sign-in, on a follower and a gateway too; the limits of a body
 api   the API file of the web app is current; a node starts, and a thread works from the claim on
+seams what a slice asks of `ether` (a trait) is as the slice says
 cli   the command line signs in and asks a node, also through the local socket
