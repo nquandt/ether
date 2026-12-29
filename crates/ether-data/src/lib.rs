@@ -14,6 +14,7 @@ pub mod parts;
 pub mod recall;
 pub mod sandbox;
 pub mod sandbox_settings;
+pub mod saved_files;
 pub mod start_steps;
 pub mod tool_types;
 pub mod types;

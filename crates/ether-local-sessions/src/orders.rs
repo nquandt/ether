@@ -30,10 +30,6 @@ use crate::calls::IDLE;
 use crate::sessions::{mine, session};
 use crate::{AWAY, BEAT, LocalSessions, S, stream};
 
-/// Why nobody writes in such a thread from the web app now.
-pub const IN_THE_TERMINAL: &str =
-    "this session runs in a terminal: write there, or resume it with `ether chat --resume`";
-
 /// The same for a session that starts with the order: the start takes time.
 const VOID_ASLEEP: Duration = Duration::from_secs(15 * 60);
 
@@ -77,7 +73,7 @@ impl LocalSessions {
     pub fn terminal(&self, thread: &str, l: &LocalSession) -> Result<Terminal<'_>, Fail> {
         let no = |why: &str| Err(Fail::new(StatusCode::CONFLICT, "refused", why));
         if !l.open {
-            return no(IN_THE_TERMINAL);
+            return no(ether_data::parts::IN_THE_TERMINAL);
         }
         if !l.control {
             return no("this session takes nothing from the web app: write in the terminal");

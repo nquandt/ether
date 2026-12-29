@@ -22,10 +22,10 @@ cd "$(dirname "$0")/../.."
 #   use it.
 # - ether-e2e has the tests of the whole node. Nothing depends on it.
 layers='
-base     ether-data ether-core ether-api ether-os ether-lease ether-store ether-bucket ether-trust ether-mesh ether-http ether-runner-protocol
+base     ether-data ether-core ether-api ether-os ether-lease ether-store ether-bucket ether-trust ether-mesh ether-http ether-runs ether-runner-protocol
 adapter  ether-git ether-identity ether-sandbox ether-aca ether-sign-in ether-speech ether-release ether-supervisor ether-usage ether-keys
 testkit  ether-testkit
-slice    ether-connections ether-dictation ether-models ether-notifications ether-feeds ether-local-sessions ether-people ether-problems ether-operations
+slice    ether-audit ether-connections ether-dictation ether-models ether-notifications ether-feeds ether-local-sessions ether-people ether-problems ether-operations
 assembly ether-config ether-nodekit ether-install ether-client ether
 end      ether-e2e
 '

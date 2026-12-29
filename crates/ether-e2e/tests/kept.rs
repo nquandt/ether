@@ -427,7 +427,7 @@ async fn a_kept_sandbox_never_serves_another_person() {
     }))
     .unwrap();
     a.app().spaces.put(DEPLOYMENT, &bob).await.unwrap();
-    let r = ether::runner::start_run(a.app(), &bob, SPACE, &p.thread, None, None)
+    let r = ether_runs::start_run(a.app(), &bob, SPACE, &p.thread, None, None)
         .await
         .unwrap();
     let person = "p-bob".to_string();
@@ -505,7 +505,7 @@ async fn step_files_go_on_with_a_kept_sandbox_but_not_to_another_person() {
     }))
     .unwrap();
     a.app().spaces.put(DEPLOYMENT, &bob).await.unwrap();
-    let r = ether::runner::start_run(a.app(), &bob, SPACE, &p.thread, None, None)
+    let r = ether_runs::start_run(a.app(), &bob, SPACE, &p.thread, None, None)
         .await
         .unwrap();
     let s2 = next_create(&mut creates).await;

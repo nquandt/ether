@@ -1,18 +1,4 @@
-//! The audit view: the records that the gateway of a node keeps of each
-//! model call, Git call and network connection of a run, in one list, newest
-//! first. Owners read the records of the team space; the person who made a
-//! project reads those of that project. The records of a personal space are
-//! in no answer.
-//!
-//! A record has no prompt, no header, no body and no secret; the view also
-//! cuts the query off each path. The leader of a space filters its records
-//! ([`query`]), so a page costs one call of the mesh and not one for each run.
-//!
-//! The records are kept for `audit_days` of the node config: once an hour,
-//! the leader of each space deletes those that are older ([`run`]).
-//!
-//! To add a record kind (a log of tool calls, for example): one row in
-//! [`KINDS`], one `case` in `entry` and one value in [`AuditKind`].
+//! The records of a space in pages and as a file.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,35 +7,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use crate::app::App;
+use crate::CAP_AUDIT;
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
-use ether_data::model::{Cmd, DEPLOYMENT, Query};
+use ether_data::model::{DEPLOYMENT, Query};
 use ether_data::types::*;
 
 use ether_data::audit::*;
 
-/// A leader with this capability answers [`Query::Audit`].
-pub const CAP_AUDIT: &str = "audit/1";
-
-/// How often the leader looks for records that are too old.
-const PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
-
-/// One page of the audit.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-pub struct AuditPage {
-    pub entries: Vec<AuditEntry>,
-    /// Send it as `cursor` for the next page. None: this is the end.
-    pub next: Option<String>,
-    /// Ether deletes a record after this number of days. 0: never.
-    pub keep_days: u32,
-}
-
-// ---- On a node ----
-
 /// Asks the leader of `space`. A leader of an earlier version does not know
 /// the query, so it gets none.
-async fn ask(app: &Core, space: &str, q: Query) -> Res<Found> {
+pub(crate) async fn ask(app: &Core, space: &str, q: Query) -> Res<Found> {
     let leader = app.spaces.leader_or_observed(space).await;
     if !app.spaces.leads(space)
         && let Some(id) = leader.and_then(|l| l.parse().ok())
@@ -73,14 +41,14 @@ async fn ask(app: &Core, space: &str, q: Query) -> Res<Found> {
 }
 
 /// The names for the entries, as they are now.
-pub struct Names {
+pub(crate) struct Names {
     people: BTreeMap<String, String>,
     agents: BTreeMap<String, String>,
     projects: BTreeMap<String, String>,
 }
 
 impl Names {
-    pub async fn read(app: &Core, team: &str) -> Res<Names> {
+    pub(crate) async fn read(app: &Core, team: &str) -> Res<Names> {
         let sp = &app.spaces;
         Ok(Names {
             people: (sp.every::<Person>(DEPLOYMENT, None).await?.into_iter())
@@ -106,7 +74,7 @@ impl Names {
 }
 
 /// A full page of `team` after `cursor`, unless the records end before it.
-pub async fn page(
+pub(crate) async fn page(
     app: &Core,
     team: &str,
     names: &Names,
@@ -128,16 +96,6 @@ pub async fn page(
         if cursor.is_none() || entries.len() >= limit {
             entries.iter_mut().for_each(|e| names.put(e));
             return Ok((entries, cursor));
-        }
-    }
-}
-
-impl AuditPage {
-    pub fn new(app: &App, entries: Vec<AuditEntry>, next: Option<Cursor>) -> AuditPage {
-        AuditPage {
-            entries,
-            next: next.map(|c| c.text()),
-            keep_days: app.audit_days,
         }
     }
 }
@@ -205,7 +163,7 @@ fn csv_line(e: &AuditEntry) -> String {
 
 /// All that `filter` takes, in parts, as they are read. An error ends the
 /// stream as broken, so that a file that is not whole does not look whole.
-pub fn export(
+pub(crate) fn export(
     app: Arc<Core>,
     team: String,
     names: Names,
@@ -252,74 +210,6 @@ pub fn export(
         }
     });
     tokio_stream::wrappers::ReceiverStream::new(rx)
-}
-
-// ---- How long the records stay ----
-
-/// Deletes the records from before `cutoff` in each space that this node
-/// leads. The records of a run that works stay: its limits and its count of
-/// tokens go on from them.
-pub async fn prune(app: &Core, cutoff: u64) -> Res<usize> {
-    let mut gone = 0;
-    for space in app.spaces.leading() {
-        let mut cursor = None;
-        loop {
-            let q = Query::Audit {
-                filter: AuditFilter {
-                    to: Some(cutoff.saturating_sub(1)),
-                    ..Default::default()
-                },
-                cursor,
-                limit: 500,
-                ended: true,
-            };
-            let found = ask(app, &space, q).await?;
-            let kind = |k| KINDS.iter().find(|(_, x)| *x == k).map(|(n, _)| *n);
-            let cmds: Vec<_> = (found.entries.iter())
-                .filter_map(|e| {
-                    Some(Cmd::Delete {
-                        kind: kind(e.kind)?.into(),
-                        id: e.id.clone(),
-                    })
-                })
-                .collect();
-            gone += cmds.len();
-            if !cmds.is_empty() {
-                let cmd = Cmd::Batch {
-                    cmds,
-                    effects: Vec::new(),
-                };
-                app.spaces.write(&space, cmd).await?;
-            }
-            cursor = found.next;
-            if cursor.is_none() {
-                break;
-            }
-        }
-    }
-    Ok(gone)
-}
-
-/// The hourly look of a node.
-pub async fn run(app: Arc<App>, mut stop: tokio::sync::watch::Receiver<bool>) {
-    if app.audit_days == 0 {
-        return;
-    }
-    let keep = u64::from(app.audit_days) * 24 * 3600 * 1000;
-    let mut tick = tokio::time::interval(PRUNE_EVERY);
-    loop {
-        tokio::select! {
-            _ = tick.tick() => {}
-            _ = stop.changed() => return,
-        }
-        tokio::select! {
-            // Boxed: the node's start holds this future on its stack.
-            r = Box::pin(prune(&app, app.now().saturating_sub(keep))) => if let Err(e) = r {
-                app.spaces.log_failed("the old audit records", &e);
-            },
-            _ = stop.changed() => return,
-        }
-    }
 }
 
 #[cfg(test)]

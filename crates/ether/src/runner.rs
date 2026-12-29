@@ -19,16 +19,20 @@ use crate::remote::Remote;
 use crate::throttle::Why as Limit;
 use crate::tools::registry::Who;
 use ether_api::tools::tool_title;
-use ether_core::facts::{Core, refused};
+use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::failure::{FailedTry, Failure};
 use ether_data::model::{Cmd, DEPLOYMENT, Query, merge};
 use ether_data::notice::Notice;
-use ether_data::sandbox_settings::{MoreRoom, SandboxLimits};
+use ether_data::sandbox_settings::SandboxLimits;
 use ether_data::start_steps::{Start, StartState, StartWhat};
 use ether_data::types::*;
 use ether_data::util::{is_seed, key_id, month_of, new_id, now_ms, random_hex, title_of};
 use ether_runner_protocol::{CheckpointRepo, StageSetup};
+use ether_runs::{
+    actor, change_of, diff_cmd, diff_entry, diff_key, diff_repos, finished_of, late_tick,
+    parent_ended, read_late, repos_of, start_fix, stop_parked,
+};
 use ether_sandbox::harness::{Pi, SandboxKind, Spec};
 use ether_sandbox::sandbox::Size;
 
@@ -37,11 +41,6 @@ mod waiting;
 /// The runs that run on the node of `app` now.
 pub fn running_count(app: &App) -> usize {
     app.running.load(Ordering::SeqCst)
-}
-
-/// What a queued run says until a node takes it.
-fn waiting_text(app: &Core) -> &'static str {
-    app.words("Waiting for a free node", "Waiting for a free sandbox")
 }
 
 /// Ether fixes a PR by itself at most this many times.
@@ -59,505 +58,6 @@ pub(crate) fn slug(text: &str) -> String {
 
 // ---- Starting and controlling runs (any node, through the store) ----
 
-/// Why a run with no person starts only in a project that acts as an agent.
-const NO_PERSON: &str = "only a project that acts as an agent starts work with no person";
-
-/// Who a run acts as, its backend and its worker name. With no `starter` the
-/// project itself starts it (a schedule, a trigger, a fix of its PR): only a
-/// project that acts as an agent can.
-pub(crate) async fn actor(
-    app: &Core,
-    starter: Option<&Person>,
-    space: &str,
-    thread: &Thread,
-    backend: Option<String>,
-    model: Option<String>,
-) -> Res<(ActsAs, Backend, String, String)> {
-    if starter.is_some_and(|s| s.inactive || s.removed) {
-        return Err(refused(ether_data::parts::INACTIVE));
-    }
-    let deployment = app.deployment().await?;
-    let is_team = deployment.as_ref().and_then(|d| d.mode) == Some(ether_data::types::Mode::Team);
-    let team = deployment.map(|d| d.team_space).unwrap_or_default();
-    let project = match &thread.project {
-        Some(p) => app.spaces.get::<Project>(&team, p).await?,
-        None => None,
-    };
-    if let Some(p) = &project
-        && let Some(starter) = starter
-        && !p.readable_by(starter)
-    {
-        return Err(refused(format!(
-            "{} is not a member of project {}",
-            starter.name, p.name
-        )));
-    }
-    let backends = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
-    let pick_person_backend = |want: Option<String>, person: &str| {
-        Backend::of_person(&backends, person, is_team, want.as_deref()).map_err(refused)
-    };
-    // The agent that the person chose for the thread comes before the
-    // project's. The rules are the same for both.
-    let acting = project.as_ref().map(|p| match &thread.agent {
-        Some(agent) => ActsAs::Agent {
-            agent: agent.clone(),
-        },
-        None => p.acts_as.clone(),
-    });
-    match acting {
-        Some(ActsAs::Agent { agent }) => {
-            let project = project.as_ref().expect("an agent comes from a project");
-            let a = ether_core::work::agent_of(app, &team, &agent, project).await?;
-            if a.stopped {
-                return Err(refused(format!(
-                    "{} is stopped: start it on its Agent page",
-                    a.name
-                )));
-            }
-            if a.month == month_of(now_ms()) && a.spent_cents >= a.budget_cents {
-                return Err(refused(format!(
-                    "{} used its whole budget for this month",
-                    a.name
-                )));
-            }
-            let be = backends
-                .iter()
-                .find(|b| b.id == a.backend)
-                .cloned()
-                .ok_or_else(|| refused("the agent's model is gone"))?;
-            if be.is_personal() {
-                return Err(refused(
-                    "a personal model is for its person only: give the agent an API key or an endpoint",
-                ));
-            }
-            let model = model.unwrap_or(a.model.clone());
-            Ok((ActsAs::Agent { agent: a.id }, be, model, a.name))
-        }
-        Some(ActsAs::Owner { person }) => {
-            let starter = starter.ok_or_else(|| refused(NO_PERSON))?;
-            if person != starter.id {
-                return Err(refused(
-                    "this project acts as its owner, so only its owner can start runs",
-                ));
-            }
-            let be = pick_person_backend(backend, &person)?;
-            let model = model.unwrap_or(be.default_model.clone());
-            Ok((ActsAs::Owner { person }, be, model, "Assistant".into()))
-        }
-        None => {
-            let starter = starter.ok_or_else(|| refused(NO_PERSON))?;
-            if space != starter.space {
-                return Err(refused("a personal space is for its person only"));
-            }
-            let be = pick_person_backend(backend, &starter.id)?;
-            let model = model.unwrap_or(be.default_model.clone());
-            Ok((
-                ActsAs::Owner {
-                    person: starter.id.clone(),
-                },
-                be,
-                model,
-                "Assistant".into(),
-            ))
-        }
-    }
-}
-
-/// Queues a run for a thread. A node with a free slot takes it.
-pub async fn start_run(
-    app: &Core,
-    starter: &Person,
-    space: &str,
-    thread_id: &str,
-    backend: Option<String>,
-    model: Option<String>,
-) -> Res<Run> {
-    let why = Why::Message;
-    start_run_as(
-        app,
-        Some(starter),
-        space,
-        thread_id,
-        backend,
-        model,
-        None,
-        why,
-    )
-    .await
-}
-
-/// Queues a run with the ID `key` (see [`key_id`]), once: a step that runs
-/// again finds the run of its first run, and starts no second one. With no
-/// `starter`, the project starts it as its agent.
-pub async fn start_run_once(
-    app: &Core,
-    starter: Option<&Person>,
-    space: &str,
-    thread_id: &str,
-    key: String,
-) -> Res<Run> {
-    let why = Why::Message;
-    start_run_as(app, starter, space, thread_id, None, None, Some(key), why).await
-}
-
-/// Starts the run after `run`, which ended, for a message that it did not
-/// read. Everyone who finds such a message gets the same run. None: the
-/// thread has a later run already, which looks for itself.
-pub async fn start_next(app: &Core, person: &Person, run: &Run) -> Res<Option<Run>> {
-    let thread = app.spaces.get::<Thread>(&run.space, &run.thread).await?;
-    if thread.is_none_or(|t| t.run.as_ref() != Some(&run.id)) {
-        return Ok(None);
-    }
-    let key = key_id("run", &[&run.id, "next"]);
-    let (space, id, why) = (&run.space, &run.thread, Why::Late);
-    let once = Some(key.clone());
-    match start_run_as(app, Some(person), space, id, None, None, once, why).await {
-        Ok(r) => Ok(Some(r)),
-        // Another caller saved it at the same moment.
-        Err(e) => match app.spaces.get::<Run>(space, &key).await? {
-            Some(r) => Ok(Some(r)),
-            None => Err(e),
-        },
-    }
-}
-
-/// A message can come after the last look of a run at its thread and before
-/// its end is in the store. No run would read it: the next one starts here.
-/// It reads only the store, so it can run at any time and again.
-pub async fn read_late(app: &Core, space: &str, run: &str) -> Res<Option<Run>> {
-    let Some(run) = app.spaces.get::<Run>(space, run).await? else {
-        return Ok(None);
-    };
-    if run.state != RunState::Done || run.helper.is_some() {
-        return Ok(None);
-    }
-    let q = Query::List {
-        kind: <Message as ether_data::model::Obj>::KIND.into(),
-        parent: Some(run.thread.clone()),
-        after: Some(run.seen_message as i64),
-        limit: Some(50),
-        desc: false,
-    };
-    let said = app.spaces.list_q::<Message>(space, q).await?;
-    let Some(m) = said.iter().find(|m| m.author == AuthorKind::Person) else {
-        return Ok(None);
-    };
-    match app.spaces.get::<Person>(DEPLOYMENT, &m.author_id).await? {
-        Some(p) => start_next(app, &p, &run).await,
-        None => Ok(None),
-    }
-}
-
-/// How long after its end [`late_tick`] looks at a run.
-const LATE: u64 = 60 * 60 * 1000;
-
-/// [`read_late`] for the runs that ended in the last hour, in the spaces that
-/// this node leads: the node of a run can stop just after the run's end.
-pub async fn late_tick(app: &Core, spaces: &[String]) -> Res<()> {
-    let since = now_ms().saturating_sub(LATE);
-    for space in spaces.iter().filter(|s| app.spaces.leads(s)) {
-        let q = Query::List {
-            kind: <Run as ether_data::model::Obj>::KIND.into(),
-            parent: None,
-            after: None,
-            limit: Some(200),
-            desc: true,
-        };
-        for r in app.spaces.list_q::<Run>(space, q).await? {
-            if r.state != RunState::Done || r.updated < since {
-                continue;
-            }
-            match read_late(app, space, &r.id).await {
-                // The person may not start a run there any more.
-                Ok(_) | Err(SpaceError::Refused(_)) => {}
-                Err(e) => return Err(e),
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Opens the PR (or updates the open one) with the changes that the thread
-/// keeps: a run that takes the thread's sandbox, or a new one from the
-/// checkpoint, and ships with no turn of the model.
-pub async fn open_pr(app: &Core, starter: &Person, space: &str, thread_id: &str) -> Res<Run> {
-    let thread = app
-        .spaces
-        .get::<Thread>(space, thread_id)
-        .await?
-        .ok_or_else(|| refused("no such thread"))?;
-    let last = match &thread.run {
-        Some(r) => app.spaces.get::<Run>(space, r).await?,
-        None => None,
-    };
-    let last = last.ok_or_else(|| refused(NOTHING_KEPT))?;
-    if last.state.active() {
-        return Err(refused(
-            "the thread still works: open the PR when it is done, or ask for it in a message",
-        ));
-    }
-    if last.kept.is_none() {
-        return Err(refused(NOTHING_KEPT));
-    }
-    // Two people who press at the same time get the same run.
-    let key = Some(key_id("run", &[&last.id, "open-pr"]));
-    let why = Why::OpenPr;
-    let run = start_run_as(app, Some(starter), space, thread_id, None, None, key, why).await?;
-    // The thread shows who asked, and the agent reads it before its next turn.
-    app.system_message_once(
-        space,
-        thread_id,
-        &key_id("msg", &[&run.id, "open-pr"]),
-        &format!(
-            "{} asked for the PR: Ether ships the changes that the thread kept.",
-            starter.name
-        ),
-    )
-    .await?;
-    Ok(run)
-}
-
-const NOTHING_KEPT: &str = "this thread has no changes that wait for a PR";
-
-/// Whether `person` may start the next run of `thread` now.
-pub(crate) async fn may_start(app: &Core, person: &Person, thread: &Thread) -> Res<()> {
-    actor(app, Some(person), &thread.space, thread, None, None)
-        .await
-        .map(drop)
-}
-
-/// What a run is for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Why {
-    Message,
-    /// A message that the last run did not read (see [`start_next`]).
-    Late,
-    /// A fix that the PR loop asks for: it goes to the PR, whatever the
-    /// project's default is.
-    FixPr,
-    /// Only to ship the kept changes.
-    OpenPr,
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn start_run_as(
-    app: &Core,
-    starter: Option<&Person>,
-    space: &str,
-    thread_id: &str,
-    backend: Option<String>,
-    model: Option<String>,
-    key: Option<String>,
-    why: Why,
-) -> Res<Run> {
-    if is_seed(thread_id) {
-        return Err(refused(
-            "this is a demo thread (seed data): start a new thread to run work",
-        ));
-    }
-    let thread = app
-        .spaces
-        .get::<Thread>(space, thread_id)
-        .await?
-        .ok_or_else(|| refused("no such thread"))?;
-    if thread.imported.is_some() {
-        return Err(refused(ether_data::parts::READ_ONLY));
-    }
-    if thread.local.is_some() {
-        return Err(refused(ether_local_sessions::IN_THE_TERMINAL));
-    }
-    if thread.helper.is_some() {
-        return Err(refused(ether_data::parts::FOR_ITS_PARENT));
-    }
-    if let Some(id) = &key
-        && let Some(r) = app.spaces.get::<Run>(space, id).await?
-    {
-        return Ok(r);
-    }
-    let (acts_as, be, model, worker) = actor(app, starter, space, &thread, backend, model).await?;
-    let team = app
-        .deployment()
-        .await?
-        .map(|d| d.team_space)
-        .unwrap_or_default();
-    let project = match &thread.project {
-        Some(p) => app.spaces.get::<Project>(&team, p).await?,
-        None => None,
-    };
-    if project.as_ref().is_some_and(|p| p.archived.is_some()) {
-        return Err(refused(ether_http::ARCHIVED));
-    }
-    // A later run in the same thread goes on with the same branch and PR.
-    let prev = match &thread.run {
-        Some(r) => app.spaces.get::<Run>(space, r).await?,
-        None => None,
-    };
-    let (repos, finished) = repos_of(project.as_ref(), &thread, prev.as_ref());
-    let now = now_ms();
-    let id = key.clone().unwrap_or_else(|| new_id("run"));
-    let mut run = Run {
-        repos,
-        activity: Some(waiting_text(app).into()),
-        seen_message: prev.as_ref().map(|p| p.seen_message).unwrap_or(0),
-        fix_runs: prev.as_ref().map(|p| p.fix_runs).unwrap_or(0),
-        needs: project
-            .as_ref()
-            .map(|p| p.needs.clone())
-            .unwrap_or_default(),
-        // Best where the sandbox of the thread's last turn still is.
-        prefer_node: crate::kept::holder(app, space, &thread.id, &thread.created_by)
-            .await
-            .or_else(|| project.as_ref().and_then(|p| p.prefer_node.clone())),
-        end_choice: matches!(why, Why::FixPr | Why::OpenPr).then_some(EndChoice {
-            what: WhenDone::OpenPr,
-            reason: None,
-        }),
-        kept: prev.as_ref().and_then(|p| p.kept.clone()),
-        ship_only: why == Why::OpenPr,
-        more_room: prev.as_ref().and_then(|p| p.more_room),
-        // A run with a key is one that Ether starts.
-        starter: starter
-            .filter(|_| why == Why::Late || why == Why::Message && key.is_none())
-            .map(|p| p.id.clone()),
-        ..Run::queued(
-            id,
-            &thread,
-            acts_as,
-            worker.clone(),
-            be.id.clone(),
-            model,
-            now,
-        )
-    };
-    // All in one write: a run that is in the store has its session and the
-    // thread's changes, and its thread shows it.
-    let mut more = vec![ether_data::model::patch_cmd::<Thread>(
-        &thread.id,
-        json!({"run": run.id, "state": ThreadState::Running, "worker": worker, "updated": now}),
-    )];
-    // The next run continues the Pi session of the previous one.
-    if let Some(p) = &prev {
-        let of_prev = |kind: &str| Query::Get {
-            kind: kind.into(),
-            id: p.id.clone(),
-        };
-        let st = app.spaces.query(space, of_prev("runstate")).await?;
-        if !st.is_null() {
-            more.push(Cmd::Put {
-                kind: "runstate".into(),
-                id: run.id.clone(),
-                parent: None,
-                sort: 0,
-                data: json!({"session": st["session"], "from": p.id, "fresh": true,
-                    "files": crate::step_files::carried(&st, &finished)}),
-            });
-        }
-        let diff = app.spaces.query(space, of_prev("diff")).await?;
-        // A repository that left the list keeps its entry.
-        let mut diff = diff_repos(&diff, p);
-        diff.retain(|e| !finished.contains(&diff_key(e)));
-        if !diff.is_empty() {
-            more.push(diff_cmd(&run.id, &diff));
-        }
-    }
-    crate::progress::save_new_run(app, space, &mut run, key.is_some(), more).await?;
-    Ok(run)
-}
-
-/// A later run goes on with the branch and the PR of `prev`: no PR yet, or
-/// one that is open on a branch that is still there.
-pub fn continues_pr(prev: &RunRepo) -> bool {
-    match &prev.pr {
-        None => true,
-        Some(pr) => pr.state == "open" && !pr.branch_deleted,
-    }
-}
-
-/// The repositories of a run that starts: the list of its project, or of its
-/// personal thread. Each goes on from `prev`, the thread's run before. A
-/// merged or closed PR, or a deleted branch, is finished work: that
-/// repository gets a new branch from the base and a new PR. Also the keys of
-/// these, except where the thread keeps changes.
-fn repos_of(
-    project: Option<&Project>,
-    thread: &Thread,
-    prev: Option<&Run>,
-) -> (Vec<RunRepo>, Vec<String>) {
-    let mut list: Vec<RunRepo> = match project {
-        Some(p) => p
-            .repos
-            .iter()
-            .map(|r| RunRepo::new(r.host, &r.name, Some(r.default_branch.clone())))
-            .collect(),
-        None => thread
-            .repos
-            .iter()
-            .map(|r| RunRepo::new(r.host, &r.name, None))
-            .collect(),
-    };
-    let mut finished = Vec::new();
-    let mut new = Vec::new();
-    let mut branch = None;
-    for (i, r) in list.iter_mut().enumerate() {
-        // By its name: two in one list never have the same, and a run of an
-        // older version does not know its host.
-        let old = prev
-            .iter()
-            .flat_map(|p| &p.repos)
-            .find(|o| o.name.eq_ignore_ascii_case(&r.name));
-        match old {
-            Some(o) if continues_pr(o) => {
-                branch = branch.or(o.branch.clone());
-                let mut o = o.clone();
-                o.host = r.host;
-                o.folder = r.folder.clone();
-                o.name = r.name.clone();
-                o.base = o.base.or(r.base.take());
-                if let Some(pr) = &mut o.pr {
-                    pr.host = r.host;
-                    pr.repo = r.name.clone();
-                }
-                *r = o;
-            }
-            // Kept changes are in no PR: they go on also when that PR is
-            // finished.
-            Some(o) if o.kept => {
-                r.changes = o.changes.clone();
-                r.kept = true;
-                r.kept_print = o.kept_print.clone();
-            }
-            Some(_) => finished.push(r.key()),
-            None => new.push(i),
-        }
-    }
-    // One that is new in the list takes the branch name of the others.
-    for i in new {
-        list[i].branch = branch.clone();
-    }
-    (list, finished)
-}
-
-/// The entries of a run's diff object, one for each repository with a saved
-/// change. The one text of an older version is that of the run's one
-/// repository.
-pub fn diff_repos(v: &Value, run: &Run) -> Vec<Value> {
-    if let Some(list) = v["repos"].as_array() {
-        return list.clone();
-    }
-    match (v["text"].as_str(), run.repos.first()) {
-        (Some(text), Some(r)) => vec![diff_entry(r, text, &v["restore"], &v["start"])],
-        _ => Vec::new(),
-    }
-}
-
-/// `text` is the whole change against the base (for people); `restore` is
-/// the change against `start`, the commit that the run started from (for a
-/// resume).
-fn diff_entry(r: &RunRepo, text: &str, restore: &Value, start: &Value) -> Value {
-    json!({"key": r.key(), "host": r.host, "name": r.name, "folder": r.folder,
-           "text": text, "restore": restore, "start": start})
-}
-
 /// The print of a kept change: equal while the change is the same, also when
 /// it moved to another commit (no blob IDs and no line numbers).
 fn kept_print(diff: &str) -> String {
@@ -570,162 +70,6 @@ fn kept_print(diff: &str) -> String {
         }
     }
     data_encoding::HEXLOWER.encode(&h.finalize())
-}
-
-fn diff_key(entry: &Value) -> String {
-    entry["key"].as_str().unwrap_or_default().to_string()
-}
-
-fn diff_cmd(run: &str, repos: &[Value]) -> Cmd {
-    let mut data = json!({ "repos": repos });
-    // The form of v0.1.7, for the nodes that are not updated yet.
-    if let [one] = repos {
-        for f in ["text", "restore", "start"] {
-            data[f] = one[f].clone();
-        }
-    }
-    Cmd::Put {
-        kind: "diff".into(),
-        id: run.into(),
-        parent: None,
-        sort: 0,
-        data,
-    }
-}
-
-pub async fn answer(app: &Core, space: &str, run: &str, text: &str) -> Res<()> {
-    // No node runs a seeded run: the answer ends its question at once.
-    if is_seed(run)
-        && let Some(r) = app.spaces.get::<Run>(space, run).await?
-    {
-        app.spaces
-            .patch::<Run>(
-                space,
-                run,
-                json!({"answer": text, "question": null, "state": RunState::Done, "activity": null}),
-            )
-            .await?;
-        return app
-            .spaces
-            .patch::<Thread>(space, &r.thread, json!({"state": ThreadState::Idle}))
-            .await;
-    }
-    app.spaces
-        .patch::<Run>(space, run, json!({"answer": text}))
-        .await
-}
-
-/// Stops run `run`. The request is in the store before the look at the run,
-/// and a node that takes or parks a run looks at the request after its own
-/// write: one of the two always sees the other, so no Stop is lost.
-pub async fn request_stop(app: &App, space: &str, run: &str) -> Res<()> {
-    let get = || async {
-        let r = app.spaces.get::<Run>(space, run).await?;
-        r.ok_or_else(|| refused("no such run"))
-    };
-    get().await?;
-    app.spaces
-        .patch::<Run>(space, run, json!({"stop_requested": true}))
-        .await?;
-    let r = get().await?;
-    // No node runs a queued, a parked or a seeded run: it stops at once. A
-    // taken run is queued until its first commit: its node stops it.
-    let free = r.lease_until < app.now();
-    let parked = r.parked && r.state == RunState::NeedsInput;
-    if (free && (r.state == RunState::Queued || parked)) || is_seed(&r.id) {
-        app.spaces
-            .patch::<Run>(
-                space,
-                run,
-                json!({"state": RunState::Stopped, "activity": null, "question": null,
-                       "ui_request": null, "waiting": null, "waits_on": null, "updated": now_ms()}),
-            )
-            .await?;
-        app.spaces
-            .patch::<Thread>(space, &r.thread, json!({"state": ThreadState::Idle}))
-            .await?;
-        crate::helpers::parent_ended(app, &r).await?;
-        app.wake_runs.notify_one();
-    }
-    Ok(())
-}
-
-/// A Stop that came while run `run` parked: it stops now. It must not wait
-/// for a free slot, because the helpers of the run can hold all of them.
-pub async fn stop_parked(app: &App, space: &str, run: &str) -> Res<()> {
-    match app.spaces.get::<Run>(space, run).await? {
-        Some(r) if r.parked && r.stop_requested => request_stop(app, space, run).await,
-        _ => Ok(()),
-    }
-}
-
-/// `person` starts a failed run again: with the same checks as a new run.
-/// `more`: in a sandbox with more of what ran out.
-pub async fn retry(app: &Core, person: &Person, space: &str, run: &str, more: bool) -> Res<()> {
-    let r = app
-        .spaces
-        .get::<Run>(space, run)
-        .await?
-        .ok_or_else(|| refused("no such run"))?;
-    if is_seed(&r.id) {
-        return Err(refused(
-            "this is a demo run (seed data): start a new thread to run work",
-        ));
-    }
-    if let (Some(p), Some(d)) = (&r.project, app.deployment().await?)
-        && app
-            .spaces
-            .get::<Project>(&d.team_space, p)
-            .await?
-            .is_some_and(|p| p.archived.is_some())
-    {
-        return Err(refused(ether_http::ARCHIVED));
-    }
-    if r.helper.is_some() {
-        return Err(refused(ether_data::parts::FOR_ITS_PARENT));
-    }
-    if r.state != RunState::Failed {
-        return Err(refused("only a failed run starts again"));
-    }
-    let thread = app
-        .spaces
-        .get::<Thread>(space, &r.thread)
-        .await?
-        .ok_or_else(|| refused("no such thread"))?;
-    if thread.run.as_deref() != Some(run) {
-        return Err(refused("the thread has a newer run: send a message there"));
-    }
-    actor(
-        app,
-        Some(person),
-        space,
-        &thread,
-        Some(r.backend.clone()),
-        None,
-    )
-    .await?;
-    let mut patch = json!({"state": RunState::Queued, "holder": "", "lease_until": 0, "error": null,
-        "stop_requested": false, "activity": waiting_text(app), "failure": null, "tries": []});
-    if more {
-        let limits = app
-            .deployment()
-            .await?
-            .map(|d| d.sandbox_limits)
-            .unwrap_or_default();
-        let room = r.failure.as_ref().and_then(|f| f.room(&limits));
-        let room = room.ok_or_else(|| {
-            refused("this deployment allows no larger sandbox: retry the run as it was")
-        })?;
-        let had = r.more_room.unwrap_or_default();
-        patch["more_room"] = json!(MoreRoom {
-            memory_gb: room.memory_gb.or(had.memory_gb),
-            disk_gb: room.disk_gb.or(had.disk_gb),
-        });
-    }
-    app.spaces.patch::<Run>(space, run, patch).await?;
-    app.spaces
-        .patch::<Thread>(space, &r.thread, json!({"state": ThreadState::Running}))
-        .await
 }
 
 /// The first turn of a run that moved to another node, with nothing new to
@@ -1450,15 +794,12 @@ impl Runner {
         app.system_message_once(space, &t.id, &key_id("msg", &[&run.id, &what]), note)
             .await
             .map_err(|e| e.to_string())?;
-        let new = start_run_as(
+        let new = start_fix(
             app,
             starter.as_ref(),
             space,
             &t.id,
-            None,
-            None,
-            Some(key_id("run", &[&run.id, &what])),
-            Why::FixPr,
+            key_id("run", &[&run.id, &what]),
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -2819,7 +2160,7 @@ impl Job {
                     diff: saved.and_then(|e| {
                         crate::remote::saved_diff(e["restore"].as_str(), e["start"].as_str())
                     }),
-                    change: crate::step_files::change_of(&st, &key),
+                    change: change_of(&st, &key),
                     // A helper works at the commit of its parent's change.
                     kept: g.repo.kept || self.run.helper.is_some(),
                 });
@@ -2831,11 +2172,11 @@ impl Job {
         // folder that is not in the list any more, nothing is there.
         let mut finished: Vec<(String, String)> = Vec::new();
         for r in &self.run.repos {
-            if !crate::step_files::change_of(&st, &r.key()) {
+            if !change_of(&st, &r.key()) {
                 finished.push((r.key(), r.folder.clone()));
             }
         }
-        for k in crate::step_files::finished_of(&st) {
+        for k in finished_of(&st) {
             if !finished.iter().any(|(f, _)| *f == k) {
                 finished.push((k, String::new()));
             }
@@ -4938,7 +4279,9 @@ impl Job {
                         None,
                     )
                     .await;
-                if let Err(e) = stop_parked(self.app(), &self.space, &self.run.id).await {
+                if let Err(e) =
+                    stop_parked(self.app(), &self.app().wake_runs, &self.space, &self.run.id).await
+                {
                     self.app().spaces.log_failed("stop of a parked run", &e);
                 }
             }
@@ -5121,7 +4464,7 @@ impl Job {
     /// The run ended: its helpers too. What this does not reach, the tick
     /// does (see [`crate::helpers::tick`]).
     async fn stop_helpers(&self) {
-        if let Err(e) = crate::helpers::parent_ended(self.app(), &self.run).await {
+        if let Err(e) = parent_ended(self.app(), &self.app().wake_runs, &self.run).await {
             eprintln!("[{}] its helpers still work: {e}", self.run.id);
         }
     }
@@ -5549,75 +4892,6 @@ mod tests {
         .expect("a PR")
     }
 
-    fn a_project(repos: &[&str]) -> Project {
-        let repos: Vec<Value> = repos
-            .iter()
-            .map(|n| json!({"host": "github", "name": n, "default_branch": "main"}))
-            .collect();
-        serde_json::from_value(json!({
-            "id": "p1", "space": "s1", "name": "Notes", "key": "NOT", "repos": repos,
-            "acts_as": {"kind": "owner", "person": "ana"},
-            "members": ["ana"], "next_item": 1, "created": 1
-        }))
-        .expect("a project")
-    }
-
-    /// Each repository goes on or starts again by its own PR; one that is new
-    /// takes the branch name of the others.
-    #[test]
-    fn each_repository_goes_on_from_its_own_pr() {
-        let thread: Thread = serde_json::from_value(json!({
-            "id": "t1", "space": "s1", "project": "p1", "title": "T", "created_by": "ana",
-            "worker": "Dev", "state": "done", "run": "r1", "work_item": null,
-            "created": 1, "updated": 1
-        }))
-        .unwrap();
-        let mut prev = a_run(RunState::Done);
-        let old = |name: &str, state: &str| {
-            let mut r = RunRepo::new(GitHost::Github, name, Some("main".into()));
-            r.branch = Some("ether/x".into());
-            r.pr = Some(pr(name, state));
-            r.seen_comment = 5;
-            r
-        };
-        prev.repos = vec![
-            old("o/a", "open"),
-            old("o/b", "merged"),
-            old("o/gone", "open"),
-        ];
-        // Kept changes go on also when the PR before them is finished: on a
-        // new branch, with no PR.
-        let mut kept = old("o/k", "merged");
-        kept.kept = true;
-        prev.repos.push(kept);
-        let p = a_project(&["o/a", "o/b", "o/c", "o/k"]);
-        let (mut now, finished) = repos_of(Some(&p), &thread, Some(&prev));
-        assert_eq!(finished, ["github:o/b"]);
-        let k = now.pop().unwrap();
-        assert!(k.kept && k.branch.is_none() && k.pr.is_none());
-        assert!(now.iter().all(|r| !r.kept));
-        let of: Vec<_> = now
-            .iter()
-            .map(|r| {
-                (
-                    r.name.as_str(),
-                    r.branch.as_deref(),
-                    r.pr.is_some(),
-                    r.seen_comment,
-                )
-            })
-            .collect();
-        assert_eq!(
-            of,
-            [
-                ("o/a", Some("ether/x"), true, 5),
-                ("o/b", None, false, 0),
-                ("o/c", Some("ether/x"), false, 0),
-            ]
-        );
-        assert!(now.iter().all(|r| r.base.as_deref() == Some("main")));
-    }
-
     #[test]
     fn a_work_item_is_done_when_all_its_prs_are() {
         let two = [pr("o/a", "open"), pr("o/b", "open")];
@@ -5627,22 +4901,6 @@ mod tests {
         let two = [pr("o/a", "closed"), pr("o/b", "open")];
         assert_eq!(item_state(&two, &pr("o/b", "closed")), ItemState::Review);
         assert_eq!(item_state(&[], &pr("o/a", "merged")), ItemState::Done);
-    }
-
-    #[test]
-    fn the_diff_of_an_older_run_is_that_of_its_repository() {
-        let mut run = a_run(RunState::Done);
-        run.repos = vec![RunRepo::new(GitHost::Github, "o/a", None)];
-        let old = json!({"text": "d", "restore": "r", "start": "s"});
-        let new = diff_repos(&old, &run);
-        assert_eq!(new.len(), 1);
-        assert_eq!(diff_key(&new[0]), "github:o/a");
-        assert_eq!(
-            (&new[0]["restore"], &new[0]["folder"]),
-            (&json!("r"), &json!("a"))
-        );
-        assert_eq!(diff_repos(&json!({"repos": new}), &run), new);
-        assert!(diff_repos(&Value::Null, &run).is_empty());
     }
 
     /// Any change of whom a sandbox works for, or with which project

@@ -9,21 +9,18 @@
 //! files, and removes what no manifest names any more.
 
 use std::collections::{BTreeSet, HashMap};
-use std::io::ErrorKind;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::aead::{Aad, NONCE_LEN, Nonce};
 use data_encoding::BASE64;
-use ether_core::facts::Core;
-use ether_core::seal::{SEALED, aead, is_clear, is_ref};
-use ether_lease::{Cond, ObjectStore, StoreError};
-use futures_util::StreamExt;
+use ether_core::pieces::{MAX_PIECE, delete, prefix, read_plain, store_plain};
+use ether_core::seal::{SEALED, aead, is_ref};
+use ether_lease::{Cond, ObjectStore};
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc};
 
 use crate::app::App;
-use ether_core::spaces::{Res, SpaceError};
 use ether_data::types::{Run, Thread};
 use ether_runner_protocol::{Down, StageFiles, TakeRepo};
 
@@ -37,9 +34,6 @@ pub const MAX_SECRET: u64 = 1 << 20;
 pub const MAX_COUNT: u64 = 20_000;
 /// The largest pack of local commits.
 pub const MAX_PACK: u64 = 100 << 20;
-/// The largest piece (`PIECE` in the runner).
-pub const MAX_PIECE: usize = 1 << 20;
-
 /// What one run may hold in the store, in bytes. The runner keeps the limits
 /// above; this one holds when it does not. A step stores its new pieces
 /// before the old ones go, so there is room for two full steps with their
@@ -53,9 +47,6 @@ const RUN_AT_ONCE: usize = 8;
 /// Calls of one run that the node keeps, the ones that wait included. A
 /// runner asks again on a new connection, so there is room for some rounds.
 const RUN_CALLS: usize = 32;
-
-/// Deletes at the same time.
-const DELETES: usize = 8;
 
 /// AES-256-GCM: a random nonce, then the ciphertext and its tag.
 fn seal(key: &[u8; 32], aad: &[u8], mut data: Vec<u8>) -> Result<Vec<u8>, String> {
@@ -153,16 +144,6 @@ impl Meter {
             h.0 -= size;
         }
     }
-}
-
-/// Where the pieces of a thread are; none for IDs that are no object key.
-fn prefix(space: &str, thread: &str) -> Option<String> {
-    let ok = |s: &str| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    };
-    (ok(space) && ok(thread)).then(|| format!("files/{space}/{thread}/"))
 }
 
 impl Scope {
@@ -294,117 +275,6 @@ impl Scope {
     }
 }
 
-/// Stores a piece that is not sealed for its owner: sealed with the key of
-/// its space where the store is sealed.
-async fn store_plain(app: &Core, space: &str, at: &str, data: &[u8]) -> Result<(), String> {
-    if let Some(why) = app.spaces.locked() {
-        return Err(why.to_string());
-    }
-    let sealed = match app.spaces.sealer(space) {
-        Some(s) => {
-            let at = format!("{at}{SEALED}");
-            let data = s.seal(&at, data)?;
-            Some((at, data))
-        }
-        None => None,
-    };
-    let (at, data) = match &sealed {
-        Some((at, data)) => (at.as_str(), data.as_slice()),
-        None => (at, data),
-    };
-    // A move of the store copies its keys: no new one meanwhile.
-    let _gate = app.spaces.gate.read().await;
-    let put = app.spaces.bucket().put(at, data, Cond::IfAbsent).await;
-    put.map(|_| ()).map_err(|e| e.to_string())
-}
-
-/// Reads a piece that is not sealed for its owner: the object that is
-/// sealed with the space's key, or the clear one from before; None if it is
-/// not there. The clear one may get its seal between the two reads, so the
-/// sealed one is read once more.
-async fn read_plain(app: &Core, space: &str, at: &str) -> Result<Option<Vec<u8>>, String> {
-    let bucket = app.spaces.bucket();
-    let sealed = format!("{at}{SEALED}");
-    let sealer = app.spaces.sealer(space);
-    let mut order = vec![at, &sealed];
-    if sealer.is_some() {
-        order.insert(0, &sealed);
-    }
-    for key in order {
-        let got = bucket.get(key).await.map_err(|e| e.to_string())?;
-        let Some((data, _)) = got else { continue };
-        if key == at {
-            return Ok(Some(data));
-        }
-        // Not "missing": the piece is there for a node with the key.
-        return match &sealer {
-            Some(s) => s.open(key, data).map(Some).map_err(|e| e.to_string()),
-            None => Err("a saved file is encrypted, and this node has no key yet".into()),
-        };
-    }
-    Ok(None)
-}
-
-/// Where the pieces of the files are that a run saved for people (see
-/// [`crate::files`]). They are under the prefix of the thread, so
-/// [`forget`] removes them with it, but not right under it, so [`sweep`]
-/// leaves them, in an earlier version too.
-fn out_prefix(space: &str, thread: &str) -> Option<String> {
-    prefix(space, thread).map(|p| p + "out/")
-}
-
-/// Stores the bytes of a file that a run saved: the refs of its pieces. If
-/// one piece fails, none stays.
-pub(crate) async fn save_out(
-    app: &Core,
-    space: &str,
-    thread: &str,
-    data: &[u8],
-) -> Result<Vec<String>, String> {
-    let prefix = out_prefix(space, thread).ok_or("no place for the thread")?;
-    let mut refs: Vec<String> = Vec::new();
-    for piece in data.chunks(MAX_PIECE) {
-        let r = format!("p{}", ether_data::util::random_hex(16));
-        if let Err(e) = store_plain(app, space, &format!("{prefix}{r}"), piece).await {
-            // The failed one too: its answer may be lost.
-            refs.push(r);
-            drop_out(app, space, thread, refs).await;
-            return Err(e);
-        }
-        refs.push(r);
-    }
-    Ok(refs)
-}
-
-/// The bytes of a file that a run saved; None if a piece is gone.
-pub(crate) async fn read_out(
-    app: &Core,
-    space: &str,
-    thread: &str,
-    refs: &[String],
-) -> Result<Option<Vec<u8>>, String> {
-    let prefix = out_prefix(space, thread).ok_or("no place for the thread")?;
-    let mut out = Vec::new();
-    for r in refs {
-        if !is_ref(r) {
-            return Ok(None);
-        }
-        match read_plain(app, space, &format!("{prefix}{r}")).await? {
-            Some(d) => out.extend(d),
-            None => return Ok(None),
-        }
-    }
-    Ok(Some(out))
-}
-
-/// Removes the pieces of a file that a run saved. What fails stays until
-/// the thread goes.
-pub(crate) async fn drop_out(app: &Core, space: &str, thread: &str, refs: Vec<String>) {
-    if let Some(prefix) = out_prefix(space, thread) {
-        delete(app, &prefix, refs).await;
-    }
-}
-
 /// The refs in a manifest's text. The runner wrote it, so a ref that no
 /// piece can have makes the whole manifest unreadable: nothing is deleted
 /// by it.
@@ -448,25 +318,6 @@ pub async fn stage(app: &App, state: &Value, helper: bool) -> StageFiles {
         max_count: MAX_COUNT,
         max_pack: MAX_PACK,
         helper,
-    }
-}
-
-/// The `files` that the next run of a thread starts with.
-///
-/// `finished` are the repositories ([`ether_data::types::RunRepo::key`]) whose
-/// saved change and commits are finished work: their PR is merged or closed.
-pub fn carried(state: &Value, finished: &[String]) -> Value {
-    match &state["files"] {
-        Value::Null => Value::Null,
-        f => {
-            let mut all: Vec<String> = finished.to_vec();
-            all.extend(
-                finished_of(state)
-                    .into_iter()
-                    .filter(|k| !finished.contains(k)),
-            );
-            json!({"manifest": f["manifest"], "change": f["change"] != json!(false), "finished": all})
-        }
     }
 }
 
@@ -656,41 +507,6 @@ pub async fn own_patch(
     Ok((!patch.is_empty()).then(|| (start.into(), patch)))
 }
 
-/// The repositories whose saved change is finished work (see [`carried`]).
-pub fn finished_of(state: &Value) -> Vec<String> {
-    state["files"]["finished"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|k| k.as_str().map(String::from))
-        .collect()
-}
-
-/// Whether the saved change of the repository `key` belongs to the run's
-/// branch. In the state of an older version one answer is for all.
-pub fn change_of(state: &Value, key: &str) -> bool {
-    state["files"]["change"] != json!(false) && !finished_of(state).iter().any(|k| k == key)
-}
-
-async fn delete(app: &Core, prefix: &str, refs: impl IntoIterator<Item = String>) {
-    let bucket = app.spaces.bucket();
-    let bucket = &bucket;
-    let sealing = app.spaces.sealing_on();
-    futures_util::stream::iter(refs.into_iter().filter(|r| is_ref(r)))
-        .for_each_concurrent(DELETES, |r| async move {
-            // The clear object first: see `store_key::seal_piece`.
-            let clear = format!("{prefix}{r}");
-            let sealed = (sealing && is_clear(&clear)).then(|| format!("{clear}{SEALED}"));
-            for key in std::iter::once(clear).chain(sealed) {
-                // What stays goes with the next sweep.
-                if let Err(e) = bucket.delete(&key).await {
-                    eprintln!("step files: delete a piece: {e}");
-                }
-            }
-        })
-        .await;
-}
-
 /// Removes the pieces of a run's thread that no manifest names any more:
 /// after each commit, what the last manifest had and the new one does not.
 /// A ref names one content for good and the runner never names a dropped
@@ -777,27 +593,6 @@ pub async fn sweep(app: &App, scope: &Scope, run: &str, epoch: u64, state: &Valu
         .map(str::to_string)
         .collect();
     delete(app, &prefix, old).await;
-}
-
-/// Removes every piece of a thread, when the thread is deleted. A store
-/// credential with no right to delete does not hold the thread: its pieces
-/// stay in the bucket, and the log says so.
-pub async fn forget(app: &Core, space: &str, thread: &str) -> Res<()> {
-    let Some(prefix) = prefix(space, thread) else {
-        return Ok(());
-    };
-    let bucket = app.spaces.bucket();
-    let failed = |e: StoreError| SpaceError::Unavailable(format!("the thread's files: {e}"));
-    for k in bucket.list(&prefix).await.map_err(failed)? {
-        match bucket.delete(&k).await {
-            Err(StoreError::Io(e)) if e.kind() == ErrorKind::PermissionDenied => {
-                eprintln!("step files: the files of a deleted thread stay in the store: {e}");
-                return Ok(());
-            }
-            r => r.map_err(failed)?,
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -916,25 +711,6 @@ mod tests {
         assert_eq!(String::from(k), text);
         assert!(CheckpointKey::try_from(BASE64.encode(&[9u8; 16])).is_err());
         assert!(CheckpointKey::try_from("no key".to_string()).is_err());
-    }
-
-    #[test]
-    fn the_next_run_takes_the_change_only_on_the_same_branch() {
-        let st = json!({"session": "x", "files": {"manifest": ["p1"], "change": true}});
-        let next = |st: &Value, f: &[&str]| {
-            let f: Vec<String> = f.iter().map(|k| k.to_string()).collect();
-            json!({"files": carried(st, &f)})
-        };
-        let on = next(&st, &[]);
-        assert!(change_of(&on, "h:o/a") && change_of(&on, "h:o/b"));
-        let one = next(&st, &["h:o/a"]);
-        assert!(!change_of(&one, "h:o/a") && change_of(&one, "h:o/b"));
-        // A run that did nothing on the new branch keeps it so.
-        assert!(!change_of(&next(&one, &[]), "h:o/a"));
-        // An older version has one answer for all.
-        let old = json!({"files": {"manifest": ["p1"], "change": false}});
-        assert!(!change_of(&next(&old, &[]), "h:o/a"));
-        assert_eq!(carried(&json!({"session": "x"}), &[]), Value::Null);
     }
 
     #[test]

@@ -307,7 +307,7 @@ async fn a_run_takes_the_slot_of_a_waiting_sandbox() {
         ..a_thread()
     };
     s.put(SPACE, &t).await.unwrap();
-    let r = ether::runner::start_run(a.app(), &bob, SPACE, &t.id, None, None)
+    let r = ether_runs::start_run(a.app(), &bob, SPACE, &t.id, None, None)
         .await
         .unwrap();
     // It does not wait for the two minutes, and it does not get Ana's.
@@ -593,7 +593,7 @@ async fn a_stop_while_a_run_starts_or_parks_is_kept() {
             s.put(SPACE, &run).await.unwrap();
         }
     };
-    let stop = |id: &'static str| ether::runner::request_stop(app, SPACE, id);
+    let stop = |id: &'static str| ether_runs::request_stop(app, &app.wake_runs, SPACE, id);
     let state = |id: &'static str| async move {
         let r = s.get::<Run>(SPACE, id).await.unwrap().unwrap();
         (r.state, r.stop_requested)
@@ -612,7 +612,7 @@ async fn a_stop_while_a_run_starts_or_parks_is_kept() {
     assert_eq!(state("run-one").await, (RunState::Running, false));
     let parked = json!({"parked": true, "lease_until": 0});
     s.patch::<Run>(SPACE, "run-parent", parked).await.unwrap();
-    ether::runner::stop_parked(app, SPACE, "run-parent")
+    ether_runs::stop_parked(app, &app.wake_runs, SPACE, "run-parent")
         .await
         .unwrap();
     assert_eq!(state("run-parent").await.0, RunState::Stopped);

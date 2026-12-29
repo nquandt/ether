@@ -1021,6 +1021,7 @@ dependencies = [
  "clap",
  "data-encoding",
  "ether-api",
+ "ether-audit",
  "ether-bucket",
  "ether-client",
  "ether-config",
@@ -1046,6 +1047,7 @@ dependencies = [
  "ether-problems",
  "ether-release",
  "ether-runner-protocol",
+ "ether-runs",
  "ether-sandbox",
  "ether-sign-in",
  "ether-store",
@@ -1100,6 +1102,25 @@ dependencies = [
  "serde",
  "serde_json",
  "utoipa",
+]
+
+[[package]]
+name = "ether-audit"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "ether-testkit",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "utoipa",
+ "utoipa-axum",
 ]
 
 [[package]]
@@ -1288,6 +1309,7 @@ dependencies = [
  "ether-people",
  "ether-release",
  "ether-runner-protocol",
+ "ether-runs",
  "ether-sandbox",
  "ether-sign-in",
  "ether-speech",
@@ -1671,6 +1693,17 @@ dependencies = [
  "ether-api",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ether-runs"
+version = "0.1.37"
+dependencies = [
+ "ether-core",
+ "ether-data",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

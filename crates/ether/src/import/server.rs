@@ -15,16 +15,17 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::App;
-use crate::files::{self, SavedFile, ThreadFile};
 use ether_api::import::{
     Counts, ImportDone, ImportFile, ImportItem, ImportMessage, ImportThread, MAX_FILE, MAX_MESSAGES,
 };
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
+use ether_core::pieces;
 use ether_core::spaces::SpaceError;
 use ether_data::file_kind::kind_of;
 use ether_data::model::{Cmd, insert_cmd, patch_cmd, put_cmd};
 use ether_data::parts::ToolLine;
+use ether_data::saved_files::{MAX_NAMES, MAX_THREAD, MAX_VERSIONS, SavedFile, ThreadFile};
 use ether_data::types::{
     AuthorKind, Imported, Message, Person, Project, Thread, ThreadState, WorkItem,
 };
@@ -269,14 +270,14 @@ async fn import_file(
     }
     let names: std::collections::HashSet<&str> = all.iter().map(|f| f.file.name.as_str()).collect();
     let used: u64 = all.iter().map(|f| f.file.size).sum();
-    if (last.is_none() && names.len() >= files::MAX_NAMES)
-        || mine().count() >= files::MAX_VERSIONS
-        || used + data.len() as u64 > files::MAX_THREAD
+    if (last.is_none() && names.len() >= MAX_NAMES)
+        || mine().count() >= MAX_VERSIONS
+        || used + data.len() as u64 > MAX_THREAD
     {
         return Err(bad("this thread has no room for more files"));
     }
     let (kind, content_type) = kind_of(&name, &data);
-    let pieces = crate::step_files::save_out(&app, &space, &tid, &data)
+    let pieces = pieces::save_out(&app, &space, &tid, &data)
         .await
         .map_err(|e| {
             eprintln!("an imported file of {tid}: {e}");
@@ -303,7 +304,7 @@ async fn import_file(
         // The answer of a store that did not answer may be lost: the bytes
         // stay then.
         if matches!(e, SpaceError::Refused(_)) {
-            crate::step_files::drop_out(&app, &space, &tid, pieces).await;
+            pieces::drop_out(&app, &space, &tid, pieces).await;
             // The same request on another connection was first.
             if app.spaces.get::<SavedFile>(&space, &fid).await?.is_some() {
                 return done(0, 1);

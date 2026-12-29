@@ -163,8 +163,8 @@ async fn close(app: &Core, space: &str, t: &Thread, runs: &[&Run]) -> Res<()> {
         }
     }
     // Before the thread: if it fails, the next sweep tries again.
-    crate::files::forget(app, space, &t.id).await?;
-    crate::step_files::forget(app, space, &t.id).await?;
+    ether_core::pieces::forget_saved(app, space, &t.id).await?;
+    ether_core::pieces::forget(app, space, &t.id).await?;
     delete(app, space, "thread", &t.id).await
 }
 

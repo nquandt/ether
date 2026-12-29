@@ -4,7 +4,7 @@
 //! A run gives a path in its sandbox to `ether_file_save`; the runner reads
 //! the file and sends its bytes with the call. The record of each version is
 //! an object of the thread; the bytes are pieces in the bucket, next to the
-//! step files of the thread (see [`crate::step_files`]).
+//! step files of the thread (see [`ether_core::pieces`]).
 //!
 //! What a run saves is untrusted. The node looks at the bytes to say what a
 //! file is, and `content` serves it so that nothing in it runs as Ether:
@@ -20,24 +20,26 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::Response;
 use data_encoding::BASE64;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use utoipa::{IntoParams, ToSchema};
+use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::api::S;
 use crate::app::App;
-use crate::step_files;
 use crate::tools::access::Caller;
 use crate::tools::{No, Out, done, input, no};
 use ether_api::file_names::clean_name;
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
+use ether_core::pieces;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::file_kind::{FileKind, kind_of};
-use ether_data::model::Obj;
+use ether_data::saved_files::{
+    MAX_FILE, MAX_NAMES, MAX_THREAD, MAX_VERSIONS, SavedFile, ThreadFile,
+};
 use ether_data::tool_types::ToolResult;
 use ether_data::util::{key_id, now_ms};
 use ether_http::threads::readable_thread;
@@ -46,63 +48,6 @@ use ether_http::{Fail, Me, R, not_found};
 /// The capability of a node that serves the files of a thread. A leader of
 /// an earlier version does not get these requests (see [`crate::forward`]).
 pub const CAP_FILES: &str = "files/1";
-
-/// The largest file (`MAX_SAVED` in the runner).
-pub const MAX_FILE: usize = 10 << 20;
-/// All files of a thread together, with their versions.
-pub const MAX_THREAD: u64 = 100 << 20;
-/// The most files of a thread. Versions do not count.
-pub const MAX_NAMES: usize = 100;
-/// The versions that stay of a file: the oldest go.
-pub const MAX_VERSIONS: usize = 20;
-
-/// One version of a file that a run saved for people.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-pub struct ThreadFile {
-    pub id: String,
-    pub thread: String,
-    /// The run that saved it.
-    pub run: String,
-    /// The name of who saved it: the agent, or the Assistant.
-    pub worker: String,
-    /// The same name in the same thread is the same file.
-    pub name: String,
-    /// 1 for the first version of this name.
-    pub version: u32,
-    pub kind: FileKind,
-    /// The media type that the node found in the bytes.
-    pub content_type: String,
-    pub size: u64,
-    /// SHA-256 of the bytes, in hex.
-    pub sha256: String,
-    pub created: u64,
-}
-
-/// A version as the node keeps it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SavedFile {
-    #[serde(flatten)]
-    pub file: ThreadFile,
-    /// Where the bytes are (see `step_files::read_out`).
-    #[serde(default)]
-    pub pieces: Vec<String>,
-    /// The tool call that saved it.
-    #[serde(default)]
-    pub call: Option<String>,
-}
-
-impl Obj for SavedFile {
-    const KIND: &'static str = "savedfile";
-    fn id(&self) -> &str {
-        &self.file.id
-    }
-    fn parent(&self) -> Option<&str> {
-        Some(&self.file.thread)
-    }
-    fn sort(&self) -> i64 {
-        self.file.created as i64
-    }
-}
 
 /// The path of the web app that shows a version.
 pub fn link(space: &str, thread: &str, id: &str) -> String {
@@ -223,7 +168,7 @@ pub async fn save(app: &Core, c: &Caller, args: &Value) -> Out<Value> {
         let refs = match &pieces {
             Some(p) => p.clone(),
             None => {
-                let p = step_files::save_out(app, space, thread, &bytes).await;
+                let p = pieces::save_out(app, space, thread, &bytes).await;
                 let p = p.map_err(|e| {
                     eprintln!("a file of {thread}: {e}");
                     No::Error("Ether cannot store the file now: try again later".into())
@@ -266,7 +211,7 @@ pub async fn save(app: &Core, c: &Caller, args: &Value) -> Out<Value> {
     }
     let made = matches!(&out, Ok((_, true, _)));
     if let (false, Some(p)) = (made, pieces) {
-        step_files::drop_out(app, space, thread, p).await;
+        pieces::drop_out(app, space, thread, p).await;
     }
     let (f, made, total) = out?;
     let f = f.file;
@@ -298,16 +243,7 @@ fn used(files: &[SavedFile]) -> u64 {
 
 async fn remove(app: &Core, space: &str, f: &SavedFile) -> Res<()> {
     app.spaces.delete::<SavedFile>(space, &f.file.id).await?;
-    step_files::drop_out(app, space, &f.file.thread, f.pieces.clone()).await;
-    Ok(())
-}
-
-/// Removes the records of all files of a thread, when the thread is deleted.
-/// [`step_files::forget`] removes their bytes.
-pub async fn forget(app: &Core, space: &str, thread: &str) -> Res<()> {
-    for f in app.spaces.every::<SavedFile>(space, Some(thread)).await? {
-        app.spaces.delete::<SavedFile>(space, &f.file.id).await?;
-    }
+    pieces::drop_out(app, space, &f.file.thread, f.pieces.clone()).await;
     Ok(())
 }
 
@@ -392,7 +328,7 @@ async fn content(
     let f = f
         .filter(|f| f.file.thread == thread.id)
         .ok_or_else(|| not_found("file"))?;
-    let data = step_files::read_out(&app, &space, &thread.id, &f.pieces).await;
+    let data = pieces::read_out(&app, &space, &thread.id, &f.pieces).await;
     let data = data
         .map_err(|e| {
             eprintln!("a file of {}: {e}", thread.id);
@@ -551,14 +487,5 @@ mod tests {
     fn a_kind_of_a_later_version_is_only_for_download() {
         let k: FileKind = serde_json::from_str("\"movie\"").unwrap();
         assert_eq!(k, FileKind::Other);
-    }
-
-    /// The runner refuses a file that is too large before it reads it: both
-    /// say the same limit.
-    #[test]
-    fn the_runner_has_the_same_limit() {
-        let src = include_str!("../../../runner/src/saved.ts");
-        assert!(src.contains("export const MAX_SAVED = 10 * 1024 * 1024;"));
-        assert_eq!(MAX_FILE, 10 * 1024 * 1024);
     }
 }

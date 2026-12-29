@@ -72,14 +72,14 @@ pub fn forbidden(msg: impl Into<String>) -> Fail {
     Fail::new(StatusCode::FORBIDDEN, "forbidden", msg)
 }
 
-/// The answer to a write in an archived project.
-pub const ARCHIVED: &str =
-    "this project is archived, so it is read-only: unarchive it to change it";
-
 /// Refuses a write in an archived project (409, code `archived`).
 pub fn writable(pr: &Project) -> Result<(), Fail> {
     if pr.archived.is_some() {
-        return Err(Fail::new(StatusCode::CONFLICT, "archived", ARCHIVED));
+        return Err(Fail::new(
+            StatusCode::CONFLICT,
+            "archived",
+            ether_data::parts::ARCHIVED,
+        ));
     }
     Ok(())
 }

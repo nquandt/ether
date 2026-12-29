@@ -3,10 +3,11 @@
 
 use axum::http::StatusCode;
 use ether_data::model::Obj;
+use ether_data::parts::ARCHIVED;
 use ether_data::types::{ArchivedThread, InboxItem, Message, Person, Project, Thread, ThreadRepo};
+use ether_http::Fail;
 use ether_http::projects::*;
 use ether_http::threads::{place_of, readable_thread, thread_view};
-use ether_http::{ARCHIVED, Fail};
 use ether_testkit::{Someone, TestCore, core, person};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};

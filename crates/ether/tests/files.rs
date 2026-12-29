@@ -3,7 +3,7 @@
 //! the thread. The calls come as the runner sends them, with the bytes.
 
 use data_encoding::BASE64;
-use ether::files::{self, SavedFile};
+use ether_data::saved_files::{self as files, SavedFile};
 use ether_data::types::{Person, Run, Thread};
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;

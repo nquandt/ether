@@ -23,12 +23,10 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::*;
-use crate::audit::{self, AuditFormat, AuditPage};
 use crate::progress::{self, ListedAgent, ListedItem, Progress};
 use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_core::work;
-use ether_data::audit::AuditFilter;
 use ether_data::model::{DEPLOYMENT, Obj, Query};
 use ether_data::types::*;
 use ether_data::util::{month_of, new_id, now_ms, repo_name};
@@ -443,102 +441,6 @@ async fn patch_project(
         app.spaces.put(&t, &Watermark { id, at, from: at }).await?;
     }
     Ok(Json(saved))
-}
-
-// ---- The audit (see `crate::audit`) ----
-
-#[derive(Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct AuditPlace {
-    /// `next` of the page before.
-    pub cursor: Option<String>,
-    /// 1 to 200. Default 50.
-    pub limit: Option<usize>,
-}
-
-#[derive(Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct AuditFile {
-    /// Default `csv`.
-    pub format: Option<AuditFormat>,
-}
-
-/// The team space, if `p` may read the audit: an owner all of it, the person
-/// who made a project that project.
-async fn may_audit(app: &Core, p: &Person, f: &AuditFilter) -> Result<String, Fail> {
-    let t = team(app).await?;
-    if p.owner {
-        return Ok(t);
-    }
-    let pr = match &f.project {
-        Some(id) => app.spaces.get::<Project>(&t, id).await?,
-        None => None,
-    };
-    if !pr.is_some_and(|pr| pr.admin() == Some(p.id.as_str())) {
-        return Err(forbidden(
-            "only an owner, or the person who made the project, reads the audit",
-        ));
-    }
-    Ok(t)
-}
-
-/// The model calls, Git calls and network connections of the runs in the
-/// team space, newest first. An owner reads all of them; the person who made
-/// a project reads those of that project (send `project`).
-#[utoipa::path(get, path = "/audit", tag = "deployment", params(AuditFilter, AuditPlace),
-    responses((status = 200, body = AuditPage), (status = 403, body = ApiError)))]
-async fn audit_page(
-    State(app): S,
-    p: Me,
-    Q(f): Q<AuditFilter>,
-    Q(at): Q<AuditPlace>,
-) -> R<AuditPage> {
-    let t = may_audit(&app, &p, &f).await?;
-    let cursor = match at.cursor.as_deref() {
-        Some(c) => Some(
-            ether_data::audit::Cursor::parse(c).ok_or_else(|| bad("this cursor is not valid"))?,
-        ),
-        None => None,
-    };
-    let limit = at.limit.unwrap_or(50).clamp(1, 200);
-    let names = audit::Names::read(&app, &t).await?;
-    let (entries, next) = audit::page(&app, &t, &names, &f, cursor, limit).await?;
-    Ok(Json(AuditPage::new(&app, entries, next)))
-}
-
-/// All records of the filter as one file.
-#[utoipa::path(get, path = "/audit/export", tag = "deployment", params(AuditFilter, AuditFile),
-    responses((status = 200, body = String, content_type = "text/csv"), (status = 403, body = ApiError)))]
-async fn audit_export(
-    State(app): S,
-    p: Me,
-    Q(f): Q<AuditFilter>,
-    Q(file): Q<AuditFile>,
-) -> Result<Response, Fail> {
-    let t = may_audit(&app, &p, &f).await?;
-    let names = audit::Names::read(&app, &t).await?;
-    let (kind, name) = match file.format.unwrap_or_default() {
-        AuditFormat::Csv => (
-            "text/csv; charset=utf-8",
-            "attachment; filename=\"ether-audit.csv\"",
-        ),
-        AuditFormat::Json => (
-            "application/json",
-            "attachment; filename=\"ether-audit.json\"",
-        ),
-    };
-    let body = audit::export(
-        app.core.clone(),
-        t,
-        names,
-        f,
-        file.format.unwrap_or_default(),
-    );
-    Ok((
-        [("content-type", kind), ("content-disposition", name)],
-        axum::body::Body::from_stream(body),
-    )
-        .into_response())
 }
 
 /// Archives a project: it becomes read-only and leaves the main project
@@ -1313,7 +1215,7 @@ async fn new_thread(State(app): S, p: Me, Json(b): Json<NewThread>) -> R<ThreadV
         b.from.clone(),
     )
     .await?;
-    crate::runner::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
+    ether_runs::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
     Ok(Json(thread_view(&app, &p, &space, &thread.id).await?))
 }
 
@@ -1415,14 +1317,14 @@ async fn post_message(
         None => None,
     };
     match &run {
-        None => drop(crate::runner::start_run(&app, &p, &space, &id, None, None).await?),
+        None => drop(ether_runs::start_run(&app, &p, &space, &id, None, None).await?),
         Some(r) if !r.state.active() => {
-            crate::runner::start_next(&app, &p, r).await?;
+            ether_runs::start_next(&app, &p, r).await?;
         }
         Some(r) if r.state == RunState::NeedsInput => match r.waits_on {
             // The message ends the wait: the run finds it in the thread.
             Some(_) => app.wake_runs.notify_one(),
-            None => crate::runner::answer(&app, &space, &r.id, text).await?,
+            None => ether_runs::answer(&app, &space, &r.id, text).await?,
         },
         Some(_) => {}
     }
@@ -1448,7 +1350,7 @@ async fn open_thread_pr(
     if let Some(why) = view.thread.read_only() {
         return Err(Fail::new(StatusCode::CONFLICT, "refused", why));
     }
-    crate::runner::open_pr(&app, &p, &space, &id)
+    ether_runs::open_pr(&app, &p, &space, &id)
         .await
         .map_err(|e| match e {
             SpaceError::Refused(w) => Fail::new(StatusCode::CONFLICT, "refused", w),
@@ -1472,7 +1374,7 @@ async fn stop_thread(
         return Ok(Json(view));
     }
     if let Some(r) = view.run {
-        crate::runner::request_stop(&app, &space, &r.id).await?;
+        ether_runs::request_stop(&app, &app.wake_runs, &space, &r.id).await?;
     }
     Ok(Json(thread_view(&app, &p, &space, &id).await?))
 }
@@ -1549,7 +1451,7 @@ async fn new_quick_chat(State(app): S, p: Me, Json(b): Json<NewQuickChat>) -> R<
         b.from.clone(),
     )
     .await?;
-    crate::runner::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
+    ether_runs::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
     Ok(Json(thread_view(&app, &p, &space, &thread.id).await?))
 }
 
@@ -1613,7 +1515,7 @@ async fn run_diff(State(app): S, p: Me, Path((space, id)): Path<(String, String)
         .await?;
     let text = |e: &Value| e["text"].as_str().unwrap_or_default().to_string();
     let mut repos = Vec::new();
-    for e in crate::runner::diff_repos(&v, &run) {
+    for e in ether_runs::diff_repos(&v, &run) {
         let Some(r) = run.repos.iter().find(|r| e["name"] == r.name.as_str()) else {
             continue;
         };
@@ -1998,7 +1900,7 @@ async fn start_item(
     };
     item.updated = now;
     app.spaces.put(t, &item).await?;
-    crate::runner::start_run(app, p, t, &thread.id, None, None).await?;
+    ether_runs::start_run(app, p, t, &thread.id, None, None).await?;
     Ok((item, thread.id))
 }
 
@@ -2150,14 +2052,14 @@ async fn answer_inbox(
                         app.add_message(&space, th, AuthorKind::Person, &p.id, &p.name, a, None)
                             .await?;
                     }
-                    crate::runner::answer(&app, &space, run, a).await?;
+                    ether_runs::answer(&app, &space, run, a).await?;
                 }
                 InboxKind::Failed
                     if a == ether_data::failure::RETRY
                         || a.starts_with(ether_data::failure::RETRY_WITH) =>
                 {
                     let more = a != ether_data::failure::RETRY;
-                    crate::runner::retry(&app, &p, &space, run, more).await?;
+                    ether_runs::retry(&app, &p, &space, run, more).await?;
                 }
                 _ => {}
             }
@@ -2316,7 +2218,7 @@ where
     info(title = "Ether node API", description = "The API of an Ether node. Every node serves it."),
     servers((url = "/api/v1")),
     // A schema that only a query uses is not found from the routes.
-    components(schemas(ether_data::audit::AuditResult, audit::AuditFormat))
+    components(schemas(ether_data::audit::AuditResult, ether_audit::AuditFormat))
 )]
 struct ApiDoc;
 
@@ -2369,8 +2271,7 @@ fn slice<S: Clone + Send + Sync + 'static>(
 fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(version))
-        .routes(routes!(audit_page))
-        .routes(routes!(audit_export))
+        .merge(slice(ether_audit::routes(), app.map(|a| a.audit.clone())))
         .merge(slice(ether_models::routes(), app.map(|a| a.models.clone())))
         .merge(slice(
             ether_connections::routes(),

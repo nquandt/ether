@@ -225,7 +225,7 @@ impl Node {
             CAP_REQ.to_string(),
             crate::forward::CAP_PROOF.to_string(),
             ether_keys::store_key::CAP_SEAL.to_string(),
-            crate::audit::CAP_AUDIT.to_string(),
+            ether_audit::CAP_AUDIT.to_string(),
             crate::files::CAP_FILES.to_string(),
             ether_local_sessions::CAP_LOCAL.to_string(),
             ether_local_sessions::CAP_COMPUTERS.to_string(),
@@ -306,6 +306,7 @@ impl Node {
             entra.clone(),
             cfg.roles.gateway,
         );
+        let audit = ether_audit::Audit::new(core.clone(), gate.clone(), cfg.audit_days);
         let connections = ether_connections::Connections::new(gate.clone(), credentials.clone());
         let models = ether_models::Models::new(
             core.clone(),
@@ -376,7 +377,7 @@ impl Node {
             local_sessions: crate::local_sessions::new(app, &core, &gate, cfg.gateway_limits),
             core,
             gate,
-            audit_days: cfg.audit_days,
+            audit,
             slots: cfg.slots,
             image_missing,
             web_dir,
@@ -667,7 +668,7 @@ impl Node {
         // The audit records that are too old.
         tasks.push((
             "the old audit records",
-            tokio::spawn(crate::audit::run(app.clone(), stopped.clone())),
+            tokio::spawn(ether_audit::run(app.audit.clone(), stopped.clone())),
         ));
         // Keep this node's issuer key in the deployment space, and the list of
         // published keys up to date, for the JWKS.

@@ -985,6 +985,7 @@ async fn a_gateway_that_leads_has_the_routes_of_each_feature() {
             303,
             false,
         ),
+        ("audit", "GET", "/audit", "", 200, false),
         ("private_feeds", "GET", "/private-feeds", "", 200, true),
         ("directory", "GET", "/projects/directory", "", 200, true),
         (
