@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/nquandt/ether/runner/protocol/v1.schema.json",
   "title": "Ether runner protocol, versions 1 and 2",
-  "description": "The frames between the node and ether-runner on one WebSocket (`/runner` on the sandbox listener). One JSON object per text frame. `up` is runner to node, `down` is node to runner. Changes are additive only: a new frame type or a new optional field. A side that gets a type it does not know answers `unknown`. The Rust types (crates/ether/src/runner_protocol.rs) and the TypeScript types (runner/src/protocol.ts) are checked against this file in tests on both sides.",
+  "description": "The frames between the node and ether-runner on one WebSocket (`/runner` on the sandbox listener). One JSON object per text frame. `up` is runner to node, `down` is node to runner. Changes are additive only: a new frame type or a new optional field. A side that gets a type it does not know answers `unknown`. The Rust types (crates/ether-runner-protocol/src/lib.rs) and the TypeScript types (runner/src/protocol.ts) are checked against this file in tests on both sides.",
   "x-ether-protocol": 2,
   "oneOf": [{ "$ref": "#/$defs/up" }, { "$ref": "#/$defs/down" }],
   "$defs": {

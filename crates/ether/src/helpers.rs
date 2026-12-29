@@ -23,7 +23,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::runner_protocol::TakeRepo;
 use crate::step_files::Scope;
 use crate::tools::access::{self, Caller};
 use crate::tools::{No, Out, no};
@@ -36,6 +35,7 @@ use ether_data::tool_types::{ToolCall, ToolResult};
 use ether_data::types::*;
 use ether_data::util::{key_id, now_ms, sha256_hex};
 use ether_git::hosts::Host;
+use ether_runner_protocol::TakeRepo;
 
 use ether_api::helpers::*;
 

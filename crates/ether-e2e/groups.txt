@@ -13,7 +13,7 @@
 # tests cannot prove alone. A crate that no group proves is in the line `none`,
 # with the reason.
 
-all            ether ether-e2e ether-nodekit ether-config ether-core ether-data ether-api ether-bucket ether-store ether-lease ether-trust ether-mesh ether-os ether-http
+all            ether ether-e2e ether-nodekit ether-config ether-core ether-data ether-api ether-bucket ether-store ether-lease ether-trust ether-mesh ether-os ether-http ether-runner-protocol
 
 # - ether-speech: no group uses the voice engine. The tests of `ether` do.
 # - ether-supervisor: no group runs under it. The program `supervised_update` of

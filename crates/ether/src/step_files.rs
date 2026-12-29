@@ -23,9 +23,9 @@ use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc};
 
 use crate::app::App;
-use crate::runner_protocol::{Down, StageFiles, TakeRepo};
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::types::{Run, Thread};
+use ether_runner_protocol::{Down, StageFiles, TakeRepo};
 
 /// The largest saved file.
 pub const MAX_FILE: u64 = 20 << 20;

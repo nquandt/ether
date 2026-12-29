@@ -41,7 +41,6 @@ pub mod recall;
 pub mod remote;
 pub mod runner;
 pub mod runner_conn;
-pub mod runner_protocol;
 pub mod runner_token;
 pub mod sandbox_image;
 pub mod seed;

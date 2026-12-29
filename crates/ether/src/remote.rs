@@ -55,11 +55,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::runner_conn::{self, Expect, Incoming, Pins, RunnerConn};
-use crate::runner_protocol::{
+use ether_api::tools::Tool;
+use ether_runner_protocol::{
     Checkpoint, CheckpointRepo, Down, Hello, REPOS, SETUP_COMMAND, SavedDiff, SavedSession,
     SetupState, ShippedRepo, Stage, Up,
 };
-use ether_api::tools::Tool;
 use ether_sandbox::harness::SandboxKind;
 use ether_sandbox::sandbox::egress::{EgressPolicy, Route, Secret};
 use ether_sandbox::sandbox::{

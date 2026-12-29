@@ -56,7 +56,6 @@ use axum::routing::get;
 use data_encoding::BASE64;
 use ether::Node;
 use ether::outbox::OPEN_PR;
-use ether::runner_protocol::Down;
 use ether::step_files::Scope;
 use ether_config::checkpoint::CheckpointKey;
 use ether_config::config::NodeConfig;
@@ -66,6 +65,7 @@ use ether_data::types::{AuthorKind, EgressCall, GatewayCall, GitCall, Run, Threa
 use ether_git::hosts::GitHosts;
 use ether_lease::ObjectStore;
 use ether_mesh::node_id;
+use ether_runner_protocol::Down;
 use ether_sandbox::harness::SandboxKind;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;

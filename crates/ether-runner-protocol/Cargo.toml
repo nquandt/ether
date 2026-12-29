@@ -1,0 +1,15 @@
+[package]
+name = "ether-runner-protocol"
+description = "The messages between the node and the runner in a sandbox"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+ether-api = { path = "../ether-api" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

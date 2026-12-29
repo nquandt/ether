@@ -10,13 +10,13 @@ use std::time::Duration;
 
 use data_encoding::{BASE64, HEXLOWER};
 use ether::Node;
-use ether::runner_protocol::Down;
 use ether::step_files::Scope;
 use ether::store_key::PIN;
 use ether_config::checkpoint::CheckpointKey;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::Project;
 use ether_mesh::node_id;
+use ether_runner_protocol::Down;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::json;
 use tempfile::TempDir;
