@@ -63,6 +63,8 @@ pub struct App {
     pub dictations: Arc<ether_dictation::Dictations>,
     /// The local sessions, and the computers where one can start.
     pub local_sessions: Arc<ether_local_sessions::LocalSessions>,
+    /// The PRs of the runs after their end (see [`ether_pr_watch`]).
+    pub pr_watch: Arc<ether_pr_watch::PrWatch>,
     /// Wakes the PR loop at once, for example after a PR event.
     pub wake_prs: Arc<tokio::sync::Notify>,
     /// Enterprise sign-in with Microsoft Entra ID, if the deployment sets it:

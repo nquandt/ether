@@ -2,7 +2,7 @@
 //! issues and PRs, and the work items that it takes from Azure DevOps.
 //!
 //! `ether` makes one [`Automation`] and gives it to the router of [`routes`].
-//! The loop of the runs in `ether` calls [`triggers::tick`] and
+//! The node (`ether::ticks`) calls [`triggers::tick`] and
 //! [`work_source::tick`]; both do nothing on a node that does not lead the
 //! team space. A run that they start is a queued run in the store
 //! (`ether-runs`).

@@ -344,3 +344,60 @@ async fn of_two_nodes_that_take_a_run_at_the_same_moment_one_gets_it() {
     b.stop().await;
     a.stop().await;
 }
+
+/// A GitHub that knows its user, and answers for no PR: what it was asked.
+async fn silent_github() -> (String, mpsc::UnboundedReceiver<()>) {
+    use axum::routing::get;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let user = || async { axum::Json(json!({"login": "ether-bot", "id": 7, "name": "Ether"})) };
+    let pull = move || {
+        let _ = tx.send(());
+        std::future::pending::<()>()
+    };
+    let app = axum::Router::new()
+        .route("/user", get(user))
+        .route("/repos/{o}/{r}", get(|| async { axum::Json(json!({})) }))
+        .route("/repos/{o}/{r}/pulls/{n}", get(pull));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    (url, rx)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_git_host_that_does_not_answer_keeps_no_run_from_its_start() {
+    let (w, mut creates) = world(4, true);
+    let (github, mut asked) = silent_github().await;
+    let a = w
+        .start_with("node-a", Roles::BOTH, |c| {
+            c.git_hosts.github_api = Some(github);
+        })
+        .await;
+    let (p, _, _ws, _) = first_turn(&a, &mut creates, "run-slot-pr").await;
+    let resp = reqwest::Client::new()
+        .post(format!("http://{}/api/v1/git", a.http()))
+        .header("cookie", &p.cookie)
+        .json(&json!({"host": "github", "token": "gh-test-token"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let pr = json!({"number": 1, "url": "https://github.example/ether-bot/r/pull/1", "host": "github",
+        "repo": "ether-bot/r", "title": "Notes", "branch": "ether/notes", "state": "open",
+        "checks": "none", "failed_checks": [], "review_comments": 0, "auto_fix": true});
+    let repo = json!({"host": "github", "name": "ether-bot/r", "folder": "r", "branch": "ether/notes", "pr": pr});
+    let repos = json!({"repos": [repo]});
+    a.app()
+        .spaces
+        .patch::<Run>(SPACE, &p.run, repos)
+        .await
+        .unwrap();
+    tokio::time::timeout(GUARD, asked.recv())
+        .await
+        .expect("the PR loop asks")
+        .unwrap();
+    let next = other_thread(&a, &p, "run-slot-next-to-pr").await;
+    let spec = next_create(&mut creates).await;
+    assert_eq!(spec.name, sandbox_name(DEP, &next.run, 1));
+    a.abort().await;
+}

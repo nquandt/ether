@@ -23,6 +23,7 @@ pub mod runner;
 pub mod seed;
 pub mod service;
 pub mod threads;
+pub mod ticks;
 pub mod tools;
 pub mod typing;
 pub mod web;

@@ -72,6 +72,7 @@ ether-notifications = { path = "../ether-notifications" }
 ether-operations = { path = "../ether-operations" }
 ether-people = { path = "../ether-people" }
 ether-os = { path = "../ether-os" }
+ether-pr-watch = { path = "../ether-pr-watch" }
 ether-problems = { path = "../ether-problems" }
 ether-run-sandboxes = { path = "../ether-run-sandboxes" }
 ether-run-tokens = { path = "../ether-run-tokens" }

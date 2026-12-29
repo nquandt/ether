@@ -3,7 +3,7 @@
 //!
 //! `ether` makes one [`Threads`] and gives it to the router of [`routes`].
 //! A run that starts here is a queued run in the store (`ether-runs`): a node
-//! with a free slot takes it. The loop of the runs in `ether` calls
+//! with a free slot takes it. The node (`ether::ticks`) calls
 //! [`quick::sweep`].
 
 mod inbox;

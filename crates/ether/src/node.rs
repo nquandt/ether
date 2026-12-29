@@ -415,6 +415,7 @@ impl Node {
                 Arc::new(crate::people::Leavers(app.clone())),
             );
             let local_sessions = crate::local_sessions::new(app, &core, &gate, cfg.gateway_limits);
+            let pr_watch = ether_pr_watch::PrWatch::new(core.clone(), credentials.clone());
             App {
                 automation: ether_automation::Automation::new(
                     core.clone(),
@@ -460,6 +461,7 @@ impl Node {
                 operations,
                 outbox,
                 problems,
+                pr_watch,
                 private_feeds,
                 notifications,
                 dictations,
@@ -834,15 +836,16 @@ impl Node {
                 ether_outbox::spawn(app.outbox.clone(), stopped.clone()),
             ));
         }
-        // The runner.
+        // The runner, and next to it the ticks of the features: some of them
+        // start runs, so they end with it.
         let (runner_stop, runner) = {
+            let pr_poll = Duration::from_millis(cfg.pr_poll_ms);
             let runner = Arc::new(Runner {
                 app: app.clone(),
                 sandbox: cfg.sandbox,
                 gateway: ether_sandbox::harness::gateway_base(cfg.sandbox, gateway.port()),
                 run_lease: Duration::from_millis(cfg.run_lease_ms),
-                scheduler: cfg.scheduler,
-                pr_poll: Duration::from_millis(cfg.pr_poll_ms),
+                turn: crate::ticks::turn(pr_poll),
                 msb_home: cfg.msb_home.clone(),
                 gateway_limits: cfg.gateway_limits,
                 git_limits: cfg.git_limits,
@@ -859,7 +862,12 @@ impl Node {
             });
             let _ = app.runner.set(Arc::downgrade(&runner));
             let (tx, rx) = watch::channel(false);
-            (tx, runner.spawn(rx))
+            let ticks =
+                crate::ticks::run(crate::ticks::of(&app, cfg.scheduler, pr_poll), rx.clone());
+            let all = async move {
+                tokio::join!(runner.run(rx), ticks);
+            };
+            (tx, tokio::spawn(all))
         };
 
         // Self-update: a turn each minute, at once on "Check now" or

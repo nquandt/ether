@@ -1051,6 +1051,7 @@ dependencies = [
  "ether-os",
  "ether-outbox",
  "ether-people",
+ "ether-pr-watch",
  "ether-problems",
  "ether-projects",
  "ether-recall",
@@ -1844,6 +1845,18 @@ dependencies = [
  "tokio",
  "utoipa",
  "utoipa-axum",
+]
+
+[[package]]
+name = "ether-pr-watch"
+version = "0.1.37"
+dependencies = [
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-identity",
+ "ether-runs",
+ "serde_json",
 ]
 
 [[package]]

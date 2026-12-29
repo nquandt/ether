@@ -10,7 +10,6 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Json, Path as UrlPath, State};
@@ -18,12 +17,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use ether::Node;
-use ether::runner::Runner;
 use ether_data::types::{GitHost, Run, Thread, one_repo};
 use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
 use ether_runs::continues_pr;
-use ether_sandbox::harness::SandboxKind;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -173,7 +170,6 @@ impl Client {
 struct World {
     _tmp: TempDir,
     node: Node,
-    runner: Runner,
     gh: GhS,
     c: Client,
     space: String,
@@ -257,31 +253,9 @@ impl World {
             .await;
         let space = t["thread"]["space"].as_str().unwrap().to_string();
         let thread = t["thread"]["id"].as_str().unwrap().to_string();
-        let runner = Runner {
-            app: node.app().clone(),
-            sandbox: SandboxKind::Host,
-            gateway: String::new(),
-            run_lease: Duration::from_secs(60),
-            scheduler: false,
-            pr_poll: Duration::from_secs(3600),
-            msb_home: None,
-            gateway_limits: Default::default(),
-            git_limits: Default::default(),
-            git_mirror: None,
-            idle: Duration::from_secs(600),
-            idle_runs: Default::default(),
-            group: None,
-            deployment: String::new(),
-            node_id: String::new(),
-            listener: ([127, 0, 0, 1], 0).into(),
-            aca_runs: None,
-            egress: None,
-            egress_local: false,
-        };
         let w = World {
             _tmp: tmp,
             node,
-            runner,
             gh,
             c,
             space,
@@ -340,7 +314,9 @@ impl World {
     /// The PR loop reads the PR now; returns the PR of the run and checks
     /// that the thread shows the same.
     async fn check(&self) -> ether_data::types::PrRef {
-        self.runner
+        self.node
+            .app()
+            .pr_watch
             .check_pr(&self.space, &self.thread)
             .await
             .unwrap();
@@ -480,7 +456,9 @@ impl World {
     }
 
     async fn look(&self) {
-        self.runner
+        self.node
+            .app()
+            .pr_watch
             .check_pr(&self.space, &self.thread)
             .await
             .unwrap();

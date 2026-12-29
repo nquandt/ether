@@ -29,8 +29,8 @@ owner          ether-sandbox ether-keys ether-checkpoints ether-runner-link ethe
 # ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
 # models, people and ado_feeds. A connection of ether-connections carries a
 # whole run in githost; the rest is in its own tests.
-githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-model-hosts ether-testkit ether-outbox ether-egress
-reconcile      ether-sandbox ether-git ether-identity ether-outbox
+githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-model-hosts ether-testkit ether-outbox ether-egress ether-pr-watch
+reconcile      ether-sandbox ether-git ether-identity ether-outbox ether-pr-watch
 services       ether-sandbox ether-run-tokens ether-egress ether-runner-link ether-run-sandboxes
 egress         ether-sandbox ether-git ether-identity ether-run-tokens ether-egress
 stop           ether-sandbox ether-git

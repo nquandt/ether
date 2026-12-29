@@ -282,3 +282,33 @@ async fn a_personal_deployment_keeps_its_nodes_and_its_ticket() {
     assert_eq!(get("/system").await.unwrap().status(), 404);
     node.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_feature_has_its_turn_and_only_one_node_does_what_is_for_the_deployment() {
+    let node = World::new().start("node-ticks", |_| {}).await;
+    let ticks = |scheduler| -> Vec<_> {
+        let of = ether::ticks::of(node.app(), scheduler, Duration::from_secs(30));
+        let mut v: Vec<_> = of.iter().map(|t| (t.name, t.every.as_secs())).collect();
+        v.sort();
+        v
+    };
+    let each = [
+        ("PR loop", 30),
+        ("helpers", 30),
+        ("late messages", 30),
+        ("quick chats", 30),
+    ];
+    assert_eq!(ticks(false), each);
+    let mut all = each.to_vec();
+    all.extend([("notifications", 2), ("schedules", 30), ("work items", 30)]);
+    all.sort();
+    assert_eq!(ticks(true), all);
+    // A PR event starts a turn of the PR loop.
+    let of = ether::ticks::of(node.app(), true, Duration::from_secs(30));
+    let woken: Vec<_> = of.iter().filter(|t| t.wake.is_some()).collect();
+    assert_eq!(woken.len(), 1);
+    assert_eq!(woken[0].name, "PR loop");
+    let wake = woken[0].wake.as_ref().unwrap();
+    assert!(std::sync::Arc::ptr_eq(wake, &node.app().wake_prs));
+    node.stop().await;
+}
