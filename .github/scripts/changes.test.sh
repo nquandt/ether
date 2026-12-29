@@ -162,7 +162,29 @@ check "a crate for one OS" crates/ether-release/src/lib.rs "" \
   +ether-release +ether-supervisor +ether -ether-git os_crates=true
 check "a crate and docs" $'docs/guide/README.md\ncrates/ether-git/src/hosts.rs' "" \
   +ether-git +ether -ether-core
-check "an embed in a crate" crates/ether-runner-protocol/src/schema.rs "" +ether +ether-sandbox -ether-git
+# A file that a crate embeds is a part of this crate, and of no other one.
+check "an embedded file" runner/local/local-session.ts "" \
+  +ether-client +ether +ether-e2e -ether-sandbox -ether-data +local_session:: +runpath:: -cluster:: end_to_end=true
+check "a file that two crates embed" runner/assets/ether-tools.ts "" +ether-client +ether-sandbox +ether -ether-git
+check "a file that a crate and a unit test embed" runner/src/saved.ts "" +ether-client +ether-sandbox +ether-data -ether-core -ether-threads
+check "a file that an end-to-end test embeds" services/proof/engine.sh "" "${e2e_only[@]}" e2e=services::
+check "the protocol of the runner" runner/protocol/v1.schema.json "" +ether-runner-protocol +ether-runner-link +ether -ether-git "e2e=$every_group"
+# The code that embeds a file is a change of its own crate only, but for a
+# folder that the server image does not have.
+check "code that embeds a file" crates/ether-client/src/chat.rs "" +ether-client +ether -ether-sandbox
+CHANGES_SERVER_IMAGE=/dev/null check "code that embeds a file of a new folder" crates/ether-client/src/chat.rs "" \
+  +ether-client +ether-sandbox -ether-run-sandboxes
+check "the server image" deploy/server/Dockerfile "" crates="-p ether-sandbox" "tests=-p ether-sandbox" wiring= e2e=
+# The runner: its own tests are in the job end-to-end.
+check "a file of the runner for its image" runner/src/pi.ts "" +ether-sandbox +ether -ether-git -ether-data +runner:: +runpath:: -cluster::
+check "a new file of the runner" runner/src/new.ts "" crates="-p ether-sandbox" "tests=-p ether-sandbox" "e2e=runner:: runpath::" end_to_end=true
+check "a fake of the runner" runner/test/fake-pi.ts "" rust=false tests= "e2e=runner:: runpath::" end_to_end=true
+check "the packages of the runner" runner/package-lock.json "" rust=false tests= "e2e=runner:: runpath::" end_to_end=true
+check "a test of the runner" runner/test/spool.test.ts "" rust=false tests= e2e= end_to_end=true
+check "a crate and the runner" $'crates/ether-dictation/src/api.rs\nrunner/test/fake-pi.ts' "" \
+  "$slice_tests" "$wiring" "e2e=runner:: runpath:: dictation::"
+check "a script for a person" scripts/seed-demo.mjs "" "${none[@]}"
+check "a script of the sandbox image" sandbox/image-tag.mjs "" "${none[@]}"
 check "docs only" $'docs/architecture.md\nREADME.md' "" "${none[@]}" web=false
 check "web only" web/src/router.tsx "" "${none[@]}" web=true
 check "deploy only" deploy/azure/main.bicep "" "${none[@]}" web=false
@@ -189,8 +211,6 @@ check "the rules of Clippy" clippy.toml "" "${all[@]}" web=false
 check "the settings of Cargo" .cargo/config.toml "" "${all[@]}"
 check "a workflow" .github/workflows/ci.yml "" "${all[@]}" web=true
 check "a script" scripts/clean-env.sh "" "${all[@]}"
-check "a hidden input of deploy" deploy/server/Dockerfile "" "${all[@]}"
-check "the runner" runner/test/fake-pi.ts "" "${all[@]}"
 check "a new folder" new-folder/file.txt "" "${all[@]}" web=true
 check "a crate that is gone" crates/ether-gone/src/lib.rs "" "${all[@]}"
 
@@ -284,10 +304,11 @@ own_step=$(grep -oE 'cargo test --locked \$E2E [a-z_]+::' "$ci" | awk '{ print $
 [ -n "$skipped" ] && [ "$skipped" = "$own_step" ] ||
   fail "$ci: the groups with a step of their own are not the ones that the first step skips"
 
-# Each file outside its crate that a crate embeds, or takes as a module, is in
-# the list `hidden`. The path must be plain text, or this test cannot follow it.
-hidden=$(sed -n "/^hidden='/,/^'/p" .github/scripts/changes.sh | awk 'NF > 0 && !/=/ && $1 != "\047" { print $1 }')
+# Each file outside its crate that a crate embeds, or takes as a module, selects
+# this crate, and what depends on it if the line is not in a test. The path must
+# be plain text, or nobody can follow it.
 embeds=0
+declare -A selects
 while IFS= read -r -d '' match; do
   file=${match%%:*}
   code=${match#*:}
@@ -300,16 +321,26 @@ while IFS= read -r -d '' match; do
   crate=$(cut -d/ -f1,2 <<< "$file")
   case $target in "$crate"/*) continue ;; esac
   embeds=$((embeds + 1))
-  found=no
-  while read -r pattern; do
-    # shellcheck disable=SC2053
-    if [[ $target == $pattern ]]; then found=yes; fi
-  done <<< "$hidden"
-  [ "$found" = yes ] || fail "$file embeds $target: add it to 'hidden' in changes.sh"
+  [ -n "${selects[$file]:-}" ] || selects[$file]=$(select_for "$file")
+  [ -n "${selects[$target]:-}" ] || selects[$target]=$(select_for "$target")
+  if ! has_crate "${selects[$target]}" "$(basename "$crate")"; then
+    fail "$file embeds $target, and a change of that file does not select $crate"
+  elif ! awk -v at="$(grep -nF "${path%\"}\"" "$file" | head -1 | cut -d: -f1)" '
+    NR < at && /^#\[cfg\(test\)\]/ { found = 1 } END { exit !found }' "$file"; then
+    for one in $(sed -n 's/^\(crates\|e2e\)=//p' <<< "${selects[$file]}"); do
+      grep -qwF -- "$one" <<< "${selects[$target]}" || fail "$file embeds $target, and that file does not select $one"
+    done
+  fi
 done < <(grep -rzoP --include='*.rs' \
   '\binclude(_str|_bytes)?!\s*[(\[{]\s*("[^"]+"|[^"\s\\])|\bpath\s*=\s*"[^"]*\.\./[^"]*"(?=\s*[,)\]])' crates)
 [ "$embeds" -gt 0 ] || fail "no embedded file found: the search is broken"
 echo "$embeds embedded files outside their crates"
+
+# A test that reads a file of a different folder while it runs starts from the
+# folder of its crate. Each one has a line in changes.sh.
+known='crates/ether-e2e/tests/runner.rs crates/ether-e2e/tests/runpath.rs crates/ether-sandbox/src/harness.rs crates/ether/tests/api.rs'
+found=$(grep -rlE --include='*.rs' 'CARGO_MANIFEST_DIR|(Path::new|PathBuf::from|read|read_to_string|read_dir|open)\("\.\./' crates | sort | tr '\n' ' ' | sed 's/ $//')
+[ "$found" = "$known" ] || fail "tests that read files outside their crate: '$found', not '$known': add what they read to changes.sh, and the test here"
 
 if [ "$bad" = 0 ]; then echo "all good"; fi
 exit "$bad"

@@ -44,11 +44,14 @@
 # - The API file (web/openapi.json) selects no crate, only the one test of
 #   `ether` that compares it with the code. New routes are in the crates that
 #   the same change has.
-# - Docs, the web app, deploy files and some scripts of the sandbox select no
-#   crate. The new version of a release neither: the same one in the root
+# - A file of the runner runs its own tests, and the groups that start it.
+# - Docs, the web app, deploy files, and the files for the sandbox that no Rust
+#   code reads select no crate. The new version of a release neither: the same one in the root
 #   Cargo.toml, Cargo.lock and web/openapi.json, with no other change in them.
+# - A file outside the crates that a crate embeds (`include_str!`) selects what
+#   the Rust file with that line selects.
 # - Every other file selects all crates: also a file or a folder that this
-#   script does not know, and the files in `hidden` below.
+#   script does not know.
 # - A pull request runs on Linux only. Windows and macOS take more than twice as
 #   long, so they run after the merge to main, for a release and by hand
 #   (`gh workflow run ci.yml`).
@@ -57,43 +60,30 @@
 #   also tests these crates on Windows and macOS (job `os`).
 #
 # changes.test.sh gives the changed files in CHANGES_FILES, and the diff of the
-# files of a release in CHANGES_DIFF, in place of a base.
+# files of a release in CHANGES_DIFF, in place of a base. CHANGES_SERVER_IMAGE is
+# a different deploy/server/Dockerfile.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 base="${1:-}"
 linux='["ubuntu-latest"]'
 all='["ubuntu-latest","windows-latest","macos-latest"]'
 
-# Files outside the crates that a crate embeds (`include_str!`) or that a Rust
-# test reads. Each one selects all crates. changes.test.sh finds an embedded
-# file that is missing here. The names after a pattern are only a note of who
-# reads it: nothing checks or uses them.
-hidden='
-runner/package.json      ether-sandbox
-runner/src/*             ether-sandbox ether-client ether ether-e2e
-runner/assets/*          ether-sandbox ether-client
-runner/local/*           ether-client
-runner/protocol/*        ether-runner-protocol
-runner/test/*            ether-e2e
-sandbox/Dockerfile       ether-sandbox
-sandbox/ask.ts           ether-sandbox
-sandbox/end.ts           ether-sandbox
-sandbox/recall.ts        ether-sandbox
-services/Dockerfile      ether-sandbox
-services/package.json    ether-sandbox
-services/runc            ether-sandbox
-services/src/*           ether-sandbox
-services/proof/engine.sh ether-e2e
-deploy/server/Dockerfile ether-sandbox
+# Files that a Rust test reads while it runs: the tests of that crate run.
+# changes.test.sh finds a new test that reads one, but not which file it reads.
+reads='
+runner/src/*             crates/ether-sandbox/tests/
+runner/assets/*          crates/ether-sandbox/tests/
+runner/package.json      crates/ether-sandbox/tests/
+deploy/server/Dockerfile crates/ether-sandbox/tests/
 '
+# The one for deploy/server/Dockerfile also reads the Rust files of all crates:
+# this image must copy each folder that one of them embeds.
+server_image=${CHANGES_SERVER_IMAGE:-deploy/server/Dockerfile}
 
 # The only Rust code that reads web/openapi.json: a test of `ether` that
 # compares it with the routes.
 api_file_test=api::the_api_file_of_the_web_app_is_current
 
-# A test of this crate reads the Rust files of all crates: the server image
-# must copy each folder that one of them embeds.
-reads_embeds=crates/ether-sandbox/
 e2e_tests=crates/ether-e2e/tests/
 
 # groups_for <changed crates, or `everything`> [<groups that changed themselves>]
@@ -108,8 +98,9 @@ groups_for() {
 }
 
 # groups_of <file of crates/ether-e2e/tests>: the groups that are made of this
-# file or use it, also through other files: `#[path = "x.rs"]`, `crate::x`. It prints nothing for the root of the program (e2e.rs) and for a
-# file that no group uses.
+# file or use it, also through other files: `#[path = "x.rs"]`, `crate::x`. It
+# prints nothing for the root of the program (e2e.rs) and for a file that no
+# group uses.
 groups_of() {
   perl -e '
     use strict;
@@ -173,14 +164,43 @@ release_files=$(awk '
     if (!other && versions == 1 && files == 3) for (f in has) print f
   }' <<< "$versions_diff")
 
-is_hidden() {
-  local pattern readers
-  while read -r pattern readers; do
+# <file> <the Rust file that embeds it or takes it as a module>, for each file of
+# a different folder. For a unit test, the second one is the folder tests/ of
+# the crate: this file is in no library then.
+embeds=$(grep -rlZE --include='*.rs' 'include(_str|_bytes)?!|path *= *"[^"]*\.\./' crates | perl -0ne '
+  chomp;
+  my ($rs, $crate) = ($_, m{^(crates/[^/]+)/});
+  open my $fh, "<", $rs or die "$rs: $!";
+  my $text = do { local $/; <$fh> };
+  while ($text =~ /\binclude(?:_str|_bytes)?!\s*[(\[{]\s*"([^"]+)"|\bpath\s*=\s*"([^"]*\.\.\/[^"]*)"(?=\s*[,)\]])/g) {
+    my ($path, $before) = ($1 // $2, substr($text, 0, $-[0]));
+    my @at = split m{/}, $rs;
+    pop @at;
+    for (split m{/}, $path) { $_ eq ".." ? pop @at : $_ eq "." || push @at, $_ }
+    my $in_test = $before =~ /^#\[cfg\(test\)\]\s*mod \w+ \{(?!.*^\})/ms;
+    print join("/", @at), " ", ($in_test ? "$crate/tests/" : $rs), "\n";
+  }')
+
+# readers_of <file>: the Rust files that have it as an input, one on each line.
+readers_of() {
+  local pattern reader
+  while read -r pattern reader; do
     # The pattern is not in quotes: `*` stands for any text.
     # shellcheck disable=SC2053
-    if [ -n "$pattern" ] && [[ $1 == $pattern ]]; then return 0; fi
-  done <<< "$hidden"
-  return 1
+    if [ -n "$pattern" ] && [[ $1 == $pattern ]]; then echo "$reader"; fi
+  done <<< "$reads"
+  awk -v file="$1" '$1 == file { print $2 }' <<< "$embeds"
+}
+
+# add <file of a crate>
+add() {
+  local groups
+  case $1 in "$e2e_tests"*)
+    groups=$(groups_of "$1")
+    own_groups+=" $groups"
+    [ -n "$groups" ] || every_group=true ;;
+  esac
+  in_crates+="$1"$'\n'
 }
 
 everything=false
@@ -190,32 +210,37 @@ in_crates=""
 own_groups=""
 every_group=false
 api_file=false
+runner=false
 while IFS= read -r file; do
   [ -n "$file" ] || continue
   case $file in web/* | .github/*) web=true ;; esac
   case $file in crates/ether-os/* | crates/ether-supervisor/* | crates/ether-release/*) os_crates=true ;; esac
   if grep -qxF -- "$file" <<< "$release_files"; then continue; fi
   if [ "$file" = web/openapi.json ]; then api_file=true; fi
-  if is_hidden "$file"; then
-    everything=true
-    continue
-  fi
+  readers=$(readers_of "$file")
+  while IFS= read -r reader; do
+    if [ -n "$reader" ]; then add "$reader"; fi
+  done <<< "$readers"
   case $file in
     # Only the scripts here read these two.
     crates/ether-e2e/groups.txt | crates/ether/tests/wiring.txt) ;;
     crates/*)
-      case $file in "$e2e_tests"*)
-        groups=$(groups_of "$file")
-        own_groups+=" $groups"
-        [ -n "$groups" ] || every_group=true ;;
-      esac
-      in_crates+="$file"$'\n'
-      if [ -f "$file" ] && grep -q 'include_[a-z]*!("\.\./' "$file"; then
-        in_crates+="$reads_embeds"$'\n'
-      fi ;;
-    web/* | docs/* | deploy/* | *.md | sandbox/isolation-check.sh | sandbox/proof/*) ;;
+      add "$file"
+      while read -r top; do
+        if [ -n "$top" ] && ! grep -qxF "COPY $top/ $top/" "$server_image"; then add crates/ether-sandbox/tests/; fi
+      done < <([ ! -f "$file" ] || sed -nE 's/.*include_str!\("(\.\.\/)+([^/"]+)\/.*/\2/p' "$file") ;;
+    web/* | docs/* | deploy/* | *.md) ;;
     .github/* | .cargo/* | Cargo.toml | Cargo.lock | clippy.toml | rust-toolchain.toml) everything=true ;;
-    runner/* | sandbox/* | services/* | scripts/* | design/*) everything=true ;;
+    # The job `end-to-end` has the typecheck and the tests of the runner, and
+    # these two groups start it from its folder. Nobody else does: what other
+    # Rust code takes from these folders is in `embeds` and `reads`.
+    runner/*.test.ts) runner=true ;;
+    runner/* | services/src/*)
+      runner=true
+      own_groups+=" runner runpath" ;;
+    sandbox/* | services/*) ;;
+    scripts/clean-env.sh) everything=true ;;
+    scripts/seed-demo.mjs | scripts/mesh-live/* | design/*) ;;
     .dockerignore | .gitattributes | .gitignore | NOTICE) everything=true ;;
     # Not known: the web app can need it too.
     *) everything=true web=true ;;
@@ -294,7 +319,7 @@ if [ -z "$wiring" ]; then targets=""; fi
 if $every_group; then changed="everything"; fi
 e2e=$(groups_for "$changed" "$own_groups")
 # The job also tests the bucket against real servers.
-end_to_end=false
+end_to_end=$runner
 if [ -n "$e2e" ]; then end_to_end=true; fi
 case " $crates " in *" ether-bucket "*) end_to_end=true ;; esac
 
