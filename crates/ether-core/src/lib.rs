@@ -9,6 +9,7 @@
 pub mod facts;
 pub mod people;
 pub mod pieces;
+pub mod refusals;
 pub mod seal;
 pub mod spaces;
 pub mod work;

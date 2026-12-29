@@ -15,72 +15,31 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use ether::Node;
-use ether_mesh::node_id;
-use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
+use ether_operations::issuer::offer;
+use ether_testkit::{membership, serve, serve_on};
+use ether_trust::OwnerKey;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::test_node;
+use crate::World;
 
-const T0: u64 = 1_800_000_000;
-const SUBJECT: &str = "ether:dep-1:storage";
+const SUBJECT: &str = "ether:dep-test:storage";
 const AUDIENCE: &str = "api://AzureADTokenExchange";
 
-struct Setup {
-    owner: OwnerKey,
-    trust: TrustRoot,
-}
-
-fn member(s: &Setup, dir: &std::path::Path, name: &str) -> Membership {
-    let id = node_id(dir).unwrap().to_string();
-    Membership {
-        trust: s.trust.clone(),
-        cert: s
-            .owner
-            .certify(&CertBody::new("dep-1", &id, name, Spaces::All, T0)),
-    }
-}
-
-async fn start(tmp: &TempDir) -> (Setup, Node) {
-    let owner = OwnerKey::generate();
-    let s = Setup {
-        trust: TrustRoot {
-            deployment: "dep-1".into(),
-            owners: vec![owner.id()],
-        },
-        owner,
-    };
-    let dir = tmp.path().join("node-1");
-    let m = member(&s, &dir, "node-1");
-    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
-    cfg.slots = 0;
-    let node = Node::start(&dir, &cfg, Some(m), ManualWall::new(T0))
-        .await
-        .expect("node starts");
-    (s, node)
-}
-
-/// The owner's session cookie.
-async fn claim(node: &Node, http: &reqwest::Client, base: &str) -> String {
-    let (code, _) = node.app().new_claim(true).await.unwrap();
-    let r = http
-        .post(format!("{base}/api/v1/claim"))
-        .json(&json!({"code": code, "name": "Ana"}))
-        .send()
-        .await
-        .unwrap();
-    assert!(r.status().is_success());
-    let c = r.headers()["set-cookie"].to_str().unwrap();
-    c.split(';').next().unwrap().to_string()
-}
-
-async fn serve(router: axum::Router) -> String {
+/// The router on a socket, because Entra reads the documents of the issuer at
+/// its address. `owner` signs the membership of the node that is on disk.
+async fn start(name: &str) -> (OwnerKey, World, String) {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
-    format!("http://{addr}")
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let w = World::at(name, &base, false).await;
+    let owner = OwnerKey::generate();
+    let m = membership(&owner, &w.core.data_dir, "dep-test", name);
+    let raw = serde_json::to_vec(&m).unwrap();
+    std::fs::write(w.core.data_dir.join("member.json"), raw).unwrap();
+    let router = w.router.clone();
+    serve_on(l, router);
+    (owner, w, base)
 }
 
 // ---- A fake Entra token endpoint ----
@@ -107,7 +66,7 @@ fn refuse(code: &str, words: &str) -> Response {
 }
 
 /// Checks the client assertion as Entra does for a federated credential with
-/// issuer `issuer`, subject `ether:dep-1:storage` and the Azure audience.
+/// issuer `issuer`, subject `ether:dep-test:storage` and the Azure audience.
 async fn token(
     State(e): State<Arc<Entra>>,
     Path(tenant): Path<String>,
@@ -299,9 +258,7 @@ async fn fake_blob() -> (Arc<Blob>, String) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_issuer_documents_are_public_and_cacheable() {
-    let tmp = TempDir::new().unwrap();
-    let (_, node) = start(&tmp).await;
-    let base = format!("http://{}", node.http());
+    let (_, w, base) = start("federation-docs").await;
     let r = reqwest::get(format!("{base}/.well-known/openid-configuration"))
         .await
         .unwrap();
@@ -321,22 +278,19 @@ async fn the_issuer_documents_are_public_and_cacheable() {
     let j: Value = r.json().await.unwrap();
     let keys = j["keys"].as_array().unwrap();
     assert_eq!(keys.len(), 1);
-    let own = node.app().storage.issuer().unwrap().own().clone();
+    let own = w.ops.storage.issuer().unwrap().own().clone();
     assert_eq!(keys[0]["kid"], own.jwk.kid.as_str());
     assert_eq!(keys[0]["kty"], "RSA");
     assert_eq!(keys[0]["alg"], "RS256");
     assert_eq!(keys[0]["use"], "sig");
     assert!(keys[0].get("d").is_none(), "no private part");
-    node.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_federated_location_passes_the_test_with_no_secret() {
-    let tmp = TempDir::new().unwrap();
-    let (_, node) = start(&tmp).await;
-    let base = format!("http://{}", node.http());
+    let (_, w, base) = start("federation-test").await;
     let http = reqwest::Client::new();
-    let cookie = claim(&node, &http, &base).await;
+    let cookie = w.ana.cookie.clone();
     let (entra, authority) = fake_entra(&base, "good-token").await;
     let (blob, blob_url) = fake_blob().await;
     let test = |location: String| {
@@ -400,22 +354,20 @@ async fn a_federated_location_passes_the_test_with_no_secret() {
     assert_eq!(report["ok"], false);
     let error = report["error"].as_str().unwrap();
     assert!(error.contains("Storage Blob Data Contributor"), "{error}");
-    node.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_owner_publishes_the_key_of_a_new_node() {
     let tmp = TempDir::new().unwrap();
-    let (s, node) = start(&tmp).await;
-    let base = format!("http://{}", node.http());
+    let (owner, w, base) = start("federation-key").await;
     let http = reqwest::Client::new();
-    let cookie = claim(&node, &http, &base).await;
+    let cookie = w.ana.cookie.clone();
     // A new node that knows no peer yet: its membership is on disk.
     let dir2 = tmp.path().join("node-2");
-    let m2 = member(&s, &dir2, "node-2");
+    let m2 = membership(&owner, &dir2, "dep-test", "node-2");
     std::fs::write(dir2.join("member.json"), serde_json::to_vec(&m2).unwrap()).unwrap();
-    let offer = ether::issuer::offer(&dir2).unwrap();
-    let text = offer.to_string();
+    let new = offer(&dir2).unwrap();
+    let text = new.to_string();
     assert!(text.starts_with("etherissuerkey1"));
     let post = |key: String, cookie: Option<String>| {
         let (http, base) = (http.clone(), base.clone());
@@ -436,23 +388,16 @@ async fn the_owner_publishes_the_key_of_a_new_node() {
     // A key of a node that another owner certified is refused.
     let stranger = OwnerKey::generate();
     let dir3 = tmp.path().join("node-3");
-    let id3 = node_id(&dir3).unwrap().to_string();
-    let m3 = Membership {
-        trust: TrustRoot {
-            deployment: "dep-1".into(),
-            owners: vec![stranger.id()],
-        },
-        cert: stranger.certify(&CertBody::new("dep-1", &id3, "node-3", Spaces::All, T0)),
-    };
+    let m3 = membership(&stranger, &dir3, "dep-test", "node-3");
     std::fs::write(dir3.join("member.json"), serde_json::to_vec(&m3).unwrap()).unwrap();
-    let bad = ether::issuer::offer(&dir3).unwrap().to_string();
+    let bad = offer(&dir3).unwrap().to_string();
     let (st, body) = post(bad, Some(cookie.clone())).await;
     assert_eq!(st, 400, "{body}");
     assert!(body.contains("membership"), "{body}");
 
     let (st, body) = post(text, Some(cookie)).await;
     assert_eq!(st, 200, "{body}");
-    assert!(body.contains(&offer.key.node));
+    assert!(body.contains(&new.key.node));
     let j: Value = reqwest::get(format!("{base}/.well-known/jwks.json"))
         .await
         .unwrap()
@@ -466,6 +411,5 @@ async fn the_owner_publishes_the_key_of_a_new_node() {
         .map(|k| k["kid"].as_str().unwrap())
         .collect();
     assert_eq!(kids.len(), 2);
-    assert!(kids.contains(&offer.key.jwk.kid.as_str()));
-    node.stop().await;
+    assert!(kids.contains(&new.key.jwk.kid.as_str()));
 }

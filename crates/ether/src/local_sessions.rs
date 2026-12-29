@@ -93,8 +93,7 @@ impl ether_local_sessions::Gateway for Runs {
             calls: c.earlier.last().map_or(0, |e| e.seq),
         };
         gateway::open_run(c.token, route, limits, audit);
-        let prices = crate::usage::Prices::of(c.backend);
-        gateway::meter(c.token).start(prices, c.run.counted, c.earlier);
+        gateway::meter(c.token).start(gateway::prices(c.backend), c.run.counted, c.earlier);
         Ok(())
     }
 

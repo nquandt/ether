@@ -165,7 +165,14 @@ impl Node {
             network,
         };
         let wall_now: Arc<dyn Wall> = Arc::new(wall.clone());
-        let member = crate::certs::at_start(dir, cfg, member, &wall).await;
+        let member = ether_operations::certs::at_start(
+            dir,
+            cfg.base_url.as_deref(),
+            &cfg.referee,
+            member,
+            &wall,
+        )
+        .await;
         let mesh = Arc::new(Mesh::start(mesh_cfg, member, wall).await?);
         phases.mark("mesh");
         if let Some(s) = cfg.spaces.iter().find(|s| !mesh.allows(s)) {
@@ -195,7 +202,7 @@ impl Node {
         };
         // The node's issuer, for a store with Entra federation: its key
         // signs the node's client assertions.
-        let issuer = Arc::new(crate::issuer::Issuer::load(
+        let issuer = Arc::new(ether_operations::issuer::Issuer::load(
             dir,
             &base_url,
             &mesh.cert().deployment,
@@ -205,8 +212,8 @@ impl Node {
             signer: Some(issuer.clone() as Arc<dyn ether_bucket::AssertionSigner>),
             clock: None,
         };
-        let bucket = crate::storage::open(dir, cfg.bucket(), &open_ctx)?;
-        let referee = crate::storage::open(dir, &cfg.referee, &open_ctx)?;
+        let bucket = ether_operations::storage::open(dir, cfg.bucket(), &open_ctx)?;
+        let referee = ether_operations::storage::open(dir, &cfg.referee, &open_ctx)?;
         let referee = Arc::new(Mutex::new(referee));
         let spaces = Spaces::new(mesh.clone(), bucket, dir.join("spaces"));
         if let Some(hook) = hook {
@@ -272,6 +279,7 @@ impl Node {
             stopped: stopped.clone(),
             deployment_id: mesh.cert().deployment.clone(),
             company: entra.is_some(),
+            refusals: Default::default(),
         });
         let sign_in = match &entra {
             Some(entra) => ether_http::SignIn::Company(Arc::new(ether_people::EntraGroups {
@@ -288,12 +296,10 @@ impl Node {
             Arc::new(ether_http::MeshNodes(core.clone())),
             container,
         );
-        let problems = Arc::new(ether_identity::refusals::Refusals::default());
         let credentials = ether_identity::Credentials::new(
             core.clone(),
             cfg.git_hosts.clone(),
             entra.clone(),
-            problems.clone(),
             cfg.roles.gateway,
         );
         let audit = ether_audit::Audit::new(core.clone(), gate.clone(), cfg.audit_days);
@@ -301,10 +307,6 @@ impl Node {
         let models = ether_models::Models::new(
             core.clone(),
             gate.clone(),
-            Arc::new(crate::problems::ModelKeys {
-                core: core.clone(),
-                refusals: problems.clone(),
-            }),
             cfg.copilot_hosts.clone(),
             crate::gateway::SILENCE,
         );
@@ -313,11 +315,52 @@ impl Node {
             gate.clone(),
             Arc::new(crate::notifications::Inbox(core.clone())),
         );
-        let private_feeds = ether_feeds::PrivateFeeds::new(
+        let private_feeds =
+            ether_feeds::PrivateFeeds::new(core.clone(), gate.clone(), cfg.egress.resolve.clone());
+        let updater = Arc::new(ether_install::update::Updater::new(
+            cfg.update_program
+                .clone()
+                .or_else(ether_install::update::program_dir),
+            ether_install::update::supervisor(),
+            cfg.update_seed.clone(),
+            ether_data::util::now_ms(),
+            cfg.roles.into(),
+            running.clone(),
+        ));
+        let board = Arc::new(crate::dispatch::Board::default());
+        let image_missing = Arc::new(cfg.sandbox_image_missing.into());
+        let keeper = crate::kept::Keeper::new(
+            cfg.sandbox_warm_ms,
+            cfg.sandbox_keep_ms,
+            cfg.sandbox_kept_max,
+            cfg.sandbox_typing_ms,
+        );
+        let operations = ether_operations::Operations::new(
             core.clone(),
             gate.clone(),
-            Arc::new(crate::feeds::Refused(problems.clone())),
-            cfg.egress.resolve.clone(),
+            ether_operations::Parts {
+                locations: (cfg.referee.clone(), cfg.bucket().clone()),
+                referee: referee.clone(),
+                issuer: issuer.clone(),
+                wall: wall_now,
+                sandboxes: Arc::new(crate::operations::Sandboxes {
+                    board: board.clone(),
+                    keeper: keeper.clone(),
+                    image_missing: Arc::clone(&image_missing),
+                    running: running.clone(),
+                }),
+                updater: crate::operations::updater(core.clone(), updater.clone()),
+                service: cfg.roles.into(),
+                slots: cfg.slots,
+            },
+        );
+        let ending = operations.clone();
+        let problems = ether_problems::Problems::new(
+            core.clone(),
+            Arc::new(move || {
+                let operations = ending.clone();
+                Box::pin(async move { ether_operations::certs::ending(&operations).await })
+            }),
         );
         // What a removal of a person asks of the other features is in the app too.
         let app = Arc::new_cyclic(|app| App {
@@ -332,35 +375,24 @@ impl Node {
             gate,
             audit,
             slots: cfg.slots,
-            image_missing: cfg.sandbox_image_missing.into(),
+            image_missing,
             web_dir,
-            running: running.clone(),
+            running,
             credentials,
             connections,
             models,
             throttle: Default::default(),
             gateway_limits: cfg.gateway_limits,
             shelf: crate::get::Shelf::default(),
-            updater: ether_install::update::Updater::new(
-                cfg.update_program
-                    .clone()
-                    .or_else(ether_install::update::program_dir),
-                ether_install::update::supervisor(),
-                cfg.update_seed.clone(),
-                ether_data::util::now_ms(),
-                cfg.roles.into(),
-                running,
-            ),
-            storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
-            certs: crate::certs::Ctl::new(referee.clone()),
+            updater,
+            operations,
             outbox: Default::default(),
             problems,
-            problems_look: Default::default(),
             private_feeds,
             notifications,
             dictations,
             wake_prs: Default::default(),
-            board: Default::default(),
+            board,
             entra,
             checkpoint_keys,
             roles: cfg.roles,
@@ -368,12 +400,7 @@ impl Node {
             traffic: Default::default(),
             group_shared: Default::default(),
             runner_key: Default::default(),
-            keeper: crate::kept::Keeper::new(
-                cfg.sandbox_warm_ms,
-                cfg.sandbox_keep_ms,
-                cfg.sandbox_kept_max,
-                cfg.sandbox_typing_ms,
-            ),
+            keeper,
         });
         // What this node offers runs, from its config; the group's probe
         // fills in the kinds and images it really has.
@@ -385,7 +412,6 @@ impl Node {
         if app.company() {
             mesh.close_joins();
         }
-        app.storage.set_issuer(issuer.clone(), wall_now);
         // The egress gateway: the local group's proxy hands it the calls to
         // the ruled hosts, and the gateway listener the ones that the ACA
         // egress proxy rewrote (see `crate::egress_gw`).
@@ -458,13 +484,13 @@ impl Node {
         // JWKS before it can reach the store. Send it to the leader of the
         // deployment space through a peer, if it knows one.
         if uses_federation(cfg) && !issuer.own_is_known() {
-            publish_through_peers(&mesh, &issuer).await;
+            ether_operations::issuer::publish_through_peers(&mesh, &issuer).await;
         }
         // Auto-join: this node's record in the referee, and the lookup of a
         // node that is not a peer yet by its record.
         {
             let referee = inner.referee.lock().expect("lock").clone();
-            if let Err(e) = publish(&referee, &mesh, capacity_now(&app)).await {
+            if let Err(e) = publish(&referee, &mesh, app.operations.sandboxes.mine()).await {
                 eprintln!("the node record: {e}");
             }
             let weak = Arc::downgrade(&inner);
@@ -570,8 +596,8 @@ impl Node {
                             _ = timer.tick() => {
                                 inner.spaces.note_handover();
                                 let referee = inner.referee.lock().expect("lock").clone();
-                                crate::certs::turn(&inner.app).await;
-                                let capacity = capacity_now(&inner.app);
+                                ether_operations::certs::turn(&inner.app.operations).await;
+                                let capacity = inner.app.operations.sandboxes.mine();
                                 if let Err(e) = publish(&referee, &inner.mesh, capacity).await {
                                     eprintln!("the node record: {e}");
                                 }
@@ -650,7 +676,7 @@ impl Node {
                     let mut timer = tokio::time::interval(ISSUER_SYNC_EVERY);
                     loop {
                         tokio::select! {
-                            _ = timer.tick() => sync_issuer(&spaces, &issuer).await,
+                            _ = timer.tick() => ether_operations::issuer::sync(&spaces, &issuer).await,
                             _ = stopped.changed() => return,
                         }
                     }
@@ -660,7 +686,7 @@ impl Node {
         // Moves of the store, one at a time.
         {
             let (tx, mut jobs) = mpsc::unbounded_channel();
-            app.storage.on_job(tx);
+            app.operations.storage.on_job(tx);
             let (inner, mut stopped) = (inner.clone(), stopped.clone());
             tasks.push((
                 "the store moves",
@@ -725,7 +751,7 @@ impl Node {
         // The Inbox items of what a person must correct.
         tasks.push((
             "the Inbox problems",
-            tokio::spawn(crate::problems::run(app.clone(), stopped.clone())),
+            tokio::spawn(ether_problems::run(app.problems.clone(), stopped.clone())),
         ));
         // The outbox: the outside effects of the spaces that this node leads.
         if cfg.outbox {
@@ -1098,19 +1124,6 @@ struct NodeRecord {
 
 fn record_key(id: &str) -> String {
     format!("nodes/{id}.json")
-}
-
-/// The sandbox capacity of this node now, with the free slots and the time
-/// of this moment.
-pub(crate) fn capacity_now(app: &App) -> Option<ether_sandbox::sandbox::Capacity> {
-    let mut c = app.board.mine()?;
-    c.image_missing = app.image_missing.load(std::sync::atomic::Ordering::SeqCst);
-    c.free = crate::dispatch::free(&c, crate::runner::running_count(app));
-    let (idle, suspended) = app.keeper.count();
-    c.idle = idle as u32;
-    c.suspended = suspended as u32;
-    c.at = ether_data::util::now_ms();
-    Some(c)
 }
 
 /// The sandbox group's background work (see `Node::start`).
@@ -1559,9 +1572,9 @@ impl Inner {
 
     /// Moves the store (the bucket and the referee) to `job.to`. See
     /// [`Inner::try_move`]; this keeps the state for polling.
-    async fn move_store(self: &Arc<Self>, job: crate::storage::Job) {
+    async fn move_store(self: &Arc<Self>, job: ether_operations::storage::Job) {
         let res = self.try_move(job).await;
-        self.app.storage.update(|s| {
+        self.app.operations.storage.update(|s| {
             s.finished = Some(ether_data::util::now_ms());
             match res {
                 Ok(()) => {
@@ -1592,20 +1605,20 @@ impl Inner {
     /// 6. The node leases the spaces on the new referee: the copied records
     ///    name this node, so it takes them at once with a higher epoch and
     ///    restores each space from the copied snapshot. Writes resume.
-    async fn try_move(self: &Arc<Self>, job: crate::storage::Job) -> Result<(), String> {
-        use crate::storage;
+    async fn try_move(self: &Arc<Self>, job: ether_operations::storage::Job) -> Result<(), String> {
+        use ether_operations::storage;
         let step = |s: &str| {
             let s = s.to_string();
-            self.app.storage.update(move |m| m.step = s);
+            self.app.operations.storage.update(move |m| m.step = s);
         };
-        let (old_referee_loc, old_bucket_loc) = self.app.storage.locations();
+        let (old_referee_loc, old_bucket_loc) = self.app.operations.storage.locations();
         if job.to.public() == old_bucket_loc.public() && job.to.public() == old_referee_loc.public()
         {
             return Err("the store is there already".into());
         }
         let new = job
             .keys
-            .open(&job.to, &self.app.storage.ctx())
+            .open(&job.to, &self.app.operations.storage.ctx())
             .map_err(|e| e.to_string())?;
         let mut passed = Vec::new();
         let mut notes = Vec::new();
@@ -1692,7 +1705,7 @@ impl Inner {
             bucket.list("").await.map_err(|e| e.to_string())?
         };
         let total = (rk.len() + bk.len()) as u64;
-        self.app.storage.update(|m| m.total = total);
+        self.app.operations.storage.update(|m| m.total = total);
         plan.push((referee.clone(), rk));
         if !same {
             plan.push((bucket.clone(), bk));
@@ -1702,7 +1715,7 @@ impl Inner {
         for (from, keys) in &plan {
             let app = self.app.clone();
             let res = storage::copy(from, &new, keys, |n| {
-                app.storage.update(|m| m.copied = base + n);
+                app.operations.storage.update(|m| m.copied = base + n);
             })
             .await;
             copied.extend(keys.iter().cloned());
@@ -1731,7 +1744,10 @@ impl Inner {
         // From here on the new store is the store: what fails is a warning.
         let warn = |w: String| {
             eprintln!("storage move: {w}");
-            self.app.storage.update(move |m| m.warnings.push(w));
+            self.app
+                .operations
+                .storage
+                .update(move |m| m.warnings.push(w));
         };
         step("retiring the old leases");
         let to = job.to.public();
@@ -1762,6 +1778,7 @@ impl Inner {
         self.leased.lock().expect("lock").clear();
         drop(joins);
         self.app
+            .operations
             .storage
             .set_locations(job.to.clone(), job.to.clone());
         for space in leased {
@@ -1801,21 +1818,22 @@ impl Inner {
                 },
                 Err(e) => LocalResponse::Error(e.to_string()),
             },
-            LocalRequest::StorageShow => {
-                LocalResponse::Storage(Box::new(crate::storage::info(&self.app).await))
-            }
+            LocalRequest::StorageShow => LocalResponse::Storage(Box::new(
+                ether_operations::storage::info(&self.app.operations).await,
+            )),
             LocalRequest::StorageTest(c) => {
-                match crate::storage::test(&c, &self.app.storage.ctx()).await {
+                match ether_operations::storage::test(&c, &self.app.operations.storage.ctx()).await
+                {
                     Ok(r) => LocalResponse::StorageTest(r),
                     Err(e) => LocalResponse::Error(e),
                 }
             }
-            LocalRequest::StorageMove(c) => match self.app.storage.start(&c) {
+            LocalRequest::StorageMove(c) => match self.app.operations.storage.start(&c) {
                 Ok(s) => LocalResponse::StorageMove(s),
                 Err(e) => LocalResponse::Error(e),
             },
             LocalRequest::StorageTrustKey(text) => {
-                match crate::issuer::trust(&self.app, &text).await {
+                match ether_operations::issuer::trust(&self.app.operations, &text).await {
                     Ok(k) => LocalResponse::Trusted { node: k.node },
                     Err(e) => LocalResponse::Error(e),
                 }
@@ -2143,50 +2161,6 @@ fn uses_federation(cfg: &NodeConfig) -> bool {
             Some(e) => e.mode == ether_bucket::EntraMode::Federated,
             None => matches!(l, ether_bucket::Location::Azure(_)) && env_federated(),
         })
-}
-
-/// Reads the published issuer keys into the issuer, and publishes this
-/// node's key when it is missing or changed.
-async fn sync_issuer(spaces: &Spaces, issuer: &crate::issuer::Issuer) {
-    use crate::issuer::NodeKey;
-    let Ok(keys) = spaces.list::<NodeKey>(DEPLOYMENT, None).await else {
-        return;
-    };
-    let own = issuer.own().clone();
-    let published = keys.contains(&own);
-    issuer.set_known(keys);
-    if !published {
-        match spaces.put(DEPLOYMENT, &own).await {
-            Ok(()) => issuer.add_known(own),
-            Err(e) => spaces.log_failed("issuer: could not publish this node's key", &e),
-        }
-    }
-}
-
-/// Sends this node's issuer key to the leader of the deployment space
-/// through each known peer (only the leader applies it), until one takes it.
-async fn publish_through_peers(mesh: &Mesh, issuer: &crate::issuer::Issuer) {
-    let own = issuer.own().clone();
-    let ask = ether_core::spaces::Ask::Write(ether_data::model::put_cmd(&own));
-    let body = serde_json::to_vec(&ask).expect("asks serialize");
-    for p in mesh.peers() {
-        let call = mesh.app_call(p.id, DEPLOYMENT, body.clone());
-        let Ok(Ok(raw)) = tokio::time::timeout(Duration::from_secs(5), call).await else {
-            continue;
-        };
-        let answer: serde_json::Value = serde_json::from_slice(&raw).unwrap_or_default();
-        if answer.get("Ok").is_some() {
-            eprintln!(
-                "issuer: published this node's key through {}; Entra may take some minutes to see it",
-                p.name
-            );
-            issuer.add_known(own);
-            return;
-        }
-    }
-    eprintln!(
-        "issuer: this node's key is not published yet; no peer took it. If the store cannot be reached, run `ether issuer-key` here and `ether storage trust-key <key>` as the owner"
-    );
 }
 
 #[cfg(test)]

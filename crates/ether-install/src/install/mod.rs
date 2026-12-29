@@ -182,7 +182,7 @@ pub struct Options {
     pub purge: bool,
     /// `--update-source` and `--update-policy`: the update settings the
     /// node writes if the deployment has none.
-    pub update_seed: Option<ether_config::updates::UpdateSeed>,
+    pub update_seed: Option<ether_operations::updates::UpdateSeed>,
     /// `--update-key`: a release key for the supervisor to trust, besides
     /// the pinned ones. Only this is done.
     pub update_key: Option<String>,
@@ -1013,11 +1013,11 @@ pub(crate) mod tests {
     #[test]
     fn the_update_flags_go_into_the_config_as_a_seed() {
         let mut o = Options::new(Scope::System);
-        o.update_seed = Some(ether_config::updates::UpdateSeed {
+        o.update_seed = Some(ether_operations::updates::UpdateSeed {
             source: Some(
-                ether_config::updates::parse_source("mirror:https://m.example/ether").unwrap(),
+                ether_operations::updates::parse_source("mirror:https://m.example/ether").unwrap(),
             ),
-            policy: Some(ether_config::updates::parse_policy("auto:02:00-04:00").unwrap()),
+            policy: Some(ether_operations::updates::parse_policy("auto:02:00-04:00").unwrap()),
         });
         let plan = install_plan(&env(Os::Linux), &o).unwrap();
         let edit = plan

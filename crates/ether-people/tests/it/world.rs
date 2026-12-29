@@ -58,13 +58,7 @@ impl Site {
         };
         let gate = gate_of(&core, sign_in);
         let leaving = FakeLeaving::new(core.clone());
-        let credentials = Credentials::new(
-            core.clone(),
-            GitHosts::default(),
-            entra,
-            Arc::default(),
-            false,
-        );
+        let credentials = Credentials::new(core.clone(), GitHosts::default(), entra, false);
         let people = People::new(core.clone(), gate, credentials, leaving.clone());
         let (api, _) = routes().split_for_parts();
         let router = Router::new().nest("/api/v1", api.with_state(people.clone()));

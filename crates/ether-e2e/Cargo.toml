@@ -40,6 +40,7 @@ ether-mesh = { path = "../ether-mesh" }
 ether-models = { path = "../ether-models", features = ["testing"] }
 ether-nodekit = { path = "../ether-nodekit" }
 ether-notifications = { path = "../ether-notifications", features = ["testing"] }
+ether-operations = { path = "../ether-operations" }
 ether-os = { path = "../ether-os" }
 ether-people = { path = "../ether-people" }
 ether-release = { path = "../ether-release" }

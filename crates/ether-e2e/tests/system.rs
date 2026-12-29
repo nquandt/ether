@@ -15,11 +15,11 @@ use std::time::{Duration, Instant};
 
 use ether::local::call;
 use ether::{LocalRequest, LocalResponse, Node};
-use ether_config::config::{NodeConfig, ServiceKind};
+use ether_config::config::NodeConfig;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{Backend, Run, RunState};
-use ether_install::update::NodeUpdate;
 use ether_mesh::node_id;
+use ether_operations::updates::{NodeUpdate, ServiceKind};
 use ether_sandbox::sandbox::SandboxKind;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use serde_json::{Value, json};

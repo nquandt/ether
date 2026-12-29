@@ -9,6 +9,7 @@ use ether_data::types::*;
 use ether_data::util::{new_id, now_ms};
 use serde_json::json;
 
+use crate::refusals::Refusals;
 use crate::spaces::{Res, SpaceError, Spaces};
 
 pub struct Core {
@@ -34,6 +35,9 @@ pub struct Core {
     pub deployment_id: String,
     /// People sign in with Microsoft Entra ID (see [`Core::company`]).
     pub company: bool,
+    /// The credentials that a service refused. It also wakes the look for the
+    /// problems that a person must correct.
+    pub refusals: Arc<Refusals>,
 }
 
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;

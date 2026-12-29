@@ -17,7 +17,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use ether_config::updates::{UpdatePolicy, UpdateSettings, UpdateSource};
+use ether_operations::updates::{UpdatePolicy, UpdateSettings, UpdateSource};
 use ether_release::{Channel, Manifest, PublicKey};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

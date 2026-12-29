@@ -20,12 +20,10 @@ use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, Notify, watch};
-use utoipa::ToSchema;
 
-use ether_config::config::ServiceKind;
 use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
-use ether_data::model::{Cmd, DEPLOYMENT, Obj};
+use ether_data::model::{Cmd, DEPLOYMENT};
 use ether_release::{Channel, Manifest};
 
 pub mod mirror;
@@ -33,7 +31,10 @@ pub mod source;
 pub mod stage;
 pub mod swap;
 
-use ether_config::updates::{SETTINGS_ID, UpdatePolicy, UpdateSeed, UpdateSettings, settings_id};
+use ether_operations::updates::{
+    ApplyAsk, NodeUpdate, SETTINGS_ID, ServiceKind, UpdateAsk, UpdatePolicy, UpdateSeed,
+    UpdateSettings, UpdateState,
+};
 pub use source::{Offer, Upstream};
 
 /// A check of the source runs this often.
@@ -48,107 +49,6 @@ pub const IDLE_MAX_WAIT_MS: u64 = 60 * 60 * 1000;
 /// The update lease of the deployment: one node updates at a time.
 pub const LEASE_ID: &str = "update";
 pub const LEASE_TTL_MS: u64 = 30 * 60 * 1000;
-/// What people asked for: "Check now" and "Update now".
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct UpdateAsk {
-    #[serde(default = "settings_id")]
-    pub id: String,
-    /// When someone last asked to check (ms).
-    #[serde(default)]
-    pub check: u64,
-    /// The version that an owner asked every node to update to.
-    #[serde(default)]
-    pub apply: Option<ApplyAsk>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct ApplyAsk {
-    pub version: String,
-    pub at: u64,
-}
-
-/// The default has the one ID that the node reads: an ask made before any
-/// existed (`unwrap_or_default`) must land there, not under an empty ID.
-impl Default for UpdateAsk {
-    fn default() -> UpdateAsk {
-        UpdateAsk {
-            id: settings_id(),
-            check: 0,
-            apply: None,
-        }
-    }
-}
-
-impl Obj for UpdateAsk {
-    const KIND: &'static str = "update_ask";
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn sort(&self) -> i64 {
-        0
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum UpdateState {
-    #[default]
-    Idle,
-    Downloading,
-    Staged,
-    Applying,
-    Failed,
-}
-
-/// The update state of one node, written by that node.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct NodeUpdate {
-    /// The node ID.
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    /// The release target of the node, if releases are built for it.
-    pub target: Option<String>,
-    /// A newer (or, when pinned, the pinned) version that the source offers.
-    pub available: Option<String>,
-    pub notes_url: Option<String>,
-    pub state: UpdateState,
-    /// What the node waits for, in words.
-    pub detail: Option<String>,
-    pub error: Option<String>,
-    /// A version that did not start on this node and was put back.
-    pub failed_version: Option<String>,
-    /// Whether a service manager runs the node, so it can restart itself.
-    pub supervised: bool,
-    /// The node runs from a container image ("managed by the image"): it
-    /// never updates itself; a redeploy with a newer image tag does.
-    #[serde(default)]
-    pub image: bool,
-    /// When the node last asked the source (ms).
-    pub checked: u64,
-    /// Set when the service manager waits before it starts the node again
-    /// after an update (the settings of an older install), with the fix.
-    #[serde(default)]
-    pub restart_settings: Option<String>,
-    /// What the node does (none from an older node).
-    #[serde(default)]
-    pub service: Option<ServiceKind>,
-    /// When the certificate of the node ends, in ms (none from an older
-    /// node).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cert_expires: Option<u64>,
-}
-
-impl Obj for NodeUpdate {
-    const KIND: &'static str = "node_update";
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn sort(&self) -> i64 {
-        0
-    }
-}
-
 /// What a node should do with what the source offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Want {
@@ -483,7 +383,7 @@ pub struct Updater {
     /// The runs on this node now: it waits for them before a restart.
     running: Arc<AtomicUsize>,
     /// Wakes the node's update loop.
-    pub wake: Notify,
+    pub wake: Arc<Notify>,
 }
 
 impl Updater {
@@ -526,7 +426,7 @@ impl Updater {
             restart_settings,
             service,
             running,
-            wake: Notify::new(),
+            wake: Arc::default(),
         }
     }
 
@@ -558,11 +458,7 @@ impl Updater {
     }
 
     pub async fn settings(&self, core: &Core) -> Result<UpdateSettings, SpaceError> {
-        Ok(core
-            .spaces
-            .get::<UpdateSettings>(DEPLOYMENT, SETTINGS_ID)
-            .await?
-            .unwrap_or_default())
+        ether_operations::updates::settings(core).await
     }
 
     /// After the node serves: clear a finished update, release the update
@@ -1001,7 +897,7 @@ pub fn missing_keys_note(deployment: &[String], supervisor: &[String]) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ether_config::updates::{UpdateSource, Window, parse_policy, parse_source};
+    use ether_operations::updates::{UpdateSource, Window, parse_policy, parse_source};
     use ether_release::{Artifact, TARGETS};
 
     #[test]

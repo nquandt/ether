@@ -1309,7 +1309,7 @@ struct Job {
     /// The model's service took no calls for too long: no retry at once.
     no_retry: bool,
     /// The gateway's count of the run's model calls.
-    meter: Option<Arc<crate::usage::Meter>>,
+    meter: Option<Arc<ether_usage::Meter>>,
     /// The size of the run's sandbox, and the setup command that it runs.
     size: Size,
     /// The size of its Docker VM, if it has Docker.
@@ -2107,11 +2107,7 @@ impl Job {
             },
         );
         let meter = gateway::meter(&self.token);
-        meter.start(
-            crate::usage::Prices::of(&backend),
-            self.run.counted,
-            &earlier,
-        );
+        meter.start(gateway::prices(&backend), self.run.counted, &earlier);
         self.meter = Some(meter);
         // The Git route of the run on the same token: the runner's clone,
         // fetch and push go through it (the stdio path still clones here).
@@ -3569,8 +3565,8 @@ impl Job {
                 .spaces
                 .patch::<Agent>(&a.space, &a.id, json!({"stopped": true}))
                 .await;
-            // The owners get an Inbox item (see `crate::problems`).
-            app.problems.wake();
+            // The owners get an Inbox item (see `ether_problems`).
+            app.refusals.wake();
         } else if spent * 100 >= fresh.budget_cents * 80 && fresh.warned.as_deref() != Some(&month)
         {
             let _ = app
@@ -4802,7 +4798,7 @@ fn agent_of(run: &Run) -> Option<String> {
 }
 
 /// The warning at 80% of the budget. What comes at 100% is a problem that
-/// closes by itself: see [`crate::problems`].
+/// closes by itself: see [`ether_problems`].
 fn budget_item(a: &Agent, run: &Run, month: &str) -> InboxItem {
     InboxItem {
         effect: None,

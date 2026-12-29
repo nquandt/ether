@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use super::source::{self, Offer, Upstream};
 use super::stage;
-use ether_config::updates::UpdateSource;
+use ether_operations::updates::UpdateSource;
 use ether_release::{Channel, PublicKey, SigningKey};
 
 /// What `mirror` did.

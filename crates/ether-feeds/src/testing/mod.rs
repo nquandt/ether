@@ -1,5 +1,5 @@
 //! For tests only (the feature `testing`): the fake feeds, and the promises of
-//! [`AdoIdentity`] and [`Problems`] with a fake of each. The tests of
+//! [`AdoIdentity`] with a fake of it. The tests of
 //! `ether-e2e` use them with a real node, so they are here and not in `tests/`.
 
 mod azure;
@@ -10,15 +10,8 @@ pub use company::{BASIC, FEED, FILES, FakeCompany, INNER, PUBLIC, TOKEN};
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
-use ether_core::Core;
-use ether_data::model::DEPLOYMENT;
-use ether_data::types::{FeedAuth, PrivateFeed, Secret};
-use ether_data::util::now_ms;
-
-use crate::{AdoIdentity, Problems};
+use crate::AdoIdentity;
 
 /// The calls that a fake feed got: `<method> <host> <path>`, and every header
 /// that could be a credential.
@@ -92,108 +85,4 @@ pub async fn identity_contract(ids: &dyn AdoIdentity, with: &str, without: &str,
         let why = ids.authorization(sandbox, org).await.expect_err(sandbox);
         assert!(!why.trim().is_empty() && !why.contains(token), "{why}");
     }
-}
-
-// ---- The problems ----
-
-/// Keeps the problems in memory.
-#[derive(Default)]
-pub struct FakeProblems {
-    /// The feeds that refused their credential, and when.
-    refused: Mutex<HashMap<String, u64>>,
-    changes: AtomicUsize,
-}
-
-impl FakeProblems {
-    /// The feeds with a problem now.
-    pub async fn open(&self, core: &Core) -> Vec<String> {
-        let refused = self.refused.lock().unwrap().clone();
-        let mut out = Vec::new();
-        for (id, at) in refused {
-            let feed = core.spaces.get::<PrivateFeed>(DEPLOYMENT, &id).await;
-            let secret = core.spaces.get::<Secret>(DEPLOYMENT, &id).await.unwrap();
-            if feed.unwrap().is_some() && secret.is_none_or(|s| s.created <= at) {
-                out.push(id);
-            }
-        }
-        out
-    }
-
-    /// How often an owner changed or removed a feed.
-    pub fn changes(&self) -> usize {
-        self.changes.load(SeqCst)
-    }
-}
-
-impl Problems for FakeProblems {
-    fn answered(&self, feed: &str, status: u16) {
-        let mut refused = self.refused.lock().unwrap();
-        match status {
-            401 => drop(refused.insert(feed.into(), now_ms())),
-            200..300 => drop(refused.remove(feed)),
-            _ => {}
-        }
-    }
-
-    fn changed(&self) {
-        self.changes.fetch_add(1, SeqCst);
-    }
-}
-
-/// Checks the promises of [`Problems`] with a feed of its own, `id`. `open`
-/// looks now, and gives the feeds with a problem that the owners see.
-pub async fn problems_contract(
-    problems: &dyn Problems,
-    core: &Core,
-    id: &str,
-    open: impl AsyncFn() -> Vec<String>,
-) {
-    let feed = PrivateFeed {
-        id: id.into(),
-        name: "Contract".into(),
-        host: "contract.example.com".into(),
-        path: None,
-        auth: FeedAuth::Bearer,
-        user: None,
-        ca: None,
-        everywhere: true,
-        projects: vec![],
-        created: 1,
-    };
-    core.set_secret(id, "first").await.unwrap();
-    core.spaces.put(DEPLOYMENT, &feed).await.unwrap();
-    let has = async || open().await.iter().any(|f| f == id);
-    // What a refusal and a good answer say, and what the others do not.
-    for (status, want) in [
-        (403, false),
-        (404, false),
-        (401, true),
-        (403, true),
-        (500, true),
-        (200, false),
-        (404, false),
-        (401, true),
-    ] {
-        problems.answered(id, status);
-        assert_eq!(has().await, want, "after {status}");
-    }
-    // The new credential is newer than the refusal.
-    let refused = now_ms();
-    while now_ms() == refused {
-        tokio::task::yield_now().await;
-    }
-    core.set_secret(id, "second").await.unwrap();
-    problems.changed();
-    assert!(!has().await, "a new credential ends the problem");
-    problems.answered(id, 200);
-    assert!(!has().await);
-    problems.answered(id, 401);
-    assert!(has().await);
-    core.spaces
-        .delete::<PrivateFeed>(DEPLOYMENT, id)
-        .await
-        .unwrap();
-    core.spaces.delete::<Secret>(DEPLOYMENT, id).await.unwrap();
-    problems.changed();
-    assert!(!has().await, "a feed that is gone has no problem");
 }

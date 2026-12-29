@@ -19,6 +19,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rsa::{KeyPair, KeySize, PublicKeyComponents};
@@ -27,14 +28,15 @@ use aws_lc_rs::signature::{
 };
 use data_encoding::{BASE32_NOPAD, BASE64URL_NOPAD};
 use ether_bucket::AssertionSigner;
-use ether_mesh::EndpointId;
+use ether_core::spaces::{Ask, Spaces};
+use ether_mesh::{EndpointId, Mesh};
 use ether_trust::{Membership, Removals};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
-use ether_data::model::Obj;
+use ether_data::model::{DEPLOYMENT, Obj};
 
 /// The issuer key of the node, in the data folder.
 pub const KEY_FILE: &str = "issuer.key";
@@ -366,10 +368,53 @@ fn load_or_create(path: &Path) -> io::Result<KeyPair> {
     }
 }
 
+/// Reads the published issuer keys into the issuer, and publishes this
+/// node's key when it is missing or changed.
+pub async fn sync(spaces: &Spaces, issuer: &Issuer) {
+    let Ok(keys) = spaces.list::<NodeKey>(DEPLOYMENT, None).await else {
+        return;
+    };
+    let own = issuer.own().clone();
+    let published = keys.contains(&own);
+    issuer.set_known(keys);
+    if !published {
+        match spaces.put(DEPLOYMENT, &own).await {
+            Ok(()) => issuer.add_known(own),
+            Err(e) => spaces.log_failed("issuer: could not publish this node's key", &e),
+        }
+    }
+}
+
+/// Sends this node's issuer key to the leader of the deployment space
+/// through each known peer (only the leader applies it), until one takes it.
+pub async fn publish_through_peers(mesh: &Mesh, issuer: &Issuer) {
+    let own = issuer.own().clone();
+    let ask = Ask::Write(ether_data::model::put_cmd(&own));
+    let body = serde_json::to_vec(&ask).expect("asks serialize");
+    for p in mesh.peers() {
+        let call = mesh.app_call(p.id, DEPLOYMENT, body.clone());
+        let Ok(Ok(raw)) = tokio::time::timeout(Duration::from_secs(5), call).await else {
+            continue;
+        };
+        let answer: serde_json::Value = serde_json::from_slice(&raw).unwrap_or_default();
+        if answer.get("Ok").is_some() {
+            eprintln!(
+                "issuer: published this node's key through {}; Entra may take some minutes to see it",
+                p.name
+            );
+            issuer.add_known(own);
+            return;
+        }
+    }
+    eprintln!(
+        "issuer: this node's key is not published yet; no peer took it. If the store cannot be reached, run `ether issuer-key` here and `ether storage trust-key <key>` as the owner"
+    );
+}
+
 /// Publishes the key of a node that could not publish it itself (the owner
 /// ran `ether storage trust-key`): checks its membership against this
 /// deployment, puts it in the deployment space and in this node's list.
-pub async fn trust(app: &crate::app::App, text: &str) -> Result<NodeKey, String> {
+pub async fn trust(app: &crate::Operations, text: &str) -> Result<NodeKey, String> {
     let offer: KeyOffer = text.parse()?;
     let raw = fs::read(app.data_dir.join("member.json"))
         .map_err(|e| format!("this node has no membership: {e}"))?;
@@ -378,7 +423,7 @@ pub async fn trust(app: &crate::app::App, text: &str) -> Result<NodeKey, String>
     let now = app.storage.wall();
     let key = offer.check(&ours, now, &mesh.removals())?;
     app.spaces
-        .put(ether_data::model::DEPLOYMENT, &key)
+        .put(DEPLOYMENT, &key)
         .await
         .map_err(|e| e.to_string())?;
     if let Some(i) = app.storage.issuer() {

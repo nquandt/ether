@@ -14,6 +14,7 @@ use utoipa_axum::routes;
 use crate::{Connections, S, github_app, sign_in};
 use ether_api::setup::ApiError;
 use ether_core::Core;
+use ether_core::refusals::{Fault, faulty};
 use ether_core::spaces::Res;
 use ether_data::model::{Cmd, DEPLOYMENT};
 use ether_data::types::{ActsAs, GitAuth, GitConn, GitHost, GitOwner, GithubSignIn, Person};
@@ -23,7 +24,6 @@ use ether_git::github::Github;
 use ether_git::github_app::{AppAuth, AppKey, TOKENS, installation_token};
 use ether_git::hosts::Repo;
 use ether_http::{Fail, Me, R, bad, forbidden, not_found, visible_to};
-use ether_identity::refusals::{Fault, faulty};
 use ether_identity::{Credentials, connections};
 
 pub(crate) fn routes() -> OpenApiRouter<Arc<Connections>> {
@@ -173,7 +173,7 @@ async fn keep_git(creds: &Credentials, conn: &mut GitConn, secret: &str) -> Resu
     }
     creds.core.set_secret(&conn.id, secret).await?;
     creds.core.spaces.put(DEPLOYMENT, conn).await?;
-    creds.refusals.renewed(&conn.id);
+    creds.core.refusals.renewed(&conn.id);
     Ok(())
 }
 
@@ -444,7 +444,7 @@ async fn delete_git(State(conns): S, p: Me, Path(id): Path<String>) -> Result<St
             )
             .await?;
     }
-    creds.refusals.wake();
+    creds.core.refusals.wake();
     Ok(StatusCode::NO_CONTENT)
 }
 

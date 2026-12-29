@@ -36,7 +36,6 @@ use ether_data::model::DEPLOYMENT;
 use ether_data::types::{FeedAuth, PrivateFeed, Run};
 use ether_http::{Gate, HasGate};
 
-use crate::Problems;
 use crate::wire::{BACK, SENT, refuse};
 
 /// How long a node uses the feeds that it read. A change on this node counts
@@ -84,7 +83,6 @@ pub(crate) struct Clients {
 pub struct PrivateFeeds {
     pub(crate) core: Arc<Core>,
     gate: Arc<Gate>,
-    pub(crate) problems: Arc<dyn Problems>,
     known: Mutex<Option<(Instant, Arc<Vec<Open>>)>>,
     /// The projects of the runs that read now.
     projects: Mutex<HashMap<Reader, (Instant, Option<String>)>>,
@@ -105,13 +103,11 @@ impl PrivateFeeds {
     pub fn new(
         core: Arc<Core>,
         gate: Arc<Gate>,
-        problems: Arc<dyn Problems>,
         resolve: BTreeMap<String, SocketAddr>,
     ) -> Arc<PrivateFeeds> {
         Arc::new(PrivateFeeds {
             core,
             gate,
-            problems,
             known: Default::default(),
             projects: Default::default(),
             clients: Default::default(),
@@ -298,7 +294,7 @@ impl PrivateFeeds {
             }
         };
         if o.credential.is_some() {
-            self.problems.answered(&feed.id, r.status().as_u16());
+            self.core.refusals.status(&feed.id, r.status().as_u16());
         }
         if let Some(why) = refused(o, r.status()) {
             return refuse(host, StatusCode::FORBIDDEN, &why);
