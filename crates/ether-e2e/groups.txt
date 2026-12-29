@@ -79,6 +79,11 @@ private_feeds  ether-feeds ether-problems ether-sandbox ether-git
 # ether-problems.
 problems       ether-problems ether-models ether-connections ether-identity ether-git
 
+# The command `ether import apply` against a node: what it writes is in the
+# threads, the files, the work and the search. The rules of each route are in
+# the tests of ether-import.
+import         ether-import ether-client
+
 # The program `ether` on a computer of a person, and where it comes from. What
 # the node decides for a session is in the tests of ether-local-sessions.
 local_session  ether-local-sessions ether-client ether-sandbox ether-git ether-install
