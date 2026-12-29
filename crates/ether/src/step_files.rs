@@ -803,7 +803,7 @@ pub async fn forget(app: &Core, space: &str, thread: &str) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ether_config::checkpoint::CheckpointKey;
+    use ether_core::checkpoint::CheckpointKey;
 
     fn scope() -> Scope {
         Scope {

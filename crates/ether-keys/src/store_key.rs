@@ -124,7 +124,7 @@ mod tests {
     use super::*;
     use crate::checkpoint_key::Sources;
     use data_encoding::BASE64;
-    use ether_config::checkpoint::CheckpointKey;
+    use ether_core::checkpoint::CheckpointKey;
     use ether_lease::MemStore;
     use ether_store::Sealer;
     use ether_trust::{CertBody, Spaces as Allowed};

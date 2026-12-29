@@ -1,5 +1,5 @@
 //! The keys that seal the secret files of checkpoints (see
-//! [`crate::step_files`]), and how each node of a deployment gets them with
+//! `ether::step_files`), and how each node of a deployment gets them with
 //! no hand work. See `docs/design/step-files.md`, "The key".
 //!
 //! A node knows a key from its settings (the checkpoint key, the Entra token
@@ -29,7 +29,7 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use serde::{Deserialize, Serialize};
 
-use ether_config::checkpoint::CheckpointKey;
+use ether_core::checkpoint::CheckpointKey;
 use ether_data::model::DEPLOYMENT;
 use ether_sign_in::entra_sign_in::Entra;
 
@@ -165,7 +165,7 @@ impl Keys {
     /// Vault. For the stores of the spaces ([`crate::store_key`]), which
     /// nobody can read once it is lost. The Entra token key comes last: it
     /// is the one that somebody may renew.
-    pub async fn durable(&self) -> Result<Option<Key>, String> {
+    pub(crate) async fn durable(&self) -> Result<Option<Key>, String> {
         let first = self.from.setting.as_ref().or(self.from.vault.as_ref());
         match first {
             Some(k) => Ok(Some(hmac(k.bytes(), KEY_LABEL))),
@@ -209,7 +209,7 @@ impl Keys {
     /// node has any more: `removed` says which nodes are gone). The write is
     /// conditional, so of several nodes that start together one makes the
     /// key. `true`: the record names a key that this node must ask for.
-    pub async fn settle<S: ObjectStore>(
+    pub(crate) async fn settle<S: ObjectStore>(
         &self,
         referee: &S,
         removed: impl Fn(&str) -> bool,
@@ -340,7 +340,7 @@ impl Keys {
         true
     }
 
-    /// One turn: [`Keys::settle`], then ask for what is missing. `learn`
+    /// One turn: `Keys::settle`, then ask for what is missing. `learn`
     /// runs before the questions: it takes in the addresses of the other
     /// nodes. A trouble is logged; the next turn tries again.
     pub async fn sync<S: ObjectStore>(

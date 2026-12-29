@@ -6,6 +6,7 @@
 //! This crate has no HTTP, no Git host and no sandbox. Code that needs one of
 //! them belongs to another crate.
 
+pub mod checkpoint;
 pub mod facts;
 pub mod people;
 pub mod refusals;

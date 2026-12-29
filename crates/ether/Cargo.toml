@@ -52,6 +52,7 @@ ether-dictation = { path = "../ether-dictation" }
 ether-feeds = { path = "../ether-feeds" }
 ether-git = { path = "../ether-git" }
 ether-identity = { path = "../ether-identity" }
+ether-keys = { path = "../ether-keys" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-local-sessions = { path = "../ether-local-sessions" }

@@ -57,7 +57,7 @@ pub struct App {
     /// then claim codes and invites are off.
     pub entra: Option<Arc<ether_sign_in::entra_sign_in::Entra>>,
     /// The keys that seal the secret files of checkpoints.
-    pub checkpoint_keys: Arc<crate::checkpoint_key::Keys>,
+    pub checkpoint_keys: Arc<ether_keys::checkpoint_key::Keys>,
     /// What this node does: control (web app, API), gateway (runs and the
     /// sandbox routes), or both.
     pub roles: ether_config::config::Roles,

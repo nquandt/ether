@@ -4,7 +4,6 @@
 pub mod api;
 pub mod app;
 pub mod audit;
-pub mod checkpoint_key;
 pub mod cli;
 pub mod directory;
 pub mod dispatch;
@@ -44,7 +43,6 @@ pub mod seed;
 pub mod service;
 pub mod services;
 pub mod step_files;
-pub mod store_key;
 pub mod throttle;
 pub mod tools;
 pub mod triggers;

@@ -24,8 +24,8 @@ use ether_bucket::Location;
 
 use ether_sign_in::key_vault::{Env, SecretStore, check_secret_name, check_vault_url, get};
 
-use crate::checkpoint::CheckpointKey;
 use crate::config::{NetworkKind, NodeConfig};
+use ether_core::checkpoint::CheckpointKey;
 use ether_sandbox::sandbox::aca::{AcaAuth, AcaConfig};
 
 /// Turns container mode on (`1`, `true`, `yes`).
@@ -94,8 +94,8 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_EGRESS_FEEDS` | none: the package hosts that sandboxes may read: presets and hosts, comma-separated (see [`crate::feeds`]) |
 /// | `ETHER_EGRESS_ADO_FEEDS` | none: the private Azure Artifacts feeds that sandboxes may read as their run's identity: `<org>/<project>/<feed>`, `<org>/<feed>` or `<org>`, comma-separated (see [`ether_git::ado_feeds`]) |
 /// | `ETHER_EGRESS_GITHUB` | `on`: the public GitHub repositories that sandboxes may read: `on`, `off`, or owners and repositories, comma-separated (see [`crate::github_public`]) |
-/// | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key, else the Key Vault secret `ether-checkpoint-key`, else the key of another node; with none, secret files (`.env` and such) are not in the checkpoints. Base64 of 32 random bytes (see `ether::checkpoint_key`) |
-/// | `ETHER_SEAL_STORE` | `on` with a key from a setting or Key Vault: the store in the bucket is encrypted. `off` keeps a clear store clear (see `ether::store_key`) |
+/// | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key, else the Key Vault secret `ether-checkpoint-key`, else the key of another node; with none, secret files (`.env` and such) are not in the checkpoints. Base64 of 32 random bytes (see `ether_keys::checkpoint_key`) |
+/// | `ETHER_SEAL_STORE` | `on` with a key from a setting or Key Vault: the store in the bucket is encrypted. `off` keeps a clear store clear (see `ether_keys::store_key`) |
 /// | `ETHER_ENTRA_*` | none: enterprise sign-in with Microsoft Entra ID (see [`ether_sign_in::entra_sign_in::EntraConfig::from_env`]) |
 ///
 /// With an ACA group the node's sandbox kind is `aca`: its runs go to the

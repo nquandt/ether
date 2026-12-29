@@ -34,6 +34,7 @@ ether-git = { path = "../ether-git" }
 ether-identity = { path = "../ether-identity" }
 ether-http = { path = "../ether-http" }
 ether-install = { path = "../ether-install" }
+ether-keys = { path = "../ether-keys" }
 ether-lease = { path = "../ether-lease" }
 ether-local-sessions = { path = "../ether-local-sessions", features = ["testing"] }
 ether-mesh = { path = "../ether-mesh" }

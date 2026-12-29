@@ -47,7 +47,7 @@ pub struct SandboxCounts {
 
 /// The store, as the service that answers sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-// The link is in the API document as it is, and `store_key` is in `ether`.
+// The link is in the API document as it is, and `store_key` is in `ether-keys`.
 #[allow(rustdoc::broken_intra_doc_links)]
 pub struct SystemStore {
     /// `folder`, `azure` or `s3`.

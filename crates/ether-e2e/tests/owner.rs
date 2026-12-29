@@ -35,8 +35,8 @@ use std::time::{Duration, Instant};
 use ether::Node;
 use ether::runner::CONTINUE_MOVED;
 use ether::runner_token::{self, Claims};
-use ether_config::checkpoint::CheckpointKey;
 use ether_config::config::{NodeConfig, Roles};
+use ether_core::checkpoint::CheckpointKey;
 use ether_data::model::{DEPLOYMENT, Query};
 use ether_data::notice::{About, Notice};
 use ether_data::types::{

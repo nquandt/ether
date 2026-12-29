@@ -14,10 +14,10 @@ use std::sync::Arc;
 
 use data_encoding::{BASE64, HEXLOWER};
 use ether::Node;
-use ether::checkpoint_key::FILE;
 use ether::step_files::Scope;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::Project;
+use ether_keys::checkpoint_key::FILE;
 use ether_lease::Role;
 use ether_mesh::node_id;
 use ether_runner_protocol::Down;

@@ -1714,7 +1714,7 @@ async fn run(
     data: &Path,
     member: Option<String>,
     sup: Supervisor,
-    vault_key: Option<ether_config::checkpoint::CheckpointKey>,
+    vault_key: Option<ether_core::checkpoint::CheckpointKey>,
 ) -> Res {
     ether_install::update::mark_process_start();
     let began = std::time::Instant::now();
