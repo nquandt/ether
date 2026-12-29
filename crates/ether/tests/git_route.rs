@@ -191,7 +191,7 @@ async fn fake_host(tmp: &TempDir) -> Upstream {
                         "no",
                     ));
                 }
-                ether::git_route::serve_bare(&root, req, true).await
+                ether_egress::testing::serve_bare(&root, req, true).await
             }
         })
         .with_state(host.clone());
@@ -619,7 +619,7 @@ async fn with_the_mirror_cache_fetches_come_from_the_node() {
         "# app\n"
     );
     // The mirror is a bare repository with the host's branches and HEAD.
-    let dir = mirror.join(ether::git_route::mirror_name(NAME));
+    let dir = mirror.join(ether_egress::mirror_name(NAME));
     assert!(dir.join("HEAD").exists());
     let heads = ok(&dir, &["for-each-ref", "--format=%(refname)"]).await;
     assert!(

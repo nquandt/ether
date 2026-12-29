@@ -8,6 +8,7 @@ use axum::extract::Request;
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 
+pub use crate::git_route::serve_bare;
 use crate::{AdoIdentity, Feed, Found, PrivatePackages, Reader, refuse};
 
 // ---- The identity of a sandbox ----

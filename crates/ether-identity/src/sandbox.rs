@@ -96,7 +96,7 @@ pub fn label(acts_as: &ActsAs) -> String {
 /// The Git host connection of the identity that `sandbox` acts as, its
 /// token (cached until five minutes before it expires), and the adapter.
 /// The one lookup for every call that leaves for a host on a sandbox's
-/// behalf: the Git route and the egress layer (`ether::egress_gw`). Only
+/// behalf: the Git route and the egress layer (`ether_egress`). Only
 /// a node with the gateway role hands out a sandbox's credential.
 pub async fn token_for_sandbox(
     creds: &Credentials,

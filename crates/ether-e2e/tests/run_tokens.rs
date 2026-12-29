@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{Request, State};
+use ether::Node;
 use ether::runner_conn::{self, Expect, RunnerConn};
 use ether::runner_token::{self, Claims};
-use ether::{Node, egress_gw};
 use ether_data::parts::GatewayLimits;
 use ether_data::parts::GitLimits;
 use ether_data::types::BackendKind;
+use ether_egress as egress_gw;
 use ether_egress::settings::FeedHost;
 use ether_egress::settings::github::PublicGithub;
 use ether_mesh::node_id;

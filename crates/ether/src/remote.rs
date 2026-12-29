@@ -129,7 +129,7 @@ pub struct RemoteSpec {
     pub egress: Option<SandboxEgress>,
 }
 
-/// The egress layer of one sandbox (see [`crate::egress_gw`]).
+/// The egress layer of one sandbox (see [`ether_egress`]).
 #[derive(Clone, Debug)]
 pub struct SandboxEgress {
     /// The ruled hosts and the ones that pass through all the same.
@@ -553,7 +553,7 @@ fn sandbox_spec(spec: &RemoteSpec, layer: &Layer, name: String) -> SandboxSpec {
         env.insert("ETHER_EGRESS_GITHUB".to_string(), e.github.clone());
         match &e.trust {
             Trust::Pem(pem) => {
-                env.insert("ETHER_EGRESS_CA".to_string(), crate::egress_gw::ca_env(pem));
+                env.insert("ETHER_EGRESS_CA".to_string(), ether_egress::ca_env(pem));
             }
             Trust::File(f) => {
                 env.insert("ETHER_EGRESS_CA_FILE".to_string(), f.clone());

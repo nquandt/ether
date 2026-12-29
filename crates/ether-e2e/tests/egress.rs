@@ -28,14 +28,14 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::{Request, State};
 use ether::Node;
-use ether::egress_gw::{self, NodeEgress};
-use ether::egress_gw::{Credential, CredentialSource, Purpose, RuledSandbox};
 use ether_data::parts::GatewayLimits;
 use ether_data::parts::GitLimits;
 use ether_data::types::{BackendKind, EgressCall, GitCall, GitHost};
 use ether_egress::AdoIdentity;
 use ether_egress::settings::github::PublicGithub;
 use ether_egress::settings::{EgressConfig, FeedHost};
+use ether_egress::{self as egress_gw, NodeEgress};
+use ether_egress::{Credential, CredentialSource, Purpose, RuledSandbox};
 use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
 use ether_run_tokens::{self as run_tokens, Route as GwRoute, RunAudit};
@@ -216,7 +216,7 @@ async fn fake_host(tmp: &TempDir) -> Upstream {
                         "no",
                     ));
                 }
-                ether::git_route::serve_bare(&root, req, true).await
+                ether_egress::testing::serve_bare(&root, req, true).await
             }
         })
         .with_state(calls.clone());
@@ -400,7 +400,7 @@ async fn a_sandbox_reaches_github_with_no_token_and_the_node_adds_it() {
         github: PublicGithub::Off,
         ..Default::default()
     };
-    let egress = NodeEgress::new(node.app().clone(), "dep-1", cfg.clone());
+    let egress = ether::egress::gateway(node.app(), "dep-1", cfg.clone());
     let (tx, mut rx) = mpsc::unbounded_channel();
     let proxy = EgressProxy::new();
     assert!(proxy.set_hooks(Arc::new(Tap {
@@ -430,7 +430,7 @@ async fn a_sandbox_reaches_github_with_no_token_and_the_node_adds_it() {
 
     // The CA: made once and kept; the sandbox gets only its certificate.
     let ca = egress.ca().await.unwrap();
-    let again = NodeEgress::new(node.app().clone(), "dep-1", EgressConfig::default());
+    let again = ether::egress::gateway(node.app(), "dep-1", EgressConfig::default());
     assert_eq!(again.ca().await.unwrap().cert_pem(), ca.cert_pem());
     let stored = node.app().secret("egress-ca").await.unwrap().unwrap();
     assert!(stored.contains("PRIVATE KEY"));
@@ -717,8 +717,8 @@ async fn a_feed_is_read_only_and_its_redirects_go_back_to_the_sandbox() {
         path: path.map(String::from),
         upstream: Some(base.clone()),
     };
-    let egress = NodeEgress::new(
-        node.app().clone(),
+    let egress = ether::egress::gateway(
+        node.app(),
         "dep-1",
         EgressConfig {
             feeds: vec![
@@ -988,7 +988,7 @@ async fn fake_github(tmp: &TempDir) -> (GitHosts, Seen) {
                             .into_response();
                     }
                     *req.uri_mut() = all.strip_prefix("/git").unwrap().parse().unwrap();
-                    return ether::git_route::serve_bare(&root, req, true).await;
+                    return ether_egress::testing::serve_bare(&root, req, true).await;
                 }
                 git_hub(&path, !creds.is_empty())
             }
@@ -1030,7 +1030,7 @@ async fn a_sandbox_reads_public_github_and_nothing_private() {
     let gw = |cfg: EgressConfig| {
         let api = github_api.clone();
         NodeEgress::with_source(
-            node.app().clone(),
+            ether::egress::parts(node.app(), &cfg),
             "dep-1",
             cfg,
             Arc::new(FakeTokens { api }),
@@ -1270,7 +1270,7 @@ async fn git_clones_another_public_repository_and_cannot_push_to_it() {
     let key = egress_gw::new_key();
     assert!(run_tokens::bind_egress(token, &key, sandbox));
     let cfg = EgressConfig::default();
-    let egress = NodeEgress::new(node.app().clone(), "dep-1", cfg.clone());
+    let egress = ether::egress::gateway(node.app(), "dep-1", cfg.clone());
     let proxy = EgressProxy::new();
     assert!(proxy.set_hooks(egress.clone()));
     let policy = EgressPolicy::deny_all().with_ruled(
@@ -1399,7 +1399,7 @@ async fn a_command_reaches_the_package_hosts_through_the_presets() {
     assert!(run_tokens::bind_egress(token, &key, sandbox));
     let github = std::env::var("ETHER_PROOF_GITHUB_TOKEN").ok();
     let egress = NodeEgress::with_source(
-        node.app().clone(),
+        ether::egress::parts(node.app(), &cfg),
         "dep-1",
         cfg.clone(),
         Arc::new(ProofToken(github.filter(|t| !t.is_empty()))),

@@ -14,15 +14,27 @@ testing = []
 [dependencies]
 async-trait = "0.1"
 axum = "0.8"
+data-encoding = "2.11.1"
+ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-git = { path = "../ether-git" }
+ether-identity = { path = "../ether-identity" }
+ether-run-tokens = { path = "../ether-run-tokens" }
 ether-sandbox = { path = "../ether-sandbox" }
+ether-sign-in = { path = "../ether-sign-in" }
+futures-util = "0.3.34"
 hyper = { version = "1", features = ["server", "http1"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sha2 = "0.11.3"
+time = "0.3"
+tokio = { workspace = true, features = ["fs", "io-util", "process"] }
 
 [dev-dependencies]
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

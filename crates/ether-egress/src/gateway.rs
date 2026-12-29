@@ -4,11 +4,11 @@
 //! Every call from a sandbox goes out through a proxy: the node's egress
 //! proxy for a local group ([`ether_sandbox::sandbox::egress`]), the platform's
 //! egress proxy for the ACA group. A call to a **ruled host** (GitHub,
-//! Azure DevOps, a configured package feed: [`ether_egress::settings::ruled::ruled_hosts`]) comes here
+//! Azure DevOps, a configured package feed: [`crate::settings::ruled::ruled_hosts`]) comes here
 //! decrypted, with the sandbox's egress key (never in the sandbox):
 //!
 //! - locally the proxy terminates TLS with a leaf of the deployment's egress
-//!   CA ([`crate::egress_ca`]) and hands each request to
+//!   CA ([`crate::ca`]) and hands each request to
 //!   [`NodeEgress::serve_ruled`];
 //! - on ACA an egress `Rewrite` rule sends it to the node's sandbox listener
 //!   with the key and the host in [`KEY_HEADER`] and [`HOST_HEADER`]
@@ -31,10 +31,10 @@
 //!   sandbox does, and only to another ruled host.
 //! - **A private Azure Artifacts feed** that the deployment allows: reads
 //!   only, with the Azure DevOps token of the run's identity
-//!   ([`ether_egress::PrivatePackages`]).
+//!   ([`crate::PrivatePackages`]).
 //! - **A private feed that an owner connected**: reads only, with the stored
 //!   credential of the feed, for the projects of the feed
-//!   ([`ether_egress::PrivatePackages`]). It comes before the other kinds.
+//!   ([`crate::PrivatePackages`]). It comes before the other kinds.
 //! - **Any other public GitHub repository**: to read only, by the rules of
 //!   [`crate::github_public`].
 //! - anything else on a ruled host: 403.
@@ -42,7 +42,7 @@
 //! Each sandbox connection leaves an `egresscall` record
 //! ([`ether_data::types::EgressCall`]).
 
-use ether_egress::settings::ruled::{RuledKind, kind_of};
+use crate::settings::ruled::{RuledKind, kind_of};
 use ether_git::hosts::{GITHUB, GITHUB_API};
 use ether_sandbox::names::{HOST_HEADER, KEY_HEADER};
 use std::sync::Arc;
@@ -52,16 +52,17 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 
-use crate::app::App;
-use crate::egress_ca::DeploymentCa;
+use crate::ca::DeploymentCa;
+use crate::git_route::GitGateway;
 use crate::github_public::{self, Kind};
+use crate::settings::github::{FILE_HOSTS, SIGNING_HOSTS};
+use crate::settings::{EgressConfig, FeedHost};
+use crate::{AdoIdentity, Found, PrivatePackages, Reader};
 use ether_data::types::GitHost;
-use ether_egress::settings::github::{FILE_HOSTS, SIGNING_HOSTS};
-use ether_egress::settings::{EgressConfig, FeedHost};
-use ether_egress::{AdoIdentity, Found, PrivatePackages, Reader};
-use ether_feeds::SandboxFeeds;
+use ether_identity::Credentials;
 use ether_run_tokens::GitCred;
 use ether_sandbox::sandbox::egress::{EgressHooks, EgressRecord, RuledCall, host_matches};
+use ether_sign_in::key_vault::SecretStore;
 
 /// What `host` is for a deployment. A file host of GitHub that is a feed too
 /// stays a feed. The signing roots are read like a feed, with public GitHub.
@@ -246,7 +247,16 @@ pub trait CredentialSource: AdoIdentity {
 
 /// The Git connections of the deployment, as the run acts.
 pub struct GitConnections {
-    pub app: Arc<App>,
+    pub credentials: Arc<Credentials>,
+}
+
+#[async_trait::async_trait]
+impl AdoIdentity for GitConnections {
+    async fn authorization(&self, sandbox: &str, org: &str) -> Result<String, String> {
+        ether_identity::sandbox::ado_authorization(&self.credentials, sandbox, org)
+            .await
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[async_trait::async_trait]
@@ -269,7 +279,7 @@ impl CredentialSource for GitConnections {
             return Ok(None);
         }
         conn_credential(
-            &self.app,
+            &self.credentials,
             sandbox.git_host,
             &sandbox.sandbox,
             &sandbox.repo,
@@ -287,7 +297,7 @@ impl CredentialSource for GitConnections {
         }
         // With none the read still goes out, as anyone's.
         ether_identity::sandbox::public_read_token(
-            &self.app.credentials,
+            &self.credentials,
             &sandbox.sandbox,
             &sandbox.repo,
         )
@@ -302,14 +312,14 @@ impl CredentialSource for GitConnections {
 /// The credential of `sandbox` for its run's Git host (also the Git
 /// route's), as the identity bound to the sandbox acts.
 pub(crate) async fn conn_credential(
-    app: &App,
+    credentials: &Credentials,
     host: GitHost,
     sandbox: &str,
     repo: &str,
     purpose: Purpose,
 ) -> Result<Credential, String> {
     let (_, token, h) =
-        ether_identity::sandbox::token_for_sandbox(&app.credentials, sandbox, host, Some(repo))
+        ether_identity::sandbox::token_for_sandbox(credentials, sandbox, host, Some(repo))
             .await
             .map_err(|e| e.to_string())?;
     let git_header = |header: String| {
@@ -324,7 +334,7 @@ pub(crate) async fn conn_credential(
                 Purpose::Git => git_header(gh.git_auth(repo, &token).1),
                 Purpose::Rest => format!("Bearer {token}"),
             },
-            api: app.credentials.git_hosts.github_api(),
+            api: credentials.git_hosts.github_api(),
             public_api: format!("https://{GITHUB_API}"),
         },
         ether_git::hosts::Host::Ado(a) => Credential {
@@ -426,9 +436,22 @@ impl Filters {
     }
 }
 
+/// Opens the Key Vault of the node, if it has one. An error says what is wrong
+/// with its settings.
+pub type Vault = Arc<dyn Fn() -> Result<Option<Box<dyn SecretStore>>, String> + Send + Sync>;
+
+/// What the egress gateway needs of the node.
+pub struct Parts {
+    pub git: Arc<GitGateway>,
+    pub packages: Arc<dyn PrivatePackages>,
+    /// Asked when the CA is needed for the first time.
+    pub vault: Vault,
+}
+
 /// The node's egress gateway.
 pub struct NodeEgress {
-    app: Arc<App>,
+    git: Arc<GitGateway>,
+    vault: Vault,
     deployment: String,
     cfg: EgressConfig,
     ca: tokio::sync::OnceCell<Arc<DeploymentCa>>,
@@ -442,14 +465,16 @@ pub struct NodeEgress {
 }
 
 impl NodeEgress {
-    pub fn new(app: Arc<App>, deployment: &str, cfg: EgressConfig) -> Arc<NodeEgress> {
-        let source = Arc::new(GitConnections { app: app.clone() });
-        NodeEgress::with_source(app, deployment, cfg, source)
+    pub fn new(parts: Parts, deployment: &str, cfg: EgressConfig) -> Arc<NodeEgress> {
+        let source = Arc::new(GitConnections {
+            credentials: parts.git.credentials.clone(),
+        });
+        NodeEgress::with_source(parts, deployment, cfg, source)
     }
 
     /// With another source of credentials than the Git connections.
     pub fn with_source(
-        app: Arc<App>,
+        parts: Parts,
         deployment: &str,
         mut cfg: EgressConfig,
         source: Arc<dyn CredentialSource>,
@@ -467,12 +492,9 @@ impl NodeEgress {
             .build()
             .expect("the HTTP client builds");
         Arc::new(NodeEgress {
-            packages: SandboxFeeds::new(
-                app.private_feeds.clone(),
-                cfg.ado_feeds.clone(),
-                app.credentials.git_hosts.clone(),
-            ),
-            app,
+            packages: parts.packages,
+            git: parts.git,
+            vault: parts.vault,
             deployment: deployment.to_string(),
             cfg,
             ca: tokio::sync::OnceCell::new(),
@@ -488,26 +510,13 @@ impl NodeEgress {
     }
 
     /// The deployment's egress CA: made once, then kept (see
-    /// [`crate::egress_ca::load`]).
+    /// `ca::load`).
     pub async fn ca(&self) -> Result<Arc<DeploymentCa>, String> {
         self.ca
             .get_or_try_init(|| async {
-                let vault = ether_config::container::KeyVaultSettings::from_env(&|k: &str| {
-                    std::env::var(k).ok()
-                })?
-                .map(|s| {
-                    ether_sign_in::key_vault::KeyVault::managed(&s.url, &|k: &str| {
-                        std::env::var(k).ok()
-                    })
-                });
-                let ca = crate::egress_ca::load(
-                    &self.app,
-                    &self.deployment,
-                    vault
-                        .as_ref()
-                        .map(|v| v as &dyn ether_sign_in::key_vault::SecretStore),
-                )
-                .await?;
+                let vault = (self.vault)()?;
+                let ca =
+                    crate::ca::load(&self.git.core, &self.deployment, vault.as_deref()).await?;
                 Ok::<_, String>(Arc::new(ca))
             })
             .await
@@ -556,7 +565,7 @@ impl NodeEgress {
             Err(_) if kind.is_some() => Found::None,
             Err(e) => {
                 let why = format!("the private feeds are not known now: {e}");
-                return ether_egress::refuse(&call.host, StatusCode::SERVICE_UNAVAILABLE, &why);
+                return crate::refuse(&call.host, StatusCode::SERVICE_UNAVAILABLE, &why);
             }
         };
         let package = matches!(&private, Found::Feed(_))
@@ -608,7 +617,7 @@ impl NodeEgress {
                 return self.filters.response(&ctx, resp);
             }
             (_, Some(k)) => k,
-            (Found::Closed, None) => return ether_egress::closed(&call.host),
+            (Found::Closed, None) => return crate::closed(&call.host),
             (Found::None, None) => {
                 return refuse(StatusCode::FORBIDDEN, "not a ruled host".into());
             }
@@ -676,7 +685,7 @@ impl NodeEgress {
                             }
                         };
                         crate::git_route::serve_as(
-                            &self.app,
+                            &self.git,
                             ether_run_tokens::Caller::Egress,
                             Request::from_parts(head, body),
                         )
@@ -746,7 +755,7 @@ impl NodeEgress {
             uri.path(),
             uri.query(),
         )?;
-        let hosts = &self.app.credentials.git_hosts;
+        let hosts = &self.git.credentials.git_hosts;
         let name = read.full_name();
         if let Kind::Git(target) = read.kind {
             let st = ether_run_tokens::public_git(
@@ -755,7 +764,7 @@ impl NodeEgress {
                 &format!("{}/{name}.git", hosts.github_git()),
             )
             .ok_or("the run has ended")?;
-            return Ok(crate::git_route::serve_public(&self.app, st, target, req).await);
+            return Ok(crate::git_route::serve_public(&self.git, st, target, req).await);
         }
         let cred = git
             .iter()
@@ -821,7 +830,7 @@ impl NodeEgress {
                 if let Some(RuledKind::Feed(f)) = kind_of(host, &self.cfg.feeds) {
                     return self.feed(host, &f, req).await;
                 }
-                return ether_egress::refuse(host, status, &why);
+                return crate::refuse(host, status, &why);
             }
         };
         self.packages
@@ -1045,7 +1054,7 @@ pub fn rewritten(req: &Request) -> Option<RuledCall> {
     })
 }
 
-/// The gateway listener's middleware: a request that the ACA egress proxy
+/// The middleware of the sandbox listener: a request that the ACA egress proxy
 /// rewrote goes to the egress gateway; everything else goes on.
 pub async fn middleware(
     axum::extract::State(egress): axum::extract::State<Option<Arc<NodeEgress>>>,
@@ -1079,8 +1088,8 @@ pub fn ca_env(pem: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::ruled::ruled_hosts;
     use axum::http::HeaderValue;
-    use ether_egress::settings::ruled::ruled_hosts;
 
     #[test]
     fn the_ruled_hosts_and_their_kinds() {
@@ -1143,13 +1152,13 @@ mod tests {
         for h in crate::github_public::STORAGE {
             assert_eq!(kind_in(h, &cfg), None);
         }
-        cfg.github = ether_egress::settings::github::PublicGithub::Off;
+        cfg.github = crate::settings::github::PublicGithub::Off;
         for h in FILE_HOSTS.into_iter().chain(SIGNING_HOSTS) {
             assert_eq!(kind_in(h, &cfg), None);
             assert!(!ruled_hosts(&cfg).iter().any(|r| r == h));
         }
         // A deployment that made it a feed keeps the feed.
-        cfg.feeds = ether_egress::settings::feeds::parse("raw.githubusercontent.com").unwrap();
+        cfg.feeds = crate::settings::feeds::parse("raw.githubusercontent.com").unwrap();
         cfg.github = Default::default();
         assert!(matches!(
             kind_in("raw.githubusercontent.com", &cfg),

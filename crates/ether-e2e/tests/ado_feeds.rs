@@ -17,15 +17,16 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::response::Parts;
 use ether::Node;
-use ether::egress_gw::{
-    self, Credential, CredentialSource, GitConnections, NodeEgress, Purpose, RuledSandbox,
-};
 use ether_data::model::DEPLOYMENT;
 use ether_data::parts::GatewayLimits;
 use ether_data::types::{ActsAs, Agent, AgentIdSetup, BackendKind, GitAuth, GitConn, GitHost};
 use ether_egress::AdoIdentity;
 use ether_egress::settings::{EgressConfig, FeedHost};
 use ether_egress::testing::identity_contract;
+use ether_egress::{
+    self as egress_gw, Credential, CredentialSource, GitConnections, NodeEgress, Purpose,
+    RuledSandbox,
+};
 use ether_feeds::testing::{FakeAzure, STORE, tgz};
 use ether_git::ado_feeds::PKGS;
 use ether_git::hosts::GitHosts;
@@ -191,7 +192,7 @@ async fn the_gateway_reads_the_feeds_of_the_setting_as_the_sandbox() {
     let key = open_run(&node, "sb-ado-own");
     let with = |cfg: EgressConfig| {
         let source = Arc::new(Fixed("sb-ado-own"));
-        NodeEgress::with_source(node.app().clone(), "dep-1", cfg, source)
+        NodeEgress::with_source(ether::egress::parts(node.app(), &cfg), "dep-1", cfg, source)
     };
     let index = "/acme/web/_packaging/packages/nuget/v3/index.json";
     let path = "/acme/web/_packaging/packages/npm/registry/x";
@@ -288,7 +289,7 @@ async fn a_run_on_a_github_project_reads_the_feed_as_its_agents_user() {
     ] {
         app.spaces.put(&team, &a).await.unwrap();
     }
-    let egress = NodeEgress::new(app.clone(), "dep-1", allow("acme/web/packages"));
+    let egress = ether::egress::gateway(&app, "dep-1", allow("acme/web/packages"));
     let path = "/acme/web/_packaging/packages/npm/registry/@acme/ui/-/ui-1.0.0.tgz";
     let read = async |sandbox: &str, agent: &str| {
         let who = ActsAs::Agent {
@@ -309,7 +310,9 @@ async fn a_run_on_a_github_project_reads_the_feed_as_its_agents_user() {
     let why = reason(&h, &body);
     assert!(why.contains("the agent New has no Agent ID"), "{why}");
     assert_eq!(up.take(), vec![], "no call without an identity");
-    let ids = GitConnections { app };
+    let ids = GitConnections {
+        credentials: app.credentials.clone(),
+    };
     identity_contract(&ids, "sb-ado-fixer", "sb-ado-new", "acme").await;
     // The deployment's own identity is never the one that reads.
     assert_eq!(f.lock().unwrap().log.msi_ado, 0);
@@ -331,7 +334,7 @@ async fn a_run_reads_the_feed_with_the_token_of_its_azure_devops_connection() {
         .await
         .unwrap();
     let key = open_run(&node, "sb-ado-conn");
-    let egress = NodeEgress::new(app.clone(), "dep-1", allow("acme/web/packages"));
+    let egress = ether::egress::gateway(&app, "dep-1", allow("acme/web/packages"));
     let path = "/acme/web/_packaging/packages/npm/registry/@acme/ui";
     let (h, body) = send(&egress, "sb-ado-conn", &key, "GET", PKGS, path).await;
     assert_eq!(h.status, 403);
@@ -357,7 +360,9 @@ async fn a_run_reads_the_feed_with_the_token_of_its_azure_devops_connection() {
     app.set_secret("conn-1", "pat-1").await.unwrap();
     let (h, _) = send(&egress, "sb-ado-conn", &key, "GET", PKGS, path).await;
     assert_eq!(h.status, 200);
-    let ids = GitConnections { app };
+    let ids = GitConnections {
+        credentials: app.credentials.clone(),
+    };
     identity_contract(&ids, "sb-ado-conn", "sb-unbound", "acme").await;
     assert!(ids.authorization("sb-ado-conn", "other").await.is_err());
     node.stop().await;
@@ -422,7 +427,7 @@ async fn npm_ci_and_dotnet_restore_work_with_the_repositorys_normal_config() {
     let key = open_run(&node, "sb-ado-npm");
     let cfg = allow("acme/web/packages");
     let egress = NodeEgress::with_source(
-        node.app().clone(),
+        ether::egress::parts(node.app(), &cfg),
         "dep-1",
         cfg.clone(),
         Arc::new(Fixed("sb-ado-npm")),

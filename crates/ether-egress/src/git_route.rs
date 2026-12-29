@@ -37,15 +37,16 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Request, State};
+use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
-use crate::app::App;
+use ether_core::facts::Core;
 use ether_data::types::GitCall;
+use ether_identity::Credentials;
 use ether_run_tokens::{Caller, GitCred, GitState, Guard, Record};
 
 /// The most bytes of a push read before its ref-update commands end.
@@ -481,14 +482,26 @@ fn also(rest: &[Arc<GitState>]) -> String {
     rest.iter().map(|s| format!(", {}", s.route.name)).collect()
 }
 
-/// The handler of `/git/<run token>/...` on the gateway listener.
-pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
-    serve_as(&app, Caller::Http, req).await
+/// The Git route of a node, with what it needs of the node.
+pub struct GitGateway {
+    pub(crate) core: Arc<Core>,
+    pub(crate) credentials: Arc<Credentials>,
 }
 
-/// One Git call on the route, from `caller`: a plain `/git` call on the
-/// gateway listener, or a call that came over a runner connection.
-pub(crate) async fn serve_as(app: &App, caller: Caller, req: Request) -> Response {
+impl GitGateway {
+    pub fn new(core: Arc<Core>, credentials: Arc<Credentials>) -> Arc<GitGateway> {
+        Arc::new(GitGateway { core, credentials })
+    }
+
+    /// One Git call on the route (`/git/<run token>/...`), from `caller`: a
+    /// plain call on the gateway listener, or a call that came over a runner
+    /// connection.
+    pub async fn serve(&self, caller: Caller, req: Request) -> Response {
+        serve_as(self, caller, req).await
+    }
+}
+
+pub(crate) async fn serve_as(gw: &GitGateway, caller: Caller, req: Request) -> Response {
     // The raw path, not decoded.
     let raw = req.uri().path().to_string();
     let query = req.uri().query().map(String::from);
@@ -517,7 +530,7 @@ pub(crate) async fn serve_as(app: &App, caller: Caller, req: Request) -> Respons
         Ok(c) => Arc::new(c),
         Err(r) => return r,
     };
-    let resp = serve(app, &call, target, req).await;
+    let resp = serve(gw, &call, target, req).await;
     call.status
         .store(resp.status().as_u16() as u32, Ordering::SeqCst);
     resp
@@ -525,7 +538,7 @@ pub(crate) async fn serve_as(app: &App, caller: Caller, req: Request) -> Respons
 
 /// One read of a public repository, from the egress layer.
 pub(crate) async fn serve_public(
-    app: &App,
+    gw: &GitGateway,
     st: Arc<GitState>,
     target: Target,
     req: Request,
@@ -535,7 +548,7 @@ pub(crate) async fn serve_public(
         Err(r) => return r,
     };
     let resp = match target {
-        Target::RefsFetch | Target::Fetch => serve(app, &call, target, req).await,
+        Target::RefsFetch | Target::Fetch => serve(gw, &call, target, req).await,
         Target::RefsPush | Target::Push => refuse(
             &call,
             StatusCode::FORBIDDEN,
@@ -552,17 +565,17 @@ fn refuse(call: &Call, status: StatusCode, why: String) -> Response {
     (status, why).into_response()
 }
 
-async fn serve(app: &App, call: &Arc<Call>, target: Target, req: Request) -> Response {
+async fn serve(gw: &GitGateway, call: &Arc<Call>, target: Target, req: Request) -> Response {
     let st = &call.st;
     let mirror = st.route.mirror.clone();
     match (target, mirror) {
-        (Target::Push, _) => push(app, call, req).await,
+        (Target::Push, _) => push(gw, call, req).await,
         (Target::RefsFetch | Target::Fetch, Some(root)) => {
-            from_mirror(app, call, target, &root, req).await
+            from_mirror(gw, call, target, &root, req).await
         }
         (Target::RefsFetch, None) => {
             forward(
-                app,
+                gw,
                 call,
                 Method::GET,
                 "info/refs?service=git-upload-pack",
@@ -574,7 +587,7 @@ async fn serve(app: &App, call: &Arc<Call>, target: Target, req: Request) -> Res
         }
         (Target::RefsPush, _) => {
             forward(
-                app,
+                gw,
                 call,
                 Method::GET,
                 "info/refs?service=git-receive-pack",
@@ -594,7 +607,7 @@ async fn serve(app: &App, call: &Arc<Call>, target: Target, req: Request) -> Res
                 over.clone(),
             );
             let r = forward(
-                app,
+                gw,
                 call,
                 Method::POST,
                 "git-upload-pack",
@@ -697,7 +710,7 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
 });
 
 /// The `Authorization` header value that the node adds for the run.
-async fn credential(app: &App, st: &GitState) -> Result<String, String> {
+async fn credential(gw: &GitGateway, st: &GitState) -> Result<String, String> {
     match &st.route.cred {
         GitCred::Anonymous => Ok(String::new()),
         GitCred::Header(h) => Ok(h.clone()),
@@ -709,12 +722,12 @@ async fn credential(app: &App, st: &GitState) -> Result<String, String> {
             // The same credential source as every ruled call of the egress
             // layer: the identity that the sandbox acts as
             // (`identity::token_for_sandbox`); the Git route is one case.
-            crate::egress_gw::conn_credential(
-                app,
+            crate::gateway::conn_credential(
+                &gw.credentials,
                 *host,
                 sandbox,
                 repo,
-                crate::egress_gw::Purpose::Git,
+                crate::gateway::Purpose::Git,
             )
             .await
             .map(|c| c.authorization)
@@ -724,7 +737,7 @@ async fn credential(app: &App, st: &GitState) -> Result<String, String> {
 
 /// The branches that the run never pushes: from the route, else from the
 /// host (asked once per run).
-async fn guard(app: &App, st: &GitState) -> Result<Guard, String> {
+async fn guard(gw: &GitGateway, st: &GitState) -> Result<Guard, String> {
     st.guard
         .get_or_try_init(|| async {
             let mut g = match (&st.route.guard, &st.route.cred) {
@@ -738,7 +751,7 @@ async fn guard(app: &App, st: &GitState) -> Result<Guard, String> {
                     },
                 ) => {
                     let (_, _, h) = ether_identity::sandbox::token_for_sandbox(
-                        &app.credentials,
+                        &gw.credentials,
                         sandbox,
                         *host,
                         Some(repo),
@@ -780,7 +793,7 @@ async fn guard(app: &App, st: &GitState) -> Result<Guard, String> {
 /// Sends a call to the host with the node's credential and streams the
 /// answer back. Only Git's own headers pass, each way.
 async fn forward(
-    app: &App,
+    gw: &GitGateway,
     call: &Arc<Call>,
     method: Method,
     tail: &str,
@@ -788,7 +801,7 @@ async fn forward(
     body: Option<reqwest::Body>,
     keep: bool,
 ) -> Response {
-    let cred = match credential(app, &call.st).await {
+    let cred = match credential(gw, &call.st).await {
         Ok(c) => c,
         Err(e) => {
             return refuse(
@@ -857,11 +870,11 @@ async fn forward(
             repo,
         } = &call.st.route.cred
         && let Ok((conn, _, _)) =
-            ether_identity::sandbox::token_for_sandbox(&app.credentials, sandbox, *host, Some(repo))
+            ether_identity::sandbox::token_for_sandbox(&gw.credentials, sandbox, *host, Some(repo))
                 .await
         && conn.auth != ether_data::types::GitAuth::Entra
     {
-        ether_core::refusals::Ear::new(&app.refusals, &conn.id).status(status);
+        ether_core::refusals::Ear::new(&gw.core.refusals, &conn.id).status(status);
     }
     if matches!(status, 401 | 403 | 407) {
         // Never a credential prompt in the sandbox: the credential is the
@@ -887,7 +900,7 @@ async fn forward(
 
 // ---- Push ----
 
-async fn push(app: &App, call: &Arc<Call>, req: Request) -> Response {
+async fn push(gw: &GitGateway, call: &Arc<Call>, req: Request) -> Response {
     let max = call.st.route.limits.max_push_bytes;
     let (headers, body) = split(req);
     if headers
@@ -950,7 +963,7 @@ async fn push(app: &App, call: &Arc<Call>, req: Request) -> Response {
     );
     let checked = match call.st.route.read_only {
         true => Ok(Err(READ_ONLY.to_string())),
-        false => guard(app, &call.st)
+        false => guard(gw, &call.st)
             .await
             .map(|g| check_push(&head, &call.st.route.branch, &g)),
     };
@@ -992,7 +1005,7 @@ async fn push(app: &App, call: &Arc<Call>, req: Request) -> Response {
         futures_util::stream::once(async move { Ok::<Bytes, std::io::Error>(Bytes::from(buf)) });
     let rest = first.chain(body);
     let r = forward(
-        app,
+        gw,
         call,
         Method::POST,
         "git-receive-pack",
@@ -1066,7 +1079,7 @@ async fn git_cmd(dir: &Path, args: &[&str], cred: Option<&str>) -> Result<String
 
 /// Brings the mirror up to the host. Calls of the same repository wait for
 /// one fetch, and a call that waited for a fetch uses its result.
-async fn mirror_sync(app: &App, st: &GitState, dir: &Path) -> Result<(), String> {
+async fn mirror_sync(gw: &GitGateway, st: &GitState, dir: &Path) -> Result<(), String> {
     let slot = SLOTS
         .lock()
         .expect("lock")
@@ -1083,7 +1096,7 @@ async fn mirror_sync(app: &App, st: &GitState, dir: &Path) -> Result<(), String>
     if slot.fetches.load(Ordering::SeqCst) != seen && dir.join("HEAD").exists() {
         return Ok(());
     }
-    let cred = credential(app, st).await?;
+    let cred = credential(gw, st).await?;
     let up = st.route.upstream.as_str();
     if !dir.join("HEAD").exists() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -1122,7 +1135,7 @@ async fn mirror_sync(app: &App, st: &GitState, dir: &Path) -> Result<(), String>
 }
 
 async fn from_mirror(
-    app: &App,
+    gw: &GitGateway,
     call: &Arc<Call>,
     target: Target,
     root: &Path,
@@ -1131,7 +1144,7 @@ async fn from_mirror(
     let name = mirror_name(&call.st.route.name);
     let dir = root.join(&name);
     if (target == Target::RefsFetch || !dir.join("HEAD").exists())
-        && let Err(e) = mirror_sync(app, &call.st, &dir).await
+        && let Err(e) = mirror_sync(gw, &call.st, &dir).await
     {
         return refuse(
             call,
@@ -1179,7 +1192,7 @@ async fn from_mirror(
 /// `path_info` is `/<repo folder>/<service path>`. With `allow_push` it
 /// takes pushes. The node serves the mirror cache with it; tests use it as
 /// a Git host.
-pub async fn http_backend(
+async fn http_backend(
     root: &Path,
     path_info: &str,
     method: &Method,
@@ -1291,7 +1304,8 @@ pub async fn http_backend(
 }
 
 /// Serves one request of a Git client from the bare repositories under
-/// `root` with [`http_backend`]: the path is `/<repo folder>/...`.
+/// `root` with `git http-backend`: the path is `/<repo folder>/...`.
+#[cfg(any(test, feature = "testing"))]
 pub async fn serve_bare(root: &Path, req: Request, allow_push: bool) -> Response {
     let path = req.uri().path().to_string();
     let query = req.uri().query().unwrap_or_default().to_string();

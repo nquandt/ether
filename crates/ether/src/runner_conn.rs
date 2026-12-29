@@ -39,7 +39,7 @@
 //!   `/gw` call ([`ether_model_gateway::ModelGateway::serve`]): the path allowlist, the limits
 //!   and the `gwcall` audit. The answer streams back in parts.
 //! - **Git calls** on the connection go through the same Git route code as a
-//!   `/git` call (`crate::git_route::serve_as`): only the run's repository,
+//!   `/git` call (`ether_egress::GitGateway::serve`): only the run's repository,
 //!   the push policy, the caps and the `gitcall` audit. The request body
 //!   streams up in parts, the answer streams back as a model call's does.
 //!
@@ -1144,7 +1144,7 @@ async fn git_call(
 ) {
     let fail = |status: StatusCode, e: &str| (status, e.to_string()).into_response();
     let resp = match build_git_request(slot, &method, &path, query.as_deref(), &headers, body) {
-        Ok(req) => crate::git_route::serve_as(app, Caller::Conn(slot.id), req).await,
+        Ok(req) => app.git_gateway.serve(Caller::Conn(slot.id), req).await,
         Err(e) => fail(StatusCode::FORBIDDEN, &e),
     };
     answer(tx, call, resp).await;

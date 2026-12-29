@@ -312,6 +312,7 @@ impl Node {
         let outbox = ether_outbox::Outbox::new(core.clone(), credentials.clone());
         let projects =
             ether_projects::Projects::new(core.clone(), gate.clone(), credentials.clone());
+        let git_gateway = ether_egress::GitGateway::new(core.clone(), credentials.clone());
         let connections = ether_connections::Connections::new(gate.clone(), credentials.clone());
         let model_hosts = ether_model_hosts::ModelHosts::new(
             cfg.copilot_hosts.clone(),
@@ -421,6 +422,7 @@ impl Node {
                 web_dir,
                 running,
                 credentials,
+                git_gateway,
                 connections,
                 models,
                 model_hosts,
@@ -457,12 +459,8 @@ impl Node {
         }
         // The egress gateway: the local group's proxy hands it the calls to
         // the ruled hosts, and the gateway listener the ones that the ACA
-        // egress proxy rewrote (see `crate::egress_gw`).
-        let egress = crate::egress_gw::NodeEgress::new(
-            app.clone(),
-            &mesh.cert().deployment,
-            cfg.egress.clone(),
-        );
+        // egress proxy rewrote (see `ether_egress`).
+        let egress = crate::egress::gateway(&app, &mesh.cert().deployment, cfg.egress.clone());
 
         let inner = Arc::new(Inner {
             mesh: mesh.clone(),
@@ -753,7 +751,7 @@ impl Node {
             Some(g) => Some(g),
             None => {
                 let proxy = ether_sandbox::sandbox::egress::EgressProxy::new();
-                // Only a gateway node serves a sandbox (see `crate::egress_gw`).
+                // Only a gateway node serves a sandbox (see `ether_egress`).
                 if cfg.egress.intercept && cfg.roles.gateway {
                     egress_local = proxy.set_hooks(egress.clone());
                 }

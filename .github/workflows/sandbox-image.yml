@@ -39,10 +39,7 @@ on:
       - "crates/ether/src/services.rs"
       - "crates/ether/src/node_group.rs"
       - "crates/ether-install/src/install/msb.rs"
-      - "crates/ether-egress/src/settings/feeds.rs"
-      - "crates/ether/src/egress_gw.rs"
-      - "crates/ether/src/github_public.rs"
-      - "crates/ether/src/git_route.rs"
+      - "crates/ether-egress/**"
       - "crates/ether-model-hosts/src/pi_models.json"
       - ".github/workflows/sandbox-image.yml"
   workflow_dispatch:

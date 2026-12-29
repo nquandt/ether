@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use axum::extract::Request;
 use ether::Node;
-use ether::egress_gw::{self, NodeEgress};
 use ether::remote::{Acks, Listener, Remote, RemoteSpec, SandboxEgress, Trust};
 use ether_data::types::BackendKind;
+use ether_egress as egress_gw;
 use ether_egress::settings::{EgressConfig, FeedHost};
 use ether_mesh::node_id;
 use ether_run_tokens::{self as run_tokens, Route as GwRoute};
@@ -384,8 +384,8 @@ async fn the_key_of_a_services_vm_opens_only_package_hosts() {
     let base = format!("http://{}", l.local_addr().unwrap());
     let feed = axum::Router::new().fallback(|| async { "a package" });
     tokio::spawn(async move { axum::serve(l, feed).await.unwrap() });
-    let egress = NodeEgress::new(
-        node.app().clone(),
+    let egress = ether::egress::gateway(
+        node.app(),
         "dep-1",
         EgressConfig {
             feeds: vec![FeedHost {
@@ -456,7 +456,7 @@ async fn an_agent_uses_docker_in_a_real_sandbox() {
         feeds: ether_egress::settings::feeds::parse(&names.join(",")).unwrap(),
         ..Default::default()
     };
-    let egress = NodeEgress::new(node.app().clone(), "dep-1", cfg.clone());
+    let egress = ether::egress::gateway(node.app(), "dep-1", cfg.clone());
     let proxy = EgressProxy::new();
     assert!(proxy.set_hooks(egress.clone()));
     let home = std::env::var_os("ETHER_TEST_MSB_HOME").map(Into::into);
