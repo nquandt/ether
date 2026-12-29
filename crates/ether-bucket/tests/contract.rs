@@ -27,12 +27,15 @@ use tempfile::TempDir;
 #[tokio::test(flavor = "multi_thread")]
 async fn folder() {
     let tmp = TempDir::new().unwrap();
-    suite(at(Location::Folder(tmp.path().join("bucket")))).await;
+    let open = at(Location::Folder(tmp.path().join("bucket")));
+    deleting(&open("deleting")).await;
+    suite(open).await;
 }
 
 /// The bucket of tests keeps the same contract as the real ones.
 #[tokio::test(flavor = "multi_thread")]
 async fn memory() {
+    deleting(&Bucket::Memory(MemStore::new())).await;
     suite(|_| Bucket::Memory(MemStore::new())).await;
 }
 
@@ -71,7 +74,12 @@ async fn from_env(var: &str, create: bool) {
     let mut id = [0u8; 8];
     getrandom::fill(&mut id).unwrap();
     let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
-    suite(at(loc.join(&format!("contract-{id}")))).await;
+    let open = at(loc.join(&format!("contract-{id}")));
+    // The SAS of a deployment needs no right to delete: the store never deletes.
+    if create {
+        deleting(&open("deleting")).await;
+    }
+    suite(open).await;
 }
 
 /// Opens each part of the suite in a place of its own under `loc`.
@@ -114,7 +122,11 @@ async fn objects(b: &Bucket) {
     // An empty object is an object.
     b.put("empty", b"", Cond::IfAbsent).await.unwrap();
     assert_eq!(b.get("empty").await.unwrap().unwrap().0, b"");
-    // A deleted object is gone, and a second delete is no error.
+}
+
+/// A deleted object is gone, and a second delete is no error.
+async fn deleting(b: &Bucket) {
+    b.put("empty", b"", Cond::IfAbsent).await.unwrap();
     b.delete("empty").await.unwrap();
     b.delete("empty").await.unwrap();
     assert!(b.get("empty").await.unwrap().is_none());
