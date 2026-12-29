@@ -23,7 +23,7 @@ none           ether-audit ether-speech ether-supervisor
 
 # The run path.
 runner         ether-sandbox
-runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-testkit
+runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit
 owner          ether-sandbox ether-keys
 # ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
 # models, people and ado_feeds. A connection of ether-connections carries a
@@ -90,7 +90,7 @@ import         ether-import ether-client
 
 # The program `ether` on a computer of a person, and where it comes from. What
 # the node decides for a session is in the tests of ether-local-sessions.
-local_session  ether-local-sessions ether-client ether-sandbox ether-git ether-install
+local_session  ether-local-sessions ether-recall ether-client ether-sandbox ether-git ether-install
 get            ether-install ether-release ether-client
 updates        ether-operations ether-install ether-release
 

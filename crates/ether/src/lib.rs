@@ -30,7 +30,6 @@ pub mod outside;
 pub mod people;
 pub mod progress;
 pub mod quick;
-pub mod recall;
 pub mod remote;
 pub mod runner;
 pub mod runner_conn;

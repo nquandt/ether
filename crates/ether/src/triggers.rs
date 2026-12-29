@@ -138,11 +138,6 @@ pub(crate) fn repo_of<'a>(p: &'a Project, id: &str) -> Option<&'a ProjectRepo> {
     })
 }
 
-/// The ID of the watermark of a repository of a project.
-pub(crate) fn watermark_id(project: &str, host: GitHost, name: &str) -> String {
-    format!("wm_{project}_{}", RunRepo::new(host, name, None).key())
-}
-
 /// The thread of an event for a trigger.
 pub(crate) fn thread_id(t: &Trigger, event: &str) -> String {
     format!("th_e{}", &sha256_hex(&format!("{}:{event}", t.id))[..20])

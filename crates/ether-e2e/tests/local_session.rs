@@ -494,7 +494,8 @@ async fn the_person_changes_the_model() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tools_are_the_ones_of_the_assistant_in_a_sandbox() {
-    use ether::tools::registry::{Who, core};
+    use ether::tools::registry::core;
+    use ether_data::tool_types::Who;
     let mut w = world().await;
     let t = Terminal::open(&w.ben, "s-1").await;
     let names = |t: &[ether_api::tools::Tool]| t.iter().map(|t| t.name.clone()).collect::<Vec<_>>();

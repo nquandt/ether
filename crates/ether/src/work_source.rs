@@ -43,10 +43,12 @@ use crate::triggers::{GitHosts, Source, assigned, thread_id};
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
+use ether_data::effects::source_comment;
 use ether_data::model::{Cmd, NewEffect, insert_cmd, patch_cmd};
 use ether_data::tool_types::WorkComment;
 use ether_data::types::*;
 use ether_data::util::{clip, key_id, now_ms};
+use ether_data::work_source::{repo_name, shown, source_ref};
 use ether_git::events::one_line;
 use ether_git::hosts::Host;
 use ether_git::html_text::escape;
@@ -65,17 +67,6 @@ const TIME_LIMIT: Duration = Duration::from_secs(60);
 
 // ---- What Azure DevOps says ----
 
-/// The state that the board shows. Azure DevOps says when an item is done;
-/// Ether knows that a thread works on it, and that a PR waits.
-pub fn shown(column: ItemState, thread: bool, prs: &[PrRef]) -> ItemState {
-    match column {
-        ItemState::Done => ItemState::Done,
-        _ if prs.iter().any(|p| p.state == "open") => ItemState::Review,
-        ItemState::Todo if thread => ItemState::Doing,
-        c => c,
-    }
-}
-
 /// The name of an item: Azure DevOps itself uses it in GitHub.
 pub fn item_key(number: u64) -> String {
     format!("AB#{number}")
@@ -87,24 +78,6 @@ fn item_id(project: &str, src: &WorkSource, number: u64) -> String {
         "wi",
         &["azure_devops", project, &there, &number.to_string()],
     )
-}
-
-/// A name of the project as a repository name has it, for the connection and
-/// for the comments ([`ether_git::ado::split`] reads the project from it).
-fn repo_name(project: &str) -> String {
-    let last = project.rsplit('/').next().unwrap_or(project);
-    format!("{project}/{last}")
-}
-
-/// Where Ether comments about the item: also the source of its thread.
-pub fn source_ref(s: &ItemSource) -> SourceRef {
-    SourceRef {
-        host: s.host,
-        repo: repo_name(&s.project),
-        kind: EventKind::Issue,
-        number: s.number,
-        url: s.url.clone(),
-    }
 }
 
 /// The Azure DevOps projects of the project's repositories.
@@ -480,7 +453,7 @@ fn outside_text(name: &str, body: &str) -> String {
 /// None: the item is of Ether only.
 pub(crate) fn comment_effect(p: &Project, i: &WorkItem, c: &WorkComment) -> Option<NewEffect> {
     let s = i.source.as_ref().filter(|s| s.live)?;
-    Some(crate::outbox::source_comment(
+    Some(source_comment(
         &source_ref(s),
         &p.acts_as,
         &p.space,
@@ -661,9 +634,6 @@ pub(crate) fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(source_comments))
 }
 
-/// Why a person cannot change the title, the text or the state of a copy.
-pub const CHANGE_THERE: &str = "this item comes from Azure DevOps: change its title, text and state there. Ether shows the change in a few minutes, or at once with \"Read now\" in the settings of the project";
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -680,15 +650,6 @@ mod tests {
         assert_eq!(column(None, "To Do"), ItemState::Todo);
         assert_eq!(column(None, "Committed"), ItemState::Doing);
         assert_eq!(column(Some("Other"), "Closed"), ItemState::Done);
-    }
-
-    #[test]
-    fn the_board_shows_the_work_in_ether_too() {
-        use ItemState::*;
-        assert_eq!(shown(Todo, false, &[]), Todo);
-        assert_eq!(shown(Todo, true, &[]), Doing);
-        assert_eq!(shown(Review, true, &[]), Review);
-        assert_eq!(shown(Done, true, &[]), Done);
     }
 
     #[test]

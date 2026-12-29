@@ -12,21 +12,6 @@ use utoipa::PartialSchema;
 use ether_api::tools::Tool;
 use ether_data::tool_types::*;
 
-/// Who a run is, for its tools.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Who {
-    /// The Assistant in a person's own space.
-    /// In a sandbox or in a terminal (`ether chat`): the same tools.
-    Assistant,
-    /// The Assistant in a quick chat: it reads, and proposes buttons.
-    QuickChat,
-    /// A run of a project: only that project.
-    Project,
-    /// A run that helps another one: it reads the same as its parent, and
-    /// writes nothing.
-    Helper,
-}
-
 pub struct Row {
     pub name: &'static str,
     pub version: u32,

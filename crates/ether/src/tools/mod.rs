@@ -3,7 +3,7 @@
 //! A run calls a tool on its own connection (`ether/<tool name>` with the
 //! input as JSON); the gateway gives the call to [`serve`] with the run that
 //! the connection belongs to. For each call the node reads again who the run
-//! is and what that person or agent may see ([`access`]), so a person who
+//! is and what that person or agent may see ([`ether_recall::caller`]), so a person who
 //! leaves a project loses it in the middle of a run. Then it finds the row in
 //! the registry ([`registry`]), runs it ([`read`], [`act`]) or makes a card
 //! that waits for the person ([`cards`]), and records the call.
@@ -19,69 +19,18 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::app::App;
-use ether_core::spaces::SpaceError;
 use ether_data::util::{key_id, now_ms, sha256_hex};
 
-pub mod access;
 pub mod act;
 pub mod api;
 pub mod cards;
 pub mod read;
 pub mod registry;
 
-use access::Caller;
 use ether_api::tools::{CALL, PROPOSE, SAVE, SEARCH};
 use ether_data::tool_types::*;
+use ether_recall::{Caller, No, Out, no};
 use registry::Row;
-
-/// Why a tool did not do it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum No {
-    /// No such tool, or not for this run.
-    Unknown,
-    /// The run may not do it, or the input does not fit. The text says why.
-    Refused(String),
-    /// Ether cannot do it now.
-    Error(String),
-}
-
-pub type Out<T> = Result<T, No>;
-
-pub fn no(why: impl Into<String>) -> No {
-    No::Refused(why.into())
-}
-
-impl From<SpaceError> for No {
-    fn from(e: SpaceError) -> Self {
-        match e {
-            SpaceError::Refused(w) => No::Refused(w),
-            SpaceError::Unavailable(w) => No::Error(w),
-        }
-    }
-}
-
-impl From<ether_http::Fail> for No {
-    fn from(f: ether_http::Fail) -> Self {
-        match f.parts() {
-            (s, w) if s.is_server_error() => No::Error(w),
-            (_, w) => No::Refused(w),
-        }
-    }
-}
-
-impl No {
-    pub(crate) fn parts(self) -> (StatusCode, ToolResult, String) {
-        match self {
-            No::Unknown => (
-                StatusCode::NOT_FOUND,
-                ToolResult::Refused,
-                "no such tool".into(),
-            ),
-            No::Refused(w) => (StatusCode::BAD_REQUEST, ToolResult::Refused, w),
-            No::Error(w) => (StatusCode::SERVICE_UNAVAILABLE, ToolResult::Error, w),
-        }
-    }
-}
 
 /// The input of a tool as its type.
 pub fn input<T: DeserializeOwned>(v: &Value) -> Out<T> {
@@ -140,7 +89,7 @@ async fn call(app: &App, space: &str, run: &str, name: &str, body: &[u8]) -> Out
         true => json!({}),
         false => serde_json::from_slice(body).map_err(|_| no("the input is not JSON"))?,
     };
-    let caller = access::caller(app, space, run).await?;
+    let caller = ether_recall::caller(app, space, run).await?;
     // A call through `ether_tool_call` is a call of the tool that it names.
     let (name, args) = match name {
         CALL => {
@@ -237,7 +186,7 @@ async fn go(app: &App, c: &Caller, row: &'static Row, args: &Value, key: &str) -
         return read::run(app, c, row.name, args).await;
     }
     let plan = act::plan(app, c, row.name, args).await?;
-    if row.confirm || (c.who != registry::Who::Project && !plan.private) {
+    if row.confirm || (c.who != Who::Project && !plan.private) {
         return cards::wait(app, c, row, plan, key).await;
     }
     let did = act::run(app, &c.actor()?, &plan.action, key).await?;
