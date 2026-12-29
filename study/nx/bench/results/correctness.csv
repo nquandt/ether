@@ -6,7 +6,7 @@ patch,task that must fail,nx picks it,nx run fails on it,nx without the table pi
 05-dockerfile-read-at-run-time,ether-sandbox:test,yes,yes,NO,yes,NO,4
 06-openapi-json,ether:test,yes,yes,NO,yes,NO,4
 07-runner-limit-that-rust-checks,ether:test,yes,yes,NO,yes,yes,6
-08-services-broker-that-runner-tests,runner:test,yes,NO,yes,yes,yes,6
+08-services-broker-that-runner-tests,runner:test,yes,yes,yes,yes,yes,6
 09-web-format,web:test,yes,yes,yes,yes,yes,2
 10-new-embedded-folder,ether-sandbox:test,yes,yes,NO,yes,yes,5
 11-cargo-lock-checksum,ether-lease:test,yes,yes,yes,yes,yes,30
