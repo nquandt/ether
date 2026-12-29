@@ -26,7 +26,7 @@ use axum::Json;
 use axum::extract::State;
 use ether_api::certs::*;
 use ether_bucket::{Bucket, Location};
-use ether_lease::{Cond, ObjectStore};
+use ether_lease::{Cond, ObjectStore, StoreError};
 use ether_mesh::{Cert, CertBody};
 use ether_trust::{DAY, Membership, OwnerKey, RENEW_WITHIN, TrustRoot, Wall};
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,9 @@ const LOOK_EVERY: u64 = 600;
 const BY_KEY_EVERY: u64 = 3600;
 /// A node that does not answer in this time is not renewed now.
 const PING_LIMIT: Duration = Duration::from_secs(5);
+/// How often a write of a certificate starts again after another writer was
+/// first.
+const TRIES: usize = 10;
 
 /// The certificates of a node, as this module keeps them.
 pub struct Ctl {
@@ -188,9 +191,12 @@ pub async fn store(app: &Operations, cert: &Cert) -> Result<bool, Fail> {
     if b.expires <= o.expires {
         return Ok(false);
     }
-    put(&app.certs.referee(), &b.node, cert)
+    let stored = put(&app.certs.referee(), mesh.trust(), &b, cert)
         .await
         .map_err(unavailable)?;
+    if !stored {
+        return Ok(false);
+    }
     // The Inbox item closes at the next look, which is now.
     *app.certs.last.lock().expect("lock") = None;
     if b.node == app.node_id {
@@ -201,18 +207,39 @@ pub async fn store(app: &Operations, cert: &Cert) -> Result<bool, Fail> {
     Ok(true)
 }
 
-async fn put(referee: &Bucket, node: &str, cert: &Cert) -> Result<(), String> {
+/// Writes the certificate, whose body is `b`. False: there is one that lasts
+/// as long. The node's loop and an owner can renew at the same moment, so the
+/// second one reads again and does not fail.
+async fn put<S: ObjectStore>(
+    referee: &S,
+    trust: &TrustRoot,
+    b: &CertBody,
+    cert: &Cert,
+) -> Result<bool, String> {
     let raw = serde_json::to_vec(&Held { cert: cert.clone() }).map_err(|e| e.to_string())?;
-    let key = key(node);
-    let cond = match referee.get(&key).await.map_err(|e| e.to_string())? {
-        Some((_, v)) => Cond::IfMatch(v),
-        None => Cond::IfAbsent,
-    };
-    referee
-        .put(&key, &raw, cond)
-        .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    let key = key(&b.node);
+    for _ in 0..TRIES {
+        let cond = match referee.get(&key).await.map_err(|e| e.to_string())? {
+            Some((old, v)) => {
+                let old = serde_json::from_slice::<Held>(&old).ok();
+                // One that no owner signed counts for nothing.
+                if let Some(Ok(old)) = old.map(|h| h.cert.signed(trust))
+                    && old.node == b.node
+                    && old.expires >= b.expires
+                {
+                    return Ok(false);
+                }
+                Cond::IfMatch(v)
+            }
+            None => Cond::IfAbsent,
+        };
+        match referee.put(&key, &raw, cond).await {
+            Ok(_) => return Ok(true),
+            Err(StoreError::Conflict) => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("other nodes keep changing the certificate".into())
 }
 
 fn unavailable(e: String) -> Fail {
@@ -432,6 +459,7 @@ async fn renew_certificate(State(app): S, p: Me, Json(b): Json<Renewal>) -> R<Ce
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_lease::{MemStore, Version};
     use ether_trust::Spaces;
 
     fn cert(node: &str, name: &str, days: u64) -> NodeCert {
@@ -456,5 +484,58 @@ mod tests {
         assert_eq!(pick(&all, Some("n4"), now).unwrap().renew, [&all[3]]);
         assert!(pick(&all, Some("desk"), now).is_err(), "two have the name");
         assert!(pick(&all, Some("n9"), now).is_err());
+    }
+
+    /// A store that lets the other writer go on after each read, so two
+    /// writers always read the same version.
+    struct Overlap(MemStore);
+
+    impl ObjectStore for Overlap {
+        async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
+            let got = self.0.get(key).await;
+            tokio::task::yield_now().await;
+            got
+        }
+
+        async fn put(&self, key: &str, data: &[u8], cond: Cond) -> Result<Version, StoreError> {
+            self.0.put(key, data, cond).await
+        }
+
+        async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+            self.0.list(prefix).await
+        }
+    }
+
+    /// The node's loop and an owner renew the same certificate at the same
+    /// moment: neither fails, and the one that lasts longer stays.
+    #[tokio::test]
+    async fn two_renewals_at_the_same_moment_keep_the_longer_one() {
+        let owner = OwnerKey::generate();
+        let trust = TrustRoot {
+            deployment: "dep-1".into(),
+            owners: vec![owner.id()],
+        };
+        let signed = |day| {
+            let b = CertBody::new("dep-1", "n1", "web", Spaces::All, day * DAY);
+            let c = owner.certify(&b);
+            (b, c)
+        };
+        for (first, second, wrote) in [(20, 20, false), (20, 10, false), (10, 20, true)] {
+            let referee = Overlap(MemStore::new());
+            // With no renewal yet, and then with an old one to replace.
+            for later in [0, 100] {
+                let (a, b) = (signed(first + later), signed(second + later));
+                let both = tokio::join!(
+                    biased;
+                    put(&referee, &trust, &a.0, &a.1),
+                    put(&referee, &trust, &b.0, &b.1)
+                );
+                assert_eq!(both, (Ok(true), Ok(wrote)), "{first} and {second}");
+                let (raw, _) = referee.0.get(&key("n1")).await.unwrap().unwrap();
+                let kept: Held = serde_json::from_slice(&raw).unwrap();
+                let end = kept.cert.signed(&trust).unwrap().expires;
+                assert_eq!(end, a.0.expires.max(b.0.expires));
+            }
+        }
     }
 }
