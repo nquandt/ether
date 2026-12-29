@@ -10,8 +10,8 @@
 //! step repeated, and the model sees the answer as the result of its question.
 //!
 //! These tests need Pi (the harness) on the machine, so they run only when
-//! `ETHER_TEST_PI` is set: `ETHER_TEST_PI=1 cargo test --test resume`. Pi is
-//! `pi` from the PATH, or the program in `ETHER_PI`. Without it they pass at
+//! `ETHER_TEST_PI` is set:
+//! `ETHER_TEST_PI=1 cargo test -p ether-e2e --test e2e resume::`. Pi is `pi` from the PATH, or the program in `ETHER_PI`. Without it they pass at
 //! once and say that they were skipped. They need no Docker, no model
 //! account and no network: Pi runs on the host and the model is `echo`.
 //!

@@ -25,7 +25,6 @@ pub fn config(referee: impl Into<Location>, spaces: Vec<String>) -> NodeConfig {
 /// test of what happens while a write waits for its ship: with no wait, two
 /// requests at the same time can miss each other, and a mistake goes unseen.
 /// It is for the thread of the test, so other tests do not see it.
-#[allow(dead_code, reason = "the small test programs have no such test")]
 #[must_use]
 pub fn grouped() -> Grouped {
     GROUPED.set(true);

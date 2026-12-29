@@ -126,7 +126,7 @@ jobs:
           ETHER_TEST_MSB_GROUP: "1"
         run: |
           set -o pipefail
-          cargo test --locked -p ether --test it -- --nocapture \
+          cargo test --locked -p ether-e2e --test e2e -- --nocapture \
             --exact sandbox_group::the_microsandbox_group_conforms 2>&1 | tee conformance.log
           grep -q "microsandbox: passed" conformance.log
       # What an agent does with Docker, in a real sandbox: services/proof/engine.sh
@@ -136,7 +136,7 @@ jobs:
       - name: Docker for an agent on microsandbox (builds, Compose, ports, names)
         run: |
           msb load -i "$RUNNER_TEMP/services.tar"
-          cargo test --locked -p ether --test it -- --ignored --nocapture \
+          cargo test --locked -p ether-e2e --test e2e -- --ignored --nocapture \
             --exact services::an_agent_uses_docker_in_a_real_sandbox
       - name: The image size, next to the published image
         run: |
@@ -160,7 +160,7 @@ jobs:
             docker run --rm --network host -e ETHER_EGRESS_PROXY -e ETHER_EGRESS_CA
             -v ${{ github.workspace }}/sandbox/proof:/proof:ro ether-sandbox:proof bash /proof/toolchains.sh
         run: >-
-          cargo test --locked -p ether --test it -- --ignored --nocapture
+          cargo test --locked -p ether-e2e --test e2e -- --ignored --nocapture
           --exact egress::a_command_reaches_the_package_hosts_through_the_presets
 
   # Not on a pull request: toolchains builds the same Dockerfile there (amd64).

@@ -1,0 +1,36 @@
+//! The end-to-end tests, as one program: each needs a whole node and several
+//! features at once. Each file here is a module, so `ether` is linked once and
+//! all tests run in parallel. A new test file needs a `mod` line below and a
+//! line in groups.txt, which says when it runs on a pull request.
+//!
+//! A test of one feature belongs to the crate of that feature.
+//!
+//! A test that sets a value of the whole process would change the other tests
+//! here: it is a program of its own, as in `crates/ether/Cargo.toml`.
+//!
+//! A node of a test takes its settings from `test_node::config`.
+//!
+//! One file: `cargo test -p ether-e2e --test e2e owner::`.
+
+use ether_nodekit::{fake_azure, fake_entra, test_node};
+
+mod aca_group;
+mod checkpoint_key;
+mod cluster;
+mod egress;
+mod githost;
+mod local;
+mod nodeloss;
+mod owner;
+mod reconcile;
+mod restore;
+mod resume;
+mod runner;
+mod runpath;
+mod sandbox_group;
+mod sealed_store;
+mod services;
+mod slow_open;
+mod stop;
+mod storage;
+mod takeover;

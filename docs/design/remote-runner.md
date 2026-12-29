@@ -870,7 +870,7 @@ flowchart LR
   G2["New gateway copy"] -. "adopts after moved<br/>or lease expiry" .-> SB
 ```
 
-**Proof tests** ([tests/owner.rs](../../crates/ether/tests/owner.rs): two nodes in one process and mesh, with a shared fake sandbox group; the runner is played by the test):
+**Proof tests** ([tests/owner.rs](../../crates/ether-e2e/tests/owner.rs): two nodes in one process and mesh, with a shared fake sandbox group; the runner is played by the test):
 
 - a gateway that crashes: the same sandbox reattaches to the other gateway with the next epoch, and no frame is handed on twice or lost;
 - a drain sends `moved`, and the other gateway takes the run before the lease would expire;

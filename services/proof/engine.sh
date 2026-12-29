@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # What an agent does with Docker, in a real sandbox next to a real services
-# VM. The test in crates/ether/tests/services.rs runs it as the setup command
+# VM. The test in crates/ether-e2e/tests/services.rs runs it as the setup command
 # of a project, so it has what a tool of the agent has.
 set -euo pipefail
 t0=$SECONDS

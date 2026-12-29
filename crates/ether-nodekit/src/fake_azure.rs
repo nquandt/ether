@@ -16,7 +16,6 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use ether::Node;
 use ether_bucket::entra::ManagedEndpoint;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -71,9 +70,14 @@ pub struct Azure {
 
 pub type F = Arc<Azure>;
 
+/// The time in seconds.
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
 impl Azure {
-    /// Starts the fake and connects `node` to it.
-    pub async fn start(node: &Node) -> F {
+    /// Starts the fake. `connect` gives a node what it needs to use it: the
+    /// identity endpoint, the client ID, the clock of the tokens and the
+    /// address of the models.
+    pub async fn start(connect: impl FnOnce(ManagedEndpoint, Option<String>, Clock, &str)) -> F {
         let f = Arc::new(Azure {
             state: Mutex::new(State_ {
                 now: T,
@@ -89,7 +93,7 @@ impl Azure {
             .with_state(f.clone());
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         let clock = f.clone();
-        node.app().azure_models.set_fake(
+        connect(
             ManagedEndpoint::Imds(format!("{base}/identity")),
             Some(CLIENT_ID.into()),
             Arc::new(move || clock.state.lock().unwrap().now),

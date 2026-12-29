@@ -16,13 +16,16 @@ cd "$(dirname "$0")/../.."
 # - A new feature crate: add its name to the line `slice`. Slices never depend
 #   on each other: what two of them need goes into a lower layer.
 # - `testkit` is for tests only: a [dev-dependencies] entry of a slice or higher.
-# - ether-http and ether-e2e are not there yet.
+#   ether-nodekit too, but it needs the settings of the node, so no slice can
+#   use it.
+# - ether-e2e has the tests of the whole node. Nothing depends on it.
+# - ether-http is not there yet.
 layers='
 base     ether-data ether-core ether-api ether-os ether-lease ether-store ether-bucket ether-trust ether-mesh ether-http
 adapter  ether-git ether-sandbox ether-aca ether-sign-in ether-speech ether-release ether-supervisor
 testkit  ether-testkit
 slice
-assembly ether-config ether-install ether-client ether
+assembly ether-config ether-nodekit ether-install ether-client ether
 end      ether-e2e
 '
 
@@ -79,7 +82,7 @@ dependencies() {
         | (if $dev then "\($from) has a dev-dependency on \($to)" else "\($from) depends on \($to)" end) as $what
         | if $to == "ether" and $from != "ether-e2e" then
             "\($name)\t\($what): only ether-e2e may use the whole node"
-          elif $b.layer == "testkit" and ($dev | not) and $a.layer != "end" then
+          elif ($b.layer == "testkit" or $to == "ether-nodekit") and ($dev | not) and $a.layer != "end" then
             "\($name)\t\($what): it is for tests, so only a dev-dependency"
           elif $b.rank > $a.rank then
             "\($name)\t\($what), but \($b.layer) is above \($a.layer)"

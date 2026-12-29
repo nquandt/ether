@@ -112,7 +112,8 @@ fn route(b: Value) -> Route {
 async fn an_owner_connects_a_shared_azure_model_without_a_key() {
     let tmp = TempDir::new().unwrap();
     let (node, mut ana) = start(&tmp).await;
-    let az = Azure::start(&node).await;
+    let az =
+        Azure::start(|e, id, now, url| node.app().azure_models.set_fake(e, id, now, url)).await;
 
     // Direct to Foundry: the name is a known one, so there is no choice.
     let mut b = direct("gpt-6-luna");
@@ -227,7 +228,8 @@ async fn an_owner_connects_a_shared_azure_model_without_a_key() {
 async fn a_node_with_no_managed_identity_says_so() {
     let tmp = TempDir::new().unwrap();
     let (node, mut ana) = start(&tmp).await;
-    let az = Azure::start(&node).await;
+    let az =
+        Azure::start(|e, id, now, url| node.app().azure_models.set_fake(e, id, now, url)).await;
     az.state.lock().unwrap().no_identity = true;
     let said = ana.refused(direct("gpt-6-luna")).await;
     assert!(said.contains("no Azure token"), "{said}");
@@ -241,7 +243,8 @@ async fn a_node_with_no_managed_identity_says_so() {
 async fn a_run_reaches_azure_with_the_token_of_the_node() {
     let tmp = TempDir::new().unwrap();
     let (node, mut ana) = start(&tmp).await;
-    let az = Azure::start(&node).await;
+    let az =
+        Azure::start(|e, id, now, url| node.app().azure_models.set_fake(e, id, now, url)).await;
     let http = reqwest::Client::new();
     for (body, model, audience, path) in [
         (direct("fast"), "fast", COGNITIVE, "/openai/v1/responses"),
@@ -383,7 +386,8 @@ async fn a_run_reaches_azure_with_the_token_of_the_node() {
 async fn a_call_over_the_rate_limit_waits_and_goes_again() {
     let tmp = TempDir::new().unwrap();
     let (node, mut ana) = start(&tmp).await;
-    let az = Azure::start(&node).await;
+    let az =
+        Azure::start(|e, id, now, url| node.app().azure_models.set_fake(e, id, now, url)).await;
     let audit = |run: &str| RunAudit {
         app: node.app().clone(),
         space: "default".into(),

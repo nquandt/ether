@@ -4,9 +4,13 @@
 #   changes.sh [<base commit>]
 #
 # Prints:
-#   rust=true|false        the jobs `rust` and `lint` are needed
-#   crates=...             the crates for them, as arguments of Cargo:
+#   rust=true|false        the job `lint` is needed
+#   crates=...             the crates for it, as arguments of Cargo:
 #                          `-p ether-git -p ether`, or `--workspace` for all
+#   tests=...              the same for the job `rust`. On a pull request it is
+#                          without ether-e2e, which `end-to-end` runs there
+#   e2e=...                the groups of end-to-end tests, as filters for the
+#                          test program: `owner:: runpath::`
 #   end_to_end=true|false  the job `end-to-end` is needed
 #   web=true|false         the job `web` is needed
 #   os_crates=true|false   the job `os` is needed
@@ -18,6 +22,8 @@
 # - A file in the folder of a crate selects this crate and each crate that
 #   depends on it, also through other crates and for tests only. Cargo gives the
 #   folders and the dependencies, so no list here needs care.
+# - A group of end-to-end tests runs only for the crates that
+#   crates/ether-e2e/groups.txt gives it. Every group runs after the merge.
 # - Docs, the web app, deploy files and some scripts of the sandbox select no
 #   crate. The new version of a release neither: the same one in the root
 #   Cargo.toml, Cargo.lock and web/openapi.json, with no other change in them.
@@ -33,6 +39,7 @@
 # changes.test.sh gives the changed files in CHANGES_FILES, and the diff of the
 # files of a release in CHANGES_DIFF, in place of a base.
 set -euo pipefail
+cd "$(dirname "$0")/../.."
 base="${1:-}"
 linux='["ubuntu-latest"]'
 all='["ubuntu-latest","windows-latest","macos-latest"]'
@@ -43,11 +50,11 @@ all='["ubuntu-latest","windows-latest","macos-latest"]'
 # reads it: nothing checks or uses them.
 hidden='
 runner/package.json      ether-sandbox
-runner/src/*             ether-sandbox ether-client ether
+runner/src/*             ether-sandbox ether-client ether ether-e2e
 runner/assets/*          ether-sandbox ether-client
 runner/local/*           ether-client
 runner/protocol/*        ether
-runner/test/*            ether
+runner/test/*            ether-e2e
 sandbox/Dockerfile       ether-sandbox
 sandbox/ask.ts           ether-sandbox
 sandbox/end.ts           ether-sandbox
@@ -56,7 +63,7 @@ services/Dockerfile      ether-sandbox
 services/package.json    ether-sandbox
 services/runc            ether-sandbox
 services/src/*           ether-sandbox
-services/proof/engine.sh ether
+services/proof/engine.sh ether-e2e
 deploy/server/Dockerfile ether-sandbox
 web/openapi.json         ether
 '
@@ -65,8 +72,20 @@ web/openapi.json         ether
 # must copy each folder that one of them embeds.
 reads_embeds=crates/ether-sandbox/
 
+# groups_for <changed crates>, or `everything`
+groups_for() {
+  awk -v changed=" $1 " '
+    /^ *(#|$)/ { next }
+    { hit = (changed == " everything ") }
+    { for (i = 2; i <= NF; i++) if (index(changed, " " $i " ")) hit = 1 }
+    $1 == "all" { all = hit; next }
+    all || hit { printf "%s%s::", space, $1; space = " " }
+  ' crates/ether-e2e/groups.txt
+}
+
 if [ -z "$base" ] && [ -z "${CHANGES_FILES+x}" ]; then
-  printf 'rust=true\ncrates=--workspace\nend_to_end=true\nweb=true\nos_crates=false\nos=%s\n' "$all"
+  printf 'rust=true\ncrates=--workspace\ntests=--workspace\ne2e=%s\n' "$(groups_for everything)"
+  printf 'end_to_end=true\nweb=true\nos_crates=false\nos=%s\n' "$all"
   exit 0
 fi
 
@@ -77,7 +96,6 @@ else
   files=$(git -c core.quotePath=false diff --name-only --no-renames "$base...HEAD")
   versions_diff=$(git diff -U0 --no-renames "$base...HEAD" -- Cargo.toml Cargo.lock web/openapi.json)
 fi
-cd "$(dirname "$0")/../.."
 
 # The three files with the version, if this is a release. One of them alone, or
 # with another version, is a normal change: a test compares them.
@@ -137,12 +155,16 @@ while IFS= read -r file; do
 done <<< "$files"
 
 crates=""
+changed=""
 if $everything; then
   crates=--workspace
+  changed=everything
 elif [ -n "$in_crates" ]; then
   # --no-deps reads only the Cargo.toml files of the workspace: no network. The
   # dependencies between its crates are in them, with their `path`.
-  crates=$(cargo metadata --locked --no-deps --format-version 1 | jq -r --arg files "$in_crates" '
+  # The first line has the changed crates, the second one these and all that
+  # depend on them.
+  selected=$(cargo metadata --locked --no-deps --format-version 1 | jq -r --arg files "$in_crates" '
     (.workspace_root + "/") as $root
     | [.packages[] | {
         name,
@@ -153,24 +175,35 @@ elif [ -n "$in_crates" ]; then
         | [$all[] | select(.folder as $f | $file | startswith($f)) | .name]
         | if length == 1 then .[0] else null end] as $changed
     # A folder with no crate, such as a crate that is gone.
-    | if any($changed[]; . == null) then "--workspace" else
-        {found: ($changed | unique), before: []}
+    | if any($changed[]; . == null) then "everything", "--workspace" else
+        ($changed | unique | join(" ")),
+        ({found: ($changed | unique), before: []}
         | until(.found == .before;
             .before = .found
             | .before as $b
             | .found = ($b + [$all[] | select(any(.needs[]; IN($b[]))) | .name] | unique))
-        | .found | map("-p " + .) | join(" ")
+        | .found | map("-p " + .) | join(" "))
       end')
+  changed=${selected%%$'\n'*}
+  crates=${selected#*$'\n'}
 fi
 
 rust=false
 if [ -n "$crates" ]; then rust=true; fi
-# These tests start the node, and the bucket against real servers.
+case $crates in
+  --workspace) tests="--workspace --exclude ether-e2e" ;;
+  *) tests=$(sed 's/-p ether-e2e\b *//; s/ *$//' <<< "$crates") ;;
+esac
+e2e=$(groups_for "$changed")
+# The job also tests the bucket against real servers.
 end_to_end=false
-case " $crates " in *" --workspace "* | *" ether "* | *" ether-bucket "*) end_to_end=true ;; esac
+if [ -n "$e2e" ]; then end_to_end=true; fi
+case " $crates " in *" ether-bucket "*) end_to_end=true ;; esac
 
 echo "rust=$rust"
 echo "crates=$crates"
+echo "tests=$tests"
+echo "e2e=$e2e"
 echo "end_to_end=$end_to_end"
 echo "web=$web"
 echo "os_crates=$os_crates"

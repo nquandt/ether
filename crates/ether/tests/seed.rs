@@ -9,8 +9,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-#[path = "support/test_node.rs"]
-mod test_node;
+use ether_nodekit::test_node;
 
 const T0: u64 = 1_800_000_000;
 

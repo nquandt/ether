@@ -1,0 +1,46 @@
+# When a group of end-to-end tests runs on a pull request.
+#
+#   <group> <crates>...
+#
+# A group is a file of tests/. It runs when a pull request changes one of its
+# crates (a crate that only depends on a changed one does not count), or one of
+# the crates of the line `all`, which runs every group. After a merge to main
+# every group runs. .github/scripts/changes.sh reads this file, and
+# changes.test.sh checks it: every group and crate here is a real one, and every
+# file of tests/ is here.
+#
+# Which crates: the ones that this group proves together, and that their own
+# tests cannot prove alone.
+
+all            ether ether-e2e ether-nodekit ether-config ether-core ether-data ether-api ether-bucket ether-store ether-lease ether-trust ether-mesh ether-os
+
+# The run path.
+runner         ether-sandbox
+runpath        ether-sandbox ether-git ether-sign-in ether-client
+owner          ether-sandbox
+githost        ether-sandbox ether-git
+reconcile      ether-sandbox ether-git
+services       ether-sandbox
+egress         ether-sandbox ether-git
+stop           ether-sandbox ether-git
+
+# Failover and restore.
+cluster
+local
+takeover
+slow_open
+nodeloss       ether-sandbox
+resume         ether-sandbox
+restore        ether-sandbox
+
+# The stores and their keys.
+storage
+sealed_store
+checkpoint_key
+
+# The sandbox groups.
+sandbox_group  ether-sandbox
+aca_group      ether-sandbox ether-aca
+
+# In the program `it` of ether: it starts the program `ether`.
+local_session  ether-client ether-sandbox ether-git ether-install
