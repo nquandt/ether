@@ -70,6 +70,11 @@ notifications  ether-notifications
 # the tests of ether-people.
 people         ether-people ether-automation ether-identity ether-sign-in ether-testkit
 
+# The work of the people of a project: a request to join, its answer in the
+# Inbox and the removal of the person. The rest is in the tests of
+# ether-projects.
+work           ether-projects ether-work ether-people
+
 # A work item of Azure DevOps that a person starts and changes, and the comment
 # that the outbox puts there. Who a schedule starts work for is in people. The
 # rest is in the tests of ether-automation.

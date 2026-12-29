@@ -4,7 +4,6 @@
 //! Every node serves the same API. A request for a space that another node
 //! leads goes to that node over iroh (see [`ether_core::spaces`]).
 
-use std::collections::HashSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,25 +22,22 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::*;
-use crate::progress::{self, ListedAgent, ListedItem, Progress};
+use crate::progress::{self, ListedItem, Progress};
 use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_core::work;
 use ether_data::model::{DEPLOYMENT, Obj, Query};
 use ether_data::types::*;
-use ether_data::util::{month_of, new_id, now_ms};
+use ether_data::util::{new_id, now_ms};
 use ether_http::projects::{
-    admin_of, in_inbox, in_readable, may_read, readable_ids, readable_project, team,
-    writable_thread,
+    in_inbox, in_readable, may_read, readable_ids, readable_project, team, writable_thread,
 };
 use ether_http::threads::{ThreadView, place_of, thread_view};
 use ether_http::{
     ChangedError, Fail, Me, R, bad, forbidden, not_found, save_edit, session_ended, session_id,
     writable,
 };
-use ether_work::{
-    ItemText, NewProject, NewRepo, archive, assign, make_item, make_project, project_repos,
-};
+use ether_work::{ItemText, make_item};
 
 pub(crate) type S = State<Arc<App>>;
 
@@ -54,529 +50,6 @@ async fn version(State(app): S) -> Json<VersionInfo> {
         node: app.node_id.clone(),
         node_name: app.node_name.clone(),
     })
-}
-
-// ---- Projects and agents ----
-
-/// The projects that the signed-in person is a member of (all of them for
-/// the owner of the deployment).
-#[utoipa::path(get, path = "/projects", tag = "projects", responses((status = 200, body = Vec<Project>)))]
-async fn projects(State(app): S, p: Me) -> R<Vec<Project>> {
-    let t = team(&app).await?;
-    let mut list = app.spaces.list::<Project>(&t, None).await?;
-    list.retain(|pr| pr.readable_by(&p));
-    Ok(Json(list))
-}
-
-#[utoipa::path(post, path = "/projects", tag = "projects", request_body = NewProject,
-    responses((status = 200, body = Project)))]
-async fn add_project(State(app): S, p: Me, Json(b): Json<NewProject>) -> R<Project> {
-    Ok(Json(make_project(&app, &p, b, new_id("prj")).await?))
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct ProjectPatch {
-    pub name: Option<String>,
-    pub agent: Option<String>,
-    /// Acts as the signed-in owner (only while the project has one member).
-    pub acts_as_owner: Option<bool>,
-    /// Adds a person (by ID) as a member. Any member, or the owner, adds.
-    pub add_member: Option<String>,
-    /// Removes a member. The owner of the deployment and the person who made
-    /// the project remove anyone; a member removes themselves. The last
-    /// member stays.
-    pub remove_member: Option<String>,
-    /// The whole list of repositories. The owner or the person who made the
-    /// project. New runs only: a run that works keeps its list.
-    pub repos: Option<Vec<NewRepo>>,
-    /// The default branch of a project with one repository.
-    pub default_branch: Option<String>,
-    /// The `version` of the object when the form opened. If it changed
-    /// since, nothing is saved: 409 `changed` with the current object. Leave
-    /// it out to save anyway (the last write wins).
-    pub version: Option<u64>,
-    /// What the project's runs need of a node (kind, image, labels); new
-    /// runs only. The owner or the person who made the project.
-    pub needs: Option<ether_data::parts::Needs>,
-    /// The preferred machine for new runs (a node ID); "" clears it. The
-    /// owner or the person who made the project.
-    pub prefer_node: Option<String>,
-    /// More accounts on the Git host whose issues, PRs, comments and reviews
-    /// may start and steer agents: GitHub logins, or Azure DevOps sign-in
-    /// names. The whole list. The owner or the person who made the project.
-    pub trusted_authors: Option<Vec<String>>,
-    /// What happens with the changes at the end of a message: `open_pr`
-    /// pushes and opens the PR, `keep` keeps them until a person asks.
-    pub when_done: Option<WhenDone>,
-    /// The setup command and the size of the project's sandboxes, all of it.
-    /// Inside the deployment's `sandbox_limits`. The owner or the person who
-    /// made the project.
-    pub sandbox: Option<ether_data::sandbox_settings::ProjectSandbox>,
-    /// Whether the project's agents may start helpers, and how many can work
-    /// at the same time for one thread (1 to 3). The owner or the person who
-    /// made the project.
-    pub helpers: Option<ProjectHelpers>,
-    /// What the project is for: at most 300 characters.
-    pub description: Option<String>,
-    /// `true`: people who are not members do not find it in the directory.
-    /// The owner or the person who made the project.
-    pub hidden: Option<bool>,
-}
-
-/// The names as Ether keeps them: no `@`, no empty or double ones.
-fn author_names(list: Vec<String>) -> Result<Vec<String>, Fail> {
-    let mut out: Vec<String> = Vec::new();
-    for n in list {
-        let n = n.trim().trim_start_matches('@').to_string();
-        if n.chars().count() > 200 || n.chars().any(char::is_control) {
-            return Err(bad("a trusted author is a login of at most 200 characters"));
-        }
-        if !n.is_empty() && !out.iter().any(|o| o.to_lowercase() == n.to_lowercase()) {
-            out.push(n);
-        }
-    }
-    if out.len() > 100 {
-        return Err(bad("a project takes at most 100 trusted authors"));
-    }
-    Ok(out)
-}
-
-/// Changes a project. Only a member, or the owner of the deployment.
-#[utoipa::path(patch, path = "/projects/{id}", tag = "projects", params(("id" = String, Path)),
-    request_body = ProjectPatch, responses((status = 200, body = Project), (status = 403, body = ApiError), (status = 409, body = ChangedError)))]
-async fn patch_project(
-    State(app): S,
-    p: Me,
-    Path(id): Path<String>,
-    Json(b): Json<ProjectPatch>,
-) -> R<Project> {
-    let (t, mut pr) = readable_project(&app, &p, &id).await?;
-    writable(&pr)?;
-    let before = pr.clone();
-    let mut added = None;
-    if let Some(n) = b.name {
-        pr.name = n;
-    }
-    if let Some(d) = b.description {
-        let d = d.trim();
-        if d.chars().count() > 300 {
-            return Err(bad("a description has at most 300 characters"));
-        }
-        pr.description = d.into();
-    }
-    if let Some(h) = b.hidden {
-        if !admin_of(&p, &pr) {
-            return Err(forbidden(
-                "only the owner or the person who made the project hides it",
-            ));
-        }
-        pr.hidden = h;
-    }
-    if let Some(bch) = b.default_branch {
-        match pr.repos.as_mut_slice() {
-            [r] => r.default_branch = bch,
-            _ => return Err(bad("send `repos`: the project has several repositories")),
-        }
-    }
-    if let Some(list) = b.repos {
-        if !admin_of(&p, &pr) {
-            return Err(forbidden(
-                "only the owner or the person who made the project sets its repositories",
-            ));
-        }
-        pr.repos = project_repos(list)?;
-    }
-    if let Some(w) = b.when_done {
-        pr.when_done = w;
-    }
-    if let Some(h) = b.helpers {
-        if !admin_of(&p, &pr) {
-            return Err(forbidden(
-                "only the owner or the person who made the project changes its helpers",
-            ));
-        }
-        if !(1..=ether_data::parts::MOST).contains(&h.at_once) {
-            return Err(bad("1, 2 or 3 helpers can work at the same time"));
-        }
-        pr.helpers = h;
-    }
-    if let Some(a) = b.agent {
-        let mut agent = app
-            .spaces
-            .get::<Agent>(&t, &a)
-            .await?
-            .ok_or_else(|| not_found("agent"))?;
-        if p.owner {
-            assign(&app, &t, &mut agent, &pr.id).await?;
-        }
-        pr.acts_as = ActsAs::Agent { agent: a };
-    }
-    if b.acts_as_owner == Some(true) {
-        if pr.members.len() > 1 {
-            return Err(bad(
-                "a project with more than one member acts as an agent, never as a person",
-            ));
-        }
-        pr.acts_as = ActsAs::Owner {
-            person: p.id.clone(),
-        };
-    }
-    if let Some(m) = b.add_member {
-        if matches!(pr.acts_as, ActsAs::Owner { .. }) {
-            return Err(bad(
-                "set an agent first: other members must never start runs on the owner's credentials",
-            ));
-        }
-        app.spaces
-            .get::<Person>(DEPLOYMENT, &m)
-            .await?
-            .ok_or_else(|| not_found("person"))?;
-        if !pr.members.contains(&m) {
-            pr.members.push(m.clone());
-        }
-        added = Some(m);
-    }
-    if let Some(m) = b.remove_member {
-        if m != p.id && !admin_of(&p, &pr) {
-            return Err(forbidden(
-                "only the owner or the person who made the project removes other members",
-            ));
-        }
-        if !pr.members.contains(&m) {
-            return Err(not_found("member"));
-        }
-        if pr.members.len() == 1 {
-            return Err(bad("a project keeps at least one member"));
-        }
-        pr.members.retain(|x| *x != m);
-    }
-    if (b.needs.is_some() || b.prefer_node.is_some()) && !admin_of(&p, &pr) {
-        return Err(forbidden(
-            "only the owner or the person who made the project sets where its runs go",
-        ));
-    }
-    if let Some(list) = b.trusted_authors {
-        if !admin_of(&p, &pr) {
-            return Err(forbidden(
-                "only the owner or the person who made the project sets its trusted authors",
-            ));
-        }
-        pr.trusted_authors = author_names(list)?;
-    }
-    if let Some(s) = b.sandbox {
-        if !admin_of(&p, &pr) {
-            return Err(forbidden(
-                "only the owner or the person who made the project sets its sandbox",
-            ));
-        }
-        let limits = app
-            .deployment()
-            .await?
-            .map(|d| d.sandbox_limits)
-            .unwrap_or_default();
-        pr.sandbox = s.checked(&limits).map_err(bad)?;
-    }
-    if let Some(n) = b.needs {
-        pr.needs = n;
-    }
-    if let Some(n) = b.prefer_node {
-        pr.prefer_node = Some(n).filter(|n| !n.is_empty());
-    }
-    let saved = save_edit(&app, &t, &before, &pr, b.version).await?;
-    if let Some(m) = added {
-        crate::directory::close(&app, &t, &saved.id, &m, true).await?;
-    }
-    // The events of a repository that is new in the list count from now.
-    let had = |r: &ProjectRepo| {
-        before
-            .repos
-            .iter()
-            .any(|o| o.host == r.host && o.name.eq_ignore_ascii_case(&r.name))
-    };
-    for r in saved.repos.iter().filter(|r| !had(r)) {
-        let id = ether_data::types::watermark_id(&saved.id, r.host, &r.name);
-        let at = now_ms();
-        app.spaces.put(&t, &Watermark { id, at, from: at }).await?;
-    }
-    Ok(Json(saved))
-}
-
-/// Archives a project: it becomes read-only and leaves the main project
-/// list. Nothing is deleted; its threads, work items and search stay. Only
-/// the owner of the deployment or the person who made the project archives
-/// it, and only while none of its threads works.
-#[utoipa::path(post, path = "/projects/{id}/archive", tag = "projects", params(("id" = String, Path)),
-    responses((status = 200, body = Project), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
-async fn archive_project(State(app): S, p: Me, Path(id): Path<String>) -> R<Project> {
-    Ok(Json(archive(&app, &p, &id).await?))
-}
-
-/// Unarchives a project: it is writable again and back in the main list.
-#[utoipa::path(post, path = "/projects/{id}/unarchive", tag = "projects", params(("id" = String, Path)),
-    responses((status = 200, body = Project), (status = 403, body = ApiError)))]
-async fn unarchive_project(State(app): S, p: Me, Path(id): Path<String>) -> R<Project> {
-    let t = team(&app).await?;
-    let mut pr = app
-        .spaces
-        .get::<Project>(&t, &id)
-        .await?
-        .ok_or_else(|| not_found("project"))?;
-    if !admin_of(&p, &pr) {
-        return Err(forbidden(
-            "only the owner or the person who made the project unarchives it",
-        ));
-    }
-    pr.archived = None;
-    app.spaces.put(&t, &pr).await?;
-    Ok(Json(pr))
-}
-
-#[utoipa::path(get, path = "/agents", tag = "agents", responses((status = 200, body = Vec<ListedAgent>)))]
-async fn agents(State(app): S, p: Me) -> R<Vec<ListedAgent>> {
-    let t = team(&app).await?;
-    let ids = readable_ids(&app, &p).await?;
-    let all = app.spaces.list::<Agent>(&t, None).await?;
-    Ok(Json(progress::of_agents(&app, &t, all, &ids).await?))
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewAgent {
-    pub name: String,
-    pub persona: Option<String>,
-    pub backend: String,
-    pub model: Option<String>,
-    pub projects: Vec<String>,
-    pub budget_cents: Option<i64>,
-}
-
-#[utoipa::path(post, path = "/agents", tag = "agents", request_body = NewAgent,
-    responses((status = 200, body = Agent)))]
-async fn add_agent(State(app): S, p: Me, Json(b): Json<NewAgent>) -> R<Agent> {
-    if !p.owner {
-        return Err(forbidden("only an owner can add an agent"));
-    }
-    let t = team(&app).await?;
-    let be = app
-        .spaces
-        .get::<Backend>(DEPLOYMENT, &b.backend)
-        .await?
-        .ok_or_else(|| not_found("model"))?;
-    if be.is_personal() {
-        return Err(bad(
-            "a personal model is for its person only: give the agent an API key or an endpoint",
-        ));
-    }
-    let a = Agent {
-        version: 0,
-        id: new_id("ag"),
-        space: t.clone(),
-        name: b.name.trim().into(),
-        persona: b.persona.unwrap_or_default(),
-        model: b.model.unwrap_or(be.default_model),
-        backend: be.id,
-        projects: b.projects,
-        budget_cents: b.budget_cents.unwrap_or(5000),
-        spent_cents: 0,
-        month: month_of(now_ms()),
-        stopped: false,
-        created: now_ms(),
-        warned: None,
-        agent_id: None,
-    };
-    app.spaces.put(&t, &a).await?;
-    Ok(Json(a))
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct AgentPatch {
-    pub persona: Option<String>,
-    pub model: Option<String>,
-    pub backend: Option<String>,
-    pub projects: Option<Vec<String>>,
-    pub budget_cents: Option<i64>,
-    /// The kill switch: true stops every run of the agent.
-    pub stopped: Option<bool>,
-    /// The agent's Microsoft Entra Agent ID: its agent identity and agent
-    /// user (from deploy/azure/agent-id-setup.sh). Both empty clears it.
-    pub agent_id: Option<AgentIdSetup>,
-    /// The `version` of the object when the form opened. If it changed
-    /// since, nothing is saved: 409 `changed` with the current object. Leave
-    /// it out to save anyway (the last write wins).
-    pub version: Option<u64>,
-}
-
-#[utoipa::path(patch, path = "/agents/{id}", tag = "agents", params(("id" = String, Path)),
-    request_body = AgentPatch, responses((status = 200, body = Agent), (status = 409, body = ChangedError)))]
-async fn patch_agent(
-    State(app): S,
-    p: Me,
-    Path(id): Path<String>,
-    Json(b): Json<AgentPatch>,
-) -> R<Agent> {
-    if !p.owner {
-        return Err(forbidden("only an owner can change an agent"));
-    }
-    let t = team(&app).await?;
-    let mut a = app
-        .spaces
-        .get::<Agent>(&t, &id)
-        .await?
-        .ok_or_else(|| not_found("agent"))?;
-    let before = a.clone();
-    if let Some(x) = b.persona {
-        a.persona = x;
-    }
-    if let Some(x) = b.model {
-        a.model = x;
-    }
-    if let Some(x) = b.backend {
-        let be = app
-            .spaces
-            .get::<Backend>(DEPLOYMENT, &x)
-            .await?
-            .ok_or_else(|| not_found("model"))?;
-        if be.is_personal() {
-            return Err(bad(
-                "a personal model is for its person only: give the agent an API key or an endpoint",
-            ));
-        }
-        a.backend = x;
-    }
-    if let Some(x) = b.projects {
-        a.projects = x;
-    }
-    if let Some(x) = b.budget_cents {
-        a.budget_cents = x;
-        // Ether stopped it at its budget: a higher budget starts it again.
-        let month = month_of(now_ms());
-        if a.stopped && before.over_budget(&month) && !a.over_budget(&month) {
-            a.stopped = false;
-        }
-    }
-    if let Some(x) = b.agent_id {
-        let x = AgentIdSetup {
-            identity_client_id: x.identity_client_id.trim().to_lowercase(),
-            user: x.user.trim().to_string(),
-        };
-        a.agent_id = if x.identity_client_id.is_empty() && x.user.is_empty() {
-            None
-        } else {
-            ether_sign_in::agent_id::check_setup(&x).map_err(bad)?;
-            Some(x)
-        };
-    }
-    if let Some(x) = b.stopped {
-        a.stopped = x;
-    }
-    let saved = save_edit(&app, &t, &before, &a, b.version).await?;
-    app.refusals.wake();
-    Ok(Json(saved))
-}
-
-/// What an agent's Agent ID reaches on Azure DevOps.
-#[derive(Serialize, ToSchema)]
-pub struct AgentIdCheck {
-    /// The organization that was asked; with several, all of them, with
-    /// commas between.
-    pub org: String,
-    /// The name that Azure DevOps gives the agent user.
-    pub acts_as: String,
-    /// The repositories that the agent user can read there, together.
-    pub repos: usize,
-}
-
-/// Asks Entra for the agent user's token and Azure DevOps who it is: the
-/// same tokens as a run's. An owner uses it after the setup, so a mistake
-/// shows here and not in the first run.
-#[utoipa::path(post, path = "/agents/{id}/check", tag = "agents", params(("id" = String, Path)),
-    responses((status = 200, body = AgentIdCheck), (status = 400, body = ApiError)))]
-async fn check_agent(State(app): S, p: Me, Path(id): Path<String>) -> R<AgentIdCheck> {
-    if !p.owner {
-        return Err(forbidden("only an owner can check an agent"));
-    }
-    let mut orgs: Vec<String> = app
-        .spaces
-        .list::<GitConn>(DEPLOYMENT, None)
-        .await?
-        .into_iter()
-        .filter(|c| c.host == GitHost::AzureDevops && c.auth == GitAuth::Entra)
-        .filter_map(|c| c.org)
-        .collect();
-    if orgs.is_empty() {
-        orgs.extend(app.credentials.git_hosts.ado_org());
-    }
-    let mut seen = HashSet::new();
-    orgs.retain(|o| seen.insert(ether_git::ado::org_name(o).to_lowercase()));
-    if orgs.is_empty() {
-        return Err(bad(
-            "connect Azure DevOps first (Settings, Shared Git), or set ETHER_ADO_ORG in Ether's settings on the server",
-        ));
-    }
-    let agent = ActsAs::Agent { agent: id };
-    let token = ether_identity::microsoft::entra_token(
-        &app.credentials,
-        &agent,
-        &ether_git::ado::ado_scope(),
-    )
-    .await
-    .map_err(|e| bad(Fail::from(e).words()))?;
-    let (mut acts_as, mut repos) = (String::new(), 0);
-    for org in &orgs {
-        let ado = ether_git::ado::Ado::bearer(&app.credentials.git_hosts, org, &token);
-        let said = |e: ether_git::github::GhError| {
-            bad(format!(
-                "Entra gave the agent user a token, but Azure DevOps ({org}) refused it: {e}. Give the agent user access there (deploy/azure/ado-grant.sh)"
-            ))
-        };
-        acts_as = ado.login().await.map_err(said)?;
-        repos += ado.repos().await.map_err(said)?.len();
-    }
-    Ok(Json(AgentIdCheck {
-        org: orgs.join(", "),
-        acts_as,
-        repos,
-    }))
-}
-
-/// The most runs that `GET /agents/{id}/runs` returns.
-const AGENT_RUNS: usize = 50;
-
-/// The recent runs of an agent, newest first (at most 50).
-/// Only the runs of projects that the signed-in person may read.
-#[utoipa::path(get, path = "/agents/{id}/runs", tag = "agents", params(("id" = String, Path)),
-    responses((status = 200, body = Vec<Run>), (status = 404, body = ApiError)))]
-async fn agent_runs(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<Run>> {
-    let t = team(&app).await?;
-    app.spaces
-        .get::<Agent>(&t, &id)
-        .await?
-        .ok_or_else(|| not_found("agent"))?;
-    // Agent runs are runs of team projects; a run's parent is its project.
-    let mut out = Vec::new();
-    for pr in app.spaces.list::<Project>(&t, None).await? {
-        if !pr.readable_by(&p) {
-            continue;
-        }
-        let q = Query::List {
-            kind: "run".into(),
-            parent: Some(pr.id),
-            after: None,
-            limit: Some(200),
-            desc: true,
-        };
-        out.extend(
-            app.spaces
-                .list_q::<Run>(&t, q)
-                .await?
-                .into_iter()
-                .filter(|r| matches!(&r.acts_as, ActsAs::Agent { agent } if *agent == id))
-                .filter(|r| r.helper.is_none())
-                .take(AGENT_RUNS),
-        );
-    }
-    out.sort_by_key(|r| std::cmp::Reverse(r.started));
-    out.truncate(AGENT_RUNS);
-    Ok(Json(out))
 }
 
 // ---- Threads ----
@@ -1540,7 +1013,7 @@ async fn answer_inbox(
         item.snoozed_until = Some(until);
     } else {
         if item.kind == InboxKind::Join {
-            crate::directory::answered(&app, &item, b.answer.as_deref()).await?;
+            ether_work::join::answered(&app, &item, b.answer.as_deref()).await?;
         }
         item.answer = b.answer.clone();
         item.resolved = Some(now_ms());
@@ -1730,7 +1203,7 @@ pub const FORWARD: &[&[ether_http::Rule]] = &[
     ether_models::FORWARD,
     ether_connections::FORWARD,
     ether_feeds::FORWARD,
-    crate::directory::FORWARD,
+    ether_projects::FORWARD,
     ether_automation::FORWARD,
     ether_local_sessions::FORWARD,
     ether_files::FORWARD,
@@ -1780,7 +1253,10 @@ fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi
             ether_feeds::routes(),
             app.map(|a| a.private_feeds.clone()),
         ))
-        .merge(crate::directory::routes())
+        .merge(slice(
+            ether_projects::routes(),
+            app.map(|a| a.projects.clone()),
+        ))
         .merge(slice(
             ether_local_sessions::routes(),
             app.map(|a| a.local_sessions.clone()),
@@ -1794,15 +1270,7 @@ fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi
             ether_dictation::routes(),
             app.map(|a| a.dictations.clone()),
         ))
-        .routes(routes!(projects, add_project))
-        .routes(routes!(patch_project))
-        .routes(routes!(archive_project))
-        .routes(routes!(unarchive_project))
         .routes(routes!(search))
-        .routes(routes!(agents, add_agent))
-        .routes(routes!(patch_agent))
-        .routes(routes!(check_agent))
-        .routes(routes!(agent_runs))
         .merge(slice(
             ether_automation::routes(),
             app.map(|a| a.automation.clone()),

@@ -1,0 +1,29 @@
+[package]
+name = "ether-projects"
+description = "The projects and the agents: their lists and settings, and the directory where a person asks to join"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = "0.8"
+ether-api = { path = "../ether-api" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-git = { path = "../ether-git" }
+ether-http = { path = "../ether-http" }
+ether-identity = { path = "../ether-identity" }
+ether-sign-in = { path = "../ether-sign-in" }
+ether-work = { path = "../ether-work" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+utoipa = { version = "6", features = ["axum_extras"] }
+utoipa-axum = "0.3.0"
+
+[dev-dependencies]
+ether-testkit = { path = "../ether-testkit" }
+tokio.workspace = true
+
+[lints]
+workspace = true

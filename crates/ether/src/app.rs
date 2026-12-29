@@ -15,6 +15,8 @@ pub struct App {
     pub audit: Arc<ether_audit::Audit>,
     /// The files that a run saves for people (see [`ether_files`]).
     pub files: Arc<ether_files::Files>,
+    /// The projects, their directory and the agents (see [`ether_projects`]).
+    pub projects: Arc<ether_projects::Projects>,
     /// The import of a project from another tool (see [`ether_import`]).
     pub import: Arc<ether_import::Import>,
     /// The schedules, the triggers and the work items of outside tools (see

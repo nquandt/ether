@@ -1049,6 +1049,7 @@ dependencies = [
  "ether-os",
  "ether-people",
  "ether-problems",
+ "ether-projects",
  "ether-recall",
  "ether-release",
  "ether-run-tokens",
@@ -1752,6 +1753,27 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "ether-projects"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-http",
+ "ether-identity",
+ "ether-sign-in",
+ "ether-testkit",
+ "ether-work",
+ "serde",
+ "serde_json",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
 ]
 
 [[package]]

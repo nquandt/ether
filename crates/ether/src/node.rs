@@ -231,7 +231,7 @@ impl Node {
             ether_local_sessions::CAP_COMPUTERS.to_string(),
             ether_import::CAP_IMPORT.to_string(),
             ether_feeds::CAP_PRIVATE_FEEDS.to_string(),
-            crate::directory::CAP_DIRECTORY.to_string(),
+            ether_projects::CAP_DIRECTORY.to_string(),
             ether_automation::CAP_WORK_SOURCE.to_string(),
         ];
         if ether_dictation::supported(container) {
@@ -309,6 +309,8 @@ impl Node {
         let audit = ether_audit::Audit::new(core.clone(), gate.clone(), cfg.audit_days);
         let files = ether_files::Files::new(core.clone(), gate.clone());
         let import = ether_import::Import::new(core.clone(), gate.clone());
+        let projects =
+            ether_projects::Projects::new(core.clone(), gate.clone(), credentials.clone());
         let connections = ether_connections::Connections::new(gate.clone(), credentials.clone());
         let model_hosts =
             ether_model_hosts::ModelHosts::new(cfg.copilot_hosts.clone(), crate::gateway::SILENCE);
@@ -395,6 +397,7 @@ impl Node {
                 audit,
                 files,
                 import,
+                projects,
                 slots: cfg.slots,
                 image_missing,
                 web_dir,
