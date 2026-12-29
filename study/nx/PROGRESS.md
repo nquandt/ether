@@ -9,10 +9,10 @@
 - [x] Branch and brief
 - [x] Baseline: CI from the logs of 18 runs (`bench/results/ci-*`), local from `bench.py`, setup `today`
 - [x] Add Nx: `nx.json`, `.nx/ether.mjs`, `.nx/nxw.js`, `.github/workflows/ci-nx.yml`
-- [ ] Measure: running (`bench/results/local.csv`)
+- [x] Measure (`bench/results/local.csv`)
 - [x] Correctness: 12 patches (`bench/results/correctness.csv`)
 - [ ] Case 7: restore the cache of Nx in another checkout
-- [ ] Cost, with a trial split of a crate
+- [x] Cost, with a trial split of a crate
 - [ ] Rebase onto the newest `main`
 - [ ] Report
 
@@ -29,6 +29,9 @@
 - Nx names its list of results after the machine. In CI it needs `NX_DB_NAME`.
 - `rustc -V` does not name the system, so the key uses `rustc -vV`.
 - `nextest` cannot list `ether-supervisor::supervisor` (its own harness). That program runs with `cargo test`.
-- #329 moved files that embed `runner/` into `ether-client`. The table `reads` in `.nx/ether.mjs` was wrong at once.
+- #329 moved files that embed `runner/` into `ether-client`, and nothing told that `reads` in `.nx/ether.mjs` was behind. No test was missed: `ether-client` uses `ether-sandbox`, which reads the same files.
+- `harness.rs` in `ether-sandbox` has a test that reads the source of all crates. So each Rust change picks `ether-sandbox` and what uses it.
+- Nx 24 keeps its results in `~/.nx/<id>`, for all checkouts of a repository, unless `cacheDirectory` is set. The first runs here wrote there. Now `nx.json` sets it. No timed run took a kept result (0 hits in the logs).
+- Trial split (`trial-split.patch`): `throttle.rs` became `ether-throttle`. 0 lines changed for Nx.
 - `get::a_computer_installs_ether_from_its_own_ether` takes 125 s on this Mac: it packs the debug program with a compressor that is compiled with no optimization.
 - Today `changes.sh` skips two tests that must fail: `deploy/server/Dockerfile` (patch 05) and `web/openapi.json` (patch 06).
