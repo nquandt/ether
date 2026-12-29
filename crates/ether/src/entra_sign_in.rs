@@ -618,7 +618,7 @@ impl Entra {
         if self.cfg.token_key.is_none() {
             return Ok(None);
         }
-        Ok(Some(crate::runner_token::hmac(self.key().await?, label)))
+        Ok(Some(ether_core::seal::hmac(self.key().await?, label)))
     }
 
     /// Whether this deployment keeps people's refresh tokens.

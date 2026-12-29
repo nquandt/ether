@@ -1023,6 +1023,7 @@ dependencies = [
  "data-encoding",
  "ether-aca",
  "ether-bucket",
+ "ether-core",
  "ether-data",
  "ether-git",
  "ether-lease",
@@ -1097,6 +1098,28 @@ dependencies = [
  "sha2",
  "tempfile",
  "time",
+ "tokio",
+]
+
+[[package]]
+name = "ether-core"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "data-encoding",
+ "ether-bucket",
+ "ether-data",
+ "ether-lease",
+ "ether-mesh",
+ "ether-store",
+ "ether-trust",
+ "futures-util",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
  "tokio",
 ]
 

@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::BASE64;
+use ether_core::seal::hmac;
+pub use ether_core::seal::{Key, id_of};
 use ether_lease::{Cond, ObjectStore, StoreError};
 use ether_mesh::{AppHandler, Mesh};
 use ether_trust::{CertBody, Spaces};
@@ -29,11 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::entra_sign_in::Entra;
 use crate::model::DEPLOYMENT;
-use crate::runner_token::hmac;
 use crate::step_files::CheckpointKey;
-
-/// A key as it seals: already derived for this use.
-pub type Key = [u8; 32];
 
 /// The file in the data folder: one key per line, base64.
 pub const FILE: &str = "checkpoint.key";
@@ -41,8 +39,6 @@ pub const FILE: &str = "checkpoint.key";
 pub const RECORD: &str = "checkpoint-key.json";
 /// What the derived key is for (the HMAC's message).
 const KEY_LABEL: &[u8] = b"ether step files v1";
-/// A key's ID: it tells keys apart and gives nothing of the key away.
-const ID_LABEL: &[u8] = b"ether step files key id v1";
 /// How long the nodes that have a key get to answer, all together.
 const ASK_LIMIT: Duration = Duration::from_secs(3);
 /// Tries when other nodes write the record at the same time. The next turn
@@ -70,10 +66,6 @@ struct Ask {
 
 /// How each [`Ask`] starts, so that other requests are not parsed twice.
 const ASK_START: &[u8] = b"{\"checkpoint_key\":";
-
-pub fn id_of(key: &Key) -> String {
-    data_encoding::HEXLOWER.encode(&hmac(key, ID_LABEL)[..16])
-}
 
 #[derive(Default)]
 struct State {

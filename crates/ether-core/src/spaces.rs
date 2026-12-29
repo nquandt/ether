@@ -17,10 +17,10 @@ use serde_json::Value;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::Instant;
 
-use crate::model::{self, Cmd, Model, Obj, Query};
-use crate::store_key::Sealing;
+use crate::seal::Sealing;
+use ether_data::model::{self, Cmd, Model, Obj, Query};
 
-pub(crate) type Store = SpaceStore<Model, Bucket>;
+pub type Store = SpaceStore<Model, Bucket>;
 
 /// A request for a space.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,14 +98,14 @@ pub struct Spaces {
     bucket: std::sync::RwLock<Bucket>,
     /// Writes and ships take it to read; a move of the store takes it to
     /// write, so no write comes in while the move copies.
-    pub(crate) gate: tokio::sync::RwLock<()>,
+    pub gate: tokio::sync::RwLock<()>,
     health: Mutex<ShipHealth>,
     /// Counts the opens of spaces in this process. Each open restores into
     /// a file of its own (see [`Spaces::local_path`]).
     opens: std::sync::atomic::AtomicU64,
     dir: PathBuf,
     /// Whether the stores are sealed, and with which key (see
-    /// [`crate::store_key`]). The node keeps it current.
+    /// [`crate::seal`]). The node keeps it current.
     sealing: std::sync::RwLock<Sealing>,
     /// An open found a sealed store with no key for it.
     sealed: std::sync::atomic::AtomicBool,
@@ -317,7 +317,7 @@ impl Spaces {
     /// Looks whether an earlier copy of this node leads a space, and says so
     /// in the log: once when it starts, and once more when it lasts. Call it
     /// after a change of a role, and now and then.
-    pub(crate) fn note_handover(&self) {
+    pub fn note_handover(&self) {
         let me = self.mesh.id().to_string();
         let held: Vec<String> = {
             let roles = self.roles.lock().expect("lock");
@@ -331,22 +331,22 @@ impl Spaces {
             .expect("lock")
             .note(&held, Instant::now());
         if let Some(line) = line {
-            crate::log_line(&line);
+            ether_data::log::log_line(&line);
         }
     }
 
     /// Logs that a job of this node failed. Not while an earlier copy of this
     /// node still leads ([`Spaces::note_handover`] said it): then the job
     /// only waits, and its next turn does the work.
-    pub(crate) fn log_failed(&self, what: &str, why: &impl std::fmt::Display) {
+    pub fn log_failed(&self, what: &str, why: &impl std::fmt::Display) {
         let why = why.to_string();
         if why != STARTING || !self.handover.lock().expect("lock").quiet() {
-            crate::log_line(&format!("{what}: {why}"));
+            ether_data::log::log_line(&format!("{what}: {why}"));
         }
     }
 
     /// Stops serving `space` here: this node left its lease.
-    pub(crate) fn forget(&self, space: &str) {
+    pub fn forget(&self, space: &str) {
         if self.led.lock().expect("lock").remove(space).is_some() {
             self.shipped.send_modify(|n| *n += 1);
         }
@@ -363,7 +363,7 @@ impl Spaces {
 
     /// Makes `id` a peer if it is not one yet: from its record in the
     /// referee. True if it is a peer now.
-    pub(crate) async fn know(&self, id: EndpointId) -> bool {
+    pub async fn know(&self, id: EndpointId) -> bool {
         if self.mesh.peers().iter().any(|p| p.id == id) {
             return true;
         }
@@ -382,13 +382,13 @@ impl Spaces {
     }
 
     /// This node's role in the lease of `space`, as the lease task last set it.
-    pub(crate) fn role_of(&self, space: &str) -> Option<Role> {
+    pub fn role_of(&self, space: &str) -> Option<Role> {
         self.roles.lock().expect("lock").get(space).cloned()
     }
 
     /// Ends when this node's role in the lease of `space` is no longer
     /// `from`: the lease changed hands, or this node opened the space.
-    pub(crate) async fn role_moved(&self, space: &str, from: Option<Role>) {
+    pub async fn role_moved(&self, space: &str, from: Option<Role>) {
         let mut changes = self.forwarding.changed.subscribe();
         loop {
             if self.role_of(space) != from {
@@ -402,12 +402,12 @@ impl Spaces {
 
     /// Whether the leader `id` failed to answer a forward just now (see
     /// [`SUSPECT_FOR`]): a request for it gets a 503 at once.
-    pub(crate) fn silent(&self, id: &str) -> bool {
+    pub fn silent(&self, id: &str) -> bool {
         self.forwarding.silent(id)
     }
 
     /// The leader `id` did not answer a forward.
-    pub(crate) fn went_silent(&self, id: &str) {
+    pub fn went_silent(&self, id: &str) {
         self.forwarding
             .silent
             .lock()
@@ -425,29 +425,29 @@ impl Spaces {
         .await
     }
 
-    pub(crate) fn set_sealing(&self, s: Sealing) {
+    pub fn set_sealing(&self, s: Sealing) {
         *self.sealing.write().expect("lock") = s;
     }
 
     /// Why this node can open no store now, if so.
-    pub(crate) fn locked(&self) -> Option<String> {
+    pub fn locked(&self) -> Option<String> {
         match &*self.sealing.read().expect("lock") {
             Sealing::Locked(why) => Some(format!("the store is encrypted: {why}")),
             _ => None,
         }
     }
 
-    pub(crate) fn sealing_on(&self) -> bool {
+    pub fn sealing_on(&self) -> bool {
         matches!(&*self.sealing.read().expect("lock"), Sealing::On(_))
     }
 
-    pub(crate) fn found_sealed(&self) -> bool {
+    pub fn found_sealed(&self) -> bool {
         self.sealed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Seals and opens what `space` has in the bucket; none while the
     /// deployment does not seal its stores.
-    pub(crate) fn sealer(&self, space: &str) -> Option<Arc<dyn ether_store::Sealer>> {
+    pub fn sealer(&self, space: &str) -> Option<Arc<dyn ether_store::Sealer>> {
         match &*self.sealing.read().expect("lock") {
             Sealing::On(k) => Some(Arc::new(k.sealer(space))),
             _ => None,
@@ -467,7 +467,7 @@ impl Spaces {
             *state = Clean::Runs;
             let (me, space, epoch) = (self.clone(), space.clone(), *epoch);
             tokio::spawn(async move {
-                let next = match crate::store_key::clean(&me, &space).await {
+                let next = match crate::seal::clean(&me, &space).await {
                     Ok(0) if !first => {
                         println!("space {space}: the bucket has no clear object of it");
                         Clean::Done
@@ -530,7 +530,7 @@ impl Spaces {
 
     /// For a move of the store, with the gate held: a snapshot of each led
     /// space in the bucket, so the bucket has all of it.
-    pub(crate) async fn snapshot_all(&self) -> Result<(), String> {
+    pub async fn snapshot_all(&self) -> Result<(), String> {
         let led: Vec<_> = self
             .led
             .lock()
@@ -552,7 +552,7 @@ impl Spaces {
     /// For a move of the store, with the gate held: closes every led space
     /// and serves from `bucket` from now on. The leases on the new referee
     /// open the spaces again.
-    pub(crate) fn switch_bucket(&self, bucket: Bucket) {
+    pub fn switch_bucket(&self, bucket: Bucket) {
         // Each old store deletes its file when its last holder drops it.
         self.led.lock().expect("lock").clear();
         self.roles.lock().expect("lock").clear();
@@ -583,8 +583,9 @@ impl Spaces {
     }
 
     /// The led store of `space`, for tests of what happens to its writes.
-    #[cfg(test)]
-    pub(crate) fn led_store(&self, space: &str) -> Option<Arc<tokio::sync::Mutex<Store>>> {
+    /// The store of a space that this node leads, for tests.
+    #[doc(hidden)]
+    pub fn led_store(&self, space: &str) -> Option<Arc<tokio::sync::Mutex<Store>>> {
         self.led.lock().expect("lock").get(space).cloned()
     }
 
@@ -704,7 +705,7 @@ impl Spaces {
         }
         {
             let mut h = self.health.lock().expect("lock");
-            h.after(failed, crate::app::now_ms());
+            h.after(failed, ether_data::util::now_ms());
         }
         self.shipped.send_modify(|n| *n += 1);
     }
@@ -714,7 +715,7 @@ impl Spaces {
         // leader after the old one applied it, it is applied once.
         let ask = match ask {
             Ask::Write(cmd) => Ask::WriteOnce {
-                req: crate::app::new_id("rq"),
+                req: ether_data::util::new_id("rq"),
                 cmd: cmd.both_forms(),
             },
             a => a,
@@ -1089,7 +1090,7 @@ impl Handover {
 /// What the forwards of this node know: a counter of the role changes, so
 /// a forward in flight sees a lease change hands, and the leaders that did
 /// not answer lately.
-pub(crate) struct Forwarding {
+pub struct Forwarding {
     changed: watch::Sender<u64>,
     silent: Mutex<HashMap<String, Instant>>,
     /// The spaces for which a request waited the full limit and got no
@@ -1099,7 +1100,7 @@ pub(crate) struct Forwarding {
 }
 
 impl Forwarding {
-    pub(crate) fn new(limit: Duration) -> Self {
+    pub fn new(limit: Duration) -> Self {
         Forwarding {
             changed: watch::Sender::new(0),
             silent: Mutex::new(HashMap::new()),
@@ -1110,7 +1111,7 @@ impl Forwarding {
 
     /// A lease changed hands (or this node's view of it changed): wake the
     /// forwards in flight, and try every leader again.
-    pub(crate) fn role_changed(&self) {
+    pub fn role_changed(&self) {
         self.silent.lock().expect("lock").clear();
         self.waited.lock().expect("lock").clear();
         self.changed.send_modify(|n| *n += 1);
@@ -1163,7 +1164,7 @@ impl Forwarding {
 }
 
 /// Where a request for a space that this node does not lead went.
-pub(crate) enum Route {
+pub enum Route {
     /// The leader's answer.
     Answer(Vec<u8>),
     /// This node leads the space now: serve it here.
@@ -1186,7 +1187,7 @@ pub(crate) enum Route {
 /// process has the node ID of the old one, so the last leader is "this
 /// node" (never its own peer) until the lease of the old process ends. The
 /// certificate check stays as it is: this node only waits.
-pub(crate) async fn route<F, Fut>(
+pub async fn route<F, Fut>(
     space: &str,
     roles: &Mutex<BTreeMap<String, Role>>,
     fwd: &Forwarding,
@@ -1343,7 +1344,7 @@ pub const SNAPSHOT_SEGMENTS: usize = 120;
 /// starts per `group`, so the writes that come within it share one ship.
 /// It also ships every [`SHIP_EVERY`], with a snapshot every
 /// [`SNAPSHOT_EVERY`] of these.
-pub(crate) async fn shipper<F, Fut>(
+pub async fn shipper<F, Fut>(
     wake: &Notify,
     group: Duration,
     mut stopped: watch::Receiver<bool>,
@@ -1397,7 +1398,16 @@ pub fn role_change(space: &str, old: Option<&Role>, new: &Role) -> Option<String
     if old.is_none() && *new == (Role::Follower { leader: None }) {
         return None;
     }
-    Some(format!("space {space}: {}", crate::node::describe(new)))
+    Some(format!("space {space}: {}", describe(new)))
+}
+
+/// A role in words, for the log and the status.
+pub fn describe(role: &Role) -> String {
+    match role {
+        Role::Leader { epoch } => format!("leader, epoch {epoch}"),
+        Role::Follower { leader: Some(l) } => format!("follower of {l}"),
+        Role::Follower { leader: None } => "follower".to_string(),
+    }
 }
 
 #[cfg(test)]

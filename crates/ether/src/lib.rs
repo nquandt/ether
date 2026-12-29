@@ -5,7 +5,8 @@
 pub use ether_data::log::{log_line, log_to_file};
 pub use ether_data::{failure, model, sandbox_settings, start_steps, types};
 
-// The clients of the Git hosts and the sandbox drivers too.
+// The spaces, the clients of the Git hosts and the sandbox drivers too.
+pub use ether_core::spaces;
 pub use ether_git::{ado, device_flow, github, github_app, html_text};
 pub use ether_sandbox::{harness, sandbox};
 
@@ -85,7 +86,6 @@ pub mod sandbox_image;
 pub mod seed;
 pub mod service;
 pub mod services;
-pub mod spaces;
 pub mod speech;
 pub mod step_files;
 pub mod storage;

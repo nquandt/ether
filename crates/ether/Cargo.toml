@@ -43,6 +43,7 @@ ether-supervisor = { path = "../ether-supervisor" }
 flate2 = "1.1.11"
 ether-aca = { path = "../ether-aca" }
 ether-bucket = { path = "../ether-bucket" }
+ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-git = { path = "../ether-git" }
 ether-lease = { path = "../ether-lease" }

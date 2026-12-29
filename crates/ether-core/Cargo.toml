@@ -1,0 +1,30 @@
+[package]
+name = "ether-core"
+description = "The spaces of Ether: leases, stores and the way to their leaders"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+data-encoding = "2.11.1"
+ether-bucket = { path = "../ether-bucket" }
+ether-data = { path = "../ether-data" }
+ether-lease = { path = "../ether-lease" }
+ether-mesh = { path = "../ether-mesh" }
+ether-store = { version = "0.1.0", path = "../ether-store" }
+futures-util = "0.3.34"
+getrandom = "0.3"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.11.3"
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+ether-trust = { path = "../ether-trust" }
+tempfile.workspace = true
+
+[lints]
+workspace = true
