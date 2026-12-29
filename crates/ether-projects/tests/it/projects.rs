@@ -33,6 +33,9 @@ async fn a_project_is_changed_only_by_those_who_may() {
     ] {
         gets(&mut w.ben, StatusCode::FORBIDDEN, method, &path, body).await;
     }
+    // Who is no member removes nobody either.
+    let ana = json!({"remove_member": w.ana_id});
+    gets(&mut w.cy, StatusCode::FORBIDDEN, "PATCH", &at, ana).await;
     let stays = w.stored(&p).await;
     assert_eq!((stays.members.len(), stays.archived), (2, None));
 
