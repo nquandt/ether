@@ -1,5 +1,5 @@
 //! The keys that seal the secret files of checkpoints (see
-//! `ether::step_files`), and how each node of a deployment gets them with
+//! `ether-checkpoints`), and how each node of a deployment gets them with
 //! no hand work. See `docs/design/step-files.md`, "The key".
 //!
 //! A node knows a key from its settings (the checkpoint key, the Entra token

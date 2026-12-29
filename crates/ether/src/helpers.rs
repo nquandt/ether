@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::step_files::Scope;
 use ether_api::tools::Tool;
+use ether_checkpoints::Scope;
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_core::work::{asks, helpers_of, own_changes, run_of};
@@ -727,7 +727,7 @@ async fn start(
             .filter(|r| ether_runs::change_of(&state, &r.key()))
             .map(|r| r.folder.clone())
             .collect();
-        match crate::step_files::for_helper(app, &from, &to, &state, &folders).await {
+        match ether_checkpoints::for_helper(&app.step_files, &from, &to, &state, &folders).await {
             Ok(f) => break f,
             Err(e) => {
                 // A commit of the parent came between, and took a piece away.
@@ -927,7 +927,7 @@ async fn take_of(app: &App, deployment: &str, run: &Run, args: &Value, can: bool
         run.repos.iter().find(mine).map(|m| m.folder.clone())
     };
     let (from, to) = (scope(&t.id), scope(&run.thread));
-    let change = crate::step_files::from_helper(app, &from, &to, &state, folder).await;
+    let change = ether_checkpoints::from_helper(&app.step_files, &from, &to, &state, folder).await;
     Ok(match change.map_err(no)?.filter(|c| !c.is_empty()) {
         Some(mut c) => {
             let name = branch_of(&t);
@@ -961,7 +961,7 @@ async fn patch_of(app: &App, deployment: &str, run: &Run, args: &Value) -> Out<L
     let (t, last) = over(app, run, args).await?;
     let state = object(app, &run.space, "runstate", &last.id).await?;
     let from = scope(deployment, run, &t.id);
-    let patch = crate::step_files::own_patch(app, &from, &state, MAX_PATCH).await;
+    let patch = ether_checkpoints::own_patch(&app.step_files, &from, &state, MAX_PATCH).await;
     // A helper of a local session has at most one repository.
     let (Some((start, patch)), Some(repo)) = (patch.map_err(no)?, last.repos.first()) else {
         return Ok(LocalTake {

@@ -151,7 +151,7 @@ pub enum Up {
     GitEnd {
         call: String,
     },
-    /// A piece of the step files for the store (see `ether::step_files`);
+    /// A piece of the step files for the store (see `ether-checkpoints`);
     /// answered with `file_ref`.
     FilePut {
         call: String,
@@ -532,7 +532,7 @@ pub struct GitAuthor {
 }
 
 /// The step files of a stage: the newest manifest, and what the node takes
-/// (see `ether::step_files`).
+/// (see `ether-checkpoints`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StageFiles {
     pub manifest: Option<Vec<String>>,

@@ -117,7 +117,7 @@ pub struct RemoteSpec {
     /// What is acked, shared with the run's commits.
     pub acks: Arc<Acks>,
     /// Whose step files the runner may store and read.
-    pub files: Option<crate::step_files::Scope>,
+    pub files: Option<ether_checkpoints::Scope>,
     pub stage: Stage,
     pub size: Size,
     /// The size of the VM of the agent's Docker engine; none: no Docker.
@@ -614,7 +614,7 @@ pub struct Remote {
     /// The stage has a setup command, which a runner before 0.1.21 ignores.
     setup: bool,
     /// The repositories whose saved change is finished work, by key and
-    /// folder (see [`crate::step_files::carried`]).
+    /// folder (see [`ether_runs::carried`]).
     finished: Vec<(String, String)>,
     /// The sandbox may use Docker while this run is live.
     docker: Option<crate::services::Open>,

@@ -24,8 +24,8 @@ none           ether-audit ether-speech ether-supervisor
 # The run path.
 run_tokens     ether-sandbox ether-run-tokens ether-model-gateway
 runner         ether-sandbox ether-run-tokens ether-model-gateway
-runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit ether-run-tokens ether-model-gateway ether-outbox
-owner          ether-sandbox ether-keys
+runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit ether-run-tokens ether-model-gateway ether-outbox ether-checkpoints
+owner          ether-sandbox ether-keys ether-checkpoints
 # ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
 # models, people and ado_feeds. A connection of ether-connections carries a
 # whole run in githost; the rest is in its own tests.
@@ -40,14 +40,14 @@ cluster
 local
 takeover
 slow_open
-nodeloss       ether-sandbox
-resume         ether-sandbox
-restore        ether-sandbox ether-keys
+nodeloss       ether-sandbox ether-checkpoints
+resume         ether-sandbox ether-checkpoints
+restore        ether-sandbox ether-keys ether-checkpoints
 
 # The stores and their keys.
 storage        ether-operations
-sealed_store   ether-keys
-checkpoint_key ether-keys
+sealed_store   ether-keys ether-checkpoints
+checkpoint_key ether-keys ether-checkpoints
 
 # The sandbox groups.
 sandbox_group  ether-sandbox

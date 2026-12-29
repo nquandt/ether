@@ -408,6 +408,10 @@ impl Node {
                     wake_runs.clone(),
                     outbox.kick.clone(),
                 ),
+                step_files: ether_checkpoints::StepFiles::new(
+                    core.clone(),
+                    checkpoint_keys.clone(),
+                ),
                 people,
                 local_sessions,
                 core,

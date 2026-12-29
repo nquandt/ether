@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use data_encoding::{BASE64, HEXLOWER};
 use ether::Node;
-use ether::step_files::Scope;
+use ether_checkpoints::Scope;
 use ether_core::checkpoint::CheckpointKey;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::Project;
@@ -123,14 +123,17 @@ fn scope() -> Scope {
 
 async fn save_file(n: &Node) -> String {
     let data = BASE64.encode(MARK.as_bytes());
-    match scope().on_put(n.app(), "c".into(), false, &data).await {
+    match scope()
+        .on_put(&n.app().step_files, "c".into(), false, &data)
+        .await
+    {
         Down::FileRef { r#ref: Some(r), .. } => r,
         other => panic!("{other:?}"),
     }
 }
 
 async fn read_file(n: &Node, r: &str) -> Result<Vec<u8>, String> {
-    match scope().on_get(n.app(), "c".into(), r).await {
+    match scope().on_get(&n.app().step_files, "c".into(), r).await {
         Down::FileData { data, error, .. } => data
             .map(|d| BASE64.decode(d.as_bytes()).unwrap())
             .ok_or_else(|| error.unwrap()),
@@ -221,7 +224,9 @@ async fn a_node_without_the_key_leads_nothing_until_it_has_it() {
     let e = b.app().spaces.put(SPACE, &project("pr-x")).await;
     assert!(e.is_err());
     let data = BASE64.encode(MARK.as_bytes());
-    let put = scope().on_put(b.app(), "c".into(), false, &data).await;
+    let put = scope()
+        .on_put(&b.app().step_files, "c".into(), false, &data)
+        .await;
     assert!(matches!(put, Down::FileRef { r#ref: None, .. }), "{put:?}");
     assert!(!b.app().spaces.leads(SPACE));
 

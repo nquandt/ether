@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use data_encoding::{BASE64, HEXLOWER};
 use ether::Node;
-use ether::step_files::Scope;
+use ether_checkpoints::Scope;
 use ether_config::config::NodeConfig;
 use ether_core::checkpoint::CheckpointKey;
 use ether_core::seal::{Key, id_of};
@@ -114,14 +114,17 @@ fn scope() -> Scope {
 
 async fn save(node: &Node, data: &[u8]) -> Result<String, String> {
     let data = BASE64.encode(data);
-    match scope().on_put(node.app(), "c".into(), true, &data).await {
+    match scope()
+        .on_put(&node.app().step_files, "c".into(), true, &data)
+        .await
+    {
         Down::FileRef { r#ref, error, .. } => r#ref.ok_or_else(|| error.unwrap()),
         other => panic!("{other:?}"),
     }
 }
 
 async fn read(node: &Node, r: &str) -> Result<Vec<u8>, String> {
-    match scope().on_get(node.app(), "c".into(), r).await {
+    match scope().on_get(&node.app().step_files, "c".into(), r).await {
         Down::FileData { data, error, .. } => match data {
             Some(d) => Ok(BASE64.decode(d.as_bytes()).unwrap()),
             None => Err(error.unwrap()),

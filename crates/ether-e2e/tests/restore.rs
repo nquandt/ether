@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use data_encoding::{BASE64, HEXLOWER};
 use ether::Node;
-use ether::step_files::Scope;
+use ether_checkpoints::Scope;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::Project;
 use ether_keys::checkpoint_key::FILE;
@@ -251,7 +251,7 @@ fn scope() -> Scope {
 }
 
 async fn read_file(node: &Node, r: &str) -> Result<Vec<u8>, String> {
-    match scope().on_get(node.app(), "c".into(), r).await {
+    match scope().on_get(&node.app().step_files, "c".into(), r).await {
         Down::FileData { data, error, .. } => data
             .map(|d| BASE64.decode(d.as_bytes()).unwrap())
             .ok_or_else(|| error.unwrap()),
@@ -302,7 +302,9 @@ async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
     play(&ana, &thread, &mut creates).await;
     let before = ana.ok("GET", &thread, None).await;
     let data = BASE64.encode(SECRET);
-    let put = scope().on_put(a.app(), "c".into(), true, &data).await;
+    let put = scope()
+        .on_put(&a.app().step_files, "c".into(), true, &data)
+        .await;
     let Down::FileRef {
         r#ref: Some(file), ..
     } = put
@@ -310,7 +312,12 @@ async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
         panic!("{put:?}")
     };
     let put = scope()
-        .on_put(a.app(), "c".into(), false, &BASE64.encode(PLAIN))
+        .on_put(
+            &a.app().step_files,
+            "c".into(),
+            false,
+            &BASE64.encode(PLAIN),
+        )
         .await;
     let Down::FileRef {
         r#ref: Some(plain), ..
@@ -462,7 +469,10 @@ async fn an_older_copy_and_a_copy_after_a_crash_both_start() {
     let (b, _creates) = w.first("node-b", "older").await;
     assert_eq!(ids(&b).await, ["pr-1"]);
     let data = BASE64.encode(SECRET);
-    match scope().on_put(b.app(), "c".into(), true, &data).await {
+    match scope()
+        .on_put(&b.app().step_files, "c".into(), true, &data)
+        .await
+    {
         Down::FileRef { r#ref, error, .. } => {
             assert_eq!((r#ref, error.as_deref()), (None, Some("no_key")));
         }

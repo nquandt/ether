@@ -412,18 +412,21 @@ async fn starts_at_the_same_moment_keep_the_limit() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_change_of_the_parent_goes_along() {
     use data_encoding::BASE64;
-    use ether::step_files::{Scope, for_helper, from_helper};
+    use ether_checkpoints::{Scope, for_helper, from_helper};
     use ether_runner_protocol::Down;
 
     async fn put(node: &Node, s: &Scope, data: &str) -> String {
         let data = BASE64.encode(data.as_bytes());
-        match s.on_put(node.app(), "c".into(), false, &data).await {
+        match s
+            .on_put(&node.app().step_files, "c".into(), false, &data)
+            .await
+        {
             Down::FileRef { r#ref, .. } => r#ref.unwrap(),
             other => panic!("{other:?}"),
         }
     }
     async fn get(node: &Node, s: &Scope, r: &str) -> String {
-        match s.on_get(node.app(), "c".into(), r).await {
+        match s.on_get(&node.app().step_files, "c".into(), r).await {
             Down::FileData { data, .. } => {
                 String::from_utf8(BASE64.decode(data.unwrap().as_bytes()).unwrap()).unwrap()
             }
@@ -464,7 +467,7 @@ async fn only_the_change_of_the_parent_goes_along() {
     let state = json!({"files": {"manifest": [m], "change": true}});
     // The helper gets two of the three.
     let folders = ["api".to_string(), "web".to_string()];
-    let got = for_helper(node.app(), &from, &to, &state, &folders).await;
+    let got = for_helper(&node.app().step_files, &from, &to, &state, &folders).await;
     let got = got.unwrap().expect("a change");
     assert_eq!(got["change"], true);
     let copy = get(node, &to, got["manifest"][0].as_str().unwrap()).await;
@@ -496,13 +499,13 @@ async fn only_the_change_of_the_parent_goes_along() {
     }
     let state = |m: String| json!({"files": {"manifest": [m], "change": true}});
     let none = put(node, &to, &m.to_string()).await;
-    let none = from_helper(node.app(), &to, &from, &state(none), folder).await;
+    let none = from_helper(&node.app().step_files, &to, &from, &state(none), folder).await;
     assert_eq!(none, Ok(Some(Vec::new())));
     let new = put(node, &to, "change one and more").await;
     m["repos"][0]["patch"] = blob(&new);
     m["repos"][2]["patch"] = blob(&new);
     let some = put(node, &to, &m.to_string()).await;
-    let some = from_helper(node.app(), &to, &from, &state(some), folder).await;
+    let some = from_helper(&node.app().step_files, &to, &from, &state(some), folder).await;
     let some = some.unwrap().unwrap();
     assert_eq!(some.len(), 2, "{some:?}");
     assert_eq!((&*some[0].folder, &*some[0].start), ("my-api", "abc"));
@@ -515,15 +518,15 @@ async fn only_the_change_of_the_parent_goes_along() {
     // From a runner that does not keep what the helper started with.
     m["repos"][0].as_object_mut().unwrap().remove("given");
     let old = put(node, &to, &m.to_string()).await;
-    let old = from_helper(node.app(), &to, &from, &state(old), folder).await;
+    let old = from_helper(&node.app().step_files, &to, &from, &state(old), folder).await;
     assert!(old.unwrap_err().contains("it is not known"));
-    let files = from_helper(node.app(), &to, &from, &json!({}), folder).await;
+    let files = from_helper(&node.app().step_files, &to, &from, &json!({}), folder).await;
     assert_eq!(files, Ok(None));
 
     // The parent has its own pieces as before.
     assert_eq!(get(node, &from, &one).await, "change one");
     // No change yet: a plain clone.
-    let none = for_helper(node.app(), &from, &to, &json!({}), &folders).await;
+    let none = for_helper(&node.app().step_files, &from, &to, &json!({}), &folders).await;
     assert_eq!(none, Ok(None));
     w.node.stop().await;
 }
