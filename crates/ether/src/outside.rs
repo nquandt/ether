@@ -10,8 +10,8 @@ use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::Cmd;
 use ether_data::types::*;
-use ether_data::util::{iso_of, key_id};
-use ether_git::events::{Author, HostEvent, clip, one_line};
+use ether_data::util::{clip, iso_of, key_id};
+use ether_git::events::{Author, HostEvent, one_line};
 
 /// So many checked items wait per project; the oldest leave first.
 pub const MAX_OPEN: usize = 100;

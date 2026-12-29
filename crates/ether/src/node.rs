@@ -288,6 +288,11 @@ impl Node {
             Arc::new(ether_http::MeshNodes(core.clone())),
             container,
         );
+        let notifications = ether_notifications::Notifications::new(
+            core.clone(),
+            gate.clone(),
+            Arc::new(crate::notifications::Inbox(core.clone())),
+        );
         let app = Arc::new(App {
             core,
             gate,
@@ -321,7 +326,7 @@ impl Node {
             outbox: Default::default(),
             problems: Default::default(),
             private_feeds: Default::default(),
-            push: Default::default(),
+            notifications,
             dictations,
             wake_prs: Default::default(),
             authors: Default::default(),

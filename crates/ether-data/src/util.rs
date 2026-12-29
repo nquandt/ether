@@ -42,6 +42,23 @@ pub fn sha(data: &[u8]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// At most `max` bytes of `s`, cut between two characters.
+pub fn clip(s: &str, max: usize) -> &str {
+    let mut n = s.len().min(max);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    &s[..n]
+}
+
+/// The start of the IDs of the demo data (`--allow-seed`).
+pub const SEED_PREFIX: &str = "seed-";
+
+/// An object of the demo data: display only, nothing acts on it.
+pub fn is_seed(id: &str) -> bool {
+    id.starts_with(SEED_PREFIX)
+}
+
 /// `s` with at most `max` characters.
 pub fn cut(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
@@ -188,6 +205,20 @@ pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_never_splits_a_character() {
+        assert_eq!(clip("abc", 10), "abc");
+        assert_eq!(clip("a\u{e9}", 2), "a");
+        assert_eq!(clip("a\u{e9}", 3), "a\u{e9}");
+    }
+
+    #[test]
+    fn only_seed_ids_are_seeded() {
+        assert!(is_seed("seed-run-1"));
+        assert!(!is_seed("run_0123"));
+        assert!(!is_seed("th_sseed-1"));
+    }
 
     #[test]
     fn hmac_matches_rfc_4231_case_2() {

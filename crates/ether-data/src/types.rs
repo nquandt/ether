@@ -172,7 +172,7 @@ pub struct Session {
     /// A name that the person gave the device.
     #[serde(default)]
     pub name: Option<String>,
-    /// Where this device takes notifications (see `ether::push`); none
+    /// Where this device takes notifications (see `ether-notifications`); none
     /// when they are off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<PushTo>,
@@ -1109,7 +1109,7 @@ pub struct LocalSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<LocalQuestion>,
     /// The last question and the last end of a turn that Ether made a
-    /// `ether::notice::Notice` for: a request that comes again makes no
+    /// `Notice` for: a request that comes again makes no
     /// second one. Internal: not in the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(ignore)]
@@ -1611,7 +1611,7 @@ pub struct Run {
     #[schema(ignore)]
     pub heard_quiet: Option<HeardQuiet>,
     /// The person whose own message started it: they can get a notification
-    /// at its end (see `ether::notice`). None for a schedule, a trigger, a
+    /// at its end (see [`crate::notice`]). None for a schedule, a trigger, a
     /// helper, and a run that Ether starts. Internal: not in the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(ignore)]

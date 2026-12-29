@@ -1,113 +1,30 @@
-//! Notifications about a thread that make no Inbox item: "the agent
-//! finished", a question in a local session (`ether chat`), and a command
-//! that gives no output for a long time. They go out through [`crate::push`].
+//! Whether a notice is still news when it is due, and what it says.
 //!
-//! A [`Notice`] is a small object in the space. What ends the turn, or asks
-//! the question, writes it in the same write. The leader looks at it
-//! [`crate::push::DELAY_MS`] later ([`look`]), sends it if it is still news,
-//! and deletes it. So it goes out one time, also after a restart or with a
-//! new leader, and no tick reads the runs or the messages of a whole space.
+//! What ends a turn, or asks a question, writes a [`Notice`] in the same write.
+//! The leader looks at it [`crate::DELAY_MS`] later ([`look`]), sends it if it is
+//! still news, and deletes it. So it goes out one time, also after a restart or
+//! with a new leader, and no tick reads the runs or the messages of a whole
+//! space.
 
-use serde::{Deserialize, Serialize};
-
-use crate::outbox::OPEN_PR;
-use ether_core::facts::Core;
+use ether_core::Core;
 use ether_core::spaces::Res;
 use ether_data::model::Query;
+use ether_data::notice::{About, Notice};
 use ether_data::tool_types::ToolCard;
 use ether_data::types::{
-    AuthorKind, InboxKind, LocalSession, Message, Person, Project, Run, RunState, Thread, obj,
+    AuthorKind, InboxKind, LocalSession, Message, Person, Project, Run, RunState, Thread,
 };
-use ether_data::util::key_id;
+
+use crate::Notifications;
+use crate::sender::newest;
 
 /// A terminal without a sign of life for this long is lost, as the web app
 /// shows it (web/src/lib/local.ts).
 const LOST_MS: u64 = 3 * 60 * 1000;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Notice {
-    pub id: String,
-    pub thread: String,
-    /// Who gets it.
-    pub person: String,
-    pub at: u64,
-    pub about: About,
-}
-obj!(Notice, "notice", parent: thread, sort: at);
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum About {
-    /// The agent finished a turn. Only for a device that wants it.
-    Finished {
-        /// None: the turn was in a local session.
-        run: Option<String>,
-    },
-    /// The agent of a local session asks.
-    Asks { question: String },
-    /// A command of the run gives no output for a long time.
-    Quiet { run: String, call: String },
-}
-
-impl Notice {
-    /// The notice for the end of a run: only for the person whose own
-    /// message started it.
-    pub fn of_run(run: &Run, at: u64) -> Option<Notice> {
-        let person = run.starter.clone().filter(|_| run.helper.is_none())?;
-        Some(Notice {
-            id: key_id("nt", &[&run.id, "finished"]),
-            thread: run.thread.clone(),
-            person,
-            at,
-            about: About::Finished {
-                run: Some(run.id.clone()),
-            },
-        })
-    }
-
-    /// The notice for the command of the tool call `call`, which gives no
-    /// output.
-    pub fn of_quiet(run: &Run, person: String, call: &str, at: u64) -> Notice {
-        Notice {
-            id: key_id("nt", &[&run.id, "quiet", call]),
-            thread: run.thread.clone(),
-            person,
-            at,
-            about: About::Quiet {
-                run: run.id.clone(),
-                call: call.into(),
-            },
-        }
-    }
-
-    /// The notice for the question `question` of a local session.
-    pub fn of_question(thread: &Thread, question: &str, at: u64) -> Notice {
-        Notice {
-            id: key_id("nt", &[&thread.id, "asks", question]),
-            thread: thread.id.clone(),
-            person: thread.created_by.clone(),
-            at,
-            about: About::Asks {
-                question: question.into(),
-            },
-        }
-    }
-
-    /// The notice for the end of the turn `turn` of a local session.
-    pub fn of_local_turn(thread: &Thread, turn: &str, at: u64) -> Notice {
-        Notice {
-            id: key_id("nt", &[&thread.id, "finished", turn]),
-            thread: thread.id.clone(),
-            person: thread.created_by.clone(),
-            at,
-            about: About::Finished { run: None },
-        }
-    }
-}
-
 /// What to do with a notice now.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Fate {
+pub(crate) enum Fate {
     Send {
         title: String,
         body: String,
@@ -120,14 +37,15 @@ pub enum Fate {
 
 /// Looks at a notice when it is due. `person` is the one that it is for, and
 /// sees the space.
-pub async fn look(
-    app: &Core,
+pub(crate) async fn look(
+    state: &Notifications,
     space: &str,
     n: &Notice,
     person: &Person,
     projects: &[Project],
     now: u64,
 ) -> Res<Fate> {
+    let app = &*state.core;
     let Some(t) = app.spaces.get::<Thread>(space, &n.thread).await? else {
         return Ok(Fate::Drop);
     };
@@ -151,7 +69,7 @@ pub async fn look(
         About::Finished { run } => run,
     };
     let over = match (run, &t.local) {
-        (Some(run), _) => ended(app, space, n, &t, run, person, projects).await?,
+        (Some(run), _) => ended(state, space, n, &t, run, person, projects).await?,
         (None, Some(l)) => match quiet(l) {
             true => None,
             false => Some(Fate::Drop),
@@ -226,7 +144,7 @@ fn quiet(l: &LocalSession) -> bool {
 
 /// Why the end of the run `id` is no news now, if that is so.
 async fn ended(
-    app: &Core,
+    state: &Notifications,
     space: &str,
     n: &Notice,
     t: &Thread,
@@ -234,6 +152,7 @@ async fn ended(
     person: &Person,
     projects: &[Project],
 ) -> Res<Option<Fate>> {
+    let app = &*state.core;
     if t.run.as_deref() != Some(id) {
         return Ok(Some(Fate::Drop));
     }
@@ -250,27 +169,14 @@ async fn ended(
     {
         return Ok(Some(Fate::Drop));
     }
-    // Before the Inbox: the item of a PR and the end of its row are one
-    // write.
-    let q = Query::Outbox {
-        due: None,
-        state: Some("to_do".into()),
-        key: None,
-        limit: Some(1000),
-    };
-    let rows = app.spaces.query(space, q).await?;
-    let ships = rows.as_array().into_iter().flatten().any(|e| {
-        let p = &e["payload"];
-        e["kind"] == OPEN_PR
-            && p["run"] == id
-            && p["person"].as_str().is_none_or(|p| p == person.id)
-    });
-    let items = crate::push::newest(app, space).await?;
+    // Before the Inbox: the item of a PR comes with the write that ends this.
+    let ships = state.inbox.pr_comes(space, id, &person.id).await?;
+    let items = newest(app, space).await?;
     if items.iter().any(|i| {
         i.run.as_deref() == Some(id)
             && i.kind != InboxKind::Budget
             && open_at(i.resolved, n.at)
-            && crate::api::shows(i, person, projects)
+            && state.inbox.shows(i, person, projects)
     }) {
         return Ok(Some(Fate::Drop));
     }
@@ -323,7 +229,7 @@ fn last_words(newest_first: &[Message]) -> Option<String> {
 }
 
 /// The first line with words in a Markdown text, without the Markdown signs.
-pub fn first_line(text: &str) -> Option<String> {
+fn first_line(text: &str) -> Option<String> {
     text.lines().map(plain).find(|l| {
         // Not a rule, the end of a code block or the line of a table head.
         l.chars().any(char::is_alphanumeric)

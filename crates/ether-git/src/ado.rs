@@ -21,13 +21,14 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 
 use crate::events::HostEvent;
-use crate::events::{Author, Decision, Vote, clip};
+use crate::events::{Author, Decision, Vote};
 use crate::github::{
     CheckSummary, Comment, GhError, Pull, PullBase, PullHead, PullRepo, ReviewComment, Reviews,
 };
 use crate::hosts::GitHosts;
 use crate::hosts::Repo;
 use ether_data::types::{EventKind, GitAuth, GitConn};
+use ether_data::util::clip;
 use ether_data::util::{iso_of, ms_of_iso};
 
 pub struct Ado {

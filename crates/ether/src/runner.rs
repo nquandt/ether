@@ -24,10 +24,11 @@ use ether_core::facts::{Core, refused};
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::failure::{FailedTry, Failure};
 use ether_data::model::{Cmd, DEPLOYMENT, Query, merge};
+use ether_data::notice::Notice;
 use ether_data::sandbox_settings::{MoreRoom, SandboxLimits};
 use ether_data::start_steps::{Start, StartState, StartWhat};
 use ether_data::types::*;
-use ether_data::util::{key_id, new_id, now_ms, random_hex, title_of};
+use ether_data::util::{is_seed, key_id, new_id, now_ms, random_hex, title_of};
 use ether_sandbox::harness::{Pi, SandboxKind, Spec};
 use ether_sandbox::sandbox::Size;
 
@@ -398,7 +399,7 @@ async fn start_run_as(
     key: Option<String>,
     why: Why,
 ) -> Res<Run> {
-    if crate::seed::is_seed(thread_id) {
+    if is_seed(thread_id) {
         return Err(refused(
             "this is a demo thread (seed data): start a new thread to run work",
         ));
@@ -643,7 +644,7 @@ fn diff_cmd(run: &str, repos: &[Value]) -> Cmd {
 
 pub async fn answer(app: &Core, space: &str, run: &str, text: &str) -> Res<()> {
     // No node runs a seeded run: the answer ends its question at once.
-    if crate::seed::is_seed(run)
+    if is_seed(run)
         && let Some(r) = app.spaces.get::<Run>(space, run).await?
     {
         app.spaces
@@ -680,7 +681,7 @@ pub async fn request_stop(app: &App, space: &str, run: &str) -> Res<()> {
     // taken run is queued until its first commit: its node stops it.
     let free = r.lease_until < app.now();
     let parked = r.parked && r.state == RunState::NeedsInput;
-    if (free && (r.state == RunState::Queued || parked)) || crate::seed::is_seed(&r.id) {
+    if (free && (r.state == RunState::Queued || parked)) || is_seed(&r.id) {
         app.spaces
             .patch::<Run>(
                 space,
@@ -715,7 +716,7 @@ pub async fn retry(app: &Core, person: &Person, space: &str, run: &str, more: bo
         .get::<Run>(space, run)
         .await?
         .ok_or_else(|| refused("no such run"))?;
-    if crate::seed::is_seed(&r.id) {
+    if is_seed(&r.id) {
         return Err(refused(
             "this is a demo run (seed data): start a new thread to run work",
         ));
@@ -1075,7 +1076,7 @@ impl Runner {
                 if self.scheduler && pushes.is_empty() {
                     let app = self.app.clone();
                     pushes.spawn(async move {
-                        if let Err(e) = crate::push::tick(&app, app.now()).await
+                        if let Err(e) = app.notifications.tick(app.now()).await
                             && !matches!(e, SpaceError::Unavailable(_))
                         {
                             eprintln!("notifications: {e}");
@@ -1183,7 +1184,7 @@ impl Runner {
             let others = self.app.board.live(now);
             for r in runs.into_iter().rev() {
                 // A seeded run is for display only (see `crate::seed`).
-                if crate::seed::is_seed(&r.id) {
+                if is_seed(&r.id) {
                     continue;
                 }
                 if !claimable(&r, now) {
@@ -1403,7 +1404,7 @@ impl Runner {
                     continue;
                 };
                 // A seeded PR card has a demo number: never ask the Git host.
-                if crate::seed::is_seed(&run.id) {
+                if is_seed(&run.id) {
                     continue;
                 }
                 if let Err(e) = self.watch_prs(&space, &t, &run).await {
@@ -3939,7 +3940,7 @@ impl Job {
         if !self.told_quiet.contains(id)
             && let Some(person) = self.who_waits().await?
         {
-            let n = crate::notice::Notice::of_quiet(&self.run, person, id, now);
+            let n = Notice::of_quiet(&self.run, person, id, now);
             more.push(ether_data::model::put_cmd(&n));
         }
         self.commit_and(None, json!({"quiet": quiet}), None, Vec::new(), more)
@@ -5144,7 +5145,7 @@ impl Job {
             let done = json!({"state": ThreadState::Done, "updated": now_ms()});
             cmds.push(ether_data::model::patch_cmd::<Thread>(id, done));
         }
-        let n = crate::notice::Notice::of_run(&self.run, now_ms());
+        let n = Notice::of_run(&self.run, now_ms());
         cmds.extend(n.as_ref().map(ether_data::model::put_cmd));
         cmds
     }
