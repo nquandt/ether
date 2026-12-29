@@ -1,5 +1,5 @@
 //! The doctor's side of the check of the public address: it asks `GET /reach`
-//! at the address (the node's side is in the crate `ether`, `reach.rs`) and
+//! at the address (the node's side is in the crate `ether-operations`, `reach.rs`) and
 //! says what it found. It reads the deployment's ID from the data folder, so
 //! no node has to run on this computer.
 
@@ -10,17 +10,13 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use reqwest::{StatusCode, Url};
 
-use ether_data::util::{random_hex, sha256_hex};
+use ether_data::util::random_hex;
+use ether_operations::reach::answer;
 
 /// How long the doctor waits for one answer. Longer than the node keeps
 /// the stream open, so a proxy
 /// that keeps the stream back is seen as that and not as "no answer".
 const WAIT: Duration = Duration::from_secs(20);
-/// The answer of a node of `deployment` to the caller's random value.
-pub fn answer(deployment: &str, nonce: &str) -> String {
-    sha256_hex(&format!("ether-reach/1:{deployment}:{nonce}"))
-}
-
 /// What the doctor found at the public address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reach {
@@ -222,14 +218,6 @@ fn no_answer(e: &reqwest::Error) -> Reach {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_answer_needs_the_deployment_and_the_nonce() {
-        let a = answer("dep-1", "n1");
-        assert_ne!(a, answer("dep-2", "n1"));
-        assert_ne!(a, answer("dep-1", "n2"));
-        assert!(!a.contains("dep-1"));
-    }
 
     #[test]
     fn an_address_of_this_computer_is_not_public() {

@@ -3,6 +3,7 @@
 use ether_data::parts::GitLimits;
 use ether_git::hosts::GitHosts;
 use ether_models::copilot::CopilotHosts;
+use ether_operations::updates::ServiceKind;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -144,7 +145,7 @@ pub struct NodeConfig {
     /// `--update-policy` give. The node writes them into the deployment
     /// only if it has no update settings yet.
     #[serde(default)]
-    pub update_seed: Option<crate::updates::UpdateSeed>,
+    pub update_seed: Option<ether_operations::updates::UpdateSeed>,
     /// The program folder that self-update replaces (`ether` and `web/`).
     /// Default: the folder of the running program.
     #[serde(default)]
@@ -236,18 +237,6 @@ pub struct NodeConfig {
 pub struct Roles {
     pub control: bool,
     pub gateway: bool,
-}
-
-/// What a service of the deployment does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ServiceKind {
-    /// Serves the web app and the API.
-    Web,
-    /// Runs the agents.
-    Gateway,
-    /// One service that does both.
-    WebAndGateway,
 }
 
 impl From<Roles> for ServiceKind {

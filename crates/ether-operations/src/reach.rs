@@ -9,7 +9,7 @@
 //!   is not in it. Then it stays open. So a proxy that keeps an answer back
 //!   until it is complete shows itself: the first event comes only together
 //!   with the last one.
-//! - [`check`] is the doctor's side. It reads the deployment's ID from the
+//! - `check` in `ether-install` is the doctor's side. It reads the deployment's ID from the
 //!   data folder, so no node has to run on this computer, and any node of the
 //!   deployment may answer.
 //!
@@ -29,20 +29,24 @@ use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use crate::Operations;
 use crate::api::S;
-use crate::app::App;
 use ether_api::setup::ApiError;
+use ether_data::util::sha256_hex;
 use ether_http::{Fail, bad};
-
-use ether_install::reach::*;
 
 /// How long the node keeps the stream open after the first event.
 const HOLD: Duration = Duration::from_secs(10);
 /// The streams at one time: anybody can open one.
 static OPEN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
 
-pub(crate) fn routes() -> OpenApiRouter<Arc<App>> {
+pub(crate) fn routes() -> OpenApiRouter<Arc<Operations>> {
     OpenApiRouter::new().routes(routes!(stream))
+}
+
+/// The answer of a node of `deployment` to the caller's random value.
+pub fn answer(deployment: &str, nonce: &str) -> String {
+    sha256_hex(&format!("ether-reach/1:{deployment}:{nonce}"))
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -82,4 +86,17 @@ async fn stream(State(app): S, Query(q): Query<Nonce>) -> Result<Response, Fail>
         .chain(futures_util::stream::once(end))
         .map(Ok::<_, std::convert::Infallible>);
     Ok(Sse::new(events).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_answer_needs_the_deployment_and_the_nonce() {
+        let a = answer("dep-1", "n1");
+        assert_ne!(a, answer("dep-2", "n1"));
+        assert_ne!(a, answer("dep-1", "n2"));
+        assert!(!a.contains("dep-1"));
+    }
 }

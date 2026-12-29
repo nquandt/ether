@@ -956,14 +956,14 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             let mut o = Options::new(scope.into());
             o.update_key = update_key;
             if update_source.is_some() || update_policy.is_some() {
-                let seed = ether_config::updates::UpdateSeed {
+                let seed = ether_operations::updates::UpdateSeed {
                     source: update_source
                         .as_deref()
-                        .map(ether_config::updates::parse_source)
+                        .map(ether_operations::updates::parse_source)
                         .transpose()?,
                     policy: update_policy
                         .as_deref()
-                        .map(ether_config::updates::parse_policy)
+                        .map(ether_operations::updates::parse_policy)
                         .transpose()?,
                 };
                 seed.settings().check()?;
@@ -1044,7 +1044,7 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             Ok(())
         }
         NodeCmd::IssuerKey => {
-            println!("{}", crate::issuer::offer(&data)?);
+            println!("{}", ether_operations::issuer::offer(&data)?);
             Ok(())
         }
         NodeCmd::Claim => answer(call(&data, LocalRequest::Claim).await?),
@@ -1629,10 +1629,10 @@ fn keep_credential(data: &Path, referee: Location) -> Res<Location> {
     let bare: Location = keys.location.parse()?;
     if !keys.env.is_empty() {
         fs::create_dir_all(data)?;
-        crate::storage::save_keys(data, &keys)?;
+        ether_operations::storage::save_keys(data, &keys)?;
         println!(
             "Kept the storage credential in {}",
-            data.join(crate::storage::KEY_FILE).display()
+            data.join(ether_operations::storage::KEY_FILE).display()
         );
     }
     Ok(bare)
@@ -2111,8 +2111,8 @@ fn removed_nodes(dir: &Path) -> Res<Removals> {
 }
 
 async fn owner_renew(dir: &Path, api: &Api, node: Option<&str>) -> Res {
-    use crate::certs::pick;
     use ether_data::util::day_of as day;
+    use ether_operations::certs::pick;
     let (key, trust) = load_owner(dir)?;
     let now = SystemWall.unix();
     let all = api.certificates().await?.nodes;

@@ -17,7 +17,7 @@ pub struct App {
     pub slots: usize,
     /// The sandbox image is not on this computer yet: no runs until it is
     /// (see [`crate::sandbox_image`]).
-    pub image_missing: std::sync::atomic::AtomicBool,
+    pub image_missing: Arc<std::sync::atomic::AtomicBool>,
     /// The runs that run on this node now.
     pub running: Arc<std::sync::atomic::AtomicUsize>,
     /// The folder of the built web client, if any.
@@ -33,13 +33,12 @@ pub struct App {
     /// The limits of the model calls of one run.
     pub gateway_limits: ether_config::config::GatewayLimits,
     /// Self-update of this node.
-    pub updater: ether_install::update::Updater,
+    pub updater: Arc<ether_install::update::Updater>,
     /// The release that this node gives to computers (see [`crate::get`]).
     pub shelf: crate::get::Shelf,
-    /// Where the store is, and a move of it.
-    pub storage: Arc<crate::storage::Ctl>,
-    /// The certificates of the nodes (see [`crate::certs`]).
-    pub certs: Arc<crate::certs::Ctl>,
+    /// The nodes, their certificates, the storage and the updates (see
+    /// [`ether_operations`]).
+    pub operations: Arc<ether_operations::Operations>,
     /// The outbox drain of this node (see [`crate::outbox`]).
     pub outbox: crate::outbox::Ctl,
     /// The look for the problems that a person must correct (see [`ether_problems`]).
@@ -51,7 +50,7 @@ pub struct App {
     /// Wakes the PR loop at once, for example after a PR event.
     pub wake_prs: tokio::sync::Notify,
     /// The sandbox capacities of this node and the others, for dispatch.
-    pub board: crate::dispatch::Board,
+    pub board: Arc<crate::dispatch::Board>,
     /// Enterprise sign-in with Microsoft Entra ID, if the deployment sets it:
     /// then claim codes and invites are off.
     pub entra: Option<Arc<ether_sign_in::entra_sign_in::Entra>>,

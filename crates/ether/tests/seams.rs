@@ -1,10 +1,15 @@
 //! What the feature crates ask of the rest of the node. No test here starts a
 //! node.
 
+use std::sync::Arc;
+use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
+use ether::operations::Sandboxes;
 use ether_core::refusals::{is_refused, keep};
 use ether_data::util::now_ms;
+use ether_operations::testing::{SandboxesWorld, sandboxes_contract};
+use ether_sandbox::sandbox::Capacity;
 use ether_testkit::core;
 
 #[tokio::test]
@@ -54,4 +59,44 @@ async fn the_refused_keys_of_the_node_keep_their_promises() {
 
     core.refusals.wake();
     woken("a model that is gone").await;
+}
+
+/// The board of the dispatch, and the count of the runs.
+struct Board(Sandboxes);
+
+impl SandboxesWorld for Board {
+    fn sandboxes(&self) -> &dyn ether_operations::Sandboxes {
+        &self.0
+    }
+
+    fn offer(&self, slots: u32, image_missing: bool) {
+        self.0.image_missing.store(image_missing, SeqCst);
+        self.0.board.set_mine(Capacity {
+            slots,
+            ..Default::default()
+        });
+    }
+
+    fn run(&self, running: usize) {
+        self.0.running.store(running, SeqCst);
+    }
+
+    fn hear(&self, node: &str, slots: u32, ago: u64) {
+        let c = Capacity {
+            slots,
+            at: now_ms() - ago,
+            ..Default::default()
+        };
+        self.0.board.seen(node, Some(c));
+    }
+}
+
+#[test]
+fn the_sandboxes_of_the_node_keep_their_promises() {
+    sandboxes_contract(&Board(Sandboxes {
+        board: Arc::default(),
+        keeper: Arc::default(),
+        image_missing: Arc::default(),
+        running: Arc::default(),
+    }));
 }

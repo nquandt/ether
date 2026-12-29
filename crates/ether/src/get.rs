@@ -28,9 +28,9 @@ use tokio::sync::Mutex;
 use tower_http::services::ServeFile;
 
 use crate::app::App;
-use ether_config::updates::UpdateSettings;
 use ether_core::facts::Core;
 use ether_install::update::{source, stage};
+use ether_operations::updates::UpdateSettings;
 use ether_release::{Artifact, Manifest};
 
 /// After a failure the node does not ask its source again for this time.

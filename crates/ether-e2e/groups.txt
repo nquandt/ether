@@ -43,7 +43,7 @@ resume         ether-sandbox
 restore        ether-sandbox
 
 # The stores and their keys.
-storage
+storage        ether-operations
 sealed_store
 checkpoint_key
 
@@ -81,4 +81,11 @@ problems       ether-problems ether-models ether-connections ether-identity ethe
 # The program `ether` on a computer of a person, and where it comes from.
 local_session  ether-client ether-sandbox ether-git ether-install
 get            ether-install ether-release ether-client
-updates        ether-install ether-release
+updates        ether-operations ether-install ether-release
+
+# The operations of a real node: its certificate from the start to a renewal, the
+# services of a company, and the answer to `ether doctor`. The rest is in the
+# tests of ether-operations and of ether-install.
+certs          ether-operations ether-problems
+system         ether-operations ether-sign-in
+reach          ether-operations ether-install

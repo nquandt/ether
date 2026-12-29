@@ -1004,6 +1004,7 @@ async fn a_gateway_that_leads_has_the_routes_of_each_feature() {
         ("models", "DELETE", "/backends/none", "", 204, false),
         ("models", "GET", "/azure-models", "", 200, false),
         ("reach", "GET", "/reach?nonce=short", "", 400, false),
+        ("operations", "GET", "/nodes", "", 200, false),
         ("tools", "GET", "/cards", "", 200, false),
         ("tools", "POST", "/quick/none/keep", "", 404, true),
         (
@@ -1035,6 +1036,15 @@ async fn a_gateway_that_leads_has_the_routes_of_each_feature() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    // The documents of the issuer are at the root, of each kind of node.
+    for node in [&control, &gateway] {
+        let base = format!("http://{}", node.http());
+        for path in ["openid-configuration", "jwks.json"] {
+            let url = format!("{base}/.well-known/{path}");
+            let r = http.get(url).send().await.unwrap();
+            assert_eq!(r.headers()["content-type"], "application/json", "{path}");
+        }
+    }
     // A path that is no route is the page: the check above sees it.
     let r = http.get(format!("{}/none", ask.base)).send().await.unwrap();
     assert_eq!(r.text().await.unwrap(), "<!doctype html>");
@@ -1077,6 +1087,7 @@ async fn each_router_keeps_its_limit_of_a_body() {
         ("tools", "POST", "/cards/none", 2 * MB),
         ("typing", "POST", "/typing", 2 * MB),
         ("certs", "POST", "/certificates", 2 * MB),
+        ("operations", "POST", "/deployment/storage/test", 2 * MB),
         ("import", "POST", "/projects/none/import/work", 8 * MB),
     ];
     assert_eq!(speech, 64_000);

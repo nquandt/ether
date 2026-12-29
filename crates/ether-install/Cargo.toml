@@ -12,6 +12,7 @@ ether-config = { path = "../ether-config" }
 ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-mesh = { path = "../ether-mesh" }
+ether-operations = { path = "../ether-operations" }
 ether-os = { path = "../ether-os" }
 ether-sandbox = { path = "../ether-sandbox" }
 ether-supervisor = { path = "../ether-supervisor" }
@@ -26,11 +27,14 @@ serde_json.workspace = true
 sha2 = "0.11.3"
 time = { version = "0.3", features = ["formatting"] }
 tokio = { workspace = true, features = ["process", "fs"] }
-utoipa = "6"
 
 [dev-dependencies]
+axum = "0.8"
 ether-bucket = { path = "../ether-bucket" }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tempfile.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 
 [lints]
 workspace = true

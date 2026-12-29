@@ -13,14 +13,12 @@ ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-git = { path = "../ether-git" }
 ether-models = { path = "../ether-models" }
+ether-operations = { path = "../ether-operations" }
 ether-os = { path = "../ether-os" }
-ether-release = { path = "../ether-release", features = ["schema"] }
 ether-sandbox = { path = "../ether-sandbox" }
 ether-sign-in = { path = "../ether-sign-in" }
-semver = "1"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-utoipa = { version = "6", features = ["axum_extras"] }
 
 [dev-dependencies]
 axum = "0.8"

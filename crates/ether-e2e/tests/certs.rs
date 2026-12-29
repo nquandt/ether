@@ -1,13 +1,13 @@
-//! Node certificates that end soon (see `ether::certs`): the Inbox warns the
+//! Node certificates that end soon (see `ether_operations::certs`): the Inbox warns the
 //! owners, a certificate that the owner signs again goes to its node with no
 //! restart, and a node that was off past the end starts with the new one.
 
 use std::path::PathBuf;
 
 use ether::Node;
-use ether::certs;
 use ether_api::certs::NodeCert;
 use ether_mesh::{Cert, node_id};
+use ether_operations::certs;
 use ether_trust::{CertBody, DAY, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -134,7 +134,7 @@ fn end_day(node: &Node) -> u64 {
 }
 
 async fn cert_of(node: &Node, name: &str) -> NodeCert {
-    let all = certs::list(node.app(), &node.app().certs).await.unwrap();
+    let all = certs::list(&node.app().operations).await.unwrap();
     all.into_iter().find(|c| c.name == name).unwrap()
 }
 
@@ -217,9 +217,13 @@ async fn another_node_takes_its_renewed_certificate_also_after_the_end() {
     for name in ["a", "b"] {
         let c = cert_of(&a, name).await;
         let new = w.renewed(&c, 350);
-        assert!(certs::store(a.app(), &new).await.is_ok_and(|new| new));
+        assert!(
+            certs::store(&a.app().operations, &new)
+                .await
+                .is_ok_and(|new| new)
+        );
     }
-    certs::turn(b.app()).await;
+    certs::turn(&b.app().operations).await;
     assert_eq!(end_day(&b), 350 + 365);
     // Past the first end, the two still work together, with no restart.
     w.wall.advance(20 * DAY);
@@ -245,7 +249,11 @@ async fn an_ended_certificate_stops_the_start_until_the_owner_renews_it() {
     assert!(e.contains("the certificate expired"), "{e}");
 
     let new = w.renewed(&cert_of(&a, "b").await, 366);
-    assert!(certs::store(a.app(), &new).await.is_ok_and(|new| new));
+    assert!(
+        certs::store(&a.app().operations, &new)
+            .await
+            .is_ok_and(|new| new)
+    );
     let b = w.start("b").await.unwrap();
     assert_eq!(end_day(&b), 366 + 365);
     b.stop().await;
@@ -264,9 +272,9 @@ async fn a_removed_node_gets_no_new_certificate() {
     let gone = w.owner.remove("dep-1", &id, T0 + 340 * DAY);
     a.mesh().apply_removals(&[gone]).unwrap();
 
-    let all = certs::list(a.app(), &a.app().certs).await.unwrap();
+    let all = certs::list(&a.app().operations).await.unwrap();
     assert!(all.iter().all(|c| c.name != "b"), "{all:?}");
-    assert!(certs::store(a.app(), &new).await.is_err());
+    assert!(certs::store(&a.app().operations, &new).await.is_err());
     a.stop().await;
 }
 
@@ -286,7 +294,7 @@ async fn a_node_with_the_owner_key_renews_by_itself() {
 
     // Before the Inbox warns, for each node that answers.
     w.wall.advance(325 * DAY);
-    certs::renew_by_key(a.app()).await.unwrap();
+    certs::renew_by_key(&a.app().operations).await.unwrap();
     assert_eq!(end_day(&a), 325 + 365);
     let end = |c: NodeCert| (c.expires / 1000 - T0) / DAY;
     assert_eq!(end(cert_of(&a, "b").await), 325 + 365);

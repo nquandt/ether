@@ -11,15 +11,14 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::app::App;
+use crate::Operations;
 use ether_data::model::DEPLOYMENT;
-use ether_install::update::NodeUpdate;
 use ether_sandbox::sandbox::Capacity;
 
 /// The certificate of a service shows as a problem this long before its end.
 const CERT_WARN_MS: u64 = 30 * 86_400_000;
 
-use ether_config::config::ServiceKind;
+use crate::updates::{NodeUpdate, ServiceKind};
 
 /// One service of the deployment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -48,6 +47,8 @@ pub struct SandboxCounts {
 
 /// The store, as the service that answers sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+// The link is in the API document as it is, and `store_key` is in `ether`.
+#[allow(rustdoc::broken_intra_doc_links)]
 pub struct SystemStore {
     /// `folder`, `azure` or `s3`.
     pub kind: String,
@@ -71,7 +72,7 @@ pub struct SystemView {
 
 /// The state now. A service that is off holds the answer for
 /// [`ether_mesh::PEER_PING_LIMIT`].
-pub async fn view(app: &App) -> SystemView {
+pub async fn view(app: &Operations) -> SystemView {
     let mesh = app.spaces.mesh();
     let mut problems = Vec::new();
     let reports: Vec<NodeUpdate> = match app.spaces.list(DEPLOYMENT, None).await {
@@ -83,7 +84,7 @@ pub async fn view(app: &App) -> SystemView {
     };
     let mut services = vec![SystemService {
         name: app.node_name.clone(),
-        kind: Some(app.roles.into()),
+        kind: Some(app.service),
         version: Some(app.version.to_string()),
         online: true,
         cert_expires: Some(mesh.cert().expires * 1000),
@@ -105,10 +106,11 @@ pub async fn view(app: &App) -> SystemView {
         Some(ServiceKind::Gateway) => 2,
         None => 3,
     });
-    let now = ether_data::util::now_ms();
-    let gateways: Vec<Capacity> = crate::node::capacity_now(app)
+    let gateways: Vec<Capacity> = app
+        .sandboxes
+        .mine()
         .into_iter()
-        .chain(app.board.live(now).into_iter().map(|(_, c)| c))
+        .chain(app.sandboxes.others().into_iter().map(|(_, c)| c))
         .collect();
     let sandboxes = counts(&gateways);
     let health = app.spaces.health();
