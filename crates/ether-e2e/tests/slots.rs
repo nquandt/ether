@@ -105,6 +105,23 @@ async fn a_slot_is_free_again_after_a_run_that_worked_failed_or_was_stopped() {
     a.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slot_is_free_again_after_the_task_of_its_run_panics() {
+    let (w, mut creates) = world(4, true);
+    let a = one_slot(&w, "node-a").await;
+    w.group.panics_once.store(true, Ordering::SeqCst);
+    let p = post_run(&a, "run-slot-panic").await;
+    let g = &w.group;
+    until("panic in the task of the run", move || async move {
+        !g.panics_once.load(Ordering::SeqCst)
+    })
+    .await;
+    no_slot_taken(&a).await;
+    let next = other_thread(&a, &p, "run-slot-after-panic").await;
+    has_the_slot(&a, &mut creates, &next).await;
+    a.stop().await;
+}
+
 /// Why the run waits, as the leader of its space wrote it.
 async fn waits_for_a_slot(node: &Node, run: &str) {
     until("reason to wait", move || async move {

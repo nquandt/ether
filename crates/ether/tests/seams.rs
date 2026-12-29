@@ -9,6 +9,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, header};
 use ether::operations::Sandboxes;
+use ether::slots::Slot;
 use ether::threads::Terminals;
 use ether::tools::{Calls, Files};
 use ether_api::local::{Numbered, Order};
@@ -83,7 +84,7 @@ async fn the_refused_keys_of_the_node_keep_their_promises() {
 }
 
 /// The board of the dispatch, and the count of the runs.
-struct Board(Sandboxes);
+struct Board(Sandboxes, Mutex<Vec<Slot>>);
 
 impl SandboxesWorld for Board {
     fn sandboxes(&self) -> &dyn ether_operations::Sandboxes {
@@ -99,13 +100,9 @@ impl SandboxesWorld for Board {
     }
 
     fn run(&self, running: usize) {
-        let slots = &self.0.slots;
-        while slots.running() < running {
-            slots.take();
-        }
-        while slots.running() > running {
-            slots.give_back();
-        }
+        let mut runs = self.1.lock().unwrap();
+        runs.clear();
+        runs.extend((0..running).map(|_| self.0.slots.take("run-seams")));
     }
 
     fn hear(&self, node: &str, slots: u32, ago: u64) {
@@ -120,10 +117,11 @@ impl SandboxesWorld for Board {
 
 #[test]
 fn the_sandboxes_of_the_node_keep_their_promises() {
-    sandboxes_contract(&Board(Sandboxes {
+    let real = Sandboxes {
         slots: Arc::default(),
         keeper: Arc::default(),
-    }));
+    };
+    sandboxes_contract(&Board(real, Mutex::default()));
 }
 
 /// The files of a thread of the team, as a run saves them.

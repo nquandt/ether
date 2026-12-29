@@ -550,7 +550,7 @@ impl Runner {
             return;
         };
         let epoch = epoch.as_u64().unwrap_or(0);
-        self.app.slots.take();
+        let slot = self.app.slots.take(&r.id);
         let me = self.clone();
         let space = space.to_string();
         let stop = stop.clone();
@@ -560,7 +560,7 @@ impl Runner {
             job.adopt = adopt;
             let res = job.run().await;
             job.finish(res).await;
-            app.keeper.run_ended(&app, &job.run.runner_sandbox);
+            app.keeper.run_ended(slot, &job.run.runner_sandbox);
             // A free slot, for a helper or for a parent whose wait is over.
             if job.run.helper.is_some() || job.run.waits_on.is_some() {
                 app.wake_runs.notify_one();
