@@ -17,6 +17,7 @@ const files = [
 // The same table as `reads` in .nx/ether.mjs.
 const reads = {
   ether: /^(runner|services)\/|^web\/openapi\.json$/,
+  "ether-client": /^runner\//,
   "ether-sandbox": /^(runner|services|sandbox)\/|^deploy\/server\/Dockerfile$|^crates\/.*\.rs$/,
 };
 const all = /^(Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo\/.*|scripts\/clean-env\.sh)$/;

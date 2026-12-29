@@ -9,6 +9,7 @@ import { dirname, join, relative } from "node:path";
 // is missing here means a test that does not run.
 const reads = {
   ether: ["runner/**/*", "services/**/*", "web/openapi.json"],
+  "ether-client": ["runner/**/*"],
   "ether-sandbox": [
     "runner/**/*",
     "services/**/*",
