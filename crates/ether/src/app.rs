@@ -11,7 +11,7 @@ use ether_data::types::*;
 
 pub struct App {
     /// The facts of this node and its spaces; the features take this part.
-    pub core: Core,
+    pub core: Arc<Core>,
     /// See [`ether_config::config::NodeConfig::audit_days`].
     pub audit_days: u32,
     /// Sandbox slots on this node.

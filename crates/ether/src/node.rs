@@ -263,7 +263,7 @@ impl Node {
         }));
         let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let app = Arc::new(App {
-            core: ether_core::facts::Core {
+            core: Arc::new(ether_core::facts::Core {
                 spaces: spaces.clone(),
                 node_id: mesh.id().to_string(),
                 node_name: mesh.name().to_string(),
@@ -275,7 +275,7 @@ impl Node {
                 stopped: stopped.clone(),
                 deployment_id: mesh.cert().deployment.clone(),
                 company: entra.is_some(),
-            },
+            }),
             audit_days: cfg.audit_days,
             slots: cfg.slots,
             image_missing: cfg.sandbox_image_missing.into(),

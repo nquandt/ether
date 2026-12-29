@@ -14,7 +14,7 @@
 //! lets through, because an Azure DevOps token cannot be narrowed to one
 //! repository or branch and the route enforces that.
 //!
-//! Azure DevOps with Microsoft Entra ([`GitAuth::Entra`]):
+//! Azure DevOps with Microsoft Entra ([`ether_data::types::GitAuth::Entra`]):
 //!
 //! - An agent: its agent user's token, from [`ether_sign_in::agent_id`]. No Agent ID
 //!   set up: the run stops, "set up the agent".
@@ -28,7 +28,7 @@
 use ether_bucket::token::{REFRESH_BEFORE, Token};
 
 use crate::app::App;
-use ether_core::facts::refused;
+use ether_core::facts::{Core, refused};
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, Agent, GitConn, GitHost, MsAccount, Person, SandboxIdentity};
@@ -38,7 +38,7 @@ use ether_sign_in::entra_sign_in::RedeemError;
 /// Binds `acts_as` to `sandbox`, for the run `run` in `space`. A sandbox
 /// that is made again (a retry of the same lease epoch) keeps its binding;
 /// a binding to another identity is refused.
-pub async fn bind(app: &App, sandbox: &str, space: &str, run: &str, acts_as: &ActsAs) -> Res<()> {
+pub async fn bind(app: &Core, sandbox: &str, space: &str, run: &str, acts_as: &ActsAs) -> Res<()> {
     let b = SandboxIdentity {
         id: sandbox.into(),
         run: run.into(),
@@ -61,7 +61,13 @@ pub async fn bind(app: &App, sandbox: &str, space: &str, run: &str, acts_as: &Ac
 
 /// Binds a kept sandbox to the next run of its thread. Only within the same
 /// space and the same acting identity: a sandbox never changes who it is.
-pub async fn rebind(app: &App, sandbox: &str, space: &str, run: &str, acts_as: &ActsAs) -> Res<()> {
+pub async fn rebind(
+    app: &Core,
+    sandbox: &str,
+    space: &str,
+    run: &str,
+    acts_as: &ActsAs,
+) -> Res<()> {
     let old = app
         .spaces
         .get::<SandboxIdentity>(DEPLOYMENT, sandbox)
@@ -84,7 +90,7 @@ pub async fn rebind(app: &App, sandbox: &str, space: &str, run: &str, acts_as: &
 }
 
 /// Who `sandbox` acts as.
-pub async fn acting(app: &App, sandbox: &str) -> Res<ActsAs> {
+pub async fn acting(app: &Core, sandbox: &str) -> Res<ActsAs> {
     app.spaces
         .get::<SandboxIdentity>(DEPLOYMENT, sandbox)
         .await?
@@ -195,7 +201,7 @@ pub async fn entra_token(app: &App, acts_as: &ActsAs, scope: &str) -> Res<String
 pub const CONNECT_ACCOUNT: &str = "connect your Microsoft account: sign out and sign in again with Microsoft (Settings, My accounts), so that Ether can act as you on Azure DevOps";
 
 async fn person_token(
-    app: &App,
+    app: &Core,
     entra: &ether_sign_in::entra_sign_in::Entra,
     person: &str,
     scope: &str,
@@ -261,7 +267,7 @@ pub enum NoClaims {
 /// from their kept refresh token. The token is checked as at a sign-in, and
 /// must be of the same `subject`.
 pub async fn renewed_claims(
-    app: &App,
+    app: &Core,
     entra: &ether_sign_in::entra_sign_in::Entra,
     p: &Person,
     subject: &str,
@@ -329,7 +335,7 @@ pub async fn renewed_claims(
 /// Keeps `refresh_token` of `person`, sealed, and
 /// drops their cached tokens (a new sign-in).
 pub async fn store(
-    app: &App,
+    app: &Core,
     entra: &ether_sign_in::entra_sign_in::Entra,
     person: &Person,
     refresh_token: &str,
@@ -347,7 +353,7 @@ pub async fn store(
 /// Writes the sealed `refresh_token` of `person` to the deployment space
 /// (every node holds it; a member's own space may be held by no node).
 async fn keep(
-    app: &App,
+    app: &Core,
     entra: &ether_sign_in::entra_sign_in::Entra,
     person: &Person,
     refresh_token: &str,
@@ -370,7 +376,7 @@ async fn keep(
 
 /// Forgets the account that Entra refused, unless a sign-in stored a new
 /// refresh token in the meantime.
-async fn forget_refused(app: &App, person: &Person, refused: &MsAccount) -> Res<()> {
+async fn forget_refused(app: &Core, person: &Person, refused: &MsAccount) -> Res<()> {
     match app.spaces.get::<MsAccount>(DEPLOYMENT, &person.id).await? {
         Some(a) if a.sealed == refused.sealed => forget(app, person).await,
         _ => Ok(()),
@@ -390,7 +396,7 @@ pub async fn forget_all(app: &App, person: &Person) -> Res<()> {
 }
 
 /// Forgets the Microsoft account of `person`.
-pub async fn forget(app: &App, person: &Person) -> Res<()> {
+pub async fn forget(app: &Core, person: &Person) -> Res<()> {
     use ether_data::model::Obj;
     if app
         .spaces

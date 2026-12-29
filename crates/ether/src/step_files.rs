@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::aead::{Aad, NONCE_LEN, Nonce};
 use data_encoding::BASE64;
+use ether_core::facts::Core;
 use ether_core::seal::{SEALED, aead, is_clear, is_ref};
 use ether_lease::{Cond, ObjectStore, StoreError};
 use futures_util::StreamExt;
@@ -295,7 +296,7 @@ impl Scope {
 
 /// Stores a piece that is not sealed for its owner: sealed with the key of
 /// its space where the store is sealed.
-async fn store_plain(app: &App, space: &str, at: &str, data: &[u8]) -> Result<(), String> {
+async fn store_plain(app: &Core, space: &str, at: &str, data: &[u8]) -> Result<(), String> {
     if let Some(why) = app.spaces.locked() {
         return Err(why.to_string());
     }
@@ -321,7 +322,7 @@ async fn store_plain(app: &App, space: &str, at: &str, data: &[u8]) -> Result<()
 /// sealed with the space's key, or the clear one from before; None if it is
 /// not there. The clear one may get its seal between the two reads, so the
 /// sealed one is read once more.
-async fn read_plain(app: &App, space: &str, at: &str) -> Result<Option<Vec<u8>>, String> {
+async fn read_plain(app: &Core, space: &str, at: &str) -> Result<Option<Vec<u8>>, String> {
     let bucket = app.spaces.bucket();
     let sealed = format!("{at}{SEALED}");
     let sealer = app.spaces.sealer(space);
@@ -355,7 +356,7 @@ fn out_prefix(space: &str, thread: &str) -> Option<String> {
 /// Stores the bytes of a file that a run saved: the refs of its pieces. If
 /// one piece fails, none stays.
 pub(crate) async fn save_out(
-    app: &App,
+    app: &Core,
     space: &str,
     thread: &str,
     data: &[u8],
@@ -377,7 +378,7 @@ pub(crate) async fn save_out(
 
 /// The bytes of a file that a run saved; None if a piece is gone.
 pub(crate) async fn read_out(
-    app: &App,
+    app: &Core,
     space: &str,
     thread: &str,
     refs: &[String],
@@ -398,7 +399,7 @@ pub(crate) async fn read_out(
 
 /// Removes the pieces of a file that a run saved. What fails stays until
 /// the thread goes.
-pub(crate) async fn drop_out(app: &App, space: &str, thread: &str, refs: Vec<String>) {
+pub(crate) async fn drop_out(app: &Core, space: &str, thread: &str, refs: Vec<String>) {
     if let Some(prefix) = out_prefix(space, thread) {
         delete(app, &prefix, refs).await;
     }
@@ -671,7 +672,7 @@ pub fn change_of(state: &Value, key: &str) -> bool {
     state["files"]["change"] != json!(false) && !finished_of(state).iter().any(|k| k == key)
 }
 
-async fn delete(app: &App, prefix: &str, refs: impl IntoIterator<Item = String>) {
+async fn delete(app: &Core, prefix: &str, refs: impl IntoIterator<Item = String>) {
     let bucket = app.spaces.bucket();
     let bucket = &bucket;
     let sealing = app.spaces.sealing_on();
@@ -781,7 +782,7 @@ pub async fn sweep(app: &App, scope: &Scope, run: &str, epoch: u64, state: &Valu
 /// Removes every piece of a thread, when the thread is deleted. A store
 /// credential with no right to delete does not hold the thread: its pieces
 /// stay in the bucket, and the log says so.
-pub async fn forget(app: &App, space: &str, thread: &str) -> Res<()> {
+pub async fn forget(app: &Core, space: &str, thread: &str) -> Res<()> {
     let Some(prefix) = prefix(space, thread) else {
         return Ok(());
     };

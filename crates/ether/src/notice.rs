@@ -10,8 +10,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::app::App;
 use crate::outbox::OPEN_PR;
+use ether_core::facts::Core;
 use ether_core::spaces::Res;
 use ether_data::model::Query;
 use ether_data::tool_types::ToolCard;
@@ -121,7 +121,7 @@ pub enum Fate {
 /// Looks at a notice when it is due. `person` is the one that it is for, and
 /// sees the space.
 pub async fn look(
-    app: &App,
+    app: &Core,
     space: &str,
     n: &Notice,
     person: &Person,
@@ -226,7 +226,7 @@ fn quiet(l: &LocalSession) -> bool {
 
 /// Why the end of the run `id` is no news now, if that is so.
 async fn ended(
-    app: &App,
+    app: &Core,
     space: &str,
     n: &Notice,
     t: &Thread,
@@ -288,7 +288,7 @@ fn asks_at_end(c: &ToolCard, n: &Notice) -> bool {
 }
 
 /// Whether the person wrote in the thread after the notice.
-async fn wrote_since(app: &App, space: &str, n: &Notice) -> Res<bool> {
+async fn wrote_since(app: &Core, space: &str, n: &Notice) -> Res<bool> {
     let q = Query::List {
         kind: "message".into(),
         parent: Some(n.thread.clone()),
@@ -302,7 +302,7 @@ async fn wrote_since(app: &App, space: &str, n: &Notice) -> Res<bool> {
         .any(|m| m.author == AuthorKind::Person && m.author_id == n.person))
 }
 
-async fn newest_messages(app: &App, space: &str, thread: &str) -> Res<Vec<Message>> {
+async fn newest_messages(app: &Core, space: &str, thread: &str) -> Res<Vec<Message>> {
     let q = Query::List {
         kind: "message".into(),
         parent: Some(thread.into()),

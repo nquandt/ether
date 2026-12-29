@@ -332,7 +332,7 @@ pub fn with_cwd(session: &str, cwd: &str) -> String {
 /// for helpers (see `ether::helpers`).
 const WAITING: [&str; 2] = ["ask_person", ether_data::parts::WAIT];
 
-/// A saved session that waits on a call of one of [`WAITING`], with `answer`
+/// A saved session that waits on a call of one of `WAITING`, with `answer`
 /// added as the result of that call. The call is in the last model message;
 /// after it can be the results of its other calls. None when the session does
 /// not end so.

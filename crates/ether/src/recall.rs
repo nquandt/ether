@@ -18,7 +18,7 @@
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::app::App;
+use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::model::Query;
 use ether_data::types::{Person, Project};
@@ -145,7 +145,7 @@ pub struct Reach {
 
 impl Reach {
     /// All that `person` reads now, archived projects included.
-    pub async fn of(app: &App, person: &Person) -> Result<Reach, SpaceError> {
+    pub async fn of(app: &Core, person: &Person) -> Result<Reach, SpaceError> {
         let projects = match app.deployment().await? {
             Some(d) => app
                 .spaces
@@ -166,12 +166,12 @@ impl Reach {
 /// Searches every space that `person` reads now: their own space, and in
 /// the team space the projects that they are a member of, archived ones
 /// included. A person who left a project finds nothing of it.
-pub async fn search(app: &App, person: &Person, f: &Filter) -> Result<SearchResult, RecallError> {
+pub async fn search(app: &Core, person: &Person, f: &Filter) -> Result<SearchResult, RecallError> {
     search_in(app, &Reach::of(app, person).await?, f).await
 }
 
 /// [`search`] within `reach`, and nothing else.
-pub async fn search_in(app: &App, reach: &Reach, f: &Filter) -> Result<SearchResult, RecallError> {
+pub async fn search_in(app: &Core, reach: &Reach, f: &Filter) -> Result<SearchResult, RecallError> {
     let expr = match_expr(&f.q).ok_or_else(|| RecallError::Bad("type a word to search".into()))?;
     if let (Some(a), Some(b)) = (f.from, f.to)
         && a >= b
@@ -354,7 +354,7 @@ pub fn as_text(r: &SearchResult) -> String {
 /// decisions and messages. The same rule as [`search`]: the person's own
 /// space, or a thread of a project that they are a member of now.
 pub async fn read_thread(
-    app: &App,
+    app: &Core,
     person: &Person,
     space: &str,
     id: &str,
@@ -365,7 +365,7 @@ pub async fn read_thread(
 
 /// [`read_thread`] within `reach`, and nothing else.
 pub async fn read_thread_in(
-    app: &App,
+    app: &Core,
     reach: &Reach,
     space: &str,
     id: &str,

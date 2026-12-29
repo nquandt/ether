@@ -36,11 +36,12 @@ use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
 use crate::app::App;
+use ether_core::facts::Core;
 use ether_core::spaces::FORWARD_LIMIT;
 use ether_data::model::DEPLOYMENT;
 
 /// The capability of a node that takes whole requests with the person's
-/// proof (see [`Envelope::proof`]).
+/// proof (see `Envelope::proof`).
 pub const CAP_PROOF: &str = "proof/1";
 
 /// The proof of the person, on a request that came from another node: the
@@ -330,7 +331,7 @@ const ROUTE_TRIES: u32 = 3;
 /// answer just now.
 /// `needs` is one more capability that the request needs (see [`needs`]).
 async fn whole_leader(
-    app: &App,
+    app: &Core,
     space: &str,
     needs: Option<&str>,
 ) -> Option<Result<EndpointId, Response>> {
@@ -435,7 +436,7 @@ const HINT: &str = "/typing";
 
 /// Passes the hint of a person ([`crate::typing`]) to `node`, which can start
 /// a sandbox. Nobody hears of a failure: an older node knows no such path.
-pub async fn tell(app: Arc<App>, node: String, body: Vec<u8>, proof: String) {
+pub async fn tell(app: Arc<Core>, node: String, body: Vec<u8>, proof: String) {
     let Ok(id) = node.parse::<EndpointId>() else {
         return;
     };
@@ -455,7 +456,7 @@ pub async fn tell(app: Arc<App>, node: String, body: Vec<u8>, proof: String) {
 }
 
 /// The node `node`, if it answers and says that it has `cap`.
-async fn node_with(app: &App, node: &str, cap: &str) -> Option<EndpointId> {
+async fn node_with(app: &Core, node: &str, cap: &str) -> Option<EndpointId> {
     let id = node.parse::<EndpointId>().ok()?;
     if !app.spaces.know(id).await {
         return None;
@@ -468,14 +469,14 @@ async fn node_with(app: &App, node: &str, cap: &str) -> Option<EndpointId> {
     caps.iter().any(|c| c == cap).then_some(id)
 }
 
-pub async fn can(app: &App, node: &str, cap: &str) -> bool {
+pub async fn can(app: &Core, node: &str, cap: &str) -> bool {
     node_with(app, node, cap).await.is_some()
 }
 
 /// Sends one request to `node`, which need not lead the deployment space
 /// ([`crate::speech`]). Its answer, or why there is none.
 async fn send_to(
-    app: &App,
+    app: &Core,
     node: &str,
     env: &Envelope,
     again: bool,
@@ -498,7 +499,7 @@ async fn send_to(
 
 /// Asks `node` for a JSON object, as the person of `proof`.
 pub async fn ask<T: serde::de::DeserializeOwned>(
-    app: &App,
+    app: &Core,
     node: &str,
     method: Method,
     uri: &str,
@@ -523,7 +524,7 @@ pub async fn ask<T: serde::de::DeserializeOwned>(
 }
 
 /// Passes the request of a dictation to `node`, which has the engine.
-async fn to_node(app: &App, node: &str, req: Request) -> Response {
+async fn to_node(app: &Core, node: &str, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let body = match axum::body::to_bytes(body, crate::speech::MAX_PART).await {
         Ok(b) => b,

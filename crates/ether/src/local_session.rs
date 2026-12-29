@@ -47,6 +47,7 @@ use crate::gateway;
 use crate::helpers;
 use crate::notice::Notice;
 use crate::tools::registry::{self, Who};
+use ether_core::facts::Core;
 use ether_data::model::{Cmd, DEPLOYMENT, Obj};
 use ether_data::types::{
     ActsAs, AuthorKind, Backend, GatewayCall, LocalQuestion, LocalSession, Message, Mode, Person,
@@ -135,7 +136,7 @@ pub(crate) fn own_space(p: &Person, space: &str) -> Result<(), Fail> {
 
 /// The local session `id` of `p`, if `conn` is its newest connection.
 async fn mine(
-    app: &App,
+    app: &Core,
     p: &Person,
     space: &str,
     id: &str,
@@ -154,7 +155,7 @@ async fn mine(
 
 /// The local session `id` of `p`.
 async fn session(
-    app: &App,
+    app: &Core,
     p: &Person,
     space: &str,
     id: &str,
@@ -755,7 +756,7 @@ pub(crate) fn stream(rx: mpsc::Receiver<Result<Bytes, std::io::Error>>) -> Resul
 }
 
 /// Puts the model calls since the last time in the books of the run.
-async fn book(app: &App, space: &str, thread: &str, run: &str) -> Result<(), Fail> {
+async fn book(app: &Core, space: &str, thread: &str, run: &str) -> Result<(), Fail> {
     let token = TOKENS
         .lock()
         .expect("lock")
@@ -809,7 +810,7 @@ fn named_model(headers: &HeaderMap) -> Option<(String, String)> {
 /// The run gets the model that the person changed to, and the next token its
 /// route.
 async fn change_model(
-    app: &Arc<App>,
+    app: &Core,
     p: &Person,
     space: &str,
     thread: &Thread,

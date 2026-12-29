@@ -6,6 +6,7 @@ use super::access::Caller;
 use super::{No, Out, input, no};
 use crate::app::App;
 use crate::recall;
+use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::model::{DEPLOYMENT, Query};
 use ether_data::tool_types::*;
@@ -104,7 +105,7 @@ pub async fn run(app: &App, c: &Caller, name: &str, args: &Value) -> Out<Value> 
     })
 }
 
-async fn agents(app: &App, c: &Caller) -> Out<Vec<Agent>> {
+async fn agents(app: &Core, c: &Caller) -> Out<Vec<Agent>> {
     Ok(app.spaces.list::<Agent>(&c.team, None).await?)
 }
 
@@ -137,7 +138,7 @@ fn project(p: &Project, agents: &[Agent]) -> ProjectBrief {
     }
 }
 
-async fn project_detail(app: &App, c: &Caller, p: &Project) -> Out<ProjectDetail> {
+async fn project_detail(app: &Core, c: &Caller, p: &Project) -> Out<ProjectDetail> {
     let agents = agents(app, c).await?;
     let people = app.spaces.list::<Person>(DEPLOYMENT, None).await?;
     let items = app.spaces.list::<WorkItem>(&c.team, Some(&p.id)).await?;
@@ -177,7 +178,7 @@ fn work(i: &WorkItem, p: &Project) -> WorkBrief {
     }
 }
 
-async fn work_list(app: &App, c: &Caller, i: &WorkListIn) -> Out<WorkList> {
+async fn work_list(app: &Core, c: &Caller, i: &WorkListIn) -> Out<WorkList> {
     let state = i.state.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if let Some(s) = state
         && !["todo", "doing", "review", "done"].contains(&s)
@@ -224,7 +225,7 @@ fn thread(c: &Caller, t: &Thread) -> ThreadBrief {
 
 /// The newest threads that the run may see, of `only` or of all its projects
 /// and the person's own space. Quick chats are not in it.
-async fn threads(app: &App, c: &Caller, only: Option<&Project>) -> Out<Vec<Thread>> {
+async fn threads(app: &Core, c: &Caller, only: Option<&Project>) -> Out<Vec<Thread>> {
     let q = || Query::List {
         kind: "thread".into(),
         parent: None,
@@ -250,7 +251,7 @@ async fn threads(app: &App, c: &Caller, only: Option<&Project>) -> Out<Vec<Threa
     Ok(out)
 }
 
-async fn thread_list(app: &App, c: &Caller, i: &ThreadListIn) -> Out<ThreadList> {
+async fn thread_list(app: &Core, c: &Caller, i: &ThreadListIn) -> Out<ThreadList> {
     let named = i.project.as_deref().filter(|p| !p.trim().is_empty());
     let only = named.map(|p| c.project(Some(p))).transpose()?;
     let mut list = threads(app, c, only).await?;
@@ -263,7 +264,7 @@ async fn thread_list(app: &App, c: &Caller, i: &ThreadListIn) -> Out<ThreadList>
     })
 }
 
-async fn status(app: &App, c: &Caller, t: &Thread) -> Out<RunStatus> {
+async fn status(app: &Core, c: &Caller, t: &Thread) -> Out<RunStatus> {
     let run = match &t.run {
         Some(r) => app.spaces.get::<Run>(&t.space, r).await?,
         None => None,

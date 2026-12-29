@@ -1,7 +1,7 @@
 //! The pinned microsandbox release for a system-scope install.
 //!
 //! The hashes are the SHA-256 lines of `checksums.sha256` in the official
-//! release v0.8.7 (https://github.com/superradcompany/microsandbox/releases/tag/v0.8.7).
+//! release v0.8.7 (<https://github.com/superradcompany/microsandbox/releases/tag/v0.8.7>).
 //! The installer downloads the bundle for this computer, checks it against
 //! the pinned hash (not against a checksums file it downloads), unpacks it
 //! with `tar` and puts the files where microsandbox's own installer does:

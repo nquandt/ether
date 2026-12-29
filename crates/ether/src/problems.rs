@@ -27,6 +27,7 @@ use serde_json::json;
 use tokio::sync::watch;
 
 use crate::app::App;
+use ether_core::facts::Core;
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{
@@ -199,7 +200,7 @@ struct Problem {
 }
 
 /// The credential of `subject` was refused, and it is still the same one.
-async fn faulty(app: &App, faults: &[Fault], subject: &str) -> Res<bool> {
+async fn faulty(app: &Core, faults: &[Fault], subject: &str) -> Res<bool> {
     let Some(f) = faults.iter().find(|f| f.id == subject) else {
         return Ok(false);
     };
@@ -210,7 +211,7 @@ async fn faulty(app: &App, faults: &[Fault], subject: &str) -> Res<bool> {
 /// The connection whose refused credential `new` replaces: the same account
 /// of the same person on the same host. The caller keeps its ID, so the
 /// problem closes and nothing points to a dead connection.
-pub async fn replaced_git(app: &App, new: &GitConn) -> Res<Option<String>> {
+pub async fn replaced_git(app: &Core, new: &GitConn) -> Res<Option<String>> {
     let faults = app.spaces.list::<Fault>(DEPLOYMENT, None).await?;
     for c in app.spaces.list::<GitConn>(DEPLOYMENT, None).await? {
         let same = (c.host, c.auth, &c.login, &c.org, &c.person, &c.app_id)
@@ -232,7 +233,7 @@ pub async fn replaced_git(app: &App, new: &GitConn) -> Res<Option<String>> {
 /// The model whose refused key `new` replaces: the same service and person,
 /// and the same name if several were refused. The caller keeps its ID, so
 /// the agents and threads that use it go on.
-pub async fn replaced_backend(app: &App, new: &Backend) -> Res<Option<Backend>> {
+pub async fn replaced_backend(app: &Core, new: &Backend) -> Res<Option<Backend>> {
     let faults = app.spaces.list::<Fault>(DEPLOYMENT, None).await?;
     let mut refused = Vec::new();
     for b in app.spaces.list::<Backend>(DEPLOYMENT, None).await? {
@@ -445,7 +446,7 @@ fn problem_id(p: &Problem) -> String {
 }
 
 /// Closes an item that no person closed.
-async fn close(app: &App, space: &str, id: &str, now: u64) -> Res<()> {
+async fn close(app: &Core, space: &str, id: &str, now: u64) -> Res<()> {
     match app.spaces.get::<InboxItem>(space, id).await? {
         Some(i) if i.resolved.is_none() => {
             app.spaces

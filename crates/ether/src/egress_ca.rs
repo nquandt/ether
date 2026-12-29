@@ -19,6 +19,7 @@
 //!   (from an hour back, for clock skew), and kept in memory until an hour
 //!   before they run out.
 
+use ether_core::facts::Core;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -212,7 +213,7 @@ fn pem_der(pem: &str) -> Option<Vec<u8>> {
 /// The deployment's CA: from Key Vault if the node has one and the secret is
 /// there, else the deployment secret, made once at the first call.
 pub async fn load(
-    app: &crate::app::App,
+    app: &Core,
     deployment: &str,
     vault: Option<&dyn ether_sign_in::key_vault::SecretStore>,
 ) -> Result<DeploymentCa, String> {

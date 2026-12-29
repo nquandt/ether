@@ -21,6 +21,7 @@ use crate::api::{Fail, Me, R, bad, not_found, readable_project, writable};
 use crate::app::App;
 use crate::files::{self, SavedFile, ThreadFile};
 use ether_api::setup::ApiError;
+use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::model::{Cmd, insert_cmd, patch_cmd, put_cmd};
 use ether_data::parts::ToolLine;
@@ -31,7 +32,7 @@ use ether_data::util::{key_id, now_ms};
 
 /// The capability of a node that knows these paths.
 pub const CAP_IMPORT: &str = "import/1";
-/// The largest file: with base64 it must go through [`MAX_BODY`].
+/// The largest file: with base64 it must go through `MAX_BODY`.
 pub const MAX_FILE: usize = 5 << 20;
 /// A request may go on to the leader, which takes no more.
 const MAX_BODY: usize = 8 << 20;
@@ -127,7 +128,7 @@ fn thread_id(project: &str, source: &str) -> String {
 }
 
 /// The project, if `p` may write in it.
-async fn target(app: &App, p: &Person, id: &str) -> Result<(String, Project), Fail> {
+async fn target(app: &Core, p: &Person, id: &str) -> Result<(String, Project), Fail> {
     let (t, pr) = readable_project(app, p, id).await?;
     writable(&pr)?;
     Ok((t, pr))

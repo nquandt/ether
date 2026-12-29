@@ -2,8 +2,8 @@
 
 use super::registry::Who;
 use super::{Out, no};
-use crate::app::App;
 use crate::recall::Reach;
+use ether_core::facts::Core;
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, Agent, Person, Project, Run, Thread, WorkItem};
 
@@ -37,7 +37,7 @@ pub enum Actor {
 
 /// Reads the run and who it is. The scope comes only from what the node
 /// keeps: the run, its thread, the person, the agent and the projects.
-pub async fn caller(app: &App, space: &str, run: &str) -> Out<Caller> {
+pub async fn caller(app: &Core, space: &str, run: &str) -> Out<Caller> {
     let gone = || no("this run is gone");
     let run: Run = app.spaces.get(space, run).await?.ok_or_else(gone)?;
     let team = match app.deployment().await? {
@@ -199,7 +199,7 @@ impl Caller {
     }
 
     /// The work item that the call names, by key or ID.
-    pub async fn item(&self, app: &App, name: &str) -> Out<(WorkItem, &Project)> {
+    pub async fn item(&self, app: &Core, name: &str) -> Out<(WorkItem, &Project)> {
         let name = name.trim();
         let none = || no("no such work item that this run can see");
         if let Some(i) = app.spaces.get::<WorkItem>(&self.team, name).await? {
@@ -243,7 +243,7 @@ impl Caller {
 
     /// The thread that the call names. A thread of another space or project
     /// gives the same answer as one that does not exist.
-    pub async fn thread(&self, app: &App, i: &ether_data::tool_types::ThreadIn) -> Out<Thread> {
+    pub async fn thread(&self, app: &Core, i: &ether_data::tool_types::ThreadIn) -> Out<Thread> {
         let id = i.thread.trim();
         let mut spaces: Vec<&str> = self.reach.own.as_deref().into_iter().collect();
         spaces.push(&self.team);

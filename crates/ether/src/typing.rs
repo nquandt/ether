@@ -1,7 +1,7 @@
 //! `POST /typing`: the web app says once that a person begins to write a
 //! message. The node then starts the sandbox of a new chat, or wakes the
 //! suspended one of the thread, with no rights (see
-//! [`crate::runner::waiting`] and [`crate::kept`]). Nothing waits for the
+//! `crate::runner::waiting` and [`crate::kept`]). Nothing waits for the
 //! answer, and a node that does nothing is as good.
 
 use std::sync::Arc;
@@ -20,6 +20,7 @@ use crate::app::App;
 use crate::forward::ForwardedFor;
 use crate::kept;
 use ether_api::setup::ApiError;
+use ether_core::facts::Core;
 use ether_data::types::{Person, Project, Run, Thread, ThreadRepo, ThreadState};
 
 /// Where the person writes: in a thread, or the first message of a new one.
@@ -97,7 +98,7 @@ async fn typing(
         if forwarded.is_none() {
             let proof = api::session_token(&CookieJar::from_headers(&headers)).unwrap_or_default();
             let body = serde_json::to_vec(&b).unwrap_or_default();
-            tokio::spawn(crate::forward::tell(app, node, body, proof));
+            tokio::spawn(crate::forward::tell(app.core.clone(), node, body, proof));
         }
         return done;
     }
@@ -126,7 +127,7 @@ async fn typing(
 
 /// The thread as the first message would make it, with no ID.
 fn new_thread(
-    app: &App,
+    app: &Core,
     p: &Person,
     space: String,
     project: &Option<Project>,
@@ -182,7 +183,7 @@ fn best_node(app: &App, project: Option<&Project>) -> Option<String> {
 
 /// The person writes here now: what waits for them on other nodes ends.
 /// Those delete the sandbox once its record is gone.
-async fn end_elsewhere(app: &App, p: &Person) {
+async fn end_elsewhere(app: &Core, p: &Person) {
     let mut spaces = vec![p.space.clone()];
     if let Ok(Some(d)) = app.deployment().await
         && d.team_space != p.space

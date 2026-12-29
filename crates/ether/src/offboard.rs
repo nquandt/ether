@@ -22,6 +22,7 @@ use serde_json::json;
 use utoipa::ToSchema;
 
 use crate::app::App;
+use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{CHANGED, Cmd, DEPLOYMENT, Obj};
 use ether_data::types::{
@@ -97,7 +98,7 @@ fn last_owner(people: &[Person], id: &str) -> bool {
 }
 
 /// What the removal of `person` would do now.
-pub async fn plan(app: &App, person: &str) -> Result<RemovalPlan, No> {
+pub async fn plan(app: &Core, person: &str) -> Result<RemovalPlan, No> {
     let people = app.spaces.every::<Person>(DEPLOYMENT, None).await?;
     let p = people.iter().find(|p| p.id == person).ok_or(No::NotFound)?;
     let has = Has::read(app, p).await?;
@@ -155,7 +156,7 @@ pub async fn plan(app: &App, person: &str) -> Result<RemovalPlan, No> {
 
 /// A node may hold the person's own space. If they let none do it, no run is
 /// in it, and there is no leader to ask.
-fn has_space(app: &App, p: &Person) -> bool {
+fn has_space(app: &Core, p: &Person) -> bool {
     app.company() || p.space_nodes.as_ref().is_none_or(|l| !l.is_empty())
 }
 
@@ -163,7 +164,7 @@ fn acts_as(p: &Project, person: &str) -> bool {
     matches!(&p.acts_as, ActsAs::Owner { person: x } if x == person)
 }
 
-async fn team(app: &App) -> Res<String> {
+async fn team(app: &Core) -> Res<String> {
     Ok(app
         .deployment()
         .await?
@@ -277,7 +278,7 @@ fn waits(p: &Person) -> bool {
 }
 
 /// An error if an owner removed `person`: Ether keeps no new account of them.
-pub async fn still_here(app: &App, person: &str) -> Result<(), String> {
+pub async fn still_here(app: &Core, person: &str) -> Result<(), String> {
     match read(app, person).await {
         Ok(Some(p)) if p.removed => Err("this person has no access to this Ether any more".into()),
         Ok(_) => Ok(()),
@@ -285,7 +286,7 @@ pub async fn still_here(app: &App, person: &str) -> Result<(), String> {
     }
 }
 
-async fn read(app: &App, person: &str) -> Res<Option<Person>> {
+async fn read(app: &Core, person: &str) -> Res<Option<Person>> {
     app.spaces.get::<Person>(DEPLOYMENT, person).await
 }
 
@@ -363,7 +364,7 @@ struct Has {
 }
 
 impl Has {
-    async fn read(app: &App, p: &Person) -> Res<Has> {
+    async fn read(app: &Core, p: &Person) -> Res<Has> {
         let mine = |x: &Option<String>| x.as_deref() == Some(p.id.as_str());
         Ok(Has {
             sessions: app
@@ -423,7 +424,7 @@ fn delete<T: Obj>(id: &str) -> Cmd {
 }
 
 /// All of `cmds` in one write. True if there was nothing to do.
-async fn all(app: &App, cmds: Vec<Cmd>) -> Res<bool> {
+async fn all(app: &Core, cmds: Vec<Cmd>) -> Res<bool> {
     if cmds.is_empty() {
         return Ok(true);
     }
@@ -435,7 +436,7 @@ async fn all(app: &App, cmds: Vec<Cmd>) -> Res<bool> {
 }
 
 /// Ends the sessions of the person and the sign-ins that wait.
-async fn end_sign_ins(app: &App, p: &Person) -> Res<bool> {
+async fn end_sign_ins(app: &Core, p: &Person) -> Res<bool> {
     let has = Has::read(app, p).await?;
     let cmds = has
         .sessions
@@ -470,7 +471,7 @@ async fn drop_accounts(app: &App, p: &Person) -> Res<bool> {
 
 /// The runs of `space` that work, wait or queue for the person: those that
 /// act as them, and those in a thread that they started.
-async fn active_runs(app: &App, space: &str, p: &Person) -> Res<Vec<Run>> {
+async fn active_runs(app: &Core, space: &str, p: &Person) -> Res<Vec<Run>> {
     let mut out = Vec::new();
     for r in app.spaces.every::<Run>(space, None).await? {
         if !r.state.active() || crate::seed::is_seed(&r.id) {
@@ -508,7 +509,7 @@ async fn stop_runs(app: &App, space: &str, p: &Person) -> Res<bool> {
 
 /// Takes the person out of all projects. A project keeps at least one
 /// member: where they are the only one, the owner who removed them comes in.
-async fn leave_projects(app: &App, team: &str, p: &Person) -> Res<bool> {
+async fn leave_projects(app: &Core, team: &str, p: &Person) -> Res<bool> {
     let mut clean = true;
     for pr in app.spaces.every::<Project>(team, None).await? {
         crate::directory::close(app, team, &pr.id, &p.id, false).await?;

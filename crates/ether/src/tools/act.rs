@@ -15,7 +15,7 @@ use super::access::{Actor, Caller};
 use super::registry::Who;
 use super::{No, Out, input, no};
 use crate::api;
-use crate::app::App;
+use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::model::DEPLOYMENT;
 use ether_data::tool_types::*;
@@ -138,7 +138,7 @@ fn open(p: &Project) -> Out<&Project> {
 
 /// Who reads what goes into the project: a line for the card, and whether it
 /// is only `me`.
-async fn readers(app: &App, p: &Project, me: Option<&Person>) -> Out<(CardLine, bool)> {
+async fn readers(app: &Core, p: &Project, me: Option<&Person>) -> Out<(CardLine, bool)> {
     let people = app.spaces.list::<Person>(DEPLOYMENT, None).await?;
     let names: Vec<String> = people
         .iter()
@@ -200,7 +200,7 @@ fn agent_for(p: &Project, agents: &[Agent], asked: Option<&str>) -> Out<(Option<
 }
 
 /// Reads the input of the write `name` and checks it. Writes nothing.
-pub async fn plan(app: &App, c: &Caller, name: &str, args: &Value) -> Out<Plan> {
+pub async fn plan(app: &Core, c: &Caller, name: &str, args: &Value) -> Out<Plan> {
     let me = match c.who {
         Who::Project | Who::Helper => None,
         _ => Some(c.person()?),
@@ -428,7 +428,7 @@ pub async fn plan(app: &App, c: &Caller, name: &str, args: &Value) -> Out<Plan> 
 
 /// A hand-over: always with a card, whoever asks for it.
 pub async fn handover(
-    app: &App,
+    app: &Core,
     team: &str,
     p: &Project,
     agent: Option<&str>,
@@ -500,7 +500,7 @@ impl Did {
 
 /// Does the write, once for each `key`. The permission check is the one of
 /// the API route, on what the node knows now.
-pub async fn run(app: &App, who: &Actor, a: &Action, key: &str) -> Out<Did> {
+pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
     // Only a person, by a card, does more than the small writes.
     let person = match who {
         Actor::Person(p) => Some(p),
@@ -677,7 +677,7 @@ pub fn item_link(i: &WorkItem) -> String {
 }
 
 /// The project of a small write: read again, with the check for who does it.
-async fn writable_project(app: &App, who: &Actor, id: &str) -> Out<(String, Project)> {
+async fn writable_project(app: &Core, who: &Actor, id: &str) -> Out<(String, Project)> {
     let (team, p) = match who {
         Actor::Person(p) => api::readable_project(app, p, id).await?,
         Actor::Run {
@@ -702,7 +702,7 @@ async fn writable_project(app: &App, who: &Actor, id: &str) -> Out<(String, Proj
 
 /// Adds the comment with the ID `id` to the work item, once.
 pub async fn comment(
-    app: &App,
+    app: &Core,
     team: &str,
     item: &WorkItem,
     who: &Actor,
@@ -755,7 +755,7 @@ pub async fn comment(
 /// text that they approved. It has no link to the thread that it came from:
 /// that one is private.
 async fn start(
-    app: &App,
+    app: &Core,
     p: &Person,
     project: &str,
     agent: Option<&str>,
@@ -845,7 +845,7 @@ async fn start(
 }
 
 /// Puts the line about a write in the thread, once.
-pub async fn say(app: &App, space: &str, thread: &str, key: &str, d: &Did) -> Out<()> {
+pub async fn say(app: &Core, space: &str, thread: &str, key: &str, d: &Did) -> Out<()> {
     let body = match d.more.is_empty() {
         true => d.line.clone(),
         false => format!("{}\n\n{}", d.line, d.more),

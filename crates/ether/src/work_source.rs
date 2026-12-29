@@ -41,6 +41,7 @@ use crate::api::{Fail, Me, R, S, bad, forbidden, readable_project, writable};
 use crate::app::App;
 use crate::triggers::{GitHosts, Source, assigned, thread_id};
 use ether_api::setup::ApiError;
+use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{Cmd, NewEffect, insert_cmd, patch_cmd};
 use ether_data::tool_types::WorkComment;
@@ -246,7 +247,7 @@ fn change(have: &WorkItem, now: &WorkItem) -> Option<Value> {
 
 /// The copy goes from the source: it is deleted when nobody in Ether did
 /// anything with it, else it becomes an item of Ether.
-async fn let_go(app: &App, team: &str, i: &WorkItem) -> Res<Cmd> {
+async fn let_go(app: &Core, team: &str, i: &WorkItem) -> Res<Cmd> {
     let used = i.thread.is_some()
         || i.assignee.is_some()
         || !i.prs.is_empty()
@@ -266,13 +267,13 @@ async fn let_go(app: &App, team: &str, i: &WorkItem) -> Res<Cmd> {
 }
 
 /// The copies of the project, also the ones that are not live now.
-async fn copies(app: &App, team: &str, project: &str) -> Res<Vec<WorkItem>> {
+async fn copies(app: &Core, team: &str, project: &str) -> Res<Vec<WorkItem>> {
     let mut all = app.spaces.list::<WorkItem>(team, Some(project)).await?;
     all.retain(|i| i.source.is_some());
     Ok(all)
 }
 
-async fn write(app: &App, team: &str, cmds: Vec<Cmd>) -> Res<()> {
+async fn write(app: &Core, team: &str, cmds: Vec<Cmd>) -> Res<()> {
     // Another read at the same time can have made one of the items, which
     // refuses a whole batch: then each goes by itself.
     for part in cmds.chunks(50) {
@@ -389,7 +390,7 @@ pub async fn sync(app: &App, p: &Project, source: &dyn Source, now: u64) -> Res<
 
 /// A trigger starts a thread for a new item there: it is the thread of the
 /// copy, so that nobody starts a second one.
-async fn link_threads(app: &App, p: &Project, src: &WorkSource) -> Res<()> {
+async fn link_threads(app: &Core, p: &Project, src: &WorkSource) -> Res<()> {
     let triggers: Vec<Trigger> = app
         .spaces
         .list::<Trigger>(&p.space, None)
@@ -545,7 +546,7 @@ pub struct WorkSourceView {
     pub choices: Vec<String>,
 }
 
-async fn view(app: &App, team: &str, p: &Project) -> Res<WorkSourceView> {
+async fn view(app: &Core, team: &str, p: &Project) -> Res<WorkSourceView> {
     let sync = app.spaces.get::<WorkSync>(team, &sync_id(&p.id)).await?;
     Ok(WorkSourceView {
         source: p.work_source.clone(),
@@ -554,7 +555,7 @@ async fn view(app: &App, team: &str, p: &Project) -> Res<WorkSourceView> {
     })
 }
 
-async fn as_admin(app: &App, p: &Person, id: &str) -> Result<(String, Project), Fail> {
+async fn as_admin(app: &Core, p: &Person, id: &str) -> Result<(String, Project), Fail> {
     let (t, pr) = readable_project(app, p, id).await?;
     writable(&pr)?;
     if !crate::api::admin_of(p, &pr) {

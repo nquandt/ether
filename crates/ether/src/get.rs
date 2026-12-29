@@ -29,6 +29,7 @@ use tower_http::services::ServeFile;
 
 use crate::app::App;
 use ether_config::updates::UpdateSettings;
+use ether_core::facts::Core;
 use ether_install::update::{source, stage};
 use ether_release::{Artifact, Manifest};
 
@@ -66,7 +67,7 @@ async fn nothing() -> StatusCode {
 /// the company.
 const NOT_NOW: &str = "This Ether cannot get its own release now. Its log says why. Try again later, or use https://github.com/nquandt/ether/releases";
 
-fn folder(app: &App) -> PathBuf {
+fn folder(app: &Core) -> PathBuf {
     app.data_dir.join("get").join(format!("v{}", app.version))
 }
 
@@ -137,7 +138,7 @@ fn note<T>(s: &mut Held, got: &Result<T, String>) {
 }
 
 /// The name that every client uses, whatever the manifest calls the file.
-fn name(app: &App, a: &Artifact) -> String {
+fn name(app: &Core, a: &Artifact) -> String {
     ether_release::archive_name(app.version, &a.target)
 }
 
@@ -227,7 +228,7 @@ async fn file(
 
 /// The address that the computer reached, for the script. None if it has a
 /// character that a script must not have.
-fn address(app: &App, h: &HeaderMap) -> Option<String> {
+fn address(app: &Core, h: &HeaderMap) -> Option<String> {
     let base = if app.base_url_set {
         app.base_url.trim_end_matches('/').to_string()
     } else {
@@ -242,7 +243,7 @@ fn address(app: &App, h: &HeaderMap) -> Option<String> {
 }
 
 /// The lines `<target> <sha256>` of the archives.
-fn sums(app: &App, m: &Manifest, line: impl Fn(&str, &str) -> String) -> String {
+fn sums(app: &Core, m: &Manifest, line: impl Fn(&str, &str) -> String) -> String {
     let known = m
         .artifacts
         .iter()

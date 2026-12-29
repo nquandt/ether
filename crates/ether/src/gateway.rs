@@ -44,6 +44,7 @@ use crate::git_route::{GitRoute, GitState};
 use crate::throttle::{self, Limited, Refusal, Why};
 use crate::usage::Meter;
 use ether_config::config::GatewayLimits;
+use ether_core::facts::Core;
 use ether_data::model::{self, Cmd};
 use ether_data::types::{
     ActsAs, AzureMode, Backend, BackendKind, EgressCall, GatewayCall, GitCall,
@@ -1613,7 +1614,7 @@ fn called_now(msgs: &[Value], tool: &str) -> bool {
 /// of a runner that started before the tool registry: a search of the
 /// person's history, and the text of one thread. They answer only for the
 /// person of the run, and only for what that person can read now.
-async fn ether_tool(app: &App, route: &Route, op: &str, body: &[u8]) -> Response {
+async fn ether_tool(app: &Core, route: &Route, op: &str, body: &[u8]) -> Response {
     let Some(person) = &route.recall else {
         return (
             StatusCode::FORBIDDEN,

@@ -22,7 +22,7 @@
 //! has its own run's token.
 //!
 //! **Files.** Azure answers a package file with a redirect to a signed URL on
-//! a storage host ([`STORAGE`]). The gateway follows that one itself, with no
+//! a storage host (`STORAGE`). The gateway follows that one itself, with no
 //! credential (the storage refuses a call that has one), so the storage hosts,
 //! which are the same for every customer of Azure, stay closed to the
 //! sandbox.
@@ -255,7 +255,7 @@ impl AdoFeeds {
     }
 
     /// Whether the setting opens this call as it is, with no lookup:
-    /// `Ok(true)`. `Ok(false)`: the path has IDs, which [`AdoFeeds::by_id`]
+    /// `Ok(true)`. `Ok(false)`: the path has IDs, which `AdoFeeds::by_id`
     /// must find.
     pub fn check(
         &self,
