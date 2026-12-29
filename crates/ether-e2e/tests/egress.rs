@@ -944,6 +944,7 @@ async fn fake_github(tmp: &TempDir) -> (GitHosts, Seen) {
                 "API rate limit exceeded for 203.0.113.7",
             )
                 .into_response(),
+            "/api/repos/lib/tool/releases/assets/1" => to(asset),
             "/api/repos/acme/app" => "{\"private\":true}".into_response(),
             // GitHub's own texts differ from each other.
             p if p.contains("secret") => {
@@ -1141,6 +1142,12 @@ async fn a_sandbox_reads_public_github_and_nothing_private() {
         "<https://api.github.com/repos/lib/old/releases?page=2>; rel=\"next\""
     );
     take();
+    // A release file by its number: the token is for GitHub's API, not for the
+    // host that has the file.
+    let (h, body) = send("GET", api, "/repos/lib/tool/releases/assets/1").await;
+    assert_eq!((h.status.as_u16(), body.as_str()), (200, "the asset"));
+    let creds: Vec<String> = take().into_iter().map(|(_, c)| c).collect();
+    assert_eq!(creds, ["Bearer public-token", ""]);
     // The app's limit is used up: once more as anyone. That one too: said so,
     // and not with the node's address.
     let (_, body) = send("GET", api, "/repos/lib/tool/tags").await;
