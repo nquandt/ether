@@ -92,7 +92,7 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_ACA_NODE_URL` | none: the gateway's stable name as a sandbox reaches it: `https://<gateway app FQDN>` (or `http://<address>:<port>`) |
 /// | `ETHER_ROLES` | `control,gateway`: `control` (web and API), `gateway` (owns runs), or both |
 /// | `ETHER_EGRESS_FEEDS` | none: the package hosts that sandboxes may read: presets and hosts, comma-separated (see [`crate::feeds`]) |
-/// | `ETHER_EGRESS_ADO_FEEDS` | none: the private Azure Artifacts feeds that sandboxes may read as their run's identity: `<org>/<project>/<feed>`, `<org>/<feed>` or `<org>`, comma-separated (see [`crate::ado_feeds`]) |
+/// | `ETHER_EGRESS_ADO_FEEDS` | none: the private Azure Artifacts feeds that sandboxes may read as their run's identity: `<org>/<project>/<feed>`, `<org>/<feed>` or `<org>`, comma-separated (see [`ether_git::ado_feeds`]) |
 /// | `ETHER_EGRESS_GITHUB` | `on`: the public GitHub repositories that sandboxes may read: `on`, `off`, or owners and repositories, comma-separated (see [`crate::github_public`]) |
 /// | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key, else the Key Vault secret `ether-checkpoint-key`, else the key of another node; with none, secret files (`.env` and such) are not in the checkpoints. Base64 of 32 random bytes (see `ether::checkpoint_key`) |
 /// | `ETHER_SEAL_STORE` | `on` with a key from a setting or Key Vault: the store in the bucket is encrypted. `off` keeps a clear store clear (see `ether::store_key`) |
@@ -171,7 +171,7 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     }
     if let Some(f) = get(env, "ETHER_EGRESS_ADO_FEEDS") {
         cfg.egress.ado_feeds =
-            crate::ado_feeds::parse(&f).map_err(|e| format!("ETHER_EGRESS_ADO_FEEDS: {e}"))?;
+            ether_git::ado_feeds::parse(&f).map_err(|e| format!("ETHER_EGRESS_ADO_FEEDS: {e}"))?;
     }
     if let Some(g) = get(env, "ETHER_EGRESS_GITHUB") {
         cfg.egress.github = crate::github_public::PublicGithub::parse(&g)
@@ -662,6 +662,14 @@ mod tests {
         assert_eq!(back.egress, c.egress);
         let err = with("https://pkgs.dev.azure.com/acme").unwrap_err();
         assert!(err.starts_with("ETHER_EGRESS_ADO_FEEDS"), "{err}");
+    }
+
+    #[test]
+    fn the_settings_file_keeps_its_form_for_private_feeds() {
+        let text = r#"{"intercept":true,"bypass":[],"feeds":[],"packages":"none","ado_feeds":["acme/web app/packages","acme/shared","other"],"github":"on","resolve":{"packages.example.com":"10.1.2.3:443"}}"#;
+        let cfg: crate::config::EgressConfig = serde_json::from_str(text).unwrap();
+        assert_eq!(cfg.ado_feeds[1].feed.as_deref(), Some("shared"));
+        assert_eq!(serde_json::to_string(&cfg).unwrap(), text);
     }
 
     #[test]

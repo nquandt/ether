@@ -223,7 +223,7 @@ impl Node {
             crate::local_session::CAP_LOCAL.to_string(),
             crate::computers::CAP_COMPUTERS.to_string(),
             crate::import::server::CAP_IMPORT.to_string(),
-            crate::private_feeds::CAP_PRIVATE_FEEDS.to_string(),
+            ether_feeds::CAP_PRIVATE_FEEDS.to_string(),
             crate::directory::CAP_DIRECTORY.to_string(),
             crate::work_source::CAP_WORK_SOURCE.to_string(),
         ];
@@ -288,6 +288,13 @@ impl Node {
             Arc::new(ether_http::MeshNodes(core.clone())),
             container,
         );
+        let problems = Arc::new(crate::problems::Ctl::default());
+        let private_feeds = ether_feeds::PrivateFeeds::new(
+            core.clone(),
+            gate.clone(),
+            problems.clone(),
+            cfg.egress.resolve.clone(),
+        );
         let app = Arc::new(App {
             core,
             gate,
@@ -319,8 +326,8 @@ impl Node {
             storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
             certs: crate::certs::Ctl::new(referee.clone()),
             outbox: Default::default(),
-            problems: Default::default(),
-            private_feeds: Default::default(),
+            problems,
+            private_feeds,
             push: Default::default(),
             dictations,
             wake_prs: Default::default(),

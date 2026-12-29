@@ -108,6 +108,17 @@ impl Ctl {
         self.wake();
     }
 
+    /// The status of an answer to a call with the credential of `subject`. Only
+    /// 401 says that the credential itself is refused; a 403 or a 404 is about
+    /// what it may do.
+    fn status(&self, subject: &str, status: u16) {
+        match status {
+            401 => self.hear(subject, false, now_ms()),
+            200..300 => self.hear(subject, true, now_ms()),
+            _ => {}
+        }
+    }
+
     /// `subject` has a new credential: what was heard is about the old one.
     pub fn renewed(&self, subject: &str) {
         self.heard.lock().expect("lock").remove(subject);
@@ -132,6 +143,16 @@ impl Ctl {
     }
 }
 
+impl ether_feeds::Problems for Ctl {
+    fn answered(&self, feed: &str, status: u16) {
+        self.status(feed, status);
+    }
+
+    fn changed(&self) {
+        self.wake();
+    }
+}
+
 /// Hears the answers of the calls with one connection's credential.
 #[derive(Clone)]
 pub struct Ear {
@@ -152,14 +173,9 @@ impl Ear {
         Arc::new(move |status| self.status(status))
     }
 
-    /// The status of an answer. Only 401 says that the credential itself is
-    /// refused; a 403 or a 404 is about what it may do.
+    /// The status of an answer.
     pub fn status(&self, status: u16) {
-        match status {
-            401 => self.ctl.hear(&self.subject, false, now_ms()),
-            200..300 => self.ctl.hear(&self.subject, true, now_ms()),
-            _ => {}
-        }
+        self.ctl.status(&self.subject, status);
     }
 }
 

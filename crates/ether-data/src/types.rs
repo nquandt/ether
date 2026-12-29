@@ -544,7 +544,7 @@ pub enum FeedAuth {
     Basic,
 }
 
-/// A private package feed (see `ether::private_feeds`). The credential is
+/// A private package feed (see `ether-feeds`). The credential is
 /// a separate secret.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct PrivateFeed {

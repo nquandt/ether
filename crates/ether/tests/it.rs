@@ -21,7 +21,6 @@ use ether_nodekit::{fake_azure, fake_entra, test_node};
 
 mod access;
 mod ado_enterprise;
-mod ado_feeds;
 mod api;
 mod audit;
 mod azure_models;
@@ -41,7 +40,6 @@ mod offboard;
 mod oidc;
 mod outbox;
 mod pairing;
-mod private_feeds;
 mod problems;
 mod push;
 mod quick;

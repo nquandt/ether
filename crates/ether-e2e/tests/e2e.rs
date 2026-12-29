@@ -15,6 +15,7 @@
 use ether_nodekit::{fake_azure, fake_entra, test_node};
 
 mod aca_group;
+mod ado_feeds;
 mod checkpoint_key;
 mod cluster;
 mod dictation;
@@ -25,6 +26,7 @@ mod local;
 mod local_session;
 mod nodeloss;
 mod owner;
+mod private_feeds;
 mod reconcile;
 mod restore;
 mod resume;
