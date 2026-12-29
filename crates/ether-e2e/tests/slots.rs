@@ -105,20 +105,78 @@ async fn a_slot_is_free_again_after_a_run_that_worked_failed_or_was_stopped() {
     a.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_slot_is_free_again_after_the_task_of_its_run_panics() {
-    let (w, mut creates) = world(4, true);
-    let a = one_slot(&w, "node-a").await;
-    w.group.panics_once.store(true, Ordering::SeqCst);
-    let p = post_run(&a, "run-slot-panic").await;
+/// A lease that runs out in the test, after which the run of a task that
+/// failed goes on. Its renewal comes three times as often.
+const SHORT_LEASE_MS: u64 = 9_000;
+
+async fn panicked(w: &World) {
     let g = &w.group;
     until("panic in the task of the run", move || async move {
-        !g.panics_once.load(Ordering::SeqCst)
+        g.panics.lock().unwrap().is_none()
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_task_panics_gives_its_slot_back_and_runs_again() {
+    let (w, mut creates) = world(1, true);
+    let a = w
+        .start_with("node-a", Roles::BOTH, |c| {
+            c.sandbox_warm_ms = 0;
+            c.sandbox_keep_ms = 0;
+            c.run_lease_ms = SHORT_LEASE_MS;
+        })
+        .await;
+    probed(&a).await;
+    *w.group.panics.lock().unwrap() = Some("create");
+    let p = post_run(&a, "run-slot-panic").await;
+    panicked(&w).await;
     no_slot_taken(&a).await;
+    // The slot is free for another run at once.
     let next = other_thread(&a, &p, "run-slot-after-panic").await;
     has_the_slot(&a, &mut creates, &next).await;
+
+    // Nobody renews the lease any more, so it runs out, and a node takes the
+    // run again.
+    let spec = next_create(&mut creates).await;
+    assert_eq!(spec.name, sandbox_name(DEP, &p.run, 2));
+    assert_eq!(taken(&a), 1);
+    let mut ws = dial(a.gateway(), &runner_token_of(&spec)).await.unwrap();
+    hello_ops(&mut ws, &p.run, 2, &["ready"]).await;
+    until_frame(&mut ws, "turn", &mut Vec::new()).await;
+    play(&mut ws, 1, S3).await;
+    let r = done_on(&a, &p.run, &p.thread).await;
+    assert_eq!((r.state, r.retries), (RunState::Done, 0), "{r:#?}");
+    no_slot_taken(&a).await;
+    a.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_task_panics_in_a_turn_goes_on_in_its_sandbox() {
+    let (w, mut creates) = world(1, true);
+    let a = w
+        .start_with("node-a", Roles::BOTH, |c| {
+            c.sandbox_warm_ms = 0;
+            c.sandbox_keep_ms = 0;
+            c.run_lease_ms = SHORT_LEASE_MS;
+        })
+        .await;
+    probed(&a).await;
+    let p = post_run(&a, "run-slot-panic-turn").await;
+    let (spec, ws, _) = first_half(&a, &mut creates, &p.run).await;
+    // The run looks at its sandbox when the connection is gone.
+    *w.group.panics.lock().unwrap() = Some("inspect");
+    drop(ws);
+    panicked(&w).await;
+    no_slot_taken(&a).await;
+
+    // The same node takes it again: the same sandbox, at a new epoch.
+    second_half_reattached(&a, &token_of(&spec), &p.run).await;
+    let r = done_on(&a, &p.run, &p.thread).await;
+    assert_eq!((r.state, r.lease_epoch), (RunState::Done, 2), "{r:#?}");
+    assert_eq!(w.group.fake.creates(), 1);
+    assert_eq!(agent_messages(&a, &p.thread).await, [PLAN, DONE]);
+    no_slot_taken(&a).await;
     a.stop().await;
 }
 

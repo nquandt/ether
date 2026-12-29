@@ -98,8 +98,8 @@ struct Spy {
     policies: std::sync::Mutex<BTreeMap<String, EgressPolicy>>,
     /// Each resume fails.
     no_resume: std::sync::atomic::AtomicBool,
-    /// The next create panics, in the task of its run.
-    panics_once: std::sync::atomic::AtomicBool,
+    /// The next call with this name panics, in the task that makes it.
+    panics: std::sync::Mutex<Option<&'static str>>,
     /// A test that has it holds each create back.
     hold: tokio::sync::Mutex<()>,
 }
@@ -113,7 +113,7 @@ impl Spy {
             calls: Default::default(),
             policies: Default::default(),
             no_resume: Default::default(),
-            panics_once: Default::default(),
+            panics: Default::default(),
             hold: Default::default(),
         };
         (Arc::new(spy), rx)
@@ -124,6 +124,11 @@ impl Spy {
             .lock()
             .unwrap()
             .push(format!("{what} {}", sb.name));
+    }
+
+    fn may_panic(&self, call: &str) {
+        let asked = self.panics.lock().unwrap().take_if(|c| *c == call);
+        assert!(asked.is_none(), "a panic that the test asked for");
     }
 
     fn called(&self, call: &str) -> bool {
@@ -140,11 +145,7 @@ impl SandboxGroup for Spy {
         self.fake.probe().await
     }
     async fn create(&self, spec: &SandboxSpec) -> Result<SandboxRef, GroupError> {
-        let once = std::sync::atomic::Ordering::SeqCst;
-        assert!(
-            !self.panics_once.swap(false, once),
-            "a panic that the test asked for"
-        );
+        self.may_panic("create");
         drop(self.hold.lock().await);
         let sb = self.fake.create(spec).await?;
         let _ = self.created.send(spec.clone());
@@ -160,6 +161,7 @@ impl SandboxGroup for Spy {
         self.fake.list(labels).await
     }
     async fn inspect(&self, sb: &SandboxRef) -> Result<Option<SandboxInfo>, GroupError> {
+        self.may_panic("inspect");
         self.fake.inspect(sb).await
     }
     async fn out_of_memory(&self, sb: &SandboxRef) -> bool {

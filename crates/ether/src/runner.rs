@@ -1499,7 +1499,7 @@ impl Job {
 
         // The lease renewal.
         let (lost_tx, mut lost) = tokio::sync::watch::channel(false);
-        let renew = {
+        let renew = Renewal({
             let app = app.clone();
             let (space, id, epoch) = (self.space.clone(), self.run.id.clone(), self.epoch);
             let ttl = self.r.run_lease;
@@ -1523,7 +1523,7 @@ impl Job {
                     }
                 }
             })
-        };
+        });
         let res = match waiting {
             true => self.wait_for_answer(&mut lost).await,
             false => Ok(None),
@@ -1543,7 +1543,7 @@ impl Job {
             Ok(Some(end)) => Ok(end),
             Err(e) => Err(e),
         };
-        renew.abort();
+        drop(renew);
         res
     }
 
@@ -4408,6 +4408,16 @@ impl Job {
                 let _ = app.inbox(item).await;
             }
         }
+    }
+}
+
+/// The task that renews the lease of a run. It ends with the task of the run,
+/// however that ends: else the run stays with this node, and nobody does it.
+struct Renewal(tokio::task::JoinHandle<()>);
+
+impl Drop for Renewal {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
