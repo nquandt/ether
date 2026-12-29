@@ -31,7 +31,7 @@ use ether_core::facts::refused;
 use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::*;
-use ether_data::util::{key_id, now_ms, sha256_hex, title_of};
+use ether_data::util::{is_seed, key_id, now_ms, sha256_hex, title_of};
 use ether_git::hosts::Host;
 
 /// A gap longer than this is a pause, not a failover. A schedule time or an
@@ -249,14 +249,14 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
         .list::<Schedule>(&team, None)
         .await?
         .into_iter()
-        .filter(|s| !crate::seed::is_seed(&s.id))
+        .filter(|s| !is_seed(&s.id))
         .collect();
     let triggers: Vec<Trigger> = app
         .spaces
         .list::<Trigger>(&team, None)
         .await?
         .into_iter()
-        .filter(|t| !crate::seed::is_seed(&t.id))
+        .filter(|t| !is_seed(&t.id))
         .collect();
 
     for s in &schedules {

@@ -622,7 +622,7 @@ async fn told(p: &mut Person, path: &str, body: Value) {
     }
 }
 
-/// The end of a turn is news for the person (tests/push.rs), but not when
+/// The end of a turn is news for the person (notifications.rs), but not when
 /// they stopped it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_that_the_person_stopped_has_no_end() {

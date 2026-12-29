@@ -23,7 +23,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::app::App;
-use ether_core::spaces::SpaceError;
+use ether_core::Core;
+use ether_core::spaces::{Res, SpaceError};
 use ether_data::model::{Cmd, NewEffect, Query};
 use ether_data::types::{
     ActsAs, Checks, EventKind, GitHost, InboxItem, InboxKind, ItemState, PrRef, RunRepo, SourceRef,
@@ -134,6 +135,22 @@ pub fn open_pr(p: &OpenPr, space: &str, now: u64) -> NewEffect {
         payload: serde_json::to_value(p).expect("payloads serialize"),
         now,
     }
+}
+
+/// Whether a PR for `run` still waits here, whose Review item is for `person`
+/// or for everybody. The write that ends its row adds the item.
+pub async fn pr_comes(core: &Core, space: &str, run: &str, person: &str) -> Res<bool> {
+    let q = Query::Outbox {
+        due: None,
+        state: Some("to_do".into()),
+        key: None,
+        limit: Some(1000),
+    };
+    let rows = core.spaces.query(space, q).await?;
+    Ok(rows.as_array().into_iter().flatten().any(|e| {
+        let p = &e["payload"];
+        e["kind"] == OPEN_PR && p["run"] == run && p["person"].as_str().is_none_or(|p| p == person)
+    }))
 }
 
 /// The effect that adds a comment; `what` makes the key (the same `what`

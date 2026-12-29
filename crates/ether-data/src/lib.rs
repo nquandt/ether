@@ -9,6 +9,7 @@ pub mod failure;
 pub mod file_kind;
 pub mod log;
 pub mod model;
+pub mod notice;
 pub mod parts;
 pub mod recall;
 pub mod sandbox;

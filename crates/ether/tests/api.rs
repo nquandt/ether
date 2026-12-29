@@ -3,7 +3,12 @@
 //! has no run slots, so no run starts and the test needs no Docker and no Pi.
 
 use ether::Node;
+use ether::outbox::{OpenPr, open_pr};
+use ether_data::model::{Cmd, DEFAULT_SPACE};
+use ether_data::types::{ActsAs, GitHost};
 use ether_mesh::node_id;
+use ether_notifications::testing::{InboxWorld, inbox_contract};
+use ether_testkit::{core, person};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -523,4 +528,62 @@ async fn the_theme_is_kept_per_person() {
     assert_eq!(b["theme"], "system", "Ana's choice is hers only");
 
     node.stop().await;
+}
+
+/// The real Inbox and outbox do what the notifications count on. The fake of
+/// `ether-notifications` passes the same checks there.
+#[tokio::test]
+async fn the_inbox_keeps_the_contract_of_the_notifications() {
+    let core = core("api-inbox").await;
+    let owner = person(&core, "Ana", true).await;
+    let member = person(&core, "Ben", false).await;
+    let effect = |run: &str, person: Option<&str>| {
+        let pr = OpenPr {
+            host: GitHost::Github,
+            acts_as: ActsAs::Owner {
+                person: owner.id.clone(),
+            },
+            repo: "team/app".into(),
+            branch: format!("ether/{run}"),
+            base: "main".into(),
+            title: "A change".into(),
+            body: String::new(),
+            run: run.into(),
+            thread: "t1".into(),
+            worker: "Assistant".into(),
+            project: None,
+            agent: None,
+            person: person.map(String::from),
+            team: None,
+            work_item: None,
+            source: None,
+        };
+        open_pr(&pr, DEFAULT_SPACE, 1)
+    };
+    let write = |cmd: Cmd| {
+        let spaces = core.spaces.clone();
+        async move {
+            spaces.write(DEFAULT_SPACE, cmd).await.unwrap();
+        }
+    };
+    let world = InboxWorld {
+        space: DEFAULT_SPACE,
+        owner: &owner,
+        member: &member,
+        ask_pr: &|run, person| {
+            Box::pin(write(Cmd::Batch {
+                cmds: vec![],
+                effects: vec![effect(run, person)],
+            }))
+        },
+        open_pr: &|run| {
+            Box::pin(write(Cmd::OutboxDone {
+                key: effect(run, None).key,
+                result: Value::Null,
+                now: 2,
+            }))
+        },
+    };
+    let inbox = ether::notifications::Inbox(core.clone());
+    inbox_contract(&inbox, world).await;
 }

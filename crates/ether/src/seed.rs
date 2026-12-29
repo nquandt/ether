@@ -34,11 +34,8 @@ use ether_core::facts::Core;
 use ether_data::model::{Cmd, DEPLOYMENT, Obj, Query, put_cmd};
 use ether_data::tool_types::{ToolCall, ToolCard, WorkComment};
 use ether_data::types::*;
-use ether_data::util::now_ms;
+use ether_data::util::{SEED_PREFIX, is_seed, now_ms};
 use ether_http::Me;
-
-/// The ID prefix of seeded objects.
-pub const PREFIX: &str = "seed-";
 
 static ALLOWED: AtomicBool = AtomicBool::new(false);
 
@@ -49,11 +46,6 @@ pub fn allow(on: bool) {
 
 pub fn allowed() -> bool {
     ALLOWED.load(Ordering::SeqCst)
-}
-
-/// A seeded object: display only, nothing acts on it.
-pub fn is_seed(id: &str) -> bool {
-    id.starts_with(PREFIX)
 }
 
 /// The kinds that `put` writes.
@@ -207,7 +199,7 @@ fn put_of(
     let id = data["id"].as_str().unwrap_or_default().to_string();
     if !is_seed(&id) && !marked {
         return Err(bad(format!(
-            "a seeded object needs an ID that starts with {PREFIX}, or a mark: {kind} {id:?}"
+            "a seeded object needs an ID that starts with {SEED_PREFIX}, or a mark: {kind} {id:?}"
         )));
     }
     // The space comes from the request, so the links of the web app work.
@@ -267,7 +259,7 @@ fn put_of(
 }
 
 fn mark_id(space: &str, kind: &str, id: &str) -> String {
-    format!("{PREFIX}mark:{space}:{kind}:{id}")
+    format!("{SEED_PREFIX}mark:{space}:{kind}:{id}")
 }
 
 async fn is_marked(app: &Core, space: &str, kind: &str, id: &str) -> Result<bool, Fail> {
@@ -503,16 +495,4 @@ pub async fn remove(State(app): State<Arc<App>>, p: Me) -> Result<Json<Removed>,
     Ok(Json(Removed {
         removed: marks.len(),
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_seed_ids_are_seeded() {
-        assert!(is_seed("seed-run-1"));
-        assert!(!is_seed("run_0123"));
-        assert!(!is_seed("th_sseed-1"));
-    }
 }
