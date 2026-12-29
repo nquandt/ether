@@ -42,6 +42,7 @@
 //! Each sandbox connection leaves an `egresscall` record
 //! ([`crate::types::EgressCall`]).
 
+pub use ether_sandbox::names::{HOST_HEADER, KEY_HEADER};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -65,11 +66,6 @@ pub const GITHUB_API: &str = "api.github.com";
 /// `<org>.visualstudio.com`.
 pub const ADO: &str = "dev.azure.com";
 pub const ADO_OLD: &str = "*.visualstudio.com";
-/// The sandbox's egress key on a request that the ACA egress proxy rewrote
-/// to the gateway's host name (the platform sets it; the sandbox never has it).
-pub const KEY_HEADER: &str = "x-ether-egress";
-/// The ruled host of such a request.
-pub const HOST_HEADER: &str = "x-ether-host";
 
 /// The ruled hosts: the Git hosts, GitHub's file hosts when public
 /// repositories may be read, and the configured feeds.

@@ -152,3 +152,5 @@ pub fn most() -> u32 {
 /// Why a person cannot write to a helper.
 pub const FOR_ITS_PARENT: &str =
     "this agent helps another one: write in the thread of the agent that started it";
+
+pub const WAIT: &str = "ether_helper_wait";

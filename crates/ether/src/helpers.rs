@@ -15,6 +15,7 @@
 //! and its take gives a patch file. Its run never works on a node, so a wait
 //! ends after a time ([`wait_here`]).
 
+pub use ether_data::parts::WAIT;
 pub use ether_data::parts::{FOR_ITS_PARENT, MOST, most};
 use std::time::Duration;
 
@@ -35,7 +36,6 @@ use crate::tools::{No, Out, no};
 use crate::types::*;
 
 pub const START: &str = "ether_helper_start";
-pub const WAIT: &str = "ether_helper_wait";
 pub const MESSAGE: &str = "ether_helper_message";
 pub const TAKE: &str = "ether_helper_take";
 pub const STOP: &str = "ether_helper_stop";

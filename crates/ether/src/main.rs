@@ -1671,7 +1671,7 @@ async fn setup(
     cfg.save(data)?;
     let id = node_id(data)?;
     // `check_slots` changes the slots of this start only: not saved.
-    if let Some(note) = ether::harness::check_slots(&mut cfg).await {
+    if let Some(note) = ether::node_group::check_slots(&mut cfg).await {
         eprintln!("{note}");
     }
     print_checks(&name, &cfg);
@@ -1712,7 +1712,7 @@ async fn run(
         ether::update::exit_for_restart(&cfg, sup, None);
     }
     let checked = std::time::Instant::now();
-    if let Some(note) = ether::harness::check_slots(&mut cfg).await {
+    if let Some(note) = ether::node_group::check_slots(&mut cfg).await {
         eprintln!("{note}");
     }
     eprintln!(

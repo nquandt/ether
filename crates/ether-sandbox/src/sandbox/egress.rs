@@ -345,7 +345,7 @@ where
         match accept().await {
             Ok(c) => return c,
             Err(e) => {
-                crate::log_line(&format!("egress: a connection was not accepted: {e}"));
+                ether_data::log::log_line(&format!("egress: a connection was not accepted: {e}"));
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
         }
@@ -778,7 +778,7 @@ async fn handle(
     }
     // A call of the Docker client goes to the sandbox's own services VM, not
     // out. A tool makes hundreds of them.
-    (set.is_empty() || !crate::services::is_own(&path)).then_some(rec)
+    (set.is_empty() || !crate::names::is_own(&path)).then_some(rec)
 }
 
 /// Counts the bytes read from and written to a stream.

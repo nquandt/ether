@@ -6,6 +6,7 @@
 
 pub mod audit;
 pub mod failure;
+pub mod log;
 pub mod model;
 pub mod parts;
 pub mod recall;

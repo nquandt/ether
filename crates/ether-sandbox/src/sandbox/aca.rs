@@ -1274,10 +1274,10 @@ pub fn aca_egress(p: &EgressPolicy) -> Result<m::EgressPolicy, GroupError> {
             let mut action = RuleAction::new(
                 ActionKind::Rewrite,
                 vec![
-                    set(crate::egress_gw::KEY_HEADER, key.expose()),
+                    set(crate::names::KEY_HEADER, key.expose()),
                     // A pattern (`*.visualstudio.com`) as it is: the
                     // gateway takes the host from the request then.
-                    set(crate::egress_gw::HOST_HEADER, host),
+                    set(crate::names::HOST_HEADER, host),
                     HeaderOp {
                         operation: HeaderOperation::Remove,
                         name: "Authorization".into(),

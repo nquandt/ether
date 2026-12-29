@@ -42,7 +42,7 @@ pub struct Spec {
     pub token: String,
     pub api: String,
     pub model: String,
-    /// The model in Pi's `models.json` (see [`crate::pi_models::entry`]).
+    /// The model in Pi's `models.json` (see `ether::pi_models::entry`).
     pub model_entry: Value,
     /// The system prompt addition (the persona and the rules of the run).
     pub instructions: String,
@@ -88,7 +88,7 @@ pub fn models_json(spec: &Spec) -> Value {
 }
 
 /// Ether as the one model provider of Pi, in a sandbox and in a terminal
-/// (`ether chat`). `entry` is of [`crate::pi_models::entry`].
+/// (`ether chat`). `entry` is of `ether::pi_models::entry`.
 pub fn provider(base: &str, key: &str, api: &str, entry: &Value) -> Value {
     json!({
         "name": "Ether gateway",
@@ -329,8 +329,8 @@ pub fn with_cwd(session: &str, cwd: &str) -> String {
 }
 
 /// The tools whose call waits in the saved session: a question, and the wait
-/// for helpers (see [`crate::helpers`]).
-const WAITING: [&str; 2] = ["ask_person", crate::helpers::WAIT];
+/// for helpers (see `ether::helpers`).
+const WAITING: [&str; 2] = ["ask_person", ether_data::parts::WAIT];
 
 /// A saved session that waits on a call of one of [`WAITING`], with `answer`
 /// added as the result of that call. The call is in the last model message;
@@ -359,10 +359,10 @@ pub fn with_answer(session: &str, answer: &str) -> Option<String> {
             && WAITING.iter().any(|w| c["name"] == *w)
             && !done.contains(&c["id"])
     })?;
-    let now = crate::app::now_ms();
+    let now = ether_data::util::now_ms();
     let result = json!({
         "type": "message",
-        "id": crate::app::random_hex(4),
+        "id": ether_data::util::random_hex(4),
         "parentId": last,
         "timestamp": iso_ms(now),
         "message": {
@@ -379,7 +379,7 @@ pub fn with_answer(session: &str, answer: &str) -> Option<String> {
 
 /// A time in ms as an ISO 8601 UTC string, as Pi writes them.
 fn iso_ms(ms: u64) -> String {
-    let s = crate::triggers::iso_of(ms);
+    let s = ether_data::util::iso_of(ms);
     format!("{}.{:03}Z", s.trim_end_matches('Z'), ms % 1000)
 }
 
@@ -502,23 +502,6 @@ pub fn start_slots(
             )
         }
     }
-}
-
-/// Probes the sandbox driver of `cfg` and sets its slots for this start (see
-/// [`start_slots`]). Returns what to tell the person.
-pub async fn check_slots(cfg: &mut crate::NodeConfig) -> Option<String> {
-    if cfg.slots == 0 {
-        return None;
-    }
-    let probe = match cfg.sandbox {
-        SandboxKind::Microsandbox => msb_state(cfg.msb_home.as_deref()).await,
-        SandboxKind::Host => Ok(true),
-        SandboxKind::Aca => aca_state(cfg.aca.as_ref()).await,
-    };
-    cfg.sandbox_image_missing = probe == Ok(false);
-    let (slots, note) = start_slots(cfg.sandbox, cfg.slots, probe);
-    cfg.slots = slots;
-    note
 }
 
 /// Whether microsandbox runs here and has the sandbox image: `Err` when it
@@ -897,11 +880,11 @@ mod tests {
                 }
             }
         }
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut found = Default::default();
-        embedded(&crates.join("src"), &mut found);
+        embedded(&crates, &mut found);
         assert!(found.contains("runner"), "{found:?}");
-        let image = crates.join("../../deploy/server/Dockerfile");
+        let image = crates.join("../deploy/server/Dockerfile");
         let image = std::fs::read_to_string(image).unwrap();
         for top in found {
             let copy = format!("COPY {top}/ {top}/");

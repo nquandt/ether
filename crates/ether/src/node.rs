@@ -318,7 +318,7 @@ impl Node {
         // What this node offers runs, from its config; the group's probe
         // fills in the kinds and images it really has.
         // A node with no gateway role offers runs nothing.
-        if let Some(c) = crate::sandbox::configured_capacity(cfg).filter(|_| cfg.roles.gateway) {
+        if let Some(c) = crate::node_group::configured_capacity(cfg).filter(|_| cfg.roles.gateway) {
             app.board.set_mine(c);
         }
         mesh.set_http(Arc::new(crate::forward::Leader::new(app.clone())));
@@ -626,7 +626,7 @@ impl Node {
                 if cfg.egress.intercept && cfg.roles.gateway {
                     egress_local = proxy.set_hooks(egress.clone());
                 }
-                crate::sandbox::local_group(cfg, dir, proxy)
+                crate::node_group::local_group(cfg, dir, proxy)
                     .map(|g| g as Arc<dyn crate::sandbox::SandboxGroup>)
             }
         };

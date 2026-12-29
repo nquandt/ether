@@ -139,7 +139,7 @@ impl SandboxGroup for HostGroup {
             .args(args)
             .current_dir(&folder)
             // The node's own secret: not for a sandbox.
-            .env_remove(crate::step_files::ENV_KEY)
+            .env_remove(crate::names::ENV_KEY)
             .envs(&env)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -216,7 +216,7 @@ impl SandboxGroup for HostGroup {
             .args(args)
             .current_dir(&folder)
             // The node's own secret: not for a sandbox.
-            .env_remove(crate::step_files::ENV_KEY)
+            .env_remove(crate::names::ENV_KEY)
             .envs(&env)
             .stdin(Stdio::null())
             .output()

@@ -210,7 +210,7 @@ pub struct NodeConfig {
     #[serde(skip)]
     pub vault_checkpoint_key: Option<crate::step_files::CheckpointKey>,
     /// This start found no sandbox image: the node gets it, and takes no
-    /// runs until then. Set by [`crate::harness::check_slots`], never saved.
+    /// runs until then. Set by [`crate::node_group::check_slots`], never saved.
     #[serde(skip)]
     pub sandbox_image_missing: bool,
     /// Encrypt the store in the bucket. Default (or the environment variable

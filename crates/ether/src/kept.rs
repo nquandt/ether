@@ -20,6 +20,7 @@
 //!   stopped gateway left; [`Keeper::make_room`] and
 //!   [`Keeper::give_oldest`] give up the oldest one for a run.
 
+pub use ether_sandbox::names::delete_after;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -52,12 +53,6 @@ pub const CHECK_EVERY: Duration = Duration::from_secs(30);
 const MAX_AGE_MS: u64 = 6 * 24 * 3_600_000;
 /// The default cap of suspended sandboxes on a shared group, per node.
 const SHARED_MAX: u32 = 20;
-
-/// When the group itself deletes a suspended sandbox: an hour after the node
-/// would. None: nothing is kept suspended.
-pub fn delete_after(keep_ms: u64) -> Option<Duration> {
-    (keep_ms > 0).then(|| Duration::from_millis(keep_ms) + Duration::from_secs(3600))
-}
 
 /// The fingerprint of what a sandbox was made with and for.
 pub fn print(parts: &Value) -> String {
