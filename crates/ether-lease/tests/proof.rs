@@ -791,3 +791,94 @@ async fn a_record_with_no_lease_length_counts_as_the_old_default() {
     clock.advance(ms(1));
     assert_eq!(b.tick().await.unwrap(), Role::Leader { epoch: 5 });
 }
+
+/// A referee that writes, then loses the answer of the next write while
+/// `lose` is set (a timeout after the write landed).
+#[derive(Clone)]
+struct Lossy {
+    inner: MemStore,
+    lose: Arc<AtomicBool>,
+}
+
+impl ObjectStore for Lossy {
+    async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
+        self.inner.get(key).await
+    }
+
+    async fn put(&self, key: &str, data: &[u8], cond: Cond) -> Result<Version, StoreError> {
+        let v = self.inner.put(key, data, cond).await?;
+        if self.lose.swap(false, Ordering::SeqCst) {
+            return Err(StoreError::Io(std::io::Error::other("timed out")));
+        }
+        Ok(v)
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.inner.list(prefix).await
+    }
+}
+
+/// A renewal lands but its answer is lost: the next renewal is refused, the
+/// leader reads its own record and keeps the lease at the same epoch.
+#[tokio::test]
+async fn a_lost_answer_to_a_renewal_keeps_the_lease_at_its_epoch() {
+    let store = MemStore::new();
+    let lose = Arc::new(AtomicBool::new(false));
+    let referee = Lossy {
+        inner: store.clone(),
+        lose: lose.clone(),
+    };
+    let clock = ManualClock::new();
+    let mut a = Elector::new(referee, clock.clone(), LEASE, "a", cfg());
+    let mut b = node(&store, &clock, "b");
+    assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+    b.tick().await.unwrap();
+
+    clock.advance(secs(5));
+    lose.store(true, Ordering::SeqCst);
+    assert!(a.tick().await.is_err());
+    assert_eq!(
+        (record(&store).await.epoch, record(&store).await.beat),
+        (1, 1)
+    );
+
+    clock.advance(secs(5));
+    assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+    assert_eq!(a.took(), Some(&Took::First));
+    // The next renewal goes through on the version that it read.
+    clock.advance(secs(5));
+    assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+    let rec = record(&store).await;
+    assert_eq!((rec.holder.as_str(), rec.epoch, rec.beat), ("a", 1, 2));
+    assert_eq!(
+        b.tick().await.unwrap(),
+        Role::Follower {
+            leader: Some("a".into())
+        }
+    );
+}
+
+/// A renewal's answer is lost and another node takes the lease: the next
+/// renewal is refused, the record is not this one, the leader steps down.
+#[tokio::test]
+async fn a_lost_answer_then_a_takeover_steps_down() {
+    let store = MemStore::new();
+    let lose = Arc::new(AtomicBool::new(false));
+    let referee = Lossy {
+        inner: store.clone(),
+        lose: lose.clone(),
+    };
+    let clock = ManualClock::new();
+    let mut a = Elector::new(referee, clock.clone(), LEASE, "a", cfg());
+    let mut b = node(&store, &clock, "b");
+    a.tick().await.unwrap();
+    clock.advance(secs(5));
+    lose.store(true, Ordering::SeqCst);
+    assert!(a.tick().await.is_err());
+    b.tick().await.unwrap();
+    clock.advance(secs(18));
+    assert_eq!(b.tick().await.unwrap(), Role::Leader { epoch: 2 });
+    assert_eq!(a.tick().await.unwrap(), Role::Follower { leader: None });
+    let rec = record(&store).await;
+    assert_eq!((rec.holder.as_str(), rec.epoch), ("b", 2));
+}

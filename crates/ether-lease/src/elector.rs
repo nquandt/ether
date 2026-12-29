@@ -144,6 +144,10 @@ enum State {
         version: Version,
         /// After this time on our clock, we may no longer act as leader.
         valid_until: Duration,
+        /// The start of the first renewal since the last answered one whose
+        /// answer was lost (the referee may have written it). The renewals
+        /// in between all write the same record.
+        unanswered: Option<Duration>,
     },
 }
 
@@ -269,6 +273,13 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
     /// down at once would close the space, take the lease back at a higher
     /// epoch with [`Took::Mine`] at the next turn and open the space again:
     /// requests in between would find no leader.)
+    ///
+    /// A renewal whose answer was lost (a timeout) may still have landed.
+    /// When the next renewal is refused with a conflict, the leader reads
+    /// the record: if it is exactly the record that this renewal writes
+    /// (same holder, instance, epoch and beat), the earlier write landed and
+    /// nobody took the lease since, so the leader keeps it at the same epoch
+    /// with the version that it read. Any other record steps it down.
     pub async fn tick(&mut self) -> Result<Role, StoreError> {
         let now = self.clock.now();
         match &self.state {
@@ -276,8 +287,11 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
                 record,
                 version,
                 valid_until,
+                unanswered,
             } => {
                 let lapsed = now >= *valid_until;
+                let valid_until = *valid_until;
+                let unanswered = *unanswered;
                 let next = LeaseRecord {
                     beat: record.beat + 1,
                     ..record.clone()
@@ -289,19 +303,59 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
                             record: next,
                             version: v,
                             valid_until: now + self.cfg.ttl,
+                            unanswered: None,
                         };
                     }
-                    Err(StoreError::Conflict) => self.step_down(None),
+                    Err(StoreError::Conflict) => {
+                        self.landed(next, valid_until, unanswered).await;
+                    }
                     // The lease ran out and the referee cannot say whether
                     // another node took it: another node may lead already.
                     Err(_) if lapsed => self.step_down(None),
-                    // The referee is not reachable: keep the lease until valid_until.
-                    Err(e) => return Err(e),
+                    // The referee is not reachable: keep the lease until
+                    // valid_until. The write may have landed all the same.
+                    Err(e) => {
+                        if let State::Leader { unanswered: u, .. } = &mut self.state {
+                            u.get_or_insert(now);
+                        }
+                        return Err(e);
+                    }
                 }
             }
             State::Follower { .. } => self.follow(now).await?,
         }
         Ok(self.role())
+    }
+
+    /// A renewal that writes `next` was refused with a conflict. If the
+    /// record on the referee is `next`, an earlier renewal whose answer was
+    /// lost wrote it: keep the lease, at the version read. A follower counts
+    /// from when it first saw that record, which is after the start of the
+    /// unanswered renewal, so the lease runs from that start (or, if none
+    /// is known, from the last answered one). Else another node took the
+    /// lease, or the referee cannot say: step down.
+    async fn landed(
+        &mut self,
+        next: LeaseRecord,
+        valid_until: Duration,
+        unanswered: Option<Duration>,
+    ) {
+        let read = match self.store.get(&self.key).await {
+            Ok(Some((raw, version))) => decode(&raw).ok().map(|r| (r, version)),
+            _ => None,
+        };
+        match read {
+            Some((record, version)) if record == next => {
+                let valid_until = unanswered.map_or(valid_until, |at| at + self.cfg.ttl);
+                self.state = State::Leader {
+                    record,
+                    version,
+                    valid_until,
+                    unanswered: None,
+                };
+            }
+            _ => self.step_down(None),
+        }
     }
 
     /// Gives the lease up, so another node can take it at once.
@@ -449,6 +503,7 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
                     record,
                     version,
                     valid_until: now + self.cfg.ttl,
+                    unanswered: None,
                 };
                 Ok(())
             }
