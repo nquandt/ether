@@ -6,7 +6,7 @@ use std::path::Path;
 
 use ether_release::{Manifest, archive_name, archive_root, own_target, unpack};
 
-use crate::layout::{Layout, app_exe};
+use crate::layout::{Layout, app_exe, let_all_read};
 
 /// Checks an offered release and puts it in place: the signature of the
 /// manifest with the trusted keys, the archive of this target against the
@@ -61,6 +61,7 @@ fn install_inner(
     r?;
     std::fs::write(part.join(ether_release::MANIFEST), manifest).map_err(|e| e.to_string())?;
     std::fs::write(part.join(ether_release::SIGNATURE), sig).map_err(|e| e.to_string())?;
+    let_all_read(&part).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::rename(&part, &dir).map_err(|e| e.to_string())?;
     Ok(m)
