@@ -35,7 +35,7 @@ fn through_gateway(alias: &str) -> Value {
         "models": [alias], "default_model": alias, "catalog": {alias: "gpt-6-luna"}})
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_owner_connects_a_shared_azure_model_without_a_key() {
     let w = World::new("azure-connect").await;
     let az = azure(&w).await;
@@ -142,7 +142,7 @@ async fn an_owner_connects_a_shared_azure_model_without_a_key() {
     assert!(known.as_array().unwrap().contains(&json!("gpt-6-luna")));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_node_with_no_managed_identity_says_so() {
     let w = World::new("azure-no-identity").await;
     let az = azure(&w).await;

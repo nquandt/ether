@@ -26,7 +26,7 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn search_finds_only_what_a_person_reads_now() {
     let mut w = world("threads-search").await;
     let house = w.project("House", &[&w.ben_id]).await;

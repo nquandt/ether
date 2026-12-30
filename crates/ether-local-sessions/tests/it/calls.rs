@@ -92,7 +92,7 @@ async fn a_model_that_the_run_cannot_use_opens_no_token() {
     assert!(w.gateway.opened().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_person_changes_the_model() {
     let w = World::new("local-model").await;
     let s = w.start("s-1").await;

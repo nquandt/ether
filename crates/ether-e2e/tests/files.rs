@@ -80,7 +80,7 @@ impl Call {
     }
 
     /// Saves a file: its ID, from the link of the answer.
-    async fn save(&self, name: &str) -> String {
+    pub async fn save(&self, name: &str) -> String {
         let (st, t) = self.send(TOOL, input(name)).await;
         assert_eq!(st, StatusCode::OK, "{t}");
         let v: Value = serde_json::from_str(&t).unwrap();
@@ -96,7 +96,7 @@ impl Call {
     }
 
     /// The path of the files of the thread.
-    fn list(&self) -> String {
+    pub fn list(&self) -> String {
         format!("/s/{}/threads/{}/files", self.space, self.thread)
     }
 }

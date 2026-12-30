@@ -164,7 +164,7 @@ async fn world(name: &str) -> World {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn schedules_and_triggers_follow_the_pause_rules() {
     let mut w = world("auto-pause-rules").await;
     let pid = w.pid.clone();
@@ -336,7 +336,7 @@ impl World {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_issue_of_a_stranger_waits_for_a_person_and_starts_as_data() {
     let mut w = world("auto-stranger").await;
     w.triage().await;
@@ -401,7 +401,7 @@ async fn an_issue_of_a_stranger_waits_for_a_person_and_starts_as_data() {
     assert!(w.lines().await.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_failed_lookup_starts_nothing_and_is_asked_again() {
     let mut w = world("auto-lookup").await;
     w.triage().await;
@@ -432,7 +432,7 @@ async fn a_failed_lookup_starts_nothing_and_is_asked_again() {
     assert!(w.tick(T + 2 * H).await.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_project_names_more_trusted_authors() {
     let mut w = world("auto-trusted").await;
     w.triage().await;
@@ -451,7 +451,7 @@ async fn a_project_names_more_trusted_authors() {
     assert!(w.outside().await.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_flood_of_strangers_keeps_the_newest_hundred() {
     let mut w = world("auto-flood").await;
     w.triage().await;
@@ -473,7 +473,7 @@ async fn a_flood_of_strangers_keeps_the_newest_hundred() {
     assert_eq!(w.lines().await.len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn each_repository_of_a_project_has_its_own_events() {
     let mut w = world("auto-two-repos").await;
     w.triage().await;
@@ -503,7 +503,7 @@ async fn each_repository_of_a_project_has_its_own_events() {
     assert!(w.tick(T + 4 * MIN).await.is_empty(), "nothing twice");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agent_reads_events_only_for_a_project_that_an_owner_gave_it() {
     let mut w = world("auto-agent").await;
     let rook: Agent = serde_json::from_value(json!({

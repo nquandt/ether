@@ -1,18 +1,25 @@
 //! The work items from Azure DevOps with the rest of the node: a person starts
-//! one and changes it, and the outbox puts a comment there one time. How the
-//! items come in, the schedules and the triggers are in the tests of
+//! one and changes it, and the outbox puts a comment there one time. And a
+//! trigger after a change of its project or its agent. How the items come in,
+//! the schedules and the rules of the triggers are in the tests of
 //! `ether-automation`.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
+use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use ether::Node;
-use ether_data::types::WorkSync;
+use ether_automation::Automation;
+use ether_automation::triggers::{Source, tick_with};
+use ether_data::types::{Project, ProjectRepo, WorkSync};
 use ether_data::util::iso_of;
-use ether_git::hosts::GitHosts;
+use ether_git::github::Github;
+use ether_git::hosts::{GitHosts, Host};
 use ether_mesh::node_id;
 use ether_testkit::fake_work_items::{self, F, T, item};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -236,5 +243,143 @@ async fn a_comment_goes_to_azure_devops_one_time() {
     );
     let here = w.c.get(&format!("/work/{id}/comments")).await;
     assert_eq!(here.as_array().unwrap().len(), 1);
+    w.node.stop().await;
+}
+
+// ---- A trigger ----
+
+/// 2100-01-01T00:00:00Z: after the wall clock, which the API puts into the
+/// triggers.
+const LATER: u64 = 4_102_444_800_000;
+const MIN: u64 = 60_000;
+
+/// A GitHub: the issues, each with its repository, and what was asked. Only
+/// `ana-dev` can write there.
+#[derive(Default)]
+struct Issues {
+    all: Vec<(&'static str, Value)>,
+    reads: usize,
+    lookups: Vec<String>,
+}
+
+type Shared = Arc<Mutex<Issues>>;
+
+impl Issues {
+    fn add(&mut self, repo: &'static str, number: u64, login: &str, created: u64) {
+        let url = format!("https://example.invalid/acme/{repo}/issues/{number}");
+        let i = json!({"number": number, "title": format!("Issue {number}"), "body": "details",
+            "html_url": url, "user": {"login": login, "type": "User"},
+            "created_at": iso_of(created)});
+        self.all.push((repo, i));
+    }
+}
+
+async fn issues(State(s): State<Shared>, UrlPath(repo): UrlPath<String>) -> axum::Json<Value> {
+    let mut s = s.lock().unwrap();
+    s.reads += 1;
+    let of = s.all.iter().filter(|(r, _)| *r == repo);
+    axum::Json(of.map(|(_, i)| i.clone()).collect())
+}
+
+async fn permission(
+    State(s): State<Shared>,
+    UrlPath((_, login)): UrlPath<(String, String)>,
+) -> axum::Json<Value> {
+    s.lock().unwrap().lookups.push(login.clone());
+    let may = if login == "ana-dev" { "write" } else { "read" };
+    axum::Json(json!({"permission": may, "user": {"login": login}}))
+}
+
+/// The GitHub of the test, for each repository.
+struct Fake(String);
+
+impl Source for Fake {
+    fn host<'a>(
+        &'a self,
+        _: &'a Automation,
+        _: &'a Project,
+        _: &'a ProjectRepo,
+    ) -> BoxFuture<'a, Result<Host, String>> {
+        let gh = Github::with_base("test-token", &self.0).acting_as("ether-bot");
+        Box::pin(async move { Ok(Host::Github(gh)) })
+    }
+}
+
+/// A person changes the project and its agent over the API: the next events
+/// follow that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trigger_follows_the_settings_of_its_project_and_its_agent() {
+    let hub = Shared::default();
+    let routes = axum::Router::new()
+        .route("/repos/acme/{repo}/issues", axum::routing::get(issues))
+        .route(
+            "/repos/acme/{repo}/collaborators/{login}/permission",
+            axum::routing::get(permission),
+        )
+        .with_state(hub.clone());
+    let github = Fake(ether_testkit::serve(routes).await);
+    let mut w = World::new().await;
+    let be = w.c.get("/backends").await[0]["id"].clone();
+    let rook = json!({"name": "Rook", "backend": be, "projects": [], "budget_cents": 500});
+    let rook = w.c.ok("POST", "/agents", rook).await["id"].clone();
+    let docs = json!({"name": "Docs", "host": "github", "repo": "acme/app", "agent": rook});
+    let docs = w.c.ok("POST", "/projects", docs).await["id"].clone();
+    let project = format!("/projects/{}", docs.as_str().unwrap());
+    let agent = format!("/agents/{}", rook.as_str().unwrap());
+    let triggers = format!("{project}/triggers");
+    let triage = json!({"name": "Triage", "on": "issue", "task": "Triage the issue"});
+    w.c.ok("POST", &triggers, triage.clone()).await;
+    let app = w.node.app().clone();
+    let tick = async |now: u64| {
+        let t = tick_with(&app.automation, now, &github).await.unwrap();
+        t.threads
+    };
+
+    // A stranger starts nothing, until the project names them.
+    hub.lock().unwrap().add("app", 1, "ben", LATER + 1000);
+    assert!(tick(LATER + MIN).await.is_empty());
+    assert_eq!(hub.lock().unwrap().lookups, ["ben"]);
+    let more = json!({"trusted_authors": [" @Ben "]});
+    w.c.ok("PATCH", &project, more).await;
+    hub.lock().unwrap().add("app", 2, "ben", LATER + MIN + 1000);
+    assert_eq!(tick(LATER + 2 * MIN).await.len(), 1);
+    assert_eq!(hub.lock().unwrap().lookups, ["ben"], "nobody asks again");
+
+    // The owner takes the project from the agent: no event is read, and there
+    // is no new trigger. With the project back, the event starts its work.
+    w.c.ok("PATCH", &agent, json!({"projects": []})).await;
+    hub.lock()
+        .unwrap()
+        .add("app", 3, "ana-dev", LATER + 2 * MIN + 1000);
+    let reads = hub.lock().unwrap().reads;
+    assert!(tick(LATER + 3 * MIN).await.is_empty());
+    assert_eq!(hub.lock().unwrap().reads, reads);
+    let (s, v) = w.c.send("POST", &triggers, triage).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["message"].as_str().unwrap().contains("not assigned"),
+        "{v}"
+    );
+    w.c.ok("PATCH", &agent, json!({"projects": [docs]})).await;
+    assert_eq!(tick(LATER + 4 * MIN).await.len(), 1);
+    assert!(hub.lock().unwrap().reads > reads);
+
+    // A second repository has events from now on: its issue from before starts
+    // nothing, the new one does, also with a number that the first one has.
+    let repo = |name: &str| json!({"host": "github", "name": name});
+    let both = json!({"repos": [repo("acme/app"), repo("acme/site")]});
+    w.c.ok("PATCH", &project, both).await;
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.add("site", 9, "ana-dev", T);
+        hub.add("site", 1, "ana-dev", LATER + 4 * MIN + 1000);
+    }
+    let started = tick(LATER + 5 * MIN).await;
+    assert_eq!(started.len(), 1, "{started:?}");
+    let v = w.c.get(&format!("/s/default/threads/{}", started[0])).await;
+    assert_eq!(v["thread"]["source"]["repo"], "acme/site", "{v}");
+    assert_eq!(v["thread"]["source"]["number"], 1);
+    assert_eq!(v["run"]["acts_as"]["agent"], rook);
+    assert!(tick(LATER + 6 * MIN).await.is_empty(), "nothing twice");
     w.node.stop().await;
 }

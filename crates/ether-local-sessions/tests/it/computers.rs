@@ -70,7 +70,7 @@ async fn only_the_person_has_their_computers() {
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_start_goes_to_the_computer_once() {
     let w = World::new("local-computers-start").await;
     let mut ben = w.client(&w.ben);

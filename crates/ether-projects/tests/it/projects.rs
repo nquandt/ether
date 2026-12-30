@@ -73,7 +73,7 @@ async fn a_stale_form_of_a_project_gets_409_changed() {
 
 /// With several Azure DevOps organizations a repository can have its
 /// organization in front.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_project_takes_both_forms_of_an_azure_devops_name() {
     let mut w = world("projects-3").await;
     let repo = |n: &str| json!({"host": "azure_devops", "name": n});

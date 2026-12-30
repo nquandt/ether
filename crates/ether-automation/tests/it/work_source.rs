@@ -87,7 +87,7 @@ impl World {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_items_of_azure_devops_come_in_and_azure_devops_is_correct() {
     let mut w = World::new("auto-items").await;
     w.fake.lock().unwrap().items = vec![
@@ -150,7 +150,7 @@ async fn the_items_of_azure_devops_come_in_and_azure_devops_is_correct() {
     assert_eq!(w.item(12).await["state"], "todo");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_item_that_goes_away_takes_no_work_with_it() {
     let mut w = World::new("auto-gone").await;
     w.fake.lock().unwrap().items = (1..=6)
@@ -209,7 +209,7 @@ async fn an_item_that_goes_away_takes_no_work_with_it() {
     assert_eq!(keys, ["AB#2", "AB#4"]);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_source_that_ether_cannot_read_is_not_saved() {
     let mut w = World::new("auto-refused").await;
     let path = w.path();
@@ -237,7 +237,7 @@ async fn a_source_that_ether_cannot_read_is_not_saved() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_board_of_more_items_than_ether_takes_says_so() {
     let mut w = World::new("auto-board").await;
     w.fake.lock().unwrap().items = (1..=230)

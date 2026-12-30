@@ -19,7 +19,7 @@ fn item(id: &str, kind: &str, more: Value) -> InboxItem {
     serde_json::from_value(v).unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn retry_starts_only_the_newest_run_that_failed() {
     let mut w = world("threads-retry").await;
     let p = w.project("App", &[]).await;

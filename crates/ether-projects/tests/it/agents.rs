@@ -37,7 +37,7 @@ async fn only_an_owner_changes_an_agent() {
     gets(&mut w.ana, StatusCode::BAD_REQUEST, "PATCH", &at, new).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agent_shows_its_work_only_to_the_members_of_the_project() {
     let mut w = world("agents-2").await;
     let p = w.project("Billing").await;
