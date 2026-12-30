@@ -763,6 +763,27 @@ async fn the_cookie_lines_are_exactly_these() {
     }
 }
 
+// ---- The page of the app ----
+
+/// A page that a run saved is in a frame of the app. It cannot take this
+/// frame to a different site.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_of_the_app_takes_only_its_own_pages_in_a_frame() {
+    let w = World::new();
+    let web = w.tmp.path().join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::write(web.join("index.html"), "<!doctype html>").unwrap();
+    let node = w
+        .start_with("gate-page", Spaces::All, |c| c.web = Some(web))
+        .await;
+    let url = format!("http://{}/", node.http());
+    let r = http().get(url).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let csp = r.headers()["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("frame-src 'self'"), "{csp}");
+    node.stop().await;
+}
+
 // ---- The routers of the features ----
 
 /// A route that is missing at the leader answers with the page of the web
