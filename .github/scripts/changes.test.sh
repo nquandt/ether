@@ -23,6 +23,73 @@ has_group() {
   [[ " $(sed -n 's/^e2e=//p' <<< "$1") " == *" $2 "* ]]
 }
 
+# What each group needs, from the text of its files and of the files that they
+# use: `<group> <crate> <why>`. A crate counts when a file names it, or has the
+# path of one of its routes. The crates of the line `all` are left out.
+group_needs() {
+  perl -e '
+    use strict;
+    use warnings;
+    my %all = map { $_ => 1 } @ARGV;
+    my $root = "crates/ether-e2e/tests";
+    sub text { open my $fh, "<", $_[0] or die "$_[0]: $!"; local $/; <$fh> }
+
+    # The crate and the parts of the path of each route. `ether` only passes on
+    # the ones of the listener of the sandboxes (its gateway.rs).
+    my @routes = (
+      ["ether-model-gateway", "gw", "{token}", "{*rest}"], ["ether-egress", "git", "{token}", "{*rest}"],
+      ["ether-runner-link", "runner"], ["ether-run-sandboxes", "docker"], ["ether-run-sandboxes", "services"],
+      ["ether-run-sandboxes", "services", "stream", "{id}"],
+    );
+    for my $rs (split /\n/, `find crates/*/src -name "*.rs"`) {
+      my ($crate) = $rs =~ m{^crates/([^/]+)/};
+      my ($t, $n) = (text($rs), 0);
+      while ($t =~ /utoipa::path\([^"]*?\bpath = "([^"]+)"/g) { push @routes, [$crate, grep { length } split m{/}, $1]; $n++ }
+      die "$rs: a route with no plain path\n" if $n != (() = $t =~ /^\s*#\[utoipa::path\(/gm);
+    }
+
+    my $name = sub { my $n = substr shift, length "$root/"; $n =~ s{(/.*|\.rs)$}{}; $n };
+    my %text;
+    $text{$name->($_)} .= text($_) for glob("$root/*.rs $root/*/*.rs $root/*/*/*.rs");
+    for my $group ($text{e2e} =~ /^\s*mod (\w+);/gm) {
+      my (%seen, %why);
+      my @next = ($group);
+      while (defined(my $n = shift @next)) {
+        next if $seen{$n}++;
+        my $t = $text{$n};
+        my @used = ($t =~ /"(\w+)\.rs"/g, $t =~ /\b(?:crate|super)::(\w+)/g);
+        push @used, /(\w+)/g for $t =~ /\b(?:crate|super)::\{([^;]*)/g;
+        push @next, grep { exists $text{$_} && $_ ne "e2e" } @used;
+        $t =~ s{^\s*//.*}{}gm;
+        while ($t =~ /\b(ether_\w+)::/g) { (my $c = $1) =~ tr/_/-/; $why{$c} //= "$n.rs names $1" }
+        while ($t =~ /"((?:[^"\\]|\\.)*)"/gs) {
+          my $said = $1;
+          (my $path = $said) =~ s/[?\s].*//s;
+          # `{base}/claim` is a whole path, `{thread}/stop` is the end of one.
+          my $end = $path =~ s,^(?:https?://)?\{[^}]*\}(?=/),,;
+          $path =~ s{^/api/v1(?=/)}{};
+          next if $path !~ m{^/[a-z]};
+          # A `{}` of the test stands for any text.
+          my @p = map { join ".*", map { quotemeta } split /\{[^}]*\}/, $_, -1 } grep { length } split m{/}, $path;
+          my $fits = sub {
+            my ($from, @r) = @_;
+            for my $i (0 .. $#p) {
+              my $r = $r[$from + $i];
+              return 1 if $r =~ /^\{\*/;
+              return 0 if $r !~ /^\{/ && $r !~ /^$p[$i]$/;
+            }
+            return 1;
+          };
+          my @hits = grep { my (undef, @r) = @$_; (@r == @p || $r[-1] =~ /^\{\*/ && @p >= $#r) && $fits->(0, @r) } @routes;
+          @hits = grep { my (undef, @r) = @$_; @r > @p && $r[-@p] !~ /^\{/ && $fits->(@r - @p, @r) } @routes if !@hits && $end;
+          $why{$_->[0]} //= "$n.rs has the path $said" for @hits;
+        }
+      }
+      print "$group $_ $why{$_}\n" for grep { !$all{$_} } sort keys %why;
+    }
+  ' "$@"
+}
+
 metadata=$(cargo metadata --locked --no-deps --format-version 1)
 
 # The test that compares web/openapi.json with the code.
@@ -74,11 +141,14 @@ every_group=$(awk '!/^ *(#|$)/ && $1 !~ /^(all|none)$/ { printf "%s%s::", s, $1;
 all=(rust=true crates=--workspace end_to_end=true "e2e=$every_group")
 none=(rust=false crates= tests= e2e= end_to_end=false)
 
+# A slice: its tests, all tests of `ether`, and the groups that use it.
+slice_tests="tests=-p ether -p ether-dictation"
+slice_groups="e2e=dictation:: sessions::"
 check "an adapter" crates/ether-git/src/hosts.rs "" \
   rust=true +ether-git +ether +ether-e2e -ether-core -ether-bucket end_to_end=true web=false os_crates=false \
   +githost:: +runpath:: -cluster:: -storage:: -sandbox_group::
-check "a crate that no group needs" crates/ether-speech/src/lib.rs "" \
-  +ether-speech +ether +ether-e2e e2e= end_to_end=false
+check "a crate that no group needs" crates/ether-supervisor/src/lib.rs "" \
+  +ether-supervisor +ether +ether-e2e e2e= end_to_end=false
 check "ether-core" crates/ether-core/src/lib.rs "" +ether-core +ether -ether-git "e2e=$every_group"
 check "the node" crates/ether/src/node.rs "" +ether -ether-git end_to_end=true "e2e=$every_group"
 # A test file runs its own group, and the groups that use it.
@@ -101,25 +171,23 @@ check "a test of the node" crates/ether/tests/gate.rs "" crates="-p ether" "test
 check "a test of a crate and its code" $'crates/ether-http/tests/gate.rs\ncrates/ether-http/src/lib.rs' "" \
   +ether-http +ether +ether-dictation "e2e=$every_group"
 check "a slice and a test of the node" $'crates/ether-dictation/src/api.rs\ncrates/ether/tests/gate.rs' "" \
-  +ether-dictation e2e=dictation::
+  +ether-dictation "$slice_groups"
 check "a slice and a test of a crate" $'crates/ether-dictation/src/api.rs\ncrates/ether-http/tests/gate.rs' "" \
-  +ether-http +ether e2e=dictation::
+  +ether-http +ether "$slice_groups"
 check "two crates, one with groups" $'crates/ether-speech/src/lib.rs\ncrates/ether-client/src/lib.rs' "" \
   +local_session:: +get:: -cluster:: -updates::
-# A slice: its tests, and all tests of `ether`.
-slice_tests="tests=-p ether -p ether-dictation"
 check "only a slice" crates/ether-dictation/src/api.rs "" \
-  +ether-dictation +ether +ether-e2e -ether-http "$slice_tests" "e2e=dictation::" end_to_end=true
+  +ether-dictation +ether +ether-e2e -ether-http "$slice_tests" "$slice_groups" end_to_end=true
 # The settings of a node have a type of this slice.
 check "a slice with settings" crates/ether-operations/src/lib.rs "" \
-  +ether-operations +ether-config +ether-install +ether -ether-dictation "e2e=storage:: updates:: certs:: system:: reach::"
+  +ether-operations +ether-config +ether-install +ether -ether-dictation +storage:: +updates:: +certs:: +system:: +reach:: -owner::
 check "the settings" crates/ether-config/src/config.rs "" +ether-config +ether -ether-models "e2e=$every_group"
 check "a slice and the settings" $'crates/ether-operations/src/api.rs\ncrates/ether-config/src/config.rs' "" +ether
 check "a slice and docs" $'crates/ether-dictation/src/api.rs\ndocs/architecture.md' "" "$slice_tests"
 check "a slice and an end-to-end test" $'crates/ether-dictation/src/api.rs\ncrates/ether-e2e/tests/dictation.rs' "" \
-  "$slice_tests" e2e=dictation::
+  "$slice_tests" "$slice_groups"
 check "a slice and a different end-to-end test" $'crates/ether-dictation/src/api.rs\ncrates/ether-e2e/tests/owner.rs' "" \
-  "$slice_tests" "e2e=owner:: dictation::"
+  "$slice_tests" "e2e=owner:: dictation:: sessions::"
 check "the Cargo.toml of a slice, with the same Cargo.lock" crates/ether-dictation/Cargo.toml "" "$slice_tests"
 # The old Cargo.lock is made from the one of now.
 old_lock=$(mktemp)
@@ -140,16 +208,16 @@ with_lock "$(bump vt100)" check "a package of the end-to-end tests" Cargo.lock "
 with_lock 's/(name = "bzip2"\n.*?checksum[^\n]*\n)/$1dependencies = [\n "memchr",\n]\n/s' \
   check "a package that lost a dependency" Cargo.lock "" +ether-dictation +ether
 with_lock "$(uses ether-dictation serde_json)" check "a slice with a dependency that others have" \
-  $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" "$slice_tests" e2e=dictation::
+  $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" "$slice_tests" "$slice_groups"
 with_lock "$(uses ether-dictation bzip2)" check "a slice with a dependency that no other crate has" \
   $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" +ether-dictation -ether-git "tests=-p ether -p ether-dictation"
 with_lock "$(uses ether-dictation ether-http)" check "a slice with a dependency on a crate" \
-  $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" "$slice_tests" e2e=dictation::
+  $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" "$slice_tests" "$slice_groups"
 with_lock 's/version = 4/version = 3/' check "a new form of Cargo.lock" Cargo.lock "" "${all[@]}"
 with_lock 's/(name = "ether-git"\nversion = ")/${1}9/' check "the version of a crate in Cargo.lock" Cargo.lock "" "${all[@]}"
 with_lock "$(bump bzip2)" check "a package and the root Cargo.toml" $'Cargo.lock\nCargo.toml' "" "${all[@]}"
 check "a slice with a new API" $'crates/ether-dictation/src/api.rs\nweb/openapi.json' "" \
-  +ether-dictation +ether -ether-http "$slice_tests" e2e=dictation:: web=true
+  +ether-dictation +ether -ether-http "$slice_tests" "$slice_groups" web=true
 check "the API file" web/openapi.json "" crates="-p ether" "tests=-p ether" e2e= end_to_end=false web=true
 check "the API file and a test of a crate" $'web/openapi.json\ncrates/ether-http/tests/gate.rs' "" \
   crates="-p ether -p ether-http" "tests=-p ether -p ether-http" web=true
@@ -185,7 +253,7 @@ check "a fake of the runner" runner/test/fake-pi.ts "" rust=false tests= "e2e=ru
 check "the packages of the runner" runner/package-lock.json "" rust=false tests= "e2e=runner:: runpath::" end_to_end=true
 check "a test of the runner" runner/test/spool.test.ts "" rust=false tests= e2e= end_to_end=true
 check "a crate and the runner" $'crates/ether-dictation/src/api.rs\nrunner/test/fake-pi.ts' "" \
-  "$slice_tests" "e2e=runner:: runpath:: dictation::"
+  "$slice_tests" "e2e=runner:: runpath:: dictation:: sessions::"
 check "a script for a person" scripts/seed-demo.mjs "" "${none[@]}"
 check "a script of the sandbox image" sandbox/image-tag.mjs "" "${none[@]}"
 check "docs only" $'docs/architecture.md\nREADME.md' "" "${none[@]}" web=false
@@ -275,6 +343,14 @@ done <<< "$crate_names"
 while read -r group; do
   grep -qE "^$group( |\$)" "$groups" || fail "$groups: without the group $group"
 done < <(sed -n 's/^mod \(.*\);/\1/p' crates/ether-e2e/tests/e2e.rs)
+
+# A group runs for each crate that its tests use.
+# shellcheck disable=SC2046 # a list of names
+needs=$(group_needs $(sed -n 's/^all  *//p' "$groups"))
+[ -n "$needs" ] || fail "$groups: no group needs a crate: the search is broken"
+while read -r group crate why; do
+  [[ "$(grep "^$group " "$groups") " == *" $crate "* ]] || fail "$groups: $group without $crate: $why"
+done <<< "$needs"
 
 # The tests of a slice are in its own crate, not in `ether`.
 slices=$(sed -n 's/^slice  *//p' .github/scripts/crate-boundary.sh)
