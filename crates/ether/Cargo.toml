@@ -84,7 +84,7 @@ ether-recall = { path = "../ether-recall" }
 ether-runs = { path = "../ether-runs" }
 ether-sandbox = { path = "../ether-sandbox" }
 ether-sign-in = { path = "../ether-sign-in" }
-ether-trust = { version = "0.1.0", path = "../ether-trust" }
+ether-trust = { path = "../ether-trust" }
 ether-usage = { path = "../ether-usage" }
 ether-work = { path = "../ether-work" }
 futures-util = "0.3.34"
@@ -109,7 +109,7 @@ ether-nodekit = { path = "../ether-nodekit" }
 ether-notifications = { path = "../ether-notifications", features = ["testing"] }
 ether-operations = { path = "../ether-operations", features = ["testing"] }
 ether-people = { path = "../ether-people", features = ["testing"] }
-ether-store = { version = "0.1.0", path = "../ether-store" }
+ether-store = { path = "../ether-store" }
 ether-supervisor = { path = "../ether-supervisor" }
 ether-testkit = { path = "../ether-testkit" }
 ether-threads = { path = "../ether-threads", features = ["testing"] }

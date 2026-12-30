@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "ether"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -1091,7 +1091,7 @@ dependencies = [
 
 [[package]]
 name = "ether-aca"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "ether-bucket",
  "ether-os",
@@ -1104,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "ether-api"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "ether-bucket",
  "ether-data",
@@ -1117,7 +1117,7 @@ dependencies = [
 
 [[package]]
 name = "ether-audit"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-api",
@@ -1136,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "ether-automation"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-api",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "ether-bucket"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "data-encoding",
  "ether-lease",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "ether-checkpoints"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "aws-lc-rs",
  "data-encoding",
@@ -1195,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "ether-client"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "data-encoding",
@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "ether-cluster"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-bucket",
@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "ether-config"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "data-encoding",
@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "ether-connections"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -1286,7 +1286,7 @@ dependencies = [
 
 [[package]]
 name = "ether-core"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "aws-lc-rs",
  "data-encoding",
@@ -1307,7 +1307,7 @@ dependencies = [
 
 [[package]]
 name = "ether-data"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "data-encoding",
  "ether-store",
@@ -1321,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "ether-dictation"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "bzip2",
@@ -1348,7 +1348,7 @@ dependencies = [
 
 [[package]]
 name = "ether-e2e"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -1422,7 +1422,7 @@ dependencies = [
 
 [[package]]
 name = "ether-egress"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -1448,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "ether-feeds"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "ether-files"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "data-encoding",
@@ -1502,7 +1502,7 @@ dependencies = [
 
 [[package]]
 name = "ether-git"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "aws-lc-rs",
  "data-encoding",
@@ -1516,7 +1516,7 @@ dependencies = [
 
 [[package]]
 name = "ether-helpers"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "data-encoding",
  "ether-api",
@@ -1535,7 +1535,7 @@ dependencies = [
 
 [[package]]
 name = "ether-http"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "axum-extra",
@@ -1554,7 +1554,7 @@ dependencies = [
 
 [[package]]
 name = "ether-identity"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "ether-bucket",
  "ether-core",
@@ -1568,7 +1568,7 @@ dependencies = [
 
 [[package]]
 name = "ether-import"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "data-encoding",
@@ -1585,7 +1585,7 @@ dependencies = [
 
 [[package]]
 name = "ether-install"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-bucket",
@@ -1617,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "ether-keys"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "data-encoding",
  "ether-core",
@@ -1638,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "ether-lease"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "ether-local-sessions"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "axum-extra",
@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "ether-mesh"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "data-encoding",
  "ether-os",
@@ -1689,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "ether-model-gateway"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-core",
@@ -1709,7 +1709,7 @@ dependencies = [
 
 [[package]]
 name = "ether-model-hosts"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "ether-bucket",
  "ether-data",
@@ -1722,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "ether-models"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-api",
@@ -1743,7 +1743,7 @@ dependencies = [
 
 [[package]]
 name = "ether-nodekit"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "ether-bucket",
  "ether-config",
@@ -1751,7 +1751,7 @@ dependencies = [
 
 [[package]]
 name = "ether-notifications"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -1776,7 +1776,7 @@ dependencies = [
 
 [[package]]
 name = "ether-operations"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "ether-os"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "rustix",
  "tempfile",
@@ -1821,7 +1821,7 @@ dependencies = [
 
 [[package]]
 name = "ether-outbox"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-core",
@@ -1840,7 +1840,7 @@ dependencies = [
 
 [[package]]
 name = "ether-people"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -1870,7 +1870,7 @@ dependencies = [
 
 [[package]]
 name = "ether-pr-watch"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "ether-core",
  "ether-data",
@@ -1882,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "ether-problems"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "ether-api",
  "ether-core",
@@ -1897,7 +1897,7 @@ dependencies = [
 
 [[package]]
 name = "ether-projects"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-api",
@@ -1918,7 +1918,7 @@ dependencies = [
 
 [[package]]
 name = "ether-recall"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-core",
@@ -1932,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "ether-release"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "aws-lc-rs",
  "data-encoding",
@@ -1951,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "ether-run"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -1986,7 +1986,7 @@ dependencies = [
 
 [[package]]
 name = "ether-run-sandboxes"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "data-encoding",
@@ -2008,7 +2008,7 @@ dependencies = [
 
 [[package]]
 name = "ether-run-tokens"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-core",
@@ -2020,7 +2020,7 @@ dependencies = [
 
 [[package]]
 name = "ether-runner-link"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "data-encoding",
@@ -2041,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "ether-runner-protocol"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "ether-api",
  "serde",
@@ -2050,7 +2050,7 @@ dependencies = [
 
 [[package]]
 name = "ether-runs"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "ether-core",
  "ether-data",
@@ -2061,7 +2061,7 @@ dependencies = [
 
 [[package]]
 name = "ether-sandbox"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -2082,7 +2082,7 @@ dependencies = [
 
 [[package]]
 name = "ether-sign-in"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "aws-lc-rs",
  "data-encoding",
@@ -2099,7 +2099,7 @@ dependencies = [
 
 [[package]]
 name = "ether-speech"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "ether-os",
  "ether-speech",
@@ -2110,7 +2110,7 @@ dependencies = [
 
 [[package]]
 name = "ether-store"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "data-encoding",
  "ether-lease",
@@ -2126,7 +2126,7 @@ dependencies = [
 
 [[package]]
 name = "ether-supervisor"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "clap",
  "data-encoding",
@@ -2144,7 +2144,7 @@ dependencies = [
 
 [[package]]
 name = "ether-testkit"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -2169,7 +2169,7 @@ dependencies = [
 
 [[package]]
 name = "ether-threads"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-api",
@@ -2192,7 +2192,7 @@ dependencies = [
 
 [[package]]
 name = "ether-tools"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-api",
@@ -2215,7 +2215,7 @@ dependencies = [
 
 [[package]]
 name = "ether-trust"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "data-encoding",
  "getrandom 0.3.4",
@@ -2227,7 +2227,7 @@ dependencies = [
 
 [[package]]
 name = "ether-usage"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-data",
@@ -2239,7 +2239,7 @@ dependencies = [
 
 [[package]]
 name = "ether-work"
-version = "0.1.37"
+version = "0.1.38-rc.1"
 dependencies = [
  "axum",
  "ether-core",

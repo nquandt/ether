@@ -7,7 +7,7 @@ repository.workspace = true
 version.workspace = true
 
 [dependencies]
-ether-store = { version = "0.1.0", path = "../ether-store" }
+ether-store = { path = "../ether-store" }
 getrandom = "0.3"
 rusqlite = "0.44.0"
 serde = { workspace = true, features = ["derive"] }
