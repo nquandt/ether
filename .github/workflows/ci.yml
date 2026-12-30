@@ -126,6 +126,11 @@ jobs:
         run: cargo doc ${{ needs.changes.outputs.crates }} --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      # The steps above build the crates together, so one can use a feature
+      # that only another one turns on. For all crates this takes some minutes,
+      # with no cache of its own: that would save about a quarter.
+      - if: runner.os == 'Linux'
+        run: bash .github/scripts/crate-boundary.sh each-crate-alone ${{ needs.changes.outputs.crates }}
 
   # The crates with the code for one OS, on the systems that the jobs above
   # leave out on a pull request. They do not compile the node.

@@ -5,7 +5,8 @@
 #
 #   crate-boundary.sh                   checks Cargo.toml files, re-exports and
 #                                       the use of the gate (ether-http)
-#   crate-boundary.sh each-crate-alone  compiles each crate by itself (slow)
+#   crate-boundary.sh each-crate-alone [--workspace | -p <crate> ...]
+#                                       compiles each of these crates by itself
 #
 # Fails, with a line for each finding, and also on an exception below that is
 # no longer needed: the list of exceptions only gets shorter.
@@ -61,8 +62,12 @@ members() {
 # can compile in the workspace only because another one turns a feature on.
 # The first check leaves out the features of the dev-dependencies too.
 if [ "${1:-}" = each-crate-alone ]; then
+  shift
+  crates=" $* "
+  crates=${crates// -p / }
+  [ "${*:---workspace}" != --workspace ] || crates=$(members | jq -r '.packages[].name' | tr -d '\r')
   failed=()
-  for crate in $(members | jq -r '.packages[].name' | tr -d '\r'); do
+  for crate in $crates; do
     echo "== $crate"
     cargo check --locked -p "$crate" && cargo check --locked -p "$crate" --all-targets ||
       failed+=("$crate")

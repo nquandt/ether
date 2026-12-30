@@ -873,6 +873,7 @@ A crate depends only on crates of its own layer or of an earlier one. So a chang
 
 - **No re-exports.** A crate names the crate that has the item. A crate can re-export its own modules at its root. Today `ether`, `ether-config`, `ether-install` and `ether-client` have no item of a different crate under their own name. A few lower crates still have one.
 - **The check.** The CI job `lint` runs [crate-boundary.sh](../.github/scripts/crate-boundary.sh). It checks the layers of all crates and the re-exports of the four crates above, of `ether-http` and of each slice, and who may switch off the lint of the gate ([Who may ask](#who-may-ask)). A new crate needs a place in its list of layers. Its list of exceptions has one entry today, for the tests of `ether-http`, and can only become shorter.
+- **Each crate compiles alone.** Cargo turns on the features of a dependency that any crate of a build asks for. So a crate can use a feature that is not in its own `Cargo.toml`, and nobody sees it until it is built by itself. The job `lint` also runs `crate-boundary.sh each-crate-alone` for the changed crates and the crates that depend on them, on Linux.
 
 ### How to add or change a slice
 
