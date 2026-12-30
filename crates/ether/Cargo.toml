@@ -31,6 +31,7 @@ name = "supervised_update"
 path = "tests/supervised_update.rs"
 
 [dependencies]
+async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 clap.workspace = true
@@ -74,10 +75,10 @@ ether-people = { path = "../ether-people" }
 ether-os = { path = "../ether-os" }
 ether-pr-watch = { path = "../ether-pr-watch" }
 ether-problems = { path = "../ether-problems" }
+ether-run = { path = "../ether-run" }
 ether-run-sandboxes = { path = "../ether-run-sandboxes" }
 ether-run-tokens = { path = "../ether-run-tokens" }
 ether-runner-link = { path = "../ether-runner-link" }
-ether-runner-protocol = { path = "../ether-runner-protocol" }
 ether-recall = { path = "../ether-recall" }
 ether-runs = { path = "../ether-runs" }
 ether-sandbox = { path = "../ether-sandbox" }
@@ -90,7 +91,6 @@ getrandom = "0.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-sha2 = "0.11.3"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio = { workspace = true, features = ["process", "fs"] }
 tokio-stream = { version = "0.1.19", features = ["sync"] }

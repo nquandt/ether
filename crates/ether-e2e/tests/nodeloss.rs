@@ -24,7 +24,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ether::Node;
-use ether::runner::CONTINUE_MOVED;
 use ether_data::model::{DEPLOYMENT, Query};
 use ether_data::types::{
     AuthorKind, Message as ThreadMessage, Person, Run, RunState, Step, StepKind, Thread,
@@ -32,6 +31,7 @@ use ether_data::types::{
 };
 use ether_lease::Role;
 use ether_mesh::node_id;
+use ether_run::runner::CONTINUE_MOVED;
 use ether_runner_protocol::{Checkpoint, CkptReason, Up};
 use ether_sandbox::harness::SandboxKind;
 use ether_sandbox::sandbox::fake::FakeGroup;

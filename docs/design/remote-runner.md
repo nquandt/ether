@@ -88,7 +88,7 @@ Execution today is host-local, and the inference gateway is loopback-only. Both 
 
 - clones the repository on the node with the Git credential, then bind-mounts the clone at `/work` and Pi's agent folder at `/root/.pi/agent`;
 - talks to `pi --mode rpc` over the child's stdin and stdout, one JSON value per line (`Pi::send`, `Pi::next`);
-- reads Pi's session from the mounted folder (`Pi::session`, the newest `.jsonl`), and the change with `git diff` in the mounted clone ([runner.rs](../../crates/ether/src/runner.rs) `Job::diff`);
+- reads Pi's session from the mounted folder (`Pi::session`, the newest `.jsonl`), and the change with `git diff` in the mounted clone ([runner.rs](../../crates/ether-run/src/runner.rs) `Job::diff`);
 - commits and pushes from the same clone (`Job::ship`).
 
 A cloud sandbox has none of this: no child process of the node, no stdin pipe, no bind mount, and no shared disk.
@@ -439,7 +439,7 @@ The only part that differs between the cloud and one computer.
 
 | Where | Today | With the runner |
 | --- | --- | --- |
-| [runner.rs](../../crates/ether/src/runner.rs) `place` (~507) | Slots are this computer's sandboxes | Unchanged; the slot count comes from section 9 |
+| [runner.rs](../../crates/ether-run/src/runner.rs) `place` (~507) | Slots are this computer's sandboxes | Unchanged; the slot count comes from section 9 |
 | `run_inner` workspace (~1190–1264) | Clone into the node's work folder with the Git credential, check out the branch, apply the saved diff; the harness works there | None on the node. `stage` carries the Git block and the saved diff with its base and start. The runner clones and applies the diff (see "The workspace") |
 | `run_inner` gateway (~1293) | `gateway::open` (gateway-hardening: `open_run`, then `bind_source` for Docker on Linux) | `open_run`, which also opens the run's Git scope (the repository and the run branch). The token is bound to the runner connection, a new kind of binding next to `bind_source` |
 | `run_inner` harness (~1294–1311) | `Spec`, `Pi::start` | `group.create(spec)` on this node's group (section 5, Dispatch), wait for `hello`, then `stage` with the instructions, model and tool list that `Spec` holds today |

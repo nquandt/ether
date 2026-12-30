@@ -38,7 +38,7 @@ pub const FORWARD: &[&[ether_http::Rule]] = &[
     ether_automation::FORWARD,
     ether_local_sessions::FORWARD,
     ether_files::FORWARD,
-    crate::typing::FORWARD,
+    ether_run::typing::FORWARD,
     ether_import::FORWARD,
     OWN_FORWARD,
 ];
@@ -113,7 +113,10 @@ fn router_and_doc(app: Option<&App>) -> (axum::Router<Arc<App>>, utoipa::openapi
         .routes(routes!(events::events))
         .merge(slice(ether_tools::routes(), app.map(|a| a.tools.clone())))
         .merge(slice(ether_files::routes(), app.map(|a| a.files.clone())))
-        .merge(crate::typing::routes())
+        .merge(slice(
+            ether_run::typing::routes(),
+            app.map(|a| a.runs.clone()),
+        ))
         .merge(slice(
             ether_operations::routes(),
             app.map(|a| a.operations.clone()),

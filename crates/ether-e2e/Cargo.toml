@@ -51,6 +51,7 @@ ether-operations = { path = "../ether-operations" }
 ether-os = { path = "../ether-os" }
 ether-people = { path = "../ether-people" }
 ether-release = { path = "../ether-release" }
+ether-run = { path = "../ether-run" }
 ether-run-sandboxes = { path = "../ether-run-sandboxes" }
 ether-run-tokens = { path = "../ether-run-tokens" }
 ether-runner-link = { path = "../ether-runner-link" }

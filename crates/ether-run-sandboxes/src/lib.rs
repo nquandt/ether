@@ -34,7 +34,8 @@ pub struct RunSandboxes {
     pub keeper: Arc<kept::Keeper>,
     runner_link: Arc<RunnerLink>,
     wake_runs: Arc<Notify>,
-    gateway: bool,
+    /// It runs the runs.
+    pub gateway: bool,
     control: bool,
     draining: Box<dyn Fn() -> bool + Send + Sync>,
 }
@@ -70,6 +71,11 @@ impl RunSandboxes {
             control: does.control,
             draining: Box::new(draining),
         })
+    }
+
+    /// The node waits to update: it starts nothing new.
+    pub fn draining(&self) -> bool {
+        (self.draining)()
     }
 }
 

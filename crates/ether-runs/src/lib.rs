@@ -7,7 +7,7 @@
 //! functions here, and none of them calls the node that works.
 //!
 //! This crate has no route, no loop and no sandbox. What a node does with a
-//! run is in `ether` (`runner.rs`). Something that only the run needs does not
+//! run is in `ether-run`. Something that only the run needs does not
 //! belong here.
 
 mod changes;

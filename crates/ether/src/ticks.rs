@@ -136,7 +136,7 @@ pub fn of(app: &Arc<App>, scheduler: bool, pr_poll: Duration) -> Vec<Tick> {
     if scheduler {
         all.extend([
             Tick {
-                wake: Some(app.wake_notifications.clone()),
+                wake: Some(app.runs.wake_notifications.clone()),
                 ..tick("notifications", turn(pr_poll), false, |app| {
                     async move { app.notifications.tick(app.now()).await }.boxed()
                 })

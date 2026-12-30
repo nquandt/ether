@@ -14,7 +14,7 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::app::App;
+use crate::Runs;
 use ether_api::setup::ApiError;
 use ether_core::facts::Core;
 use ether_data::types::{Person, Project, Run, Thread, ThreadRepo, ThreadState};
@@ -46,7 +46,7 @@ pub struct Typing {
 #[utoipa::path(post, path = "/typing", tag = "threads", request_body = Typing,
     responses((status = 204), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn typing(
-    State(app): State<Arc<App>>,
+    State(app): State<Arc<Runs>>,
     p: Me,
     forwarded: Option<Extension<ForwardedFor>>,
     headers: HeaderMap,
@@ -162,11 +162,11 @@ fn new_thread(
 
 /// The node where the first run of a new thread would go: the preferred one
 /// of the project, else this one, else the one with the most free slots.
-fn best_node(app: &App, project: Option<&Project>) -> Option<String> {
+fn best_node(app: &Runs, project: Option<&Project>) -> Option<String> {
     let needs = project.map(|p| p.needs.clone()).unwrap_or_default();
     let fits =
         |c: &ether_sandbox::sandbox::Capacity| ether_run_sandboxes::dispatch::qualifies(c, &needs);
-    let here = app.roles.gateway && app.sandboxes.slots.board.mine().is_none_or(|c| fits(&c));
+    let here = app.sandboxes.gateway && app.sandboxes.slots.board.mine().is_none_or(|c| fits(&c));
     let mut nodes = app.sandboxes.slots.board.live(app.now());
     nodes.retain(|(_, c)| fits(c) && c.free > 0);
     if let Some(want) = project.and_then(|p| p.prefer_node.as_ref())
@@ -207,6 +207,6 @@ pub const FORWARD: &[ether_http::Rule] = &[ether_http::Rule {
     runs: ether_http::Runs::Asked,
 }];
 
-pub fn routes() -> OpenApiRouter<Arc<App>> {
+pub fn routes() -> OpenApiRouter<Arc<Runs>> {
     OpenApiRouter::new().routes(routes!(typing))
 }

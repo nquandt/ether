@@ -81,6 +81,12 @@ pub fn for_run(who: Who, repos: bool) -> Vec<Tool> {
     t
 }
 
+/// The tools of the runs, for [`ether_run`].
+pub const OF_RUNS: ether_run::Tools = ether_run::Tools {
+    list: for_run,
+    rules: registry::rules,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

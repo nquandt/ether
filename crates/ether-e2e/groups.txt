@@ -23,17 +23,17 @@ none           ether-audit ether-speech ether-supervisor
 
 # The run path.
 run_tokens     ether-sandbox ether-run-tokens ether-model-gateway ether-egress ether-runner-link
-runner         ether-sandbox ether-run-tokens ether-model-gateway ether-egress ether-runner-link ether-run-sandboxes
-runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit ether-run-tokens ether-model-gateway ether-outbox ether-egress ether-checkpoints ether-helpers ether-runner-link ether-run-sandboxes
-owner          ether-sandbox ether-keys ether-checkpoints ether-runner-link ether-run-sandboxes
+runner         ether-sandbox ether-run-tokens ether-model-gateway ether-egress ether-runner-link ether-run-sandboxes ether-run
+runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit ether-run-tokens ether-model-gateway ether-outbox ether-egress ether-checkpoints ether-helpers ether-runner-link ether-run-sandboxes ether-run
+owner          ether-sandbox ether-keys ether-checkpoints ether-runner-link ether-run-sandboxes ether-run
 # ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
 # models, people and ado_feeds. A connection of ether-connections carries a
 # whole run in githost; the rest is in its own tests.
-githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-model-hosts ether-testkit ether-outbox ether-egress ether-pr-watch
+githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-model-hosts ether-testkit ether-outbox ether-egress ether-pr-watch ether-run
 reconcile      ether-sandbox ether-git ether-identity ether-outbox ether-pr-watch
-services       ether-sandbox ether-run-tokens ether-egress ether-runner-link ether-run-sandboxes
+services       ether-sandbox ether-run-tokens ether-egress ether-runner-link ether-run-sandboxes ether-run
 egress         ether-sandbox ether-git ether-identity ether-run-tokens ether-egress
-stop           ether-sandbox ether-git
+stop           ether-sandbox ether-git ether-run
 
 # The Git route and the model gateway of a node, with a fake Git host and fake
 # model hosts: the listener of the sandboxes, the token of the run, its rights
@@ -48,8 +48,8 @@ cluster
 local
 takeover
 slow_open
-nodeloss       ether-sandbox ether-checkpoints ether-runner-link ether-run-sandboxes
-resume         ether-sandbox ether-checkpoints ether-runner-link ether-run-sandboxes
+nodeloss       ether-sandbox ether-checkpoints ether-runner-link ether-run-sandboxes ether-run
+resume         ether-sandbox ether-checkpoints ether-runner-link ether-run-sandboxes ether-run
 restore        ether-sandbox ether-keys ether-checkpoints
 
 # The stores and their keys.

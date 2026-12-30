@@ -25,7 +25,7 @@ layers='
 base     ether-data ether-core ether-api ether-os ether-lease ether-store ether-bucket ether-trust ether-mesh ether-http ether-runs ether-runner-protocol
 adapter  ether-git ether-identity ether-sandbox ether-aca ether-sign-in ether-speech ether-release ether-supervisor ether-usage ether-keys ether-recall ether-work ether-model-hosts ether-run-tokens ether-model-gateway ether-egress ether-checkpoints ether-helpers ether-runner-link ether-run-sandboxes
 testkit  ether-testkit
-slice    ether-audit ether-threads ether-outbox ether-projects ether-tools ether-automation ether-files ether-import ether-connections ether-dictation ether-models ether-notifications ether-feeds ether-local-sessions ether-people ether-problems ether-operations ether-pr-watch
+slice    ether-audit ether-threads ether-outbox ether-projects ether-tools ether-automation ether-files ether-import ether-connections ether-dictation ether-models ether-notifications ether-feeds ether-local-sessions ether-people ether-problems ether-operations ether-pr-watch ether-run
 assembly ether-config ether-nodekit ether-install ether-client ether
 end      ether-e2e
 '

@@ -67,9 +67,6 @@ pub struct App {
     pub pr_watch: Arc<ether_pr_watch::PrWatch>,
     /// Wakes the PR loop at once, for example after a PR event.
     pub wake_prs: Arc<tokio::sync::Notify>,
-    /// Told by the placement at each wake of the runs: a run that changed can
-    /// have news for a person. A signal wakes one waiter, so it is its own.
-    pub wake_notifications: Arc<tokio::sync::Notify>,
     /// Enterprise sign-in with Microsoft Entra ID, if the deployment sets it:
     /// then claim codes and invites are off.
     pub entra: Option<Arc<ether_sign_in::entra_sign_in::Entra>>,
@@ -87,8 +84,8 @@ pub struct App {
     pub traffic: crate::handover::Traffic,
     /// The connections of the runners in the sandboxes (see [`ether_runner_link`]).
     pub runner_link: Arc<ether_runner_link::RunnerLink>,
-    /// Who starts the sandbox of a person who types.
-    pub runner: std::sync::OnceLock<std::sync::Weak<crate::runner::Runner>>,
+    /// The runs of this node (see [`ether_run`]).
+    pub runs: Arc<ether_run::Runs>,
     /// Who may sign in, and with which devices (see [`ether_people`]).
     pub people: Arc<ether_people::People>,
     /// The notifications to phones and computers (see [`ether_notifications`]).

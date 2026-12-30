@@ -727,7 +727,7 @@ impl Keeper {
             && self.group().is_some()
             && !self.closing.load(Ordering::SeqCst)
             && app.gateway
-            && !(app.draining)()
+            && !app.draining()
             && !app.slots.image_missing()
     }
 

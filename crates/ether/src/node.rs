@@ -22,12 +22,12 @@ use crate::app::App;
 use crate::local::{
     LeaseStatus, LocalRequest, LocalResponse, PeerStatus, Status, serve_one, socket_name,
 };
-use crate::runner::Runner;
 use ether_config::config::{NetworkKind, NodeConfig};
 use ether_core::spaces::{CAP_REQ, Forwarded, Spaces, describe};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, Agent, Deployment, Person, Project};
 use ether_install::folder::{LOCK_FILE, LocalInfo, find_web};
+use ether_run::runner::Runner;
 
 struct Inner {
     mesh: Arc<Mesh>,
@@ -415,6 +415,27 @@ impl Node {
                 Arc::new(crate::people::Leavers(app.clone())),
             );
             let local_sessions = crate::local_sessions::new(app, &core, &gate, cfg.gateway_limits);
+            let helpers = ether_helpers::Helpers::new(
+                core.clone(),
+                step_files.clone(),
+                credentials.clone(),
+                wake_runs.clone(),
+            );
+            let runs = Arc::new(ether_run::Runs {
+                core: core.clone(),
+                gate: gate.clone(),
+                credentials: credentials.clone(),
+                sandboxes: sandboxes.clone(),
+                helpers: helpers.clone(),
+                step_files: step_files.clone(),
+                runner_link: runner_link.clone(),
+                private_feeds: Arc::new(crate::egress::Feeds(private_feeds.clone())),
+                tools: crate::tools::OF_RUNS,
+                wake_runs: wake_runs.clone(),
+                wake_notifications: Default::default(),
+                wake_outbox: outbox.kick.clone(),
+                runner: Default::default(),
+            });
             let pr_watch = ether_pr_watch::PrWatch::new(core.clone(), credentials.clone());
             App {
                 automation: ether_automation::Automation::new(
@@ -433,12 +454,8 @@ impl Node {
                     wake_runs.clone(),
                     outbox.kick.clone(),
                 ),
-                helpers: ether_helpers::Helpers::new(
-                    core.clone(),
-                    step_files.clone(),
-                    credentials.clone(),
-                    wake_runs.clone(),
-                ),
+                helpers,
+                runs,
                 step_files,
                 people,
                 local_sessions,
@@ -466,14 +483,12 @@ impl Node {
                 notifications,
                 dictations,
                 wake_prs,
-                wake_notifications: Default::default(),
                 entra,
                 checkpoint_keys,
                 roles: cfg.roles,
                 wake_runs,
                 traffic: Default::default(),
                 runner_link,
-                runner: Default::default(),
             }
         });
         // What this node offers runs, from its config; the group's probe
@@ -842,7 +857,7 @@ impl Node {
         let (runner_stop, runner) = {
             let pr_poll = Duration::from_millis(cfg.pr_poll_ms);
             let runner = Arc::new(Runner {
-                app: app.clone(),
+                app: app.runs.clone(),
                 sandbox: cfg.sandbox,
                 gateway: ether_sandbox::harness::gateway_base(cfg.sandbox, gateway.port()),
                 run_lease: Duration::from_millis(cfg.run_lease_ms),
@@ -861,7 +876,7 @@ impl Node {
                 egress: Some(egress),
                 egress_local,
             });
-            let _ = app.runner.set(Arc::downgrade(&runner));
+            let _ = app.runs.runner.set(Arc::downgrade(&runner));
             let (tx, rx) = watch::channel(false);
             let ticks =
                 crate::ticks::run(crate::ticks::of(&app, cfg.scheduler, pr_poll), rx.clone());

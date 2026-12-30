@@ -33,7 +33,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ether::Node;
-use ether::runner::CONTINUE_MOVED;
 use ether_config::config::{NodeConfig, Roles};
 use ether_core::checkpoint::CheckpointKey;
 use ether_data::model::{DEPLOYMENT, Query};
@@ -44,6 +43,7 @@ use ether_data::types::{
 };
 use ether_lease::ObjectStore;
 use ether_mesh::node_id;
+use ether_run::runner::CONTINUE_MOVED;
 use ether_runner_link::token::{self as runner_token, Claims};
 use ether_runner_protocol::{Checkpoint, CheckpointFiles, CkptReason, Up};
 use ether_sandbox::harness::SandboxKind;

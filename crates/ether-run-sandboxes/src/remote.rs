@@ -1,7 +1,7 @@
 //! The run path through a sandbox group: `ether-runner` in a sandbox of the
 //! node's group, driven over the runner protocol (see
 //! `docs/design/remote-runner.md`). The run's lifecycle code in
-//! `ether::runner` is the same as for Pi over stdio: [`Remote`] takes the
+//! `ether_run::runner` is the same as for Pi over stdio: [`Remote`] takes the
 //! same commands and gives the same events, in the shape of Pi's RPC mode,
 //! so `drive`, `check` and the step commits do not tell the two apart.
 //!

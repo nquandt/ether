@@ -1,0 +1,44 @@
+[package]
+name = "ether-run"
+description = "The runs of a node: which one it takes, and each one from its sandbox to what it ships"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+axum = "0.8"
+data-encoding = "2.11.1"
+ether-api = { path = "../ether-api" }
+ether-checkpoints = { path = "../ether-checkpoints" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-egress = { path = "../ether-egress" }
+ether-git = { path = "../ether-git" }
+ether-helpers = { path = "../ether-helpers" }
+ether-http = { path = "../ether-http" }
+ether-identity = { path = "../ether-identity" }
+ether-model-gateway = { path = "../ether-model-gateway" }
+ether-model-hosts = { path = "../ether-model-hosts" }
+ether-run-sandboxes = { path = "../ether-run-sandboxes" }
+ether-run-tokens = { path = "../ether-run-tokens" }
+ether-runner-link = { path = "../ether-runner-link" }
+ether-runner-protocol = { path = "../ether-runner-protocol" }
+ether-runs = { path = "../ether-runs" }
+ether-sandbox = { path = "../ether-sandbox" }
+ether-usage = { path = "../ether-usage" }
+futures-util = "0.3.34"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.11.3"
+tokio = { workspace = true, features = ["process", "fs"] }
+utoipa = { version = "6", features = ["axum_extras"] }
+utoipa-axum = "0.3.0"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

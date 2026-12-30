@@ -3,7 +3,7 @@
 //! machine, and the images with Pi and the runner.
 //!
 //! A driver knows no node, no space and no HTTP API of Ether. The node decides
-//! which run gets a sandbox (`ether::runner`, `ether::node_group`).
+//! which run gets a sandbox (`ether_run::runner`, `ether::node_group`).
 
 pub mod harness;
 pub mod names;

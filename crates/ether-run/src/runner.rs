@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
-use crate::app::*;
+use crate::Runs;
 use ether_api::tools::tool_title;
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
@@ -45,7 +45,7 @@ fn kept_print(diff: &str) -> String {
     use sha2::Digest as _;
     let mut h = sha2::Sha256::new();
     for l in diff.lines() {
-        if !l.starts_with("index ") && !l.starts_with("@@ ") {
+        if !l.starts_with("index ") && !l.starts_with("App ") {
             h.update(l);
             h.update("\n");
         }
@@ -96,7 +96,7 @@ pub fn prompt_text(
 // ---- The runner on each node ----
 
 pub struct Runner {
-    pub app: Arc<App>,
+    pub app: Arc<Runs>,
     pub sandbox: SandboxKind,
     /// The gateway base as a sandbox sees it.
     pub gateway: String,
@@ -200,7 +200,7 @@ impl Harness {
 ///   release after 0.1.22.
 /// - aca: the image's `ether-runner` (the image is the node setting
 ///   `aca.image`; a node whose `aca` lacks a setting for runs has no slots,
-///   see [`crate::node_group::check_slots`]).
+///   see `check_slots` in `node_group.rs` of `ether`).
 pub fn runner_command(kind: SandboxKind, data_dir: &Path) -> Option<Vec<String>> {
     match kind {
         SandboxKind::Host => std::env::var("ETHER_HOST_RUNNER")
@@ -342,7 +342,7 @@ impl Runner {
     ) -> Res<()> {
         // A node that waits to update takes no new runs; a node with no
         // gateway role takes none at all.
-        if self.app.updater.draining() || !self.app.roles.gateway {
+        if self.app.sandboxes.draining() || !self.app.sandboxes.gateway {
             return Ok(());
         }
         let full = || self.app.sandboxes.slots.full();
@@ -371,7 +371,7 @@ impl Runner {
             let mine = self.app.sandboxes.slots.board.mine();
             let others = self.app.sandboxes.slots.board.live(now);
             for r in runs.into_iter().rev() {
-                // A seeded run is for display only (see `crate::seed`).
+                // A seeded run is for display only (see `ether::seed`).
                 if is_seed(&r.id) {
                     continue;
                 }
@@ -583,7 +583,7 @@ impl GitCtx {
     /// The Git context of `run` for `repo`. In the run, `sandbox` is its sandbox, which
     /// acts as the run's bound identity (see [`ether_identity::sandbox::bind`]);
     /// after it (watching the PR), None: the run's acting identity.
-    async fn for_repo(app: &App, run: &Run, repo: &RunRepo, sandbox: Option<&str>) -> Res<GitCtx> {
+    async fn for_repo(app: &Runs, run: &Run, repo: &RunRepo, sandbox: Option<&str>) -> Res<GitCtx> {
         let name = Some(repo.name.as_str());
         let (conn, token, host) = match sandbox {
             Some(s) => {
@@ -881,7 +881,7 @@ impl Job {
         }
     }
 
-    fn app(&self) -> &App {
+    fn app(&self) -> &Runs {
         &self.r.app
     }
 
@@ -1703,7 +1703,7 @@ impl Job {
         };
         let tools = remote.is_some().then_some(who);
         let mut instructions = self.instructions(recall, tools, quick.as_deref());
-        let mut run_tools = crate::tools::for_run(who, !self.run.repos.is_empty());
+        let mut run_tools = (app.tools.list)(who, !self.run.repos.is_empty());
         // Only through the runner: a wait must last over a stop of the node.
         if remote.is_some()
             && let Some(n) = ether_helpers::offered(&app, &self.run)
@@ -2570,7 +2570,7 @@ impl Job {
             s.push_str(end_rules(self.when_done));
         }
         if let Some(who) = tools {
-            s.push_str(ether_tools::registry::rules(who));
+            s.push_str((self.app().tools.rules)(who));
         } else if recall {
             s.push_str(
                 "\nYou are the person's Assistant, in their own space. You can look back at their whole history: \
@@ -3101,7 +3101,7 @@ impl Job {
                 .spaces
                 .patch::<Agent>(&a.space, &a.id, json!({"stopped": true}))
                 .await;
-            // The owners get an Inbox item (see `ether_problems`).
+            // The owners get an Inbox item (see `ether-problems`).
             app.refusals.wake();
         } else if spent * 100 >= fresh.budget_cents * 80 && fresh.warned.as_deref() != Some(&month)
         {
@@ -3790,7 +3790,7 @@ impl Job {
             }
         }
         self.settle(open, stay).await?;
-        self.app().outbox.kick.notify_one();
+        self.app().wake_outbox.notify_one();
         Ok(())
     }
 
@@ -4367,7 +4367,7 @@ fn agent_of(run: &Run) -> Option<String> {
 }
 
 /// The warning at 80% of the budget. What comes at 100% is a problem that
-/// closes by itself: see [`ether_problems`].
+/// closes by itself: see `ether-problems`.
 fn budget_item(a: &Agent, run: &Run, month: &str) -> InboxItem {
     InboxItem {
         effect: None,
@@ -4604,8 +4604,7 @@ mod tests {
     /// wants its slot for a queued run.
     #[tokio::test(start_paused = true)]
     async fn a_waiting_run_parks_after_the_idle_window() {
-        let window = Duration::from_millis(ether_config::config::default_sandbox_idle_ms());
-        assert_eq!(window, Duration::from_secs(600));
+        let window = Duration::from_secs(600);
         let idle = Idle::default();
         idle.start("run-a");
         tokio::time::advance(Duration::from_secs(60)).await;
@@ -4679,7 +4678,7 @@ mod tests {
     fn a_kept_print_is_of_the_change_itself() {
         let at = |blob: &str, line: u32, text: &str| {
             kept_print(&format!(
-                "diff --git a/x b/x\nindex {blob}..2 100644\n--- a/x\n+++ b/x\n@@ -{line} +{line} @@\n-a\n+{text}\n"
+                "diff --git a/x b/x\nindex {blob}..2 100644\n--- a/x\n+++ b/x\nApp -{line} +{line} App\n-a\n+{text}\n"
             ))
         };
         assert_eq!(at("1", 3, "b"), at("7", 9, "b"));

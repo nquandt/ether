@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use ether_core::spaces::Res;
 use ether_egress::settings::EgressConfig;
 use ether_egress::{NodeEgress, Parts};
 use ether_feeds::SandboxFeeds;
@@ -28,5 +29,15 @@ pub fn parts(app: &App, cfg: &EgressConfig) -> Parts {
             let vault = ether_config::container::KeyVaultSettings::from_env(&env)?;
             Ok(vault.map(|s| Box::new(KeyVault::managed(&s.url, &env)) as Box<dyn SecretStore>))
         }),
+    }
+}
+
+/// The [`ether_run::FeedHosts`] of a node.
+pub struct Feeds(pub Arc<ether_feeds::PrivateFeeds>);
+
+#[async_trait::async_trait]
+impl ether_run::FeedHosts for Feeds {
+    async fn hosts(&self, project: Option<&str>) -> Res<Vec<String>> {
+        self.0.hosts(project).await
     }
 }

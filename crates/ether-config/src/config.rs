@@ -327,7 +327,7 @@ fn default_slots() -> usize {
 fn default_space_lease_ms() -> u64 {
     10_000
 }
-pub fn default_sandbox_idle_ms() -> u64 {
+fn default_sandbox_idle_ms() -> u64 {
     600_000
 }
 fn default_sandbox_warm_ms() -> u64 {
@@ -538,6 +538,11 @@ mod tests {
         assert_eq!(url_of_config(&cfg), "http://127.0.0.1:4850");
         cfg.base_url = Some("https://ether.example.com/".into());
         assert_eq!(url_of_config(&cfg), "https://ether.example.com");
+    }
+
+    #[test]
+    fn a_run_that_waits_keeps_its_sandbox_for_ten_minutes_by_default() {
+        assert_eq!(cfg().sandbox_idle_ms, 600_000);
     }
 
     #[test]
