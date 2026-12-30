@@ -211,6 +211,34 @@ pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Lets every account read a folder tree and run the programs in it, as
+/// the installer does (`u=rwX,go=rX`). The service on Linux has the umask
+/// 0077, so without this only root can open what the supervisor unpacked,
+/// and the app, which runs as `ether`, does not start. On Windows the access
+/// list of the program folder already does this.
+#[cfg(unix)]
+pub fn let_all_read(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let m = std::fs::symlink_metadata(path)?;
+    if m.is_symlink() {
+        return Ok(());
+    }
+    let run = m.is_dir() || m.permissions().mode() & 0o100 != 0;
+    let mode = if run { 0o755 } else { 0o644 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    if m.is_dir() {
+        for e in std::fs::read_dir(path)? {
+            let_all_read(&e?.path())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub fn let_all_read(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

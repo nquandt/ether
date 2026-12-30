@@ -99,7 +99,7 @@ Each node updates itself from signed releases. The deployment's update settings 
 6. **Swap** in the program folder: the running program is renamed to `ether.old` (`ether.old.exe`) and `web/` to `web.old/`, the staged ones move in, and `pending-update.json` says from which version to which. The node shows `applying`, and tells the open browsers with a `restart` event on `/events` (the new version). Then the node stops cleanly and the new program starts (see the table below).
 7. **Confirm**: when the new version serves, it deletes the marker, `ether.old` and `web.old`, and releases the lease. If it is started 3 times without getting there, the next start puts the old program and web app back, writes `update-failed.json`, and exits so the service manager starts the old version. The nodes then show that version as failed.
 
-**Under the supervisor** (a system-scope install of this version, see below) steps 3, 6 and 7 change: the node downloads the archive into `<data>/update/` and offers it to the supervisor, which checks its own copy and unpacks it into `versions/<version>/`; then the node asks for the switch. The supervisor stops the node, starts the new version, and makes it current when it is ready. If it is not ready within 2 minutes, exits first, or crashes 3 times within 10 minutes, the supervisor starts the previous version and the nodes show the new one as failed. The node no longer writes its program folder.
+**Under the supervisor** (a system-scope install of this version, see below) steps 3, 6 and 7 change: the node downloads the archive into `<data>/update/` and offers it to the supervisor, which checks its own copy and unpacks it into `versions/<version>/`; then the node asks for the switch. The supervisor stops the node, starts the new version, and makes it current when it is ready. If it is not ready within 2 minutes, exits first, or crashes 3 times within 10 minutes, the supervisor starts the previous version and the nodes show the new one as failed. The node no longer writes its program folder. The supervisor lets every account read the unpacked version, as the installer does, because the node runs as `ether` and the unit has `UMask=0077`.
 
 A node that no service manager runs (`ether run` by hand, a development build) only checks and shows; it never replaces itself. `GET /updates` lists every node: version, target, available version, notes, state (`idle`, `downloading`, `staged`, `applying`, `failed`), what it waits for, and its error.
 
@@ -171,6 +171,10 @@ A computer that only runs `ether chat` gets `ether` from its own Ether, not from
 - Behind Cloudflare Access the script gets the sign-in page: install from the GitHub release there. `ether update` sends the service token.
 
 ### First update: manual reinstall
+
+### Linux system installs of 0.1.38-rc.1 and older: install once
+
+The supervisor of these versions unpacks an update that only root can read. "Update now" then goes back to the old version, and the log of the supervisor says `could not start the app <version>: Permission denied`. An update does not replace the supervisor, so an admin does this once on each such computer: download the archive of a newer version, unpack it, and run its `ether install --scope system`. The data stays. After that "Update now" works. User-scope installs do not have this fault.
 
 ### Move to the supervisor: one admin step
 
