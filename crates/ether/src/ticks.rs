@@ -135,9 +135,12 @@ pub fn of(app: &Arc<App>, scheduler: bool, pr_poll: Duration) -> Vec<Tick> {
     ];
     if scheduler {
         all.extend([
-            tick("notifications", turn(pr_poll), false, |app| {
-                async move { app.notifications.tick(app.now()).await }.boxed()
-            }),
+            Tick {
+                wake: Some(app.wake_notifications.clone()),
+                ..tick("notifications", turn(pr_poll), false, |app| {
+                    async move { app.notifications.tick(app.now()).await }.boxed()
+                })
+            },
             tick("schedules", SLOW_TURN, true, |app| {
                 async move {
                     ether_automation::triggers::tick(&app.automation, now_ms())

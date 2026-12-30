@@ -67,6 +67,9 @@ pub struct App {
     pub pr_watch: Arc<ether_pr_watch::PrWatch>,
     /// Wakes the PR loop at once, for example after a PR event.
     pub wake_prs: Arc<tokio::sync::Notify>,
+    /// Told by the placement at each wake of the runs: a run that changed can
+    /// have news for a person. A signal wakes one waiter, so it is its own.
+    pub wake_notifications: Arc<tokio::sync::Notify>,
     /// Enterprise sign-in with Microsoft Entra ID, if the deployment sets it:
     /// then claim codes and invites are off.
     pub entra: Option<Arc<ether_sign_in::entra_sign_in::Entra>>,

@@ -313,7 +313,9 @@ impl Runner {
                 _ = tick.tick() => {}
                 // A runner of a sandbox that outlived its gateway dialed
                 // this node: place now, so it is adopted at once.
-                _ = self.app.wake_runs.notified() => {}
+                _ = self.app.wake_runs.notified() => {
+                    self.app.wake_notifications.notify_one();
+                }
                 _ = stop.changed() => {
                     while jobs.join_next().await.is_some() {}
                     self.app.sandboxes.keeper.drain(&self.app).await;

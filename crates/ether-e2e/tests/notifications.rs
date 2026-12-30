@@ -3,6 +3,8 @@
 //! devices, a sign-out. The rest is in the tests of `ether-notifications`, which
 //! gives the fake push service too.
 
+use std::time::Duration;
+
 use ether::Node;
 use ether_data::model::DEPLOYMENT;
 use ether_data::notice::Notice;
@@ -103,6 +105,37 @@ async fn a_node_sends_by_itself() {
         w.got("ana") == ["by-itself"] && w.got("ben") == ["by-itself"]
     })
     .await;
+    w.node.stop().await;
+}
+
+/// A wake of the runs sends what is due: nobody waits for the next turn of the
+/// interval, which is an hour here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wake_of_the_runs_sends_what_is_due() {
+    let mut w = World::new("notifications-wake").await;
+    w.on_with_ends().await;
+    let app = w.node.app().clone();
+    let now = app.now();
+    app.set_clock(move || now + DELAY_MS);
+    app.inbox(item(&w.team, "first", None, now)).await.unwrap();
+    let hour = Duration::from_secs(3600);
+    let mut ticks = ether::ticks::of(&app, true, hour);
+    ticks.retain(|t| t.name == "notifications");
+    ticks[0].every = hour;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let running = tokio::spawn(ether::ticks::run(ticks, stopped));
+    until("the turn of the start", async || {
+        w.got("ana") == ["first"] && w.got("ben") == ["first"]
+    })
+    .await;
+    app.inbox(item(&w.team, "second", None, now)).await.unwrap();
+    app.wake_runs.notify_one();
+    until("the turn of the wake", async || {
+        w.got("ana") == ["first", "second"] && w.got("ben") == ["first", "second"]
+    })
+    .await;
+    stop.send_replace(true);
+    running.await.unwrap();
     w.node.stop().await;
 }
 

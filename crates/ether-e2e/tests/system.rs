@@ -306,8 +306,8 @@ async fn each_feature_has_its_turn_and_only_one_node_does_what_is_for_the_deploy
     // A PR event starts a turn of the PR loop.
     let of = ether::ticks::of(node.app(), true, Duration::from_secs(30));
     let woken: Vec<_> = of.iter().filter(|t| t.wake.is_some()).collect();
-    assert_eq!(woken.len(), 1);
-    assert_eq!(woken[0].name, "PR loop");
+    let names: Vec<_> = woken.iter().map(|t| t.name).collect();
+    assert_eq!(names, ["PR loop", "notifications"]);
     let wake = woken[0].wake.as_ref().unwrap();
     assert!(std::sync::Arc::ptr_eq(wake, &node.app().wake_prs));
     node.stop().await;

@@ -466,6 +466,7 @@ impl Node {
                 notifications,
                 dictations,
                 wake_prs,
+                wake_notifications: Default::default(),
                 entra,
                 checkpoint_keys,
                 roles: cfg.roles,
