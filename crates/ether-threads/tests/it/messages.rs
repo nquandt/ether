@@ -10,7 +10,7 @@ use crate::world::*;
 
 /// A message sent again with the same client ID (the client lost the answer)
 /// is saved one time; another ID, or no ID, adds a message.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_repeated_client_id_adds_no_second_message() {
     let mut w = world("threads-client-id").await;
     let (at, _) = w.thread(None, "Tidy the README").await;

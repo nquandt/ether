@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::world::{World, is_on};
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_item_goes_once_to_the_people_who_see_it() {
     let mut w = World::new("notifications-item").await;
     w.on().await;
@@ -43,7 +43,7 @@ async fn an_item_goes_once_to_the_people_who_see_it() {
     assert_eq!(n["app_badge"], "2");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_snoozed_item_goes_again_and_a_late_one_never() {
     let mut w = World::new("notifications-snoozed").await;
     w.on().await;
@@ -62,7 +62,7 @@ async fn a_snoozed_item_goes_again_and_a_late_one_never() {
     assert_eq!(w.got("ben"), ["a", "a"]);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_service_that_fails_gets_it_again_and_a_dead_address_goes() {
     let mut w = World::new("notifications-fails").await;
     w.on().await;
@@ -90,7 +90,7 @@ async fn a_service_that_fails_gets_it_again_and_a_dead_address_goes() {
     assert!(w.got("ben2").is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_device_turns_it_on_tests_it_and_ends_it() {
     let mut w = World::new("notifications-device").await;
     // Only the known push services.
@@ -136,7 +136,7 @@ async fn a_device_turns_it_on_tests_it_and_ends_it() {
 
 /// An agent asks to do a step: its person gets it. A card that the person
 /// made is no news for them.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_card_that_waits_goes_to_its_person() {
     let mut w = World::new("notifications-card").await;
     w.on().await;

@@ -144,7 +144,7 @@ fn card(space: &str, thread: &str, run: &str, person: &str, created: u64) -> Too
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_device_says_whether_it_wants_the_end_of_a_turn() {
     let mut w = World::new("notifications-switch").await;
     let yes = json!({"finished": true});
@@ -188,7 +188,7 @@ async fn a_device_says_whether_it_wants_the_end_of_a_turn() {
     assert_eq!(w.got("ana2").len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_end_of_a_turn_goes_once_to_the_person_who_started_it() {
     let mut w = World::new("notifications-end").await;
     w.on_with_ends().await;
@@ -232,7 +232,7 @@ async fn the_end_of_a_turn_goes_once_to_the_person_who_started_it() {
     assert_eq!(w.waiting().await, []);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_end_that_is_no_news_goes_to_nobody() {
     let mut w = World::new("notifications-no-news").await;
     w.on_with_ends().await;
@@ -276,7 +276,7 @@ async fn an_end_that_is_no_news_goes_to_nobody() {
 }
 
 /// Something that already tells the person: one notification, not two.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_end_with_another_notification_is_not_told_twice() {
     let mut w = World::new("notifications-twice").await;
     w.on_with_ends().await;
@@ -334,7 +334,7 @@ async fn an_end_with_another_notification_is_not_told_twice() {
 
 /// A command with no output, also for a device that does not want the end of
 /// a turn.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_command_with_no_output_goes_out_while_it_still_runs() {
     let mut w = World::new("notifications-quiet").await;
     w.on().await;

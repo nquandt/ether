@@ -63,7 +63,7 @@ async fn a_thread_is_only_for_those_who_may_read_its_project() {
     w.ben.ok("GET", &at, None).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_person_archives_a_thread_for_themselves_until_it_changes() {
     async fn archived(c: &mut Client, id: &str) -> bool {
         let list = c.ok("GET", "/threads", None).await;
@@ -125,7 +125,7 @@ async fn a_person_archives_a_thread_for_themselves_until_it_changes() {
     assert!(!archived(&mut w.ana, &id).await);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_run_starts_only_for_a_project_of_the_agent() {
     let mut w = world("threads-assigned").await;
     let p = w.project("Docs", &[&w.ben_id]).await;
@@ -143,7 +143,7 @@ async fn a_run_starts_only_for_a_project_of_the_agent() {
     assert_eq!(view["run"]["acts_as"]["agent"], w.rook);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_thread_uses_the_agent_that_the_person_chose() {
     let mut w = world("threads-agent").await;
     let p = w.project("Billing", &[]).await;
@@ -183,7 +183,7 @@ async fn a_thread_uses_the_agent_that_the_person_chose() {
     assert_eq!(view["run"]["acts_as"]["agent"], w.rook);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_runs_of_a_project_have_their_own_numbers() {
     // The writes wait for each other as on a real node: two runs that start at
     // the same time meet.
@@ -235,7 +235,7 @@ async fn the_runs_of_a_project_have_their_own_numbers() {
 
 /// A run of an older version has no number. The numbers start after such
 /// runs, so that a new run does not look like the first one.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_numbers_start_after_the_runs_of_an_older_version() {
     let mut w = world("threads-old-runs").await;
     let p = w.project("Billing", &[]).await;

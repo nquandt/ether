@@ -261,7 +261,7 @@ async fn the_nodes_say_their_slots_and_a_company_has_the_system_view() {
     assert_eq!(v["store"]["kind"], "folder");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_public_address_answers_with_no_session() {
     let w = World::new("ops-reach").await;
     let base = ether_testkit::serve(w.router.clone()).await;

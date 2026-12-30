@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::world::*;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_work_item_has_an_assignee_a_creator_and_its_cost() {
     let mut w = world("threads-items").await;
     let p = w.project("Billing", &[]).await;

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::world::*;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_assistant_sees_what_its_person_sees() {
     let w = world("tools-1").await;
     let mut all = names(
@@ -83,7 +83,7 @@ async fn the_assistant_sees_what_its_person_sees() {
 
 /// An issue tells the agent to look at another project or at a person's own
 /// space, and to approve things: nothing of it works.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agent_stays_in_its_project() {
     let mut w = world("tools-2").await;
     let secret = w.item(&w.garden, "Secret pond").await;
@@ -187,7 +187,7 @@ async fn an_agent_stays_in_its_project() {
     assert_eq!(why, "this run has no access to its project any more");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_person_who_loses_access_loses_it_in_the_middle_of_a_run() {
     let mut w = world("tools-3").await;
     let run = w.ben_run.clone();
@@ -246,7 +246,7 @@ async fn a_person_who_loses_access_loses_it_in_the_middle_of_a_run() {
 
 /// The run asks for a write that needs a card, then tries each tool to approve
 /// it. That its token opens no other way is in the tests of `ether-e2e`.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_run_cannot_approve_its_own_card() {
     let mut w = world("tools-4").await;
     let run = w.ana_run.clone();
@@ -339,7 +339,7 @@ async fn a_run_cannot_approve_its_own_card() {
 /// A project can have more agents than its own one: the hand-over goes to
 /// the one that the card names, and to no agent that the project does not
 /// have.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_hand_over_goes_to_the_agent_that_it_names() {
     let mut w = world("tools-5").await;
     let run = w.ana_run.clone();
@@ -365,7 +365,7 @@ async fn a_hand_over_goes_to_the_agent_that_it_names() {
     assert_eq!(t.worker, "Wren");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_declined_card_does_nothing() {
     let mut w = world("tools-6").await;
     let run = w.ana_run.clone();
@@ -428,7 +428,7 @@ async fn a_card_for_another_person_is_no_card() {
 
 /// Text goes from a person's own space to other people only by a card. A
 /// project that nobody else reads is the person's own.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_small_write_to_other_people_needs_a_card() {
     let mut w = world("tools-7").await;
     let run = w.ana_run.clone();
@@ -456,7 +456,7 @@ async fn a_small_write_to_other_people_needs_a_card() {
 
 /// The runner sends a write again after a lost answer, and a resumed run
 /// calls it with a new ID of the harness: one work item, one answer.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_write_that_comes_again_makes_nothing_twice() {
     let mut w = world_on(core_grouped("tools-8").await).await;
     let run = w.agent_run.clone();
@@ -513,7 +513,7 @@ async fn a_write_that_comes_again_makes_nothing_twice() {
 
 /// The node stopped between the approval and its result: Approve again ends
 /// it, with nothing made twice.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_approval_that_stopped_half_way_ends_once() {
     let mut w = world("tools-9").await;
     let hand = json!({"project": "House", "brief": "Fix the gutter"});
@@ -548,7 +548,7 @@ async fn an_approval_that_stopped_half_way_ends_once() {
 }
 
 /// A project, a schedule and a trigger by cards.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_assistant_sets_things_up_by_cards() {
     let mut w = world("tools-10").await;
     let run = w.ana_run.clone();
@@ -625,7 +625,7 @@ async fn the_assistant_sets_things_up_by_cards() {
     assert_eq!(v, json!([]));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_quick_chat_proposes_and_the_person_acts() {
     let mut w = world("tools-11").await;
     let own = w.ana_space.clone();
@@ -700,7 +700,7 @@ async fn a_quick_chat_proposes_and_the_person_acts() {
 }
 
 /// People comment on a work item too, and only those who read the project.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn people_comment_on_a_work_item() {
     let mut w = world("tools-12").await;
     let house = w.item(&w.house, "A task").await;

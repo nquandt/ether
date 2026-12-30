@@ -66,7 +66,7 @@ async fn ask(c: &mut Client, text: &str, context: &str) -> Value {
     c.ok("POST", "/quick", Some(b)).await["thread"].clone()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_quick_chat_is_a_flagged_thread_with_its_page() {
     let Clocked { mut w, .. } = clocked("quick-page").await;
     let space = w.ana_space.clone();
@@ -96,7 +96,7 @@ async fn a_quick_chat_is_a_flagged_thread_with_its_page() {
     assert_eq!(again["thread"]["quick"], true);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_list_has_the_persons_open_quick_chats_only() {
     let mut c = clocked("quick-list").await;
     let (_, plain) = c.w.thread(None, "Tidy the README").await;
@@ -118,7 +118,7 @@ async fn the_list_has_the_persons_open_quick_chats_only() {
     assert_eq!(quick_ids(&mut c.w.ana).await, [s(&second["id"])]);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_quick_chat_closes_24_h_after_its_last_message() {
     let mut c = clocked("quick-close").await;
     let t = ask(&mut c.w.ana, "What is stuck?", "Billing · Work board").await;
@@ -169,7 +169,7 @@ async fn a_quick_chat_closes_24_h_after_its_last_message() {
     assert!(c.sweep().await.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn keep_as_thread_clears_the_flag_and_the_expiry() {
     let mut c = clocked("quick-keep").await;
     let page = "Billing · Work list · BIL-220 selected";
