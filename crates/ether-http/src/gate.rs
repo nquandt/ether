@@ -63,7 +63,7 @@ pub enum SignIn {
 pub struct WrongGate(&'static str);
 
 impl Gate {
-    /// The only way to make a gate, for `node.rs` only (`clippy.toml`). A company with no check of its groups
+    /// The only way to make a gate, for `node/start.rs` only (`clippy.toml`). A company with no check of its groups
     /// would keep each person who left, so the node does not start with one.
     pub fn new(core: Arc<Core>, sign_in: SignIn) -> Result<Arc<Gate>, WrongGate> {
         match (core.company(), &sign_in) {

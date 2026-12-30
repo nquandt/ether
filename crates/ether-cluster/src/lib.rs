@@ -2,7 +2,8 @@
 //!
 //! - [`node_record`]: each node writes its certificate, its address and its
 //!   free slots there, and takes in the other nodes.
-//! - [`leases`]: one lease per space says which node leads it.
+//! - [`leases`]: one lease per space says which node leads it. A node takes
+//!   part in the one of a personal space only if its person opted it in.
 //! - [`handover`]: a new copy of a container asks the copy before it for its
 //!   leases.
 //!
@@ -12,3 +13,4 @@
 pub mod handover;
 pub mod leases;
 pub mod node_record;
+mod people;

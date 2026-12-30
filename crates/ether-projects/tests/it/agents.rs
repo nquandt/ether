@@ -1,4 +1,7 @@
 use axum::http::StatusCode;
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::Deployment;
+use ether_projects::assign_agents;
 use serde_json::{Value, json};
 
 use crate::world::*;
@@ -53,4 +56,41 @@ async fn an_agent_shows_its_work_only_to_the_members_of_the_project() {
     assert_eq!(a["working"], Value::Null, "{a}");
     assert_eq!(a["last_run"], Value::Null);
     assert!(ids(&w.ben.ok("GET", &runs, None).await).is_empty());
+}
+
+/// Data from before the access checks: a project whose agent does not list
+/// it. The upgrade adds it once, so what an owner takes off later stays off.
+#[tokio::test]
+async fn the_upgrade_gives_an_agent_its_projects_once() {
+    let mut w = world("agents-3").await;
+    let p = json!({"name": "Docs", "host": "github", "repo": "acme/docs", "agent": w.rook});
+    let p = s(&w.ben.ok("POST", "/projects", Some(p)).await["id"]);
+    let at = format!("/agents/{}", w.rook);
+    let upgraded = |yes: bool| json!({ "agents_assigned": yes });
+    let set = async |yes| {
+        let spaces = &w.core.spaces;
+        spaces
+            .patch::<Deployment>(DEPLOYMENT, "deployment", upgraded(yes))
+            .await
+            .unwrap();
+        assign_agents(&w.core).await.unwrap();
+        let d = spaces
+            .get::<Deployment>(DEPLOYMENT, "deployment")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(d.agents_assigned);
+    };
+    set(true).await;
+    let listed = w.ana.ok("GET", "/agents", None).await[0]["projects"].clone();
+    assert_eq!(listed, json!([]), "the upgrade ran already");
+    set(false).await;
+    let listed = w.ana.ok("GET", "/agents", None).await[0]["projects"].clone();
+    assert_eq!(listed, json!([p]));
+
+    let none = Some(json!({"projects": []}));
+    w.ana.ok("PATCH", &at, none).await;
+    assign_agents(&w.core).await.unwrap();
+    let listed = w.ana.ok("GET", "/agents", None).await[0]["projects"].clone();
+    assert_eq!(listed, json!([]), "once only");
 }

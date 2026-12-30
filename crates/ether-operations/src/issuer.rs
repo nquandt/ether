@@ -18,7 +18,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aws_lc_rs::encoding::AsDer;
@@ -34,6 +34,7 @@ use ether_trust::{Membership, Removals};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 use utoipa::ToSchema;
 
 use ether_data::model::{DEPLOYMENT, Obj};
@@ -381,6 +382,21 @@ pub async fn sync(spaces: &Spaces, issuer: &Issuer) {
         match spaces.put(DEPLOYMENT, &own).await {
             Ok(()) => issuer.add_known(own),
             Err(e) => spaces.log_failed("issuer: could not publish this node's key", &e),
+        }
+    }
+}
+
+/// How often a node checks that its issuer key is published, and reads the
+/// list of published keys.
+const SYNC_EVERY: Duration = Duration::from_secs(60);
+
+/// The turns of [`sync`] on a node, until `stopped`.
+pub async fn run(spaces: Arc<Spaces>, issuer: Arc<Issuer>, mut stopped: watch::Receiver<bool>) {
+    let mut timer = tokio::time::interval(SYNC_EVERY);
+    loop {
+        tokio::select! {
+            _ = timer.tick() => sync(&spaces, &issuer).await,
+            _ = stopped.changed() => return,
         }
     }
 }

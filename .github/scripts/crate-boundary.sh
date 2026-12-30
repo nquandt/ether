@@ -45,7 +45,7 @@ dev:ether-http->ether-testkit its tests need a Core that leads and people who ar
 # <file> <number> <why>. The places that may call a function of clippy.toml: how
 # many `#[expect(clippy::disallowed_methods, ...)]` the file has.
 may_allow='
-crates/ether/src/node.rs            1 the one gate of the node
+crates/ether/src/node/start.rs      1 the one gate of the node
 crates/ether/src/forward.rs         3 marks a request of another node, and sends the proof to one, two times
 crates/ether-people/src/oidc.rs     1 a page for a browser with no session
 crates/ether-connections/src/github_app.rs 1 the same

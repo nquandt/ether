@@ -22,7 +22,7 @@ pub fn gate(core: &Arc<Core>) -> Arc<Gate> {
 
 /// [`gate`] for the people of `sign_in`: a company has the part that reads its
 /// groups again.
-#[expect(clippy::disallowed_methods, reason = "a test has no node.rs")]
+#[expect(clippy::disallowed_methods, reason = "a test has no node/start.rs")]
 pub fn gate_of(core: &Arc<Core>, sign_in: SignIn) -> Arc<Gate> {
     Gate::new(core.clone(), sign_in).expect("the core and the sign-in agree")
 }

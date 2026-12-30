@@ -8,6 +8,7 @@
 mod agents;
 mod directory;
 mod projects;
+mod upgrade;
 
 use std::sync::Arc;
 
@@ -16,6 +17,8 @@ use ether_core::Core;
 use ether_http::{Gate, HasGate, Rule, Runs};
 use ether_identity::Credentials;
 use utoipa_axum::router::OpenApiRouter;
+
+pub use upgrade::assign_agents;
 
 /// The capability of a node that knows the routes of the directory.
 pub const CAP_DIRECTORY: &str = "directory/1";

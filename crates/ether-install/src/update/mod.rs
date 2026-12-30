@@ -17,9 +17,10 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, Notify, watch};
+use tokio::sync::{Mutex, Notify, oneshot, watch};
 
 use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
@@ -506,6 +507,41 @@ impl Updater {
             if s.check().is_ok() {
                 // Refused when the deployment has settings: they win.
                 let _ = core.spaces.insert(DEPLOYMENT, &s).await;
+            }
+        }
+    }
+
+    /// The updates of a node, until `stopped`: a turn each minute, at once on
+    /// "Check now" or "Update now" on this node. `started`: the whole start
+    /// has worked, so the node is healthy.
+    pub async fn run(
+        self: Arc<Self>,
+        core: Arc<Core>,
+        started: oneshot::Receiver<()>,
+        mut stopped: watch::Receiver<bool>,
+    ) {
+        if started.await.is_err() {
+            return;
+        }
+        // A turn ends at a stop: its writes would wait for a
+        // ship that no longer comes, and hold the stop for its
+        // whole bound. The turn that applies an update
+        // publishes its state before it asks for the restart.
+        let mut ending = stopped.clone();
+        tokio::select! {
+            _ = self.healthy(&core) => {}
+            _ = ending.wait_for(|s| *s) => return,
+        }
+        let mut timer = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            tokio::select! {
+                _ = timer.tick() => {}
+                _ = self.wake.notified() => {}
+                _ = stopped.changed() => return,
+            }
+            tokio::select! {
+                _ = self.tick(&core, ether_data::util::now_ms()) => {}
+                _ = ending.wait_for(|s| *s) => return,
             }
         }
     }

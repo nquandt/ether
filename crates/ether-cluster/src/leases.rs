@@ -16,8 +16,8 @@ use tokio::task::JoinHandle;
 
 /// The leases that a node takes part in, each with its task.
 pub struct Leases {
-    mesh: Arc<Mesh>,
-    spaces: Arc<Spaces>,
+    pub(crate) mesh: Arc<Mesh>,
+    pub(crate) spaces: Arc<Spaces>,
     leased: Mutex<BTreeSet<String>>,
     /// One join of a lease at a time per space: a second `lease` call waits
     /// until the first turn of the first one is done.

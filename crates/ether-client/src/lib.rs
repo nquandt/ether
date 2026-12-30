@@ -17,3 +17,4 @@ pub mod chat_wire;
 pub mod client;
 pub mod import;
 pub mod program;
+pub mod sign_in;
