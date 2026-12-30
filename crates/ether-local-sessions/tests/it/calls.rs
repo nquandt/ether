@@ -79,6 +79,19 @@ async fn a_model_call_has_a_token_that_stays_here() {
     assert_eq!(w.gateway.open_tokens(), 0);
 }
 
+/// The check of the model comes before a read that can fail and before a token.
+#[tokio::test]
+async fn a_model_that_the_run_cannot_use_opens_no_token() {
+    let w = World::new("local-refused-model").await;
+    let s = w.start("s-1").await;
+    w.gateway.refuses("not this model");
+    let refused = call(&w, &s, "chat/completions", &[], json!({})).await;
+    let (status, why) = refused.err().expect("a refusal");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(why["message"], "not this model");
+    assert!(w.gateway.opened().is_empty());
+}
+
 #[tokio::test]
 async fn the_person_changes_the_model() {
     let w = World::new("local-model").await;

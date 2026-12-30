@@ -84,6 +84,8 @@ pub struct FakeGateway {
     heard: Mutex<Vec<Heard>>,
     /// The calls that nobody waits for any more.
     left: watch::Sender<usize>,
+    /// Why each model is refused.
+    refused: Mutex<Option<String>>,
 }
 
 /// The tokens of one call of the fake.
@@ -97,7 +99,14 @@ impl FakeGateway {
             opened: Default::default(),
             heard: Default::default(),
             left: watch::Sender::new(0),
+            refused: Default::default(),
         })
+    }
+
+    /// From now on it refuses each model that it is asked for. A token still
+    /// opens, so a test sees who does not ask first.
+    pub fn refuses(&self, why: &str) {
+        *self.refused.lock().expect("lock") = Some(why.into());
     }
 
     pub fn opened(&self) -> Vec<Opened> {
@@ -120,6 +129,16 @@ impl FakeGateway {
     }
 }
 
+/// A personal model serves only its own person.
+fn serves(backend: &Backend, acts_as: &ActsAs) -> Result<(), String> {
+    let own =
+        matches!(acts_as, ActsAs::Owner { person } if backend.person.as_ref() == Some(person));
+    if backend.is_personal() && !own {
+        return Err("a personal model serves only its own person".into());
+    }
+    Ok(())
+}
+
 impl Gateway for FakeGateway {
     fn model(
         &self,
@@ -127,11 +146,10 @@ impl Gateway for FakeGateway {
         acts_as: &ActsAs,
         model: &str,
     ) -> Result<LocalModel, String> {
-        let own =
-            matches!(acts_as, ActsAs::Owner { person } if backend.person.as_ref() == Some(person));
-        if backend.is_personal() && !own {
-            return Err("a personal model serves only its own person".into());
+        if let Some(why) = &*self.refused.lock().expect("lock") {
+            return Err(why.clone());
         }
+        serves(backend, acts_as)?;
         Ok(LocalModel {
             backend: backend.id.clone(),
             backend_name: backend.name.clone(),
@@ -142,7 +160,7 @@ impl Gateway for FakeGateway {
     }
 
     fn open(&self, c: Calls<'_>) -> Result<(), String> {
-        self.model(c.backend, &c.run.acts_as, &c.run.model)?;
+        serves(c.backend, &c.run.acts_as)?;
         self.opened.lock().expect("lock").push(Opened {
             token: c.token.into(),
             person: c.person.into(),

@@ -162,6 +162,11 @@ impl LocalSessions {
             return Ok(t.token.clone());
         }
         let secret = self.core.secret(&be.id).await?;
+        // A model that this run cannot use is the answer, also when the read
+        // below fails: with that one, the terminal would only try again.
+        self.gateway
+            .model(&be, &run.acts_as, &run.model)
+            .map_err(bad)?;
         let earlier = spaces.every::<GatewayCall>(space, Some(&run.id)).await?;
         let calls = earlier.last().map_or(0, |c| c.seq);
         let token = random_hex(24);
