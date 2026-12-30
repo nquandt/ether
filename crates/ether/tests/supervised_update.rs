@@ -259,11 +259,15 @@ async fn the_supervisor_checks_installs_and_switches_to_the_release_the_app_offe
     );
     assert!(!layout.version_dir(NEXT).exists());
 
-    // An admin adds it: the next turn installs the version and switches.
+    assert!(!node.app().sandboxes.draining());
+
+    // An admin adds it: the next turn installs the version and switches. The
+    // node takes no run from then on.
     assert!(layout.add_key(&key.public().to_string()).unwrap());
     let this = ana.check().await;
     assert_eq!(this["error"], Value::Null, "{this}");
     assert_eq!(this["state"], "applying", "{this}");
+    assert!(node.app().sandboxes.draining());
     assert_eq!(next(), Did::Stop);
     assert_eq!(next(), Did::Start(NEXT.into()));
     let installed = layout.version_dir(NEXT);

@@ -16,6 +16,7 @@ Run the ones for what you changed. CI runs the same ones, on Linux.
 | Changed | Run |
 | --- | --- |
 | Rust | `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked`, `bash .github/scripts/os-boundary.sh`, `bash .github/scripts/crate-boundary.sh`, `cargo test --locked` |
+| the `Cargo.toml` of a crate | also `bash .github/scripts/crate-boundary.sh each-crate-alone -p <crate>` |
 | `web/` | in `web/`: `npm run build` and `npm test` |
 | `runner/` | in `runner/`: `npm run typecheck` and `npm test`, then the Rust tests with the runner (below) |
 | the HTTP API | `cargo run -q -p ether -- openapi > web/openapi.json`, then `npm run gen` in `web/`. A test compares the file with the code |

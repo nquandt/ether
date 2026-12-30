@@ -7,7 +7,7 @@
 //! - The services themselves are in `ether-model-hosts`: GitHub Copilot, Azure
 //!   OpenAI, and what Pi must know of each model.
 //!
-//! This crate makes no model call of a run. The gateway in `ether` does that.
+//! This crate makes no model call of a run. `ether-model-gateway` does that.
 //!
 //! `ether` makes one [`Models`] and gives it to the router of [`routes`].
 
