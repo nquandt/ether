@@ -7,7 +7,7 @@ Ether is one Rust binary (`crates/`), a web app (`web/`) and the runner that wor
 - **Rust:** the version in `rust-toolchain.toml`.
 - **Node:** 22. The sandbox image has it.
 - **Packages:** `npm ci` in `web/` and in `runner/`.
-- **No Docker in a sandbox.** The tests that need it stay off there and run in CI.
+- **Docker:** Docker works from a microsandbox sandbox, but not on Azure yet. A test that needs Docker is ignored or off by default.
 
 ## Checks
 
