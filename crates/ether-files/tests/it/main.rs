@@ -428,7 +428,9 @@ async fn a_file_that_does_not_fit_is_refused() {
         w.save(&run, "v.txt", format!("text {n}")).await;
     }
     let all = w.seen(&w.ana, &run).await;
-    let v: Vec<u64> = all.iter().filter(|f| f.0 == "v.txt").map(|f| f.1).collect();
+    let mut v: Vec<u64> = all.iter().filter(|f| f.0 == "v.txt").map(|f| f.1).collect();
+    // Two versions of the same millisecond come in any order.
+    v.sort_unstable();
     let max = files::MAX_VERSIONS as u64;
     assert_eq!(v, (2..=max + 1).collect::<Vec<_>>());
     let bucket = w.core.spaces.bucket();
