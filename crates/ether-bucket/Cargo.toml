@@ -8,7 +8,7 @@ version.workspace = true
 
 [dependencies]
 data-encoding = "2.11.1"
-ether-lease = { version = "0.1.0", path = "../ether-lease" }
+ether-lease = { path = "../ether-lease" }
 hmac = "0.13.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 serde.workspace = true
