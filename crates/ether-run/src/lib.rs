@@ -1,7 +1,8 @@
 //! A run on its node: the placement takes it, starts or adopts its sandbox,
 //! drives the harness, saves each step, and ships what it made.
 //!
-//! - [`runner`]: the placement and the run itself.
+//! - [`runner`]: the placement and the run itself, with a file for each part of
+//!   a run: its start, a turn, what it ships, its end, and the texts.
 //! - [`typing`]: the sandbox that starts when a person begins to write.
 //!
 //! What a node does for all its sandboxes is in [`ether_run_sandboxes`]. The
