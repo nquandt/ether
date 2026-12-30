@@ -20,6 +20,7 @@ use ether_core::spaces::Res;
 use ether_data::types::{InboxItem, InboxKind, Person};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use crate::Inbox;
 
@@ -42,6 +43,8 @@ struct Phone {
     got: Vec<Value>,
     /// What the push service answers.
     answer: u16,
+    /// While this is true, no answer goes out.
+    held: watch::Sender<bool>,
 }
 
 impl FakeService {
@@ -66,6 +69,7 @@ impl FakeService {
             auth,
             got: vec![],
             answer: 201,
+            held: watch::Sender::new(false),
         };
         let on = json!({
             "endpoint": format!("{}/{name}", self.address),
@@ -92,6 +96,12 @@ impl FakeService {
     /// brings a message only with 201.
     pub fn answers(&self, name: &str, status: u16) {
         self.phones.lock().unwrap().get_mut(name).unwrap().answer = status;
+    }
+
+    /// Whether the service keeps its answers for the browser `name` back. The
+    /// message is there before the answer.
+    pub fn holds(&self, name: &str, yes: bool) {
+        self.phones.lock().unwrap()[name].held.send_replace(yes);
     }
 }
 
@@ -164,13 +174,18 @@ async fn receive(
     let claims = text.split_once('.').unwrap().1;
     let claims: Value = serde_json::from_slice(&B64.decode(claims.as_bytes()).unwrap()).unwrap();
     assert_eq!(claims["aud"], origin);
-    let mut phones = phones.lock().unwrap();
-    let phone = phones.get_mut(&name).unwrap();
-    if phone.answer == 201 {
-        let got = phone.read(&body);
-        phone.got.push(got["notification"].clone());
-    }
-    StatusCode::from_u16(phone.answer).unwrap()
+    let (answer, mut held) = {
+        let mut phones = phones.lock().unwrap();
+        let phone = phones.get_mut(&name).unwrap();
+        if phone.answer == 201 {
+            let got = phone.read(&body);
+            phone.got.push(got["notification"].clone());
+        }
+        (phone.answer, phone.held.subscribe())
+    };
+    // A browser that is gone holds nothing.
+    let _ = held.wait_for(|h| !h).await;
+    StatusCode::from_u16(answer).unwrap()
 }
 
 // ---- The Inbox ----

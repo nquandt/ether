@@ -135,9 +135,11 @@ pub fn of(app: &Arc<App>, scheduler: bool, pr_poll: Duration) -> Vec<Tick> {
     ];
     if scheduler {
         all.extend([
+            // It sends, and then writes what went out: a drop between the two
+            // sends the same notification again after the next start.
             Tick {
                 wake: Some(app.runs.wake_notifications.clone()),
-                ..tick("notifications", turn(pr_poll), false, |app| {
+                ..tick("notifications", turn(pr_poll), true, |app| {
                     async move { app.notifications.tick(app.now()).await }.boxed()
                 })
             },

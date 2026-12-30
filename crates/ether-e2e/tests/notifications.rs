@@ -9,7 +9,7 @@ use ether::Node;
 use ether_data::model::DEPLOYMENT;
 use ether_data::notice::Notice;
 use ether_data::tool_types::{CardState, ToolCard};
-use ether_data::types::{Person, Run, Thread};
+use ether_data::types::{InboxItem, Person, Run, Thread};
 use ether_notifications::DELAY_MS;
 use ether_notifications::testing::{FakeService, item};
 use ether_runs::start_run_once;
@@ -136,6 +136,41 @@ async fn a_wake_of_the_runs_sends_what_is_due() {
     .await;
     stop.send_replace(true);
     running.await.unwrap();
+    w.node.stop().await;
+}
+
+/// A node that stops while a push service has not answered yet waits for the
+/// answer, and writes that the item went out. So nobody gets it again after the
+/// next start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_during_a_send_marks_what_went_out() {
+    let mut w = World::new("notifications-stop").await;
+    w.on_with_ends().await;
+    let app = w.node.app().clone();
+    let now = app.now();
+    app.set_clock(move || now + DELAY_MS);
+    w.service.holds("ana", true);
+    app.inbox(item(&w.team, "at-the-stop", None, now))
+        .await
+        .unwrap();
+    let mut ticks = ether::ticks::of(&app, true, Duration::from_secs(3600));
+    ticks.retain(|t| t.name == "notifications");
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let running = tokio::spawn(ether::ticks::run(ticks, stopped));
+    until("the item is on its way", async || {
+        w.got("ana") == ["at-the-stop"] && w.got("ben") == ["at-the-stop"]
+    })
+    .await;
+    stop.send_replace(true);
+    w.service.holds("ana", false);
+    running.await.unwrap();
+    let i: InboxItem = app
+        .spaces
+        .get(&w.team, "at-the-stop")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(i.pushed, Some(now + DELAY_MS));
     w.node.stop().await;
 }
 
