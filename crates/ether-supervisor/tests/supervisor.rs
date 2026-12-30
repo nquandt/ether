@@ -310,7 +310,7 @@ impl Setup {
                 .to_string_lossy()
                 .into_owned()
         };
-        let mut child = Command::new(env!("CARGO_BIN_EXE_ether-supervisor"))
+        let mut child = supervisor()
             .arg("--data")
             .arg(&self.data)
             .arg("--program")
@@ -337,6 +337,35 @@ impl Setup {
             layout: self.layout,
             channel,
             _dir: self.dir,
+        }
+    }
+}
+
+/// The supervisor's program. On Unix it gets the umask of the Linux service
+/// (`UMask=0077`); the shell replaces itself, so the process is the
+/// supervisor.
+fn supervisor() -> Command {
+    let exe = env!("CARGO_BIN_EXE_ether-supervisor");
+    if cfg!(windows) {
+        return Command::new(exe);
+    }
+    let mut c = Command::new("sh");
+    c.args(["-c", "umask 077; exec \"$0\" \"$@\"", exe]);
+    c
+}
+
+/// Checks that an account other than the owner can read the tree, and run
+/// the app in it.
+#[cfg(unix)]
+fn assert_all_can_read(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let run = path.is_dir() || path.file_name().is_some_and(|n| n == app_exe());
+    let want = if run { 0o755 } else { 0o644 };
+    assert_eq!(mode, want, "{}: {mode:o}", path.display());
+    if path.is_dir() {
+        for e in std::fs::read_dir(path).unwrap() {
+            assert_all_can_read(&e.unwrap().path());
         }
     }
 }
@@ -461,6 +490,9 @@ fn a_cold_switch_runs_the_offered_version_on_the_same_listener() {
         "2.0.0"
     );
     assert!(!v2.join("README.txt").exists());
+    // In system scope the app runs as another account than the supervisor.
+    #[cfg(unix)]
+    assert_all_can_read(&v2);
     // The CLI copy is the new version's program.
     assert_eq!(
         std::fs::metadata(sup.layout.program.join(app_exe()))
