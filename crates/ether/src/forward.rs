@@ -390,15 +390,8 @@ impl Leader {
     }
 }
 
-/// Passes a request to `node`, the one that the settings choose for it.
-async fn to_node(app: &Core, node: &str, chosen: &Chosen, req: Request) -> Response {
-    let (parts, body) = req.into_parts();
-    let body = match axum::body::to_bytes(body, chosen.max_body).await {
-        Ok(b) => b,
-        Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response(),
-    };
-    let kind = parts.headers.get(axum::http::header::CONTENT_TYPE);
-    let kind = kind.and_then(|v| Some(("content-type".into(), v.to_str().ok()?.into())));
+/// The request of [`to_node`] on the mesh.
+fn for_node(parts: &axum::http::request::Parts, body: Vec<u8>) -> Envelope {
     let jar = axum_extra::extract::CookieJar::from_headers(&parts.headers);
     #[expect(
         clippy::disallowed_methods,
@@ -407,17 +400,29 @@ async fn to_node(app: &Core, node: &str, chosen: &Chosen, req: Request) -> Respo
     let proof = ether_http::session_token(&jar)
         .map(|t| t.expose())
         .unwrap_or_default();
-    let env = Envelope {
+    Envelope {
         space: DEPLOYMENT.into(),
         method: parts.method.to_string(),
         uri: parts
             .uri
             .path_and_query()
             .map_or_else(|| parts.uri.path().to_string(), |p| p.as_str().to_string()),
-        headers: kind.into_iter().collect(),
-        body: body.to_vec(),
+        // One form for each request: a node of an earlier version sends this
+        // too, and no route here reads the one of the browser.
+        headers: vec![("content-type".into(), "application/octet-stream".into())],
+        body,
         proof: Some(proof),
+    }
+}
+
+/// Passes a request to `node`, the one that the settings choose for it.
+async fn to_node(app: &Core, node: &str, chosen: &Chosen, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let body = match axum::body::to_bytes(body, chosen.max_body).await {
+        Ok(b) => b,
+        Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response(),
     };
+    let env = for_node(&parts, body.to_vec());
     match ether_http::send(app, node, chosen.cap, &env, false).await {
         Ok((head, stream)) => {
             let body = Body::from_stream(
@@ -665,6 +670,27 @@ mod tests {
                 assert_eq!(way(method, path), want, "{method} {path}");
             }
         }
+    }
+
+    /// A node of an earlier version reads this, and sends it.
+    #[test]
+    fn a_request_for_a_chosen_node_keeps_its_form() {
+        let req = axum::http::Request::post("/speech/dictations/dc_1/audio?have=2")
+            .header("content-type", "audio/webm")
+            .header("accept", "*/*");
+        let (parts, ()) = req.body(()).unwrap().into_parts();
+        let env = serde_json::to_value(for_node(&parts, vec![1, 2])).unwrap();
+        assert_eq!(
+            env,
+            serde_json::json!({
+                "space": DEPLOYMENT,
+                "method": "POST",
+                "uri": "/speech/dictations/dc_1/audio?have=2",
+                "headers": [["content-type", "application/octet-stream"]],
+                "body": [1, 2],
+                "proof": "",
+            })
+        );
     }
 
     #[test]
