@@ -24,15 +24,9 @@ has_group() {
 }
 
 metadata=$(cargo metadata --locked --no-deps --format-version 1)
-# targets_of -p <crate>...: the arguments of Cargo for each program with tests.
-targets_of() {
-  jq -r --arg crates "$*" '.packages[] | select(.name | IN($crates | split(" ")[])) | .targets[]
-    | if .kind == ["lib"] then "--lib" else "--\(.kind[0]) \(.name)" end' <<< "$metadata"
-}
 
 # The test that compares web/openapi.json with the code.
-api_file_test=api::the_api_file_of_the_web_app_is_current
-grep -q "^fn ${api_file_test#api::}()" crates/ether/tests/api.rs || fail "crates/ether/tests/api.rs: no test $api_file_test"
+grep -q '^fn the_api_file_of_the_web_app_is_current()' crates/ether/tests/api.rs || fail "crates/ether/tests/api.rs: no test of the API file"
 
 # check <name> <files> <diff> <what must be there>...
 # `+ether` and `-ether`: the crate is, or is not, in the selection. The full
@@ -58,20 +52,10 @@ check() {
   if sed -n 's/^tests=//p' <<< "$out" | grep -qE -- '-p ether-e2e|--workspace$'; then
     fail "$name: ether-e2e runs twice"
   fi
-  # With only the wiring, CI names the test programs: none may be missing.
-  if grep -q '^wiring=.' <<< "$out"; then
-    while read -r line; do
-      [[ " $(sed -n 's/^targets=//p' <<< "$out") " == *" $line "* ]] || fail "$name: does not run $line"
-    done < <(targets_of $(sed -n 's/^tests=//p' <<< "$out"))
-  fi
-  # `ether` is tested one time: all of it, or only the wiring.
-  local all_of_it=no part=no
-  if sed -n 's/^tests=//p' <<< "$out" | grep -qE -- '-p ether( |$)|--workspace'; then all_of_it=yes; fi
-  if grep -q '^wiring=.' <<< "$out"; then part=yes; fi
-  if has_crate "$out" ether || grep -qxF crates=--workspace <<< "$out"; then
-    [ "$all_of_it" != "$part" ] || fail "$name: all of ether: $all_of_it, only the wiring: $part"
-  elif [ "$all_of_it$part" != nono ] && ! grep -qxF "wiring=$api_file_test" <<< "$out"; then
-    fail "$name: ether is tested, and nothing needs it"
+  # `ether` connects all crates, so a change of each one that it depends on
+  # runs all its tests.
+  if has_crate "$out" ether && ! sed -n 's/^tests=//p' <<< "$out" | grep -qE -- '-p ether( |$)'; then
+    fail "$name: without the tests of ether"
   fi
 }
 
@@ -87,8 +71,8 @@ release=$'Cargo.toml\nCargo.lock\nweb/openapi.json'
 root_and_lock=$(diff_of Cargo.toml "${version[@]}"; diff_of Cargo.lock "${version[@]}")
 groups=crates/ether-e2e/groups.txt
 every_group=$(awk '!/^ *(#|$)/ && $1 !~ /^(all|none)$/ { printf "%s%s::", s, $1; s = " " }' "$groups")
-all=(rust=true crates=--workspace wiring= end_to_end=true "e2e=$every_group")
-none=(rust=false crates= tests= wiring= e2e= end_to_end=false)
+all=(rust=true crates=--workspace end_to_end=true "e2e=$every_group")
+none=(rust=false crates= tests= e2e= end_to_end=false)
 
 check "an adapter" crates/ether-git/src/hosts.rs "" \
   rust=true +ether-git +ether +ether-e2e -ether-core -ether-bucket end_to_end=true web=false os_crates=false \
@@ -98,7 +82,7 @@ check "a crate that no group needs" crates/ether-speech/src/lib.rs "" \
 check "ether-core" crates/ether-core/src/lib.rs "" +ether-core +ether -ether-git "e2e=$every_group"
 check "the node" crates/ether/src/node.rs "" +ether -ether-git end_to_end=true "e2e=$every_group"
 # A test file runs its own group, and the groups that use it.
-e2e_only=(rust=true crates="-p ether-e2e" tests= wiring= end_to_end=true)
+e2e_only=(rust=true crates="-p ether-e2e" tests= end_to_end=true)
 check "an end-to-end test" crates/ether-e2e/tests/owner.rs "" "${e2e_only[@]}" e2e=owner::
 check "a part of an end-to-end test" crates/ether-e2e/tests/slots.rs "" "${e2e_only[@]}" e2e=owner::
 check "a part with the name of a different one" crates/ether-e2e/tests/local_helpers.rs "" "${e2e_only[@]}" e2e=local_session::
@@ -110,39 +94,33 @@ check "the root of the end-to-end tests" crates/ether-e2e/tests/e2e.rs "" "${e2e
 check "an end-to-end file that no group uses" crates/ether-e2e/tests/new_helper.rs "" "${e2e_only[@]}" "e2e=$every_group"
 check "the Cargo.toml of the end-to-end tests" crates/ether-e2e/Cargo.toml "" "${e2e_only[@]}" "e2e=$every_group"
 check "what the end-to-end tests use" crates/ether-nodekit/src/lib.rs "" +ether-nodekit +ether +ether-e2e "e2e=$every_group"
-check "the lists of the tests" $'crates/ether-e2e/groups.txt\ncrates/ether/tests/wiring.txt' "" "${none[@]}"
+check "the list of the groups" crates/ether-e2e/groups.txt "" "${none[@]}"
 # Other tests: nobody compiles them but their crate.
-check "a test of a crate" crates/ether-http/tests/gate.rs "" crates="-p ether-http" "tests=-p ether-http" wiring= e2e=
-check "a test of the node" crates/ether/tests/gate.rs "" crates="-p ether" "tests=-p ether" wiring= e2e= end_to_end=false
+check "a test of a crate" crates/ether-http/tests/gate.rs "" crates="-p ether-http" "tests=-p ether-http" e2e=
+check "a test of the node" crates/ether/tests/gate.rs "" crates="-p ether" "tests=-p ether" e2e= end_to_end=false
 check "a test of a crate and its code" $'crates/ether-http/tests/gate.rs\ncrates/ether-http/src/lib.rs' "" \
   +ether-http +ether +ether-dictation "e2e=$every_group"
 check "a slice and a test of the node" $'crates/ether-dictation/src/api.rs\ncrates/ether/tests/gate.rs' "" \
-  +ether-dictation wiring= e2e=dictation::
+  +ether-dictation e2e=dictation::
 check "a slice and a test of a crate" $'crates/ether-dictation/src/api.rs\ncrates/ether-http/tests/gate.rs' "" \
   +ether-http +ether e2e=dictation::
 check "two crates, one with groups" $'crates/ether-speech/src/lib.rs\ncrates/ether-client/src/lib.rs' "" \
   +local_session:: +get:: -cluster:: -updates::
-# Only slices: their tests, and the wiring of `ether`.
-wiring_file=crates/ether/tests/wiring.txt
-wiring_modules=$(awk '!/^ *(#|$)/ { print $1 }' "$wiring_file")
-wiring=wiring=$(sed 's/$/::/' <<< "$wiring_modules" | tr '\n' ' ' | sed 's/ $//')
-slices=$(sed -n 's/^slice  *//p' .github/scripts/crate-boundary.sh)
-slice_tests="tests=-p ether-dictation"
+# A slice: its tests, and all tests of `ether`.
+slice_tests="tests=-p ether -p ether-dictation"
 check "only a slice" crates/ether-dictation/src/api.rs "" \
-  +ether-dictation +ether +ether-e2e -ether-http "$slice_tests" "$wiring" "e2e=dictation::" end_to_end=true
+  +ether-dictation +ether +ether-e2e -ether-http "$slice_tests" "e2e=dictation::" end_to_end=true
 # The settings of a node have a type of this slice.
 check "a slice with settings" crates/ether-operations/src/lib.rs "" \
-  +ether-operations +ether-config +ether-install +ether -ether-dictation "$wiring" "e2e=storage:: updates:: certs:: system:: reach::" \
-  "targets=--lib --test it --test reach"
-check "the settings" crates/ether-config/src/config.rs "" +ether-config +ether -ether-models wiring= "e2e=$every_group"
-check "a slice and the settings" $'crates/ether-operations/src/api.rs\ncrates/ether-config/src/config.rs' "" +ether wiring=
-check "a slice and docs" $'crates/ether-dictation/src/api.rs\ndocs/architecture.md' "" "$slice_tests" "$wiring"
+  +ether-operations +ether-config +ether-install +ether -ether-dictation "e2e=storage:: updates:: certs:: system:: reach::"
+check "the settings" crates/ether-config/src/config.rs "" +ether-config +ether -ether-models "e2e=$every_group"
+check "a slice and the settings" $'crates/ether-operations/src/api.rs\ncrates/ether-config/src/config.rs' "" +ether
+check "a slice and docs" $'crates/ether-dictation/src/api.rs\ndocs/architecture.md' "" "$slice_tests"
 check "a slice and an end-to-end test" $'crates/ether-dictation/src/api.rs\ncrates/ether-e2e/tests/dictation.rs' "" \
-  "$slice_tests" "$wiring" e2e=dictation::
+  "$slice_tests" e2e=dictation::
 check "a slice and a different end-to-end test" $'crates/ether-dictation/src/api.rs\ncrates/ether-e2e/tests/owner.rs' "" \
-  "$slice_tests" "$wiring" "e2e=owner:: dictation::"
-check "the Cargo.toml of a slice, with the same Cargo.lock" crates/ether-dictation/Cargo.toml "" "$slice_tests" "$wiring"
-# The wiring tests have the test of the API file: it is in the module `api`.
+  "$slice_tests" "e2e=owner:: dictation::"
+check "the Cargo.toml of a slice, with the same Cargo.lock" crates/ether-dictation/Cargo.toml "" "$slice_tests"
 # The old Cargo.lock is made from the one of now.
 old_lock=$(mktemp)
 trap 'rm -f "$old_lock"' EXIT
@@ -156,33 +134,33 @@ with_lock() {
 # crate did not have this package. Each is a change for with_lock.
 bump() { echo "s/(name = \"$1\"\n(?:version|source)[^\n]*\n(?:source[^\n]*\n)?checksum = \")[^\"]*/\${1}old/ or die"; }
 uses() { echo "s/(name = \"$1\"\n.*?)^ \"$2\",\n/\$1/sm or die"; }
-with_lock "$(bump bzip2)" check "a package of one crate" Cargo.lock "" +ether-dictation -ether-git wiring= "tests=-p ether -p ether-dictation"
-with_lock "$(bump tokio)" check "a package of nearly all crates" Cargo.lock "" +ether-os +ether-git +ether-core +ether wiring= "e2e=$every_group"
+with_lock "$(bump bzip2)" check "a package of one crate" Cargo.lock "" +ether-dictation -ether-git "tests=-p ether -p ether-dictation"
+with_lock "$(bump tokio)" check "a package of nearly all crates" Cargo.lock "" +ether-os +ether-git +ether-core +ether "e2e=$every_group"
 with_lock "$(bump vt100)" check "a package of the end-to-end tests" Cargo.lock "" +ether-e2e "e2e=$every_group"
 with_lock 's/(name = "bzip2"\n.*?checksum[^\n]*\n)/$1dependencies = [\n "memchr",\n]\n/s' \
-  check "a package that lost a dependency" Cargo.lock "" +ether-dictation +ether wiring=
+  check "a package that lost a dependency" Cargo.lock "" +ether-dictation +ether
 with_lock "$(uses ether-dictation serde_json)" check "a slice with a dependency that others have" \
-  $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" "$slice_tests" "$wiring" e2e=dictation::
+  $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" "$slice_tests" e2e=dictation::
 with_lock "$(uses ether-dictation bzip2)" check "a slice with a dependency that no other crate has" \
-  $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" +ether-dictation -ether-git wiring= "tests=-p ether -p ether-dictation"
+  $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" +ether-dictation -ether-git "tests=-p ether -p ether-dictation"
 with_lock "$(uses ether-dictation ether-http)" check "a slice with a dependency on a crate" \
-  $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" "$slice_tests" "$wiring" e2e=dictation::
+  $'crates/ether-dictation/Cargo.toml\nCargo.lock' "" "$slice_tests" e2e=dictation::
 with_lock 's/version = 4/version = 3/' check "a new form of Cargo.lock" Cargo.lock "" "${all[@]}"
 with_lock 's/(name = "ether-git"\nversion = ")/${1}9/' check "the version of a crate in Cargo.lock" Cargo.lock "" "${all[@]}"
 with_lock "$(bump bzip2)" check "a package and the root Cargo.toml" $'Cargo.lock\nCargo.toml' "" "${all[@]}"
 check "a slice with a new API" $'crates/ether-dictation/src/api.rs\nweb/openapi.json' "" \
-  +ether-dictation +ether -ether-http "$slice_tests" "$wiring" e2e=dictation:: web=true
-check "the API file" web/openapi.json "" rust=false crates= tests= "wiring=$api_file_test" e2e= end_to_end=false web=true
+  +ether-dictation +ether -ether-http "$slice_tests" e2e=dictation:: web=true
+check "the API file" web/openapi.json "" crates="-p ether" "tests=-p ether" e2e= end_to_end=false web=true
 check "the API file and a test of a crate" $'web/openapi.json\ncrates/ether-http/tests/gate.rs' "" \
-  crates="-p ether-http" "tests=-p ether-http" "wiring=$api_file_test" web=true
-check "the node with a new API" $'crates/ether/src/api.rs\nweb/openapi.json' "" "tests=-p ether" wiring= "e2e=$every_group" web=true
-check "a base crate with a new API" $'crates/ether-api/src/lib.rs\nweb/openapi.json' "" +ether-api +ether wiring= "e2e=$every_group" web=true
+  crates="-p ether -p ether-http" "tests=-p ether -p ether-http" web=true
+check "the node with a new API" $'crates/ether/src/api.rs\nweb/openapi.json' "" "tests=-p ether" "e2e=$every_group" web=true
+check "a base crate with a new API" $'crates/ether-api/src/lib.rs\nweb/openapi.json' "" +ether-api +ether "e2e=$every_group" web=true
 check "the API file and the toolchain" $'web/openapi.json\nrust-toolchain.toml' "" "${all[@]}" web=true
-check "a slice and the node" $'crates/ether-dictation/src/api.rs\ncrates/ether/src/node.rs' "" +ether wiring=
-check "a slice and a base crate" $'crates/ether-dictation/src/api.rs\ncrates/ether-http/src/lib.rs' "" +ether wiring=
-check "a slice and an adapter" $'crates/ether-dictation/src/api.rs\ncrates/ether-speech/src/lib.rs' "" +ether wiring=
+check "a slice and the node" $'crates/ether-dictation/src/api.rs\ncrates/ether/src/node.rs' "" +ether
+check "a slice and a base crate" $'crates/ether-dictation/src/api.rs\ncrates/ether-http/src/lib.rs' "" +ether
+check "a slice and an adapter" $'crates/ether-dictation/src/api.rs\ncrates/ether-speech/src/lib.rs' "" +ether
 check "a slice and what the tests of the node use" \
-  $'crates/ether-dictation/src/api.rs\ncrates/ether-testkit/src/lib.rs' "" +ether wiring=
+  $'crates/ether-dictation/src/api.rs\ncrates/ether-testkit/src/lib.rs' "" +ether
 check "a crate for one OS" crates/ether-release/src/lib.rs "" \
   +ether-release +ether-supervisor +ether -ether-git os_crates=true
 check "a crate and docs" $'docs/guide/README.md\ncrates/ether-git/src/hosts.rs' "" \
@@ -199,7 +177,7 @@ check "the protocol of the runner" runner/protocol/v1.schema.json "" +ether-runn
 check "code that embeds a file" crates/ether-client/src/chat.rs "" +ether-client +ether -ether-sandbox
 CHANGES_SERVER_IMAGE=/dev/null check "code that embeds a file of a new folder" crates/ether-client/src/chat.rs "" \
   +ether-client +ether-sandbox -ether-run-sandboxes
-check "the server image" deploy/server/Dockerfile "" crates="-p ether-sandbox" "tests=-p ether-sandbox" wiring= e2e=
+check "the server image" deploy/server/Dockerfile "" crates="-p ether-sandbox" "tests=-p ether-sandbox" e2e=
 # The runner: its own tests are in the job end-to-end.
 check "a file of the runner for its image" runner/src/pi.ts "" +ether-sandbox +ether -ether-git -ether-data +runner:: +runpath:: -cluster::
 check "a new file of the runner" runner/src/new.ts "" crates="-p ether-sandbox" "tests=-p ether-sandbox" "e2e=runner:: runpath::" end_to_end=true
@@ -207,7 +185,7 @@ check "a fake of the runner" runner/test/fake-pi.ts "" rust=false tests= "e2e=ru
 check "the packages of the runner" runner/package-lock.json "" rust=false tests= "e2e=runner:: runpath::" end_to_end=true
 check "a test of the runner" runner/test/spool.test.ts "" rust=false tests= e2e= end_to_end=true
 check "a crate and the runner" $'crates/ether-dictation/src/api.rs\nrunner/test/fake-pi.ts' "" \
-  "$slice_tests" "$wiring" "e2e=runner:: runpath:: dictation::"
+  "$slice_tests" "e2e=runner:: runpath:: dictation::"
 check "a script for a person" scripts/seed-demo.mjs "" "${none[@]}"
 check "a script of the sandbox image" sandbox/image-tag.mjs "" "${none[@]}"
 check "docs only" $'docs/architecture.md\nREADME.md' "" "${none[@]}" web=false
@@ -228,7 +206,7 @@ check "a release with a dependency" "$release" \
 check "the version of Cargo.toml alone" Cargo.toml "$(diff_of Cargo.toml "${version[@]}")" "${all[@]}"
 check "the version of Cargo.lock alone" Cargo.lock "$(diff_of Cargo.lock "${version[@]}")" "${all[@]}"
 check "the version of the API alone" web/openapi.json \
-  "$(diff_of web/openapi.json "${api_version[@]}")" rust=false "wiring=$api_file_test" e2e= web=true
+  "$(diff_of web/openapi.json "${api_version[@]}")" crates="-p ether" "tests=-p ether" e2e= web=true
 check "a version in a crate's Cargo.toml" crates/ether-git/Cargo.toml \
   "$(diff_of crates/ether-git/Cargo.toml "${version[@]}")" +ether-git +ether -ether-core
 check "the toolchain" rust-toolchain.toml "" "${all[@]}"
@@ -236,7 +214,7 @@ check "the rules of Clippy" clippy.toml "" "${all[@]}" web=false
 check "the settings of Cargo" .cargo/config.toml "" "${all[@]}"
 check "a workflow" .github/workflows/ci.yml "" "${all[@]}" web=true
 check "a workflow that a pull request does not run" $'.github/workflows/nightly.yml\n.github/scripts/repeat.sh' "" "${none[@]}" web=false
-check "that one and a slice" $'.github/workflows/release.yml\ncrates/ether-dictation/src/api.rs' "" "$slice_tests" "$wiring"
+check "that one and a slice" $'.github/workflows/release.yml\ncrates/ether-dictation/src/api.rs' "" "$slice_tests"
 check "that one and ci.yml" $'.github/workflows/release.yml\n.github/workflows/ci.yml' "" "${all[@]}" web=true
 check "a different script of CI" .github/scripts/mark-changes.sh "" "${all[@]}" web=true
 check "an action of CI" .github/actions/build-cache/action.yml "" "${all[@]}" web=true
@@ -253,7 +231,8 @@ done
 # Each crate, with its dependents found in a second way: one by one, upwards. A
 # crate that needs one only for its tests is the last step of a way.
 while read -r crate folder; do
-  got=$(select_for "$folder/src/lib.rs" | sed -n 's/^crates=//p')
+  out=$(select_for "$folder/src/lib.rs")
+  got=$(sed -n 's/^crates=//p' <<< "$out")
   want=$(jq -r --arg crate "$crate" '
     .packages as $all
     # The way up from the crate. It never visits a crate two times: a crate and
@@ -264,6 +243,9 @@ while read -r crate folder; do
           else $user.name | select(IN($way[]) | not) | . as $next | $way + [$next] | up end);
     [[$crate] | up] | unique | map("-p " + .) | join(" ")' <<< "$metadata")
   [ "$got" = "$want" ] || fail "$crate: '$got', not '$want'"
+  got=$(sed -n 's/^tests=//p' <<< "$out")
+  want=$(sed 's/-p ether-e2e\b *//; s/ *$//' <<< "$want")
+  [ "$got" = "$want" ] || fail "$crate: tests '$got', not '$want'"
 done < <(jq -r '(.workspace_root + "/") as $r | .packages[]
   | "\(.name) \(.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml"))"' <<< "$metadata")
 
@@ -294,41 +276,19 @@ while read -r group; do
   grep -qE "^$group( |\$)" "$groups" || fail "$groups: without the group $group"
 done < <(sed -n 's/^mod \(.*\);/\1/p' crates/ether-e2e/tests/e2e.rs)
 
-# The wiring of `ether`: each module is a real one, and a pull request that
-# changes only slices skips no test of `ether` that is about a slice.
-[ -n "$wiring_modules" ] || fail "$wiring_file: no module"
-while read -r module; do
-  grep -qx "mod $module;" crates/ether/tests/it.rs || fail "$wiring_file: no module $module in it.rs"
-done <<< "$wiring_modules"
+# The tests of a slice are in its own crate, not in `ether`.
+slices=$(sed -n 's/^slice  *//p' .github/scripts/crate-boundary.sh)
 [ -n "$slices" ] || fail "crate-boundary.sh: no line 'slice'"
 for slice in $slices; do
   grep -qxF -- "$slice" <<< "$crate_names" || fail "crate-boundary.sh: no crate $slice"
-  out=$(select_for "crates/$slice/src/lib.rs")
-  grep -qxF -- "$wiring" <<< "$out" || fail "$slice: a change of it does not run only the wiring of ether"
-  item=${slice//-/_}
-  while IFS= read -r file; do
-    module=$(basename "$file" .rs)
-    grep -qxF -- "$module" <<< "$wiring_modules" ||
-      fail "$file uses $item, and a change of $slice does not run it: move the test to $slice, or add $module to $wiring_file"
-  done < <(grep -lE "^([^/]|/[^/])*\b$item\b" crates/ether/tests/*.rs)
-  if grep -qx "mod ${item#ether_};" crates/ether/tests/it.rs; then
-    fail "crates/ether/tests/${item#ether_}.rs has the name of $slice: its tests belong to $slice"
+  module=${slice#ether-}
+  module=${module//-/_}
+  if grep -qx "mod $module;" crates/ether/tests/it.rs; then
+    fail "crates/ether/tests/$module.rs has the name of $slice: its tests belong to $slice"
   fi
-  # The unit tests of `ether` do not run either.
-  while IFS= read -r file; do
-    fail "$file: a unit test uses $item, and a change of $slice does not run it: move it to a module of $wiring_file"
-  done < <(find crates/ether/src -name '*.rs' -exec awk -v item="$item" '
-    FNR == 1 { tests = 0 }
-    /^#\[cfg\(test\)\]/ { tests = 1 }
-    tests && $1 !~ /^\/\// && $0 ~ "(^|[^a-z_])" item "([^a-z_]|$)" { print FILENAME; nextfile }
-  ' {} +)
 done
-# shellcheck disable=SC2086 # a list of names
-out=$(select_for "$(printf 'crates/%s/src/lib.rs\n' $slices)")
-grep -qxF -- "$wiring" <<< "$out" || fail "a change of every slice does not run only the wiring of ether"
 ci=.github/workflows/ci.yml
-grep -qF -- '-p ether-e2e ${{ needs.changes.outputs.targets }}' "$ci" || fail "$ci: no step runs the tests of the slices"
-grep -qF 'needs.changes.outputs.wiring }}' "$ci" || fail "$ci: no step runs the wiring"
+grep -qF 'cargo test --locked ${{ needs.changes.outputs.tests }}' "$ci" || fail "$ci: no step runs the tests of the crates"
 skipped=$(grep -oE -- '--skip [a-z_]+::' "$ci" | cut -d' ' -f2 | sort)
 own_step=$(grep -oE 'cargo test --locked \$E2E [a-z_]+::' "$ci" | awk '{ print $NF }' | sort)
 [ -n "$skipped" ] && [ "$skipped" = "$own_step" ] ||

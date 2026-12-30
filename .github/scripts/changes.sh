@@ -9,12 +9,6 @@
 #                          `-p ether-git -p ether`, or `--workspace` for all
 #   tests=...              the same for the job `rust`. On a pull request it is
 #                          without ether-e2e, which `end-to-end` runs there
-#   wiring=...             the tests of `ether` that are enough, as filters for
-#                          its program `it`: `gate:: api::`. Empty when `tests`
-#                          has `ether`, or when nothing needs it. `tests` is
-#                          empty when this is all
-#   targets=...            with `wiring`: the test programs of `tests`, such as
-#                          `--lib --test it`, so that no other one runs
 #   e2e=...                the groups of end-to-end tests, as filters for the
 #                          test program: `owner:: runpath::`
 #   end_to_end=true|false  the job `end-to-end` is needed
@@ -31,21 +25,15 @@
 #   folders and the dependencies, so no list here needs care.
 # - A file in the folder tests/ of a crate selects only this crate: nobody else
 #   compiles it.
-# - A change of only slices (the line `slice` in crate-boundary.sh) selects
-#   `ether` too, but only its tests in crates/ether/tests/wiring.txt: a slice
-#   cannot reach the other features. `ether-config` has the settings types of
-#   some slices, so it and what depends on it are selected too, with all their
-#   tests. A change of any other crate that `ether` depends on selects all tests
-#   of `ether`.
 # - A change of Cargo.lock selects the crates that use a changed package, also
-#   through other packages (lock-changes.sh), and all tests of `ether`.
+#   through other packages (lock-changes.sh).
 # - A group of end-to-end tests runs only for the crates that
 #   crates/ether-e2e/groups.txt gives it, and for a change of its own file or of
 #   a file that it uses. The root of these tests (e2e.rs) runs every group. Every
 #   group runs after the merge.
-# - The API file (web/openapi.json) selects no crate, only the one test of
-#   `ether` that compares it with the code. New routes are in the crates that
-#   the same change has.
+# - The API file (web/openapi.json) selects the tests of `ether`: one of them
+#   compares it with the code. New routes are in the crates that the same change
+#   has.
 # - A file of the runner runs its own tests, and the groups that start it.
 # - Docs, the web app, deploy files, the workflows other than ci.yml, and the files for the sandbox that no Rust
 #   code reads select no crate. The new version of a release neither: the same one in the root
@@ -78,14 +66,11 @@ runner/src/*             crates/ether-sandbox/tests/
 runner/assets/*          crates/ether-sandbox/tests/
 runner/package.json      crates/ether-sandbox/tests/
 deploy/server/Dockerfile crates/ether-sandbox/tests/
+web/openapi.json         crates/ether/tests/
 '
 # The one for deploy/server/Dockerfile also reads the Rust files of all crates:
 # this image must copy each folder that one of them embeds.
 server_image=${CHANGES_SERVER_IMAGE:-deploy/server/Dockerfile}
-
-# The only Rust code that reads web/openapi.json: a test of `ether` that
-# compares it with the routes.
-api_file_test=api::the_api_file_of_the_web_app_is_current
 
 e2e_tests=crates/ether-e2e/tests/
 
@@ -130,12 +115,8 @@ groups_of() {
   ' "${e2e_tests%/}" "$1"
 }
 
-# The feature crates, and the tests of `ether` that prove how it connects them.
-slices=$(sed -n 's/^slice  *//p' .github/scripts/crate-boundary.sh)
-wiring_tests=$(awk '!/^ *(#|$)/ { printf "%s%s::", space, $1; space = " " }' crates/ether/tests/wiring.txt)
-
 if [ -z "$base" ] && [ -z "${CHANGES_FILES+x}" ]; then
-  printf 'rust=true\ncrates=--workspace\ntests=--workspace\nwiring=\ntargets=\ne2e=%s\n' "$(groups_for everything)"
+  printf 'rust=true\ncrates=--workspace\ntests=--workspace\ne2e=%s\n' "$(groups_for everything)"
   printf 'end_to_end=true\nweb=true\nos_crates=false\nos=%s\n' "$all"
   exit 0
 fi
@@ -216,9 +197,7 @@ os_crates=false
 in_crates=""
 own_groups=""
 every_group=false
-api_file=false
 runner=false
-packages=false
 while IFS= read -r file; do
   [ -n "$file" ] || continue
   # A pull request runs only the workflow ci.yml of these, so its jobs cannot
@@ -230,14 +209,13 @@ while IFS= read -r file; do
   case $file in web/* | .github/*) web=true ;; esac
   case $file in crates/ether-os/* | crates/ether-supervisor/* | crates/ether-release/*) os_crates=true ;; esac
   if grep -qxF -- "$file" <<< "$release_files"; then continue; fi
-  if [ "$file" = web/openapi.json ]; then api_file=true; fi
   readers=$(readers_of "$file")
   while IFS= read -r reader; do
     if [ -n "$reader" ]; then add "$reader"; fi
   done <<< "$readers"
   case $file in
-    # Only the scripts here read these two.
-    crates/ether-e2e/groups.txt | crates/ether/tests/wiring.txt) ;;
+    # Only the scripts here read it.
+    crates/ether-e2e/groups.txt) ;;
     crates/*)
       add "$file"
       while read -r top; do
@@ -245,15 +223,12 @@ while IFS= read -r file; do
       done < <([ ! -f "$file" ] || sed -nE 's/.*include_str!\("(\.\.\/)+([^/"]+)\/.*/\2/p' "$file") ;;
     web/* | docs/* | deploy/* | *.md) ;;
     Cargo.lock)
-      # A new package can also change what every other crate gets from the
-      # packages that they share, so the wiring of `ether` is not enough.
       lock=everything
       if [ -n "$old_lock" ]; then lock=$(bash .github/scripts/lock-changes.sh "$old_lock"); fi
       while IFS= read -r crate; do
         case $crate in
           "") ;;
           everything) everything=true ;;
-          packages) packages=true ;;
           *) add "crates/$crate/Cargo.toml" ;;
         esac
       done <<< "$lock" ;;
@@ -276,8 +251,6 @@ done <<< "$files"
 
 crates=""
 changed=""
-only_wiring=false
-targets=""
 if $everything; then
   crates=--workspace
   changed=everything
@@ -285,16 +258,14 @@ elif [ -n "$in_crates" ]; then
   # --no-deps reads only the Cargo.toml files of the workspace: no network. The
   # dependencies between its crates are in them, with their `path`.
   # The first line has the changed crates, the second one these and all that
-  # depend on them, the third one if `ether` is there only because of slices, the
-  # fourth one the programs with tests of all these but `ether` and ether-e2e.
+  # depend on them.
   # A file in tests/ is no part of the library, so it changes no other crate. In
   # the same way a dev-dependency only reaches the tests of a crate, not the
   # crates above it.
-  selected=$(cargo metadata --locked --no-deps --format-version 1 | jq -r --arg files "$in_crates" --arg slices "$slices" '
+  selected=$(cargo metadata --locked --no-deps --format-version 1 | jq -r --arg files "$in_crates" '
     (.workspace_root + "/") as $root
     | [.packages[] | {
         name,
-        targets,
         folder: (.manifest_path | ltrimstr($root) | rtrimstr("Cargo.toml")),
         needs: [.dependencies[] | select(.path and .kind != "dev") | .name],
         tests_need: [.dependencies[] | select(.path and .kind == "dev") | .name]
@@ -305,7 +276,7 @@ elif [ -n "$in_crates" ]; then
         | if . == null then null
           else {name, test: (.folder as $f | $file | startswith($f + "tests/"))} end] as $hits
     # A folder with no crate, such as a crate that is gone.
-    | if any($hits[]; . == null) then "everything", "--workspace", false, "" else
+    | if any($hits[]; . == null) then "everything", "--workspace" else
         ([$hits[] | select(.test | not) | .name] | unique) as $changed
         | ([$hits[] | select(.test) | .name] | unique) as $tests
         | ({found: $changed, before: []}
@@ -317,14 +288,9 @@ elif [ -n "$in_crates" ]; then
         | [$all[] | select(any(.tests_need[]; IN($found[]))) | .name] as $testers
         | ($found + $tests + $testers | unique) as $selected
         | ($changed | join(" ")),
-        ($selected | map("-p " + .) | join(" ")),
-        (($changed - ($slices | split(" "))) == [] and any($found[]; . == "ether")
-          and (any($tests[]; . == "ether") | not)),
-        ([$all[] | select(.name | IN($selected[]) and . != "ether" and . != "ether-e2e") | .targets[]
-          | if .kind == ["bin"] or .kind == ["test"] then "--\(.kind[0]) \(.name)" else "--lib" end]
-          | unique | join(" "))
+        ($selected | map("-p " + .) | join(" "))
       end')
-  { read -r changed; read -r crates; read -r only_wiring; read -r targets || true; } <<< "$selected"
+  { read -r changed; read -r crates || true; } <<< "$selected"
 fi
 
 rust=false
@@ -333,16 +299,6 @@ case $crates in
   --workspace) tests="--workspace --exclude ether-e2e" ;;
   *) tests=$(sed 's/-p ether-e2e\b *//; s/ *$//' <<< "$crates") ;;
 esac
-wiring=""
-if $only_wiring && ! $packages && [ -n "$wiring_tests" ]; then
-  wiring=$wiring_tests
-  tests=$(sed 's/-p ether\( \|$\)//; s/ *$//' <<< "$tests")
-fi
-# All tests of `ether`, and its module `api`, have this one.
-if $api_file && [[ " $tests $wiring " != *" --workspace "* && " $tests $wiring " != *" -p ether "* && " $wiring " != *" api:: "* ]]; then
-  wiring="${wiring:+$wiring }$api_file_test"
-fi
-if [ -z "$wiring" ]; then targets=""; fi
 if $every_group; then changed="everything"; fi
 e2e=$(groups_for "$changed" "$own_groups")
 # The job also tests the bucket against real servers.
@@ -353,8 +309,6 @@ case " $crates " in *" ether-bucket "*) end_to_end=true ;; esac
 echo "rust=$rust"
 echo "crates=$crates"
 echo "tests=$tests"
-echo "wiring=$wiring"
-echo "targets=$targets"
 echo "e2e=$e2e"
 echo "end_to_end=$end_to_end"
 echo "web=$web"

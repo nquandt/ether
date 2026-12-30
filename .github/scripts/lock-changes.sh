@@ -4,9 +4,8 @@
 #
 #   lock-changes.sh <the old Cargo.lock>
 #
-# Prints one crate on each line. A line `packages` comes too when the packages
-# of other people changed, not only who uses them. The one line `everything`
-# stands for a change that this script does not follow.
+# Prints one crate on each line. The one line `everything` stands for a change
+# that this script does not follow.
 #
 # - A package counts as changed with a new version, checksum or dependency.
 # - It can turn on features in all packages below it, and Cargo.lock does not
@@ -110,6 +109,5 @@ cargo metadata --locked --no-deps --format-version 1 |
         $affected{$crate->{name}} = 1 if $crates{$crate->{name}} && grep { $touched->{$_} } keys %$uses;
       }
     }
-    print "packages\n" if %changed;
     print "$_\n" for sort keys %affected;
   ' "$1"

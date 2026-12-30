@@ -16,8 +16,8 @@ cd "$(dirname "$0")/../.."
 # The layers, from low to high. A crate may depend on crates of its own line
 # and of the lines before it. Each crate of the workspace is in one layer.
 # - A new feature crate: add its name to the line `slice`. Slices never depend
-#   on each other: what two of them need goes into a lower layer. changes.sh
-#   reads this line too: a change of only slices runs few tests of `ether`.
+#   on each other: what two of them need goes into a lower layer. changes.test.sh
+#   reads this line too: `ether` has no test file with the name of a slice.
 # - `testkit` is for tests only: a [dev-dependencies] entry of a slice or higher.
 #   ether-nodekit too, but it needs the settings of the node, so no slice can
 #   use it.
