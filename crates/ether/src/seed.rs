@@ -29,14 +29,13 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::api::Me;
-use crate::app::{App, now_ms};
-use crate::model::{Cmd, DEPLOYMENT, Obj, Query, put_cmd};
-use crate::tools::types::{ToolCall, ToolCard, WorkComment};
-use crate::types::*;
-
-/// The ID prefix of seeded objects.
-pub const PREFIX: &str = "seed-";
+use crate::app::App;
+use ether_core::facts::Core;
+use ether_data::model::{Cmd, DEPLOYMENT, Obj, Query, put_cmd};
+use ether_data::tool_types::{ToolCall, ToolCard, WorkComment};
+use ether_data::types::*;
+use ether_data::util::{SEED_PREFIX, is_seed, now_ms};
+use ether_http::Me;
 
 static ALLOWED: AtomicBool = AtomicBool::new(false);
 
@@ -47,11 +46,6 @@ pub fn allow(on: bool) {
 
 pub fn allowed() -> bool {
     ALLOWED.load(Ordering::SeqCst)
-}
-
-/// A seeded object: display only, nothing acts on it.
-pub fn is_seed(id: &str) -> bool {
-    id.starts_with(PREFIX)
 }
 
 /// The kinds that `put` writes.
@@ -129,10 +123,10 @@ fn bad(msg: impl Into<String>) -> Fail {
     fail(StatusCode::BAD_REQUEST, msg)
 }
 
-fn space_err(e: crate::spaces::SpaceError) -> Fail {
+fn space_err(e: ether_core::spaces::SpaceError) -> Fail {
     match e {
-        crate::spaces::SpaceError::Refused(w) => bad(w),
-        crate::spaces::SpaceError::Unavailable(w) => fail(StatusCode::SERVICE_UNAVAILABLE, w),
+        ether_core::spaces::SpaceError::Refused(w) => bad(w),
+        ether_core::spaces::SpaceError::Unavailable(w) => fail(StatusCode::SERVICE_UNAVAILABLE, w),
     }
 }
 
@@ -150,7 +144,7 @@ fn gate(p: &Person) -> Result<(), Fail> {
     Ok(())
 }
 
-async fn resolve(app: &App, p: &Person, space: &str) -> Result<String, Fail> {
+async fn resolve(app: &Core, p: &Person, space: &str) -> Result<String, Fail> {
     Ok(match space {
         "team" => {
             app.deployment()
@@ -193,7 +187,7 @@ fn typed<T: Obj + serde::de::DeserializeOwned>(data: Value) -> Result<(String, C
 /// through the public API and now fills in what that API cannot set, such as
 /// the thread of a work item).
 fn put_of(
-    app: &App,
+    app: &Core,
     space: &str,
     kind: &str,
     marked: bool,
@@ -205,7 +199,7 @@ fn put_of(
     let id = data["id"].as_str().unwrap_or_default().to_string();
     if !is_seed(&id) && !marked {
         return Err(bad(format!(
-            "a seeded object needs an ID that starts with {PREFIX}, or a mark: {kind} {id:?}"
+            "a seeded object needs an ID that starts with {SEED_PREFIX}, or a mark: {kind} {id:?}"
         )));
     }
     // The space comes from the request, so the links of the web app work.
@@ -265,10 +259,10 @@ fn put_of(
 }
 
 fn mark_id(space: &str, kind: &str, id: &str) -> String {
-    format!("{PREFIX}mark:{space}:{kind}:{id}")
+    format!("{SEED_PREFIX}mark:{space}:{kind}:{id}")
 }
 
-async fn is_marked(app: &App, space: &str, kind: &str, id: &str) -> Result<bool, Fail> {
+async fn is_marked(app: &Core, space: &str, kind: &str, id: &str) -> Result<bool, Fail> {
     let v = app
         .spaces
         .query(
@@ -285,7 +279,7 @@ async fn is_marked(app: &App, space: &str, kind: &str, id: &str) -> Result<bool,
 
 /// Writes the commands, many at a time: each write waits until it is in the
 /// bucket, and writes at the same time ship together.
-async fn write_all(app: &App, cmds: Vec<(String, Cmd)>) -> Result<(), Fail> {
+async fn write_all(app: &Core, cmds: Vec<(String, Cmd)>) -> Result<(), Fail> {
     let mut cmds = cmds.into_iter().peekable();
     while cmds.peek().is_some() {
         let chunk: Vec<_> = cmds.by_ref().take(64).collect();
@@ -304,7 +298,7 @@ async fn write_all(app: &App, cmds: Vec<(String, Cmd)>) -> Result<(), Fail> {
 /// script made through the public API.
 pub async fn put(
     State(app): State<Arc<App>>,
-    Me(p): Me,
+    p: Me,
     Json(b): Json<SeedBody>,
 ) -> Result<Json<SeedDone>, Fail> {
     gate(&p)?;
@@ -318,7 +312,7 @@ pub async fn put(
         let marked = !is_seed(id) && is_marked(&app, &space, &o.kind, id).await?;
         // A file has bytes too: they go to the bucket, after the checks.
         let id = if o.kind == "savedfile" && is_seed(id) {
-            let (f, bytes) = crate::files::demo(o.data).map_err(bad)?;
+            let (f, bytes) = ether_files::demo(o.data).map_err(bad)?;
             let id = f.file.id.clone();
             files.push((space.clone(), f, bytes));
             id
@@ -370,7 +364,7 @@ pub async fn put(
     )
     .await?;
     for (space, mut f, bytes) in files {
-        f.pieces = crate::step_files::save_out(&app, &space, &f.file.thread, &bytes)
+        f.pieces = ether_core::pieces::save_out(&app, &space, &f.file.thread, &bytes)
             .await
             .map_err(|e| fail(StatusCode::SERVICE_UNAVAILABLE, e))?;
         objects.push((space, put_cmd(&f)));
@@ -379,7 +373,7 @@ pub async fn put(
     Ok(Json(SeedDone { written, marked }))
 }
 
-async fn children(app: &App, space: &str, kind: &str, parent: &str) -> Result<Vec<String>, Fail> {
+async fn children(app: &Core, space: &str, kind: &str, parent: &str) -> Result<Vec<String>, Fail> {
     let list = app
         .spaces
         .query(
@@ -416,7 +410,7 @@ fn delete(space: &str, kind: &str, id: &str) -> (String, Cmd) {
 
 /// `DELETE /api/seed`: deletes every marked object, its messages, steps or
 /// sessions, and the marks. Nothing else.
-pub async fn remove(State(app): State<Arc<App>>, Me(p): Me) -> Result<Json<Removed>, Fail> {
+pub async fn remove(State(app): State<Arc<App>>, p: Me) -> Result<Json<Removed>, Fail> {
     gate(&p)?;
     let marks = app
         .spaces
@@ -442,10 +436,10 @@ pub async fn remove(State(app): State<Arc<App>>, Me(p): Me) -> Result<Json<Remov
                 for c in children(&app, space, "message", id).await? {
                     cmds.push(delete(space, "message", &c));
                 }
-                crate::files::forget(&app, space, id)
+                ether_core::pieces::forget_saved(&app, space, id)
                     .await
                     .map_err(space_err)?;
-                crate::step_files::forget(&app, space, id)
+                ether_core::pieces::forget(&app, space, id)
                     .await
                     .map_err(space_err)?;
             }
@@ -501,16 +495,4 @@ pub async fn remove(State(app): State<Arc<App>>, Me(p): Me) -> Result<Json<Remov
     Ok(Json(Removed {
         removed: marks.len(),
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_seed_ids_are_seeded() {
-        assert!(is_seed("seed-run-1"));
-        assert!(!is_seed("run_0123"));
-        assert!(!is_seed("th_sseed-1"));
-    }
 }

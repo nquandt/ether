@@ -1,6 +1,6 @@
 //! The contract of a bucket and a referee, run against every adapter.
 //!
-//! The local folder always runs. Azure Blob and S3 run when an env var points
+//! The local folder and the memory always run. Azure Blob and S3 run when an env var points
 //! at a store, else they pass with a "skipped" line:
 //!
 //! - `ETHER_TEST_AZURITE`: `azure+http://127.0.0.1:10000/<account>/<container>`,
@@ -16,7 +16,9 @@
 use std::time::Duration;
 
 use ether_bucket::{Bucket, Location};
-use ether_lease::{Cond, Elector, ElectorConfig, ManualClock, ObjectStore, Role, StoreError};
+use ether_lease::{
+    Cond, Elector, ElectorConfig, ManualClock, MemStore, ObjectStore, Role, StoreError,
+};
 use ether_store::{Error, Machine, SpaceStore};
 use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
@@ -25,7 +27,16 @@ use tempfile::TempDir;
 #[tokio::test(flavor = "multi_thread")]
 async fn folder() {
     let tmp = TempDir::new().unwrap();
-    suite(Location::Folder(tmp.path().join("bucket"))).await;
+    let open = at(Location::Folder(tmp.path().join("bucket")));
+    deleting(&open("deleting")).await;
+    suite(open).await;
+}
+
+/// The bucket of tests keeps the same contract as the real ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn memory() {
+    deleting(&Bucket::Memory(MemStore::new())).await;
+    suite(|_| Bucket::Memory(MemStore::new())).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -63,12 +74,21 @@ async fn from_env(var: &str, create: bool) {
     let mut id = [0u8; 8];
     getrandom::fill(&mut id).unwrap();
     let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
-    suite(loc.join(&format!("contract-{id}"))).await;
+    let open = at(loc.join(&format!("contract-{id}")));
+    // The SAS of a deployment needs no right to delete: the store never deletes.
+    if create {
+        deleting(&open("deleting")).await;
+    }
+    suite(open).await;
 }
 
-async fn suite(loc: Location) {
+/// Opens each part of the suite in a place of its own under `loc`.
+fn at(loc: Location) -> impl Fn(&str) -> Bucket {
+    move |sub| loc.join(sub).open().unwrap()
+}
+
+async fn suite(open: impl Fn(&str) -> Bucket) {
     let tmp = TempDir::new().unwrap();
-    let open = |sub: &str| loc.join(sub).open().unwrap();
     objects(&open("objects")).await;
     listing(&open("listing")).await;
     racing_writes(&open("race")).await;
@@ -102,6 +122,14 @@ async fn objects(b: &Bucket) {
     // An empty object is an object.
     b.put("empty", b"", Cond::IfAbsent).await.unwrap();
     assert_eq!(b.get("empty").await.unwrap().unwrap().0, b"");
+}
+
+/// A deleted object is gone, and a second delete is no error.
+async fn deleting(b: &Bucket) {
+    b.put("empty", b"", Cond::IfAbsent).await.unwrap();
+    b.delete("empty").await.unwrap();
+    b.delete("empty").await.unwrap();
+    assert!(b.get("empty").await.unwrap().is_none());
 }
 
 /// Segments and snapshots are found by prefix, across pages.

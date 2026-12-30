@@ -1,6 +1,6 @@
 /**
  * The notifications of this device, as Settings shows them (My devices). The
- * browser part is in pwa/push.ts, the node part in crates/ether/src/push.rs.
+ * browser part is in pwa/push.ts, the node part in crates/ether-notifications.
  */
 
 export type PushFacts = {

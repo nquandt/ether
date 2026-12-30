@@ -1,5 +1,5 @@
 //! The full-text index of a space file: its tables and triggers, and the
-//! search on one space (`ether::recall` asks all spaces that a person reads).
+//! search on one space (`ether_recall::search` asks all spaces that a person reads).
 //!
 //! The index is an SQLite FTS5 table (`recall`) with a map table
 //! (`recall_map`) from each object part to its row. Triggers on `obj` keep it

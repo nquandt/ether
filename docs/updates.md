@@ -50,7 +50,7 @@ A release is a run by hand of `.github/workflows/release.yml` on `main`, on GitH
 
 - The private key is the 32-byte Ed25519 seed, in base64 on one line. The same text is the GitHub secret `ETHER_RELEASE_SIGNING_KEY`.
 - The public key is the 32-byte Ed25519 public key in base64.
-- A node trusts a manifest that any trusted key signed: the upstream keys pinned in the binary (`UPSTREAM_KEYS` in `crates/ether/src/release.rs`) and the extra keys of its deployment (a company that vets and re-signs releases). A build with no pinned key trusts only the deployment's keys.
+- A node trusts a manifest that any trusted key signed: the upstream keys pinned in the binary (`UPSTREAM_KEYS` in `crates/ether-release/src/lib.rs`) and the extra keys of its deployment (a company that vets and re-signs releases). A build with no pinned key trusts only the deployment's keys.
 
 Commands (the same in CI, on a release computer and for mirrors):
 
@@ -67,7 +67,7 @@ On the owner's computer (not a shared one):
 
 1. `ether release keygen --out <a private folder>`. It prints the public key. The private key file is readable by you only (mode 0600; on Windows, an access list with your account only).
 2. Put the private key into the repository secret, from the file, so it never shows on screen: `gh secret set ETHER_RELEASE_SIGNING_KEY -R nquandt/ether < <a private folder>/ether-release.key`
-3. Put the public key into `UPSTREAM_KEYS` in `crates/ether/src/release.rs`, run `cargo test -p ether release` (the test checks every pinned key), and merge it. Releases built after that commit accept manifests signed with the key.
+3. Put the public key into `UPSTREAM_KEYS` in `crates/ether-release/src/lib.rs`, run `cargo test -p ether release` (the test checks every pinned key), and merge it. Releases built after that commit accept manifests signed with the key.
 4. Keep the private key file offline (a password manager or an encrypted drive). With it lost, make a new pair, pin both public keys for one release, then remove the old one.
 
 Rotation: add the new public key next to the old one, release, switch the secret, release again, then remove the old key.
@@ -156,7 +156,7 @@ Hosting the folder:
 
 ### Computers that are not nodes
 
-A computer that only runs `ether chat` gets `ether` from its own Ether, not from GitHub (code: [get.rs](../crates/ether/src/get.rs), [client_update.rs](../crates/ether/src/client_update.rs)).
+A computer that only runs `ether chat` gets `ether` from its own Ether, not from GitHub (code: [get.rs](../crates/ether/src/get.rs), [client_update.rs](../crates/ether-install/src/client_update.rs)).
 
 | Address on each node | Gives |
 | --- | --- |

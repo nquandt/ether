@@ -1,19 +1,19 @@
 //! What the Settings page reads and changes: personal logins and tokens are
 //! their person's only (an owner too cannot see or change another person's),
-//! the default model of any backend, a claim code checked before it is used,
-//! the person's own name, and the setup checklist's model step in each mode.
+//! and the default model of any backend.
 //! The node has no run slots; personal logins are written straight to the
 //! store, so the test needs no Pi and no GitHub.
 
-use ether::model::DEPLOYMENT;
-use ether::runner::git_conn;
-use ether::types::{ActsAs, Backend, BackendKind, GitAuth, GitConn, GitHost};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_data::model::DEPLOYMENT;
+use ether_data::types::{ActsAs, Backend, BackendKind, GitAuth, GitConn, GitHost, GitOwner};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -76,12 +76,7 @@ async fn start_with(tmp: &TempDir, web: Option<std::path::PathBuf>) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.web = web;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
@@ -280,12 +275,24 @@ async fn personal_logins_and_tokens_are_their_persons_only() {
     // With no connection of his own, Ben does not act with the shared one;
     // the owner does.
     let as_person = |id: &str| ActsAs::Owner { person: id.into() };
-    let e = git_conn(&app, GitHost::Github, &as_person(&ben_id), None)
-        .await
-        .err()
-        .expect("a member has no shared connection");
+    let e = ether_identity::connections::git_conn(
+        &app.credentials,
+        GitHost::Github,
+        &as_person(&ben_id),
+        None,
+    )
+    .await
+    .err()
+    .expect("a member has no shared connection");
     assert!(e.to_string().contains("connect GitHub first"), "{e}");
-    if let Err(e) = git_conn(&app, GitHost::Github, &as_person(&ana_id), None).await {
+    if let Err(e) = ether_identity::connections::git_conn(
+        &app.credentials,
+        GitHost::Github,
+        &as_person(&ana_id),
+        None,
+    )
+    .await
+    {
         assert!(!e.to_string().contains("connect GitHub first"), "{e}");
     }
 
@@ -294,159 +301,6 @@ async fn personal_logins_and_tokens_are_their_persons_only() {
     assert_eq!(s, StatusCode::NO_CONTENT);
     let list = ben.ok("GET", "/backends", None).await;
     assert_eq!(ids(&list), [shared_id]);
-
-    node.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_claim_code_is_checked_before_it_is_used() {
-    let tmp = TempDir::new().unwrap();
-    let node = start(&tmp).await;
-    let app = node.app().clone();
-    let base = format!("http://{}", node.http());
-    let mut ana = Client::new(&base);
-
-    let (s, _) = ana
-        .send("POST", "/claim/check", Some(json!({"code": "WRONG-CODE"})))
-        .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
-
-    // The first owner code makes the owner; a check does not use it.
-    let (code, _) = app.new_claim(true).await.unwrap();
-    for _ in 0..2 {
-        let v = ana
-            .ok("POST", "/claim/check", Some(json!({"code": code})))
-            .await;
-        assert_eq!(v, json!({"kind": "new_owner"}));
-    }
-    let (s, v) = ana
-        .send("POST", "/claim", Some(json!({"code": code, "name": " "})))
-        .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "a new person needs a name: {v}");
-    let me = ana
-        .ok(
-            "POST",
-            "/claim",
-            Some(json!({"code": code.to_lowercase(), "name": "Ana"})),
-        )
-        .await;
-    assert_eq!(me["owner"], true);
-    let (s, v) = ana
-        .send("POST", "/claim/check", Some(json!({"code": code})))
-        .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
-    assert_eq!(v["message"], "this code was used");
-
-    // A later owner code signs Ana in again, with no name.
-    let (code, _) = app.new_claim(true).await.unwrap();
-    let v = ana
-        .ok("POST", "/claim/check", Some(json!({"code": code})))
-        .await;
-    assert_eq!(v["kind"], "owner_sign_in");
-    let mut other = Client::new(&base);
-    let again = other
-        .ok("POST", "/claim", Some(json!({"code": code})))
-        .await;
-    assert_eq!(again["id"], me["id"]);
-    assert_eq!(again["name"], "Ana");
-
-    // An invite makes a member and needs a name.
-    let inv = ana.ok("POST", "/invites", None).await;
-    let v = ana
-        .ok("POST", "/claim/check", Some(json!({"code": inv["code"]})))
-        .await;
-    assert_eq!(v["kind"], "invite");
-    let mut ben = Client::new(&base);
-    let (s, _) = ben
-        .send("POST", "/claim", Some(json!({"code": inv["code"]})))
-        .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
-    let b = ben
-        .ok(
-            "POST",
-            "/claim",
-            Some(json!({"code": inv["code"], "name": "Ben"})),
-        )
-        .await;
-    assert_eq!(b["owner"], false);
-
-    node.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_person_changes_their_own_name_and_email() {
-    let tmp = TempDir::new().unwrap();
-    let node = start(&tmp).await;
-    let (mut ana, ana_id, mut ben, ben_id) = ana_and_ben(&node).await;
-
-    let v = ben
-        .ok(
-            "PATCH",
-            "/me",
-            Some(json!({"name": "  Ben Q ", "email": "ben@example.test"})),
-        )
-        .await;
-    assert_eq!(v["id"], ben_id.as_str());
-    assert_eq!(v["name"], "Ben Q");
-    assert_eq!(v["email"], "ben@example.test");
-    let me = ben.ok("GET", "/me", None).await;
-    assert_eq!(me["person"]["name"], "Ben Q");
-    assert_eq!(me["person"]["owner"], false);
-
-    let (s, _) = ben.send("PATCH", "/me", Some(json!({"name": " "}))).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
-    let v = ben.ok("PATCH", "/me", Some(json!({"email": ""}))).await;
-    assert_eq!(v["name"], "Ben Q");
-    assert_eq!(v["email"], Value::Null);
-
-    // Only the signed-in person changes.
-    let people = ana.ok("GET", "/people", None).await;
-    let ana_now = people
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["id"] == ana_id.as_str())
-        .unwrap();
-    assert_eq!(ana_now["name"], "Ana");
-    assert_eq!(ana_now["owner"], true);
-
-    let mut nobody = Client::new(&ana.base);
-    let (s, _) = nobody
-        .send("PATCH", "/me", Some(json!({"name": "Eve"})))
-        .await;
-    assert_eq!(s, StatusCode::UNAUTHORIZED);
-
-    node.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_model_step_counts_a_personal_login_only_for_just_me() {
-    let tmp = TempDir::new().unwrap();
-    let node = start(&tmp).await;
-    let app = node.app().clone();
-    let (mut ana, ana_id, _ben, _) = ana_and_ben(&node).await;
-    app.spaces
-        .put(
-            DEPLOYMENT,
-            &personal("be-ana", BackendKind::GithubCopilot, &ana_id),
-        )
-        .await
-        .unwrap();
-
-    let has_model = |v: &Value| v["has_model"].as_bool().unwrap();
-    ana.ok("PATCH", "/deployment", Some(json!({"mode": "just_me"})))
-        .await;
-    assert!(has_model(&ana.ok("GET", "/setup", None).await));
-    ana.ok("PATCH", "/deployment", Some(json!({"mode": "team"})))
-        .await;
-    assert!(!has_model(&ana.ok("GET", "/setup", None).await));
-    ana.ok(
-        "POST",
-        "/backends",
-        Some(json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"})),
-    )
-    .await;
-    assert!(has_model(&ana.ok("GET", "/setup", None).await));
 
     node.stop().await;
 }
@@ -547,83 +401,6 @@ async fn in_a_team_a_personal_chat_never_uses_a_shared_model() {
     node.stop().await;
 }
 
-/// A form sends the `version` it opened at: a save over a newer change is
-/// refused with 409 `changed` and the current object; a form without a
-/// version (an older client) saves over it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stale_form_gets_409_changed_with_the_current_object() {
-    let tmp = TempDir::new().unwrap();
-    let node = start(&tmp).await;
-    let (mut ana, _, _, _) = ana_and_ben(&node).await;
-
-    let opened = ana.ok("GET", "/me", None).await["person"].clone();
-    let v0 = opened["version"].as_u64().unwrap();
-    // Another tab saves first.
-    let v = ana
-        .ok(
-            "PATCH",
-            "/me",
-            Some(json!({"name": "Ana B", "version": v0})),
-        )
-        .await;
-    assert_eq!(v["version"], v0 + 1);
-    // The first form saves with the version it opened at.
-    let (s, body) = ana
-        .send(
-            "PATCH",
-            "/me",
-            Some(json!({"name": "Ana C", "version": v0})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::CONFLICT);
-    assert_eq!(body["code"], "changed");
-    assert_eq!(body["current"]["name"], "Ana B");
-    assert_eq!(body["current"]["version"], v0 + 1);
-    assert_eq!(ana.ok("GET", "/me", None).await["person"]["name"], "Ana B");
-    // "Save mine anyway": the form sends the current version.
-    let v = ana
-        .ok(
-            "PATCH",
-            "/me",
-            Some(json!({"name": "Ana C", "version": v0 + 1})),
-        )
-        .await;
-    assert_eq!(v["name"], "Ana C");
-    assert_eq!(v["version"], v0 + 2);
-    // An older client sends no version: the last write wins.
-    let v = ana.ok("PATCH", "/me", Some(json!({"name": "Ana D"}))).await;
-    assert_eq!(v["name"], "Ana D");
-    assert_eq!(v["version"], v0 + 3);
-
-    // The same on a project.
-    let p = ana
-        .ok(
-            "POST",
-            "/projects",
-            Some(json!({"name": "App", "host": "github", "repo": "team/app"})),
-        )
-        .await;
-    let path = format!("/projects/{}", p["id"].as_str().unwrap());
-    let pv = p["version"].as_u64().unwrap();
-    ana.ok(
-        "PATCH",
-        &path,
-        Some(json!({"name": "App 2", "version": pv})),
-    )
-    .await;
-    let (s, body) = ana
-        .send(
-            "PATCH",
-            &path,
-            Some(json!({"name": "App 3", "version": pv})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::CONFLICT);
-    assert_eq!(body["current"]["name"], "App 2");
-
-    node.stop().await;
-}
-
 /// An owner sets the colors of the logo: the icons and the manifest follow,
 /// for a browser that is not signed in too, and Ether's own come back.
 #[tokio::test(flavor = "multi_thread")]
@@ -688,5 +465,39 @@ async fn an_owner_sets_the_colors_of_the_logo() {
     assert_eq!(d["logo"], Value::Null);
     assert_eq!(&get("/favicon.svg").await.1[..], b"<svg>own</svg>");
 
+    node.stop().await;
+}
+
+/// A GitHub App that is on no account yet connects nothing, so the setup list
+/// does not count it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_git_step_counts_a_github_app_only_with_an_account() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let (mut ana, ..) = ana_and_ben(&node).await;
+    let mut conn = GitConn {
+        id: "git-app".into(),
+        host: GitHost::Github,
+        auth: GitAuth::App,
+        login: "ether-1a2b[bot]".into(),
+        org: None,
+        person: None,
+        app_id: Some("77".into()),
+        installation_id: None,
+        account: None,
+        owners: Some(Vec::new()),
+        ended: false,
+        created: 1,
+    };
+    let acme = GitOwner {
+        name: "acme".into(),
+        installation: Some(11),
+    };
+    for (owners, counts) in [(vec![], false), (vec![acme], true)] {
+        conn.owners = Some(owners);
+        node.app().spaces.put(DEPLOYMENT, &conn).await.unwrap();
+        let setup = ana.ok("GET", "/setup", None).await;
+        assert_eq!(setup["has_git"], json!(counts));
+    }
     node.stop().await;
 }

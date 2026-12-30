@@ -16,6 +16,8 @@ use serde_json::Value;
 /// The space that holds people, sessions and connections. Every member node
 /// may forward requests to it.
 pub const DEPLOYMENT: &str = "deployment";
+/// The team space, unless the config names another one.
+pub const DEFAULT_SPACE: &str = "default";
 
 /// The refusal of an `OutboxDone` for an effect that is done.
 pub const ALREADY_DONE: &str = "is done already";

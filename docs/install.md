@@ -105,7 +105,7 @@ The open hosts are the Git hosts and the public package hosts: npm, NuGet, crate
 - **User scope**: install microsandbox for yourself with its own installer, pinned to 0.8.7:
   - Windows (PowerShell): `$env:MSB_INSTALL_VERSION='0.8.7'; irm https://github.com/superradcompany/microsandbox/releases/download/v0.8.7/install.ps1 | iex`
   - macOS and Linux: `curl -fsSL https://github.com/superradcompany/microsandbox/releases/download/v0.8.7/install.sh | MSB_INSTALL_VERSION=0.8.7 sh`
-- **System scope**: the installer puts `msb` and `libkrunfw` into `<data>/microsandbox`. By default it downloads the microsandbox 0.8.7 bundle for this computer from GitHub and checks it against the SHA-256 pinned in the code (`crates/ether/src/install/msb.rs`, taken from the release's `checksums.sha256`), then unpacks it with `tar`. With `--msb DIR` it copies `bin/` and `lib/` of a microsandbox home on this computer instead (for example your own `~/.microsandbox`); images and VMs are not copied. Then it pulls the sandbox image into the new home. The node sets `msb_home` in `config.json`, and runs every `msb` command with `MSB_HOME` set to it.
+- **System scope**: the installer puts `msb` and `libkrunfw` into `<data>/microsandbox`. By default it downloads the microsandbox 0.8.7 bundle for this computer from GitHub and checks it against the SHA-256 pinned in the code (`crates/ether-install/src/install/msb.rs`, taken from the release's `checksums.sha256`), then unpacks it with `tar`. With `--msb DIR` it copies `bin/` and `lib/` of a microsandbox home on this computer instead (for example your own `~/.microsandbox`); images and VMs are not copied. Then it pulls the sandbox image into the new home. The node sets `msb_home` in `config.json`, and runs every `msb` command with `MSB_HOME` set to it.
 
 What each OS needs:
 
@@ -316,7 +316,7 @@ The store holds model keys, Git tokens and private chats in the clear. Protect t
 
 A folder copy fits a folder only, and a Blob copy fits Blob only: the file names differ. To change the kind of store, restore first and then use `ether storage move`.
 
-[tests/restore.rs](../crates/ether/tests/restore.rs) proves the restore in CI with nodes in one process. It does not run these commands themselves.
+[tests/restore.rs](../crates/ether-e2e/tests/restore.rs) proves the restore in CI with nodes in one process. It does not run these commands themselves.
 
 ## Azure Blob with Microsoft Entra (no secret)
 

@@ -18,7 +18,6 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-ether-trust = { path = "../ether-trust" }
 tempfile.workspace = true
 
 [lints]

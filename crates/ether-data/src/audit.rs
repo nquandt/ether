@@ -1,5 +1,5 @@
 //! The audit records in a space file: their index, and the query that reads
-//! them for the audit view (`ether::audit`).
+//! them for the audit view (`ether-audit`).
 
 use std::collections::HashMap;
 

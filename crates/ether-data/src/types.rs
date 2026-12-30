@@ -172,7 +172,7 @@ pub struct Session {
     /// A name that the person gave the device.
     #[serde(default)]
     pub name: Option<String>,
-    /// Where this device takes notifications (see `ether::push`); none
+    /// Where this device takes notifications (see `ether-notifications`); none
     /// when they are off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<PushTo>,
@@ -236,63 +236,6 @@ pub struct Claim {
     pub owner: bool,
 }
 obj!(Claim, "claim", sort: expires);
-
-/// The OpenID Connect provider that people sign in with (one object, ID
-/// `oidc`). The client secret, if any, is the secret `oidc`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct OidcProvider {
-    pub id: String,
-    /// The name on the sign-in button, for example `Google`.
-    pub name: String,
-    /// The issuer URL, exactly as the provider's discovery document gives it.
-    pub issuer: String,
-    pub client_id: String,
-    pub has_secret: bool,
-    pub created: u64,
-    /// Goes up by one with each save from an edit form. Send it back as
-    /// `version` in the PATCH: if the object changed since, the answer is
-    /// 409 `changed` with the current object.
-    #[serde(default)]
-    pub version: u64,
-}
-obj!(OidcProvider, "oidc", sort: created);
-
-/// A sign-in that went to the provider and has not come back yet. The ID is
-/// the SHA-256 of the `state` value; the browser holds `state` in a cookie.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct OidcLogin {
-    pub id: String,
-    pub nonce: String,
-    /// The PKCE code verifier.
-    pub verifier: String,
-    /// The SHA-256 of a claim code (an owner code or an invite) to use if
-    /// the subject is not linked yet.
-    pub claim: Option<String>,
-    /// A signed-in person who links this sign-in to themselves.
-    pub link_person: Option<String>,
-    pub expires: u64,
-    pub used: bool,
-}
-obj!(OidcLogin, "oidclogin", sort: expires);
-
-/// A person's OIDC subject. The ID is the SHA-256 of `issuer`, a newline
-/// and `subject`, so one subject maps to one person.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct OidcLink {
-    pub id: String,
-    pub person: String,
-    pub issuer: String,
-    pub subject: String,
-    pub created: u64,
-    /// Entra: the user's object ID (the token's `oid`), for the group check
-    /// at a session renewal.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub object_id: Option<String>,
-    /// Entra: when Entra last said which groups the person is in (ms).
-    #[serde(default)]
-    pub checked: u64,
-}
-obj!(OidcLink, "oidclink", parent: person, sort: created);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -388,6 +331,8 @@ impl BackendKind {
 /// How an `azure_openai` backend reaches its models. The connection decides
 /// the resource of the token and the hosts that the endpoint may have (see
 /// `ether::azure_models`).
+// The module is `ether_model_hosts::azure`. The text above is in the API document,
+// which stays the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AzureMode {
@@ -455,6 +400,36 @@ impl Backend {
             !team || self.kind == BackendKind::Echo
         }
     }
+
+    /// The model of a run that acts as `person`, out of `all`: the one that they
+    /// chose, else the first one of their own, else the first one that serves
+    /// them. Or why there is none.
+    pub fn of_person(
+        all: &[Backend],
+        person: &str,
+        team: bool,
+        chosen: Option<&str>,
+    ) -> Result<Backend, &'static str> {
+        let usable = |b: &&Backend| b.serves_person(person, team);
+        let found = match chosen {
+            Some(id) => match all.iter().find(|b| b.id == id) {
+                Some(b) if !usable(&b) && b.is_personal() => {
+                    return Err("that model is another person's: choose another model");
+                }
+                Some(b) if !usable(&b) => return Err(crate::parts::OWN_MODEL),
+                found => found,
+            },
+            None => all
+                .iter()
+                .filter(usable)
+                .find(|b| b.is_personal())
+                .or_else(|| all.iter().find(usable)),
+        };
+        found.cloned().ok_or(match team {
+            true => crate::parts::OWN_MODEL,
+            false => "add a model first: Settings, My models or Shared models",
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -472,7 +447,7 @@ pub enum GitAuth {
     /// A personal access token.
     Pat,
     /// A person who signed in to GitHub with the deployment's GitHub App
-    /// (`ether::github_user`): always personal. It reaches what both the
+    /// (`ether_identity::github_user`): always personal. It reaches what both the
     /// person and the app may reach.
     User,
     /// Azure DevOps with Microsoft Entra: no stored secret. Each call uses
@@ -605,7 +580,7 @@ pub enum GithubAppStepKind {
 }
 
 /// An owner is on GitHub, to make or to install this Ether's GitHub App
-/// (`ether::github_manifest`). The ID is the SHA-256 of the `state` value.
+/// (`ether_connections`). The ID is the SHA-256 of the `state` value.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GithubAppStep {
     pub id: String,
@@ -950,6 +925,14 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<AgentIdSetup>,
 }
+
+impl Agent {
+    /// It used its budget of the month `month` (see
+    /// [`crate::util::month_of`]).
+    pub fn over_budget(&self, month: &str) -> bool {
+        self.month == month && self.spent_cents >= self.budget_cents
+    }
+}
 obj!(Agent, "agent", sort: created);
 
 /// An agent's Microsoft Entra Agent ID: the agent identity of the
@@ -967,7 +950,7 @@ pub struct AgentIdSetup {
 /// Who a sandbox acts as: bound when a run makes its sandbox, kept by the
 /// deployment (never in the sandbox), so that any node can look up the
 /// identity of sandbox S and mint its token from the deployment's identity
-/// (see `ether::identity`). The ID is the sandbox name.
+/// (see `ether_identity::sandbox`). The ID is the sandbox name.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SandboxIdentity {
     pub id: String,
@@ -1063,6 +1046,38 @@ pub struct Thread {
     pub helper: Option<HelperOf>,
 }
 
+/// A helper, as the thread of its parent shows it.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct HelperInfo {
+    /// Its thread.
+    pub id: String,
+    pub title: String,
+    /// The state of its newest run.
+    pub state: Option<RunState>,
+    pub started: u64,
+    /// None while it works.
+    pub ended: Option<u64>,
+    /// What all its runs cost.
+    pub spent_cents: i64,
+    /// What it asks its parent now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    /// What it does now, or why it failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    /// The files that it changed itself, each with the folder of its
+    /// repository. None when it changed no file, or that is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Changes>,
+}
+
+/// A thread that another one belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ParentThread {
+    pub id: String,
+    pub title: String,
+}
+
 /// For whom a helper works.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct HelperOf {
@@ -1109,7 +1124,7 @@ pub struct LocalSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<LocalQuestion>,
     /// The last question and the last end of a turn that Ether made a
-    /// `ether::notice::Notice` for: a request that comes again makes no
+    /// `Notice` for: a request that comes again makes no
     /// second one. Internal: not in the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(ignore)]
@@ -1161,7 +1176,7 @@ impl Thread {
 }
 
 /// The parent of every quick chat, so that one list finds them (see
-/// `ether::quick`). The parent of a helper is the thread that it works for.
+/// `ether_threads::quick`). The parent of a helper is the thread that it works for.
 /// Other threads have no parent.
 pub const QUICK_PARENT: &str = "quick";
 
@@ -1611,7 +1626,7 @@ pub struct Run {
     #[schema(ignore)]
     pub heard_quiet: Option<HeardQuiet>,
     /// The person whose own message started it: they can get a notification
-    /// at its end (see `ether::notice`). None for a schedule, a trigger, a
+    /// at its end (see [`crate::notice`]). None for a schedule, a trigger, a
     /// helper, and a run that Ether starts. Internal: not in the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(ignore)]
@@ -2268,7 +2283,7 @@ pub enum InboxKind {
     /// Schedules and events while Ether was paused.
     Paused,
     /// A node certificate ends soon. It closes by itself when the node has
-    /// a new one (see `ether::certs`).
+    /// a new one (see `ether_operations::certs`).
     Certificate,
     /// An outside effect (a PR, a comment) failed on every try. Retry
     /// tries it again. Or, with `about`, something that the person must
@@ -2476,6 +2491,11 @@ pub struct Watermark {
 }
 obj!(Watermark, "watermark", sort: at);
 
+/// The ID of the watermark of a repository of a project.
+pub fn watermark_id(project: &str, host: GitHost, name: &str) -> String {
+    format!("wm_{project}_{}", RunRepo::new(host, name, None).key())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2485,6 +2505,35 @@ mod tests {
             "number": 7, "url": url, "title": "t", "branch": "ether/x", "state": "open",
             "checks": "passed", "failed_checks": [], "review_comments": 0, "auto_fix": true
         })
+    }
+
+    /// A person's own model goes first. A team shares none for a personal run.
+    #[test]
+    fn a_run_of_a_person_gets_a_model_that_serves_them() {
+        let model = |id: &str, person: Option<&str>| -> Backend {
+            serde_json::from_value(json!({
+                "id": id, "name": id, "kind": "openai_compatible", "models": ["m"],
+                "default_model": "m", "person": person, "has_secret": true, "created": 1
+            }))
+            .unwrap()
+        };
+        let all = [
+            model("shared", None),
+            model("bens", Some("ben")),
+            model("anas", Some("ana")),
+        ];
+        let of = |person: &str, team: bool, chosen: Option<&str>| {
+            Backend::of_person(&all, person, team, chosen).map(|b| b.id)
+        };
+        assert_eq!(of("ana", false, None).unwrap(), "anas");
+        assert_eq!(of("cleo", false, None).unwrap(), "shared");
+        assert_eq!(of("ana", false, Some("shared")).unwrap(), "shared");
+        assert!(of("ana", false, Some("bens")).is_err());
+        assert!(of("ana", false, Some("gone")).is_err());
+        assert_eq!(of("ana", true, None).unwrap(), "anas");
+        for chosen in [None, Some("shared")] {
+            assert_eq!(of("cleo", true, chosen), Err(crate::parts::OWN_MODEL));
+        }
     }
 
     /// What an older version stored loads with a list of one.

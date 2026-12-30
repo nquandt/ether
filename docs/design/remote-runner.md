@@ -88,12 +88,12 @@ Execution today is host-local, and the inference gateway is loopback-only. Both 
 
 - clones the repository on the node with the Git credential, then bind-mounts the clone at `/work` and Pi's agent folder at `/root/.pi/agent`;
 - talks to `pi --mode rpc` over the child's stdin and stdout, one JSON value per line (`Pi::send`, `Pi::next`);
-- reads Pi's session from the mounted folder (`Pi::session`, the newest `.jsonl`), and the change with `git diff` in the mounted clone ([runner.rs](../../crates/ether/src/runner.rs) `Job::diff`);
+- reads Pi's session from the mounted folder (`Pi::session`, the newest `.jsonl`), and the change with `git diff` in the mounted clone ([ship.rs](../../crates/ether-run/src/runner/ship.rs) `Job::diff`);
 - commits and pushes from the same clone (`Job::ship`).
 
 A cloud sandbox has none of this: no child process of the node, no stdin pipe, no bind mount, and no shared disk.
 
-**Gap 2: gateway reachability.** Pi calls models only at `<gateway>/gw/<run token>/...`, and the node adds the real credential ([gateway.rs](../../crates/ether/src/gateway.rs) `handle`; [harness.rs](../../crates/ether-sandbox/src/harness.rs) `models_json`, `gateway_base`). Since PR #64 the gateway listens on loopback only (plus the Docker bridge on Linux). A cloud sandbox cannot reach the node's loopback.
+**Gap 2: gateway reachability.** Pi calls models only at `<gateway>/gw/<run token>/...`, and the node adds the real credential ([ether-model-gateway](../../crates/ether-model-gateway/src/lib.rs) `serve`; [harness.rs](../../crates/ether-sandbox/src/harness.rs) `models_json`, `gateway_base`). Since PR #64 the gateway listens on loopback only (plus the Docker bridge on Linux). A cloud sandbox cannot reach the node's loopback.
 
 **A local gap too (closed on 2026-12-23, [decisions.md](../decisions.md#the-runner-on-every-local-sandbox-2026-12-23)): egress is wide open.** Without the runner, microsandbox runs with `--net public,host` and Docker with the default bridge ([harness.rs](../../crates/ether-sandbox/src/harness.rs) `Pi::start`). A local sandbox can reach the internet and the host. With the runner it needs only the node's sandbox listener (section 7).
 
@@ -439,7 +439,7 @@ The only part that differs between the cloud and one computer.
 
 | Where | Today | With the runner |
 | --- | --- | --- |
-| [runner.rs](../../crates/ether/src/runner.rs) `place` (~507) | Slots are this computer's sandboxes | Unchanged; the slot count comes from section 9 |
+| [place.rs](../../crates/ether-run/src/runner/place.rs) `place` (~507) | Slots are this computer's sandboxes | Unchanged; the slot count comes from section 9 |
 | `run_inner` workspace (~1190–1264) | Clone into the node's work folder with the Git credential, check out the branch, apply the saved diff; the harness works there | None on the node. `stage` carries the Git block and the saved diff with its base and start. The runner clones and applies the diff (see "The workspace") |
 | `run_inner` gateway (~1293) | `gateway::open` (gateway-hardening: `open_run`, then `bind_source` for Docker on Linux) | `open_run`, which also opens the run's Git scope (the repository and the run branch). The token is bound to the runner connection, a new kind of binding next to `bind_source` |
 | `run_inner` harness (~1294–1311) | `Spec`, `Pi::start` | `group.create(spec)` on this node's group (section 5, Dispatch), wait for `hello`, then `stage` with the instructions, model and tool list that `Spec` holds today |
@@ -453,8 +453,8 @@ The only part that differs between the cloud and one computer.
 | [harness.rs](../../crates/ether-sandbox/src/harness.rs) `Pi::start`, `send`, `next`, `session`, `stop`, `with_cwd`, `with_answer` | Spawn, stdio, session edits | Move into the runner's Pi adapter (which still spawns `pi --mode rpc -na`, inside the sandbox); removed from the node with the stdio path |
 | `gateway_base` (~102), [node.rs](../../crates/ether/src/node.rs) (~340) | A host name per kind | The address the runner dials, per kind. Pi and git use the runner's local forward (section 7), the same for every kind |
 | `check_slots` (~529) | `msb doctor`, `docker info` | `group.probe()`; the slot count from section 9, and the node record's capacity (section 5, Dispatch) |
-| [gateway.rs](../../crates/ether/src/gateway.rs) | `/gw/<run token>/...` for models; `ether_tool` (recall over `/gw/.../ether/...`) | Adds `/git/<run token>/...`, the Git proxy (section 6), and `/runner`. Ether tools arrive as `tool_call` on the connection; the recall tools are routed (`model_call` on `ether/recall`, `ether/thread`), so `ether_tool` serves both paths |
-| [config.rs](../../crates/ether/src/config.rs) `sandbox` | `microsandbox`, `docker`, `host` | Adds the image digest, the limits of section 9, the Git proxy's limits and the mirror cache (on or off, a size cap). Later the ACA kind's settings: the sandbox group's resource ID and the node's private sandbox address |
+| [gateway.rs](../../crates/ether-model-gateway/src/lib.rs) | `/gw/<run token>/...` for models; `ether_tool` (recall over `/gw/.../ether/...`) | Adds `/git/<run token>/...`, the Git proxy (section 6), and `/runner`. Ether tools arrive as `tool_call` on the connection; the recall tools are routed (`model_call` on `ether/recall`, `ether/thread`), so `ether_tool` serves both paths |
+| [config.rs](../../crates/ether-config/src/config.rs) `sandbox` | `microsandbox`, `docker`, `host` | Adds the image digest, the limits of section 9, the Git proxy's limits and the mirror cache (on or off, a size cap). Later the ACA kind's settings: the sandbox group's resource ID and the node's private sandbox address |
 
 This also changes the tool design in "Agent tools" in [decisions.md](../decisions.md). The registry's Pi exposure becomes the tools of the runner's Pi adapter, fed by the tool list in `stage` and called over the runner connection. While the adapter runs RPC mode, the tools come through its generic extension; after the SDK switch, they are native tools. It is updated there. The MCP endpoint per run token is unchanged.
 
@@ -513,7 +513,7 @@ Git follows the same rule as models: the sandbox gets a run token and a path on 
 - `GET info/refs?service=git-upload-pack` and `POST git-upload-pack` (fetch, clone, `ls-remote`);
 - `GET info/refs?service=git-receive-pack` and `POST git-receive-pack` (push).
 
-Every other path is a 404. The dumb HTTP protocol, other services and Git LFS are refused for now. The node sends the request to the real remote of the run's Git connection. It drops any `Authorization` header from the sandbox and adds the credential that `git_conn` and `GitCtx::auth` pick today: a GitHub app or personal token, an ADO token, or on an Entra connection the token of the sandbox's acting identity (an Agent ID agent user or the person; built: [identity.rs](../../crates/ether/src/identity.rs) `token_for_sandbox`, minted from the deployment's identity). The `Git-Protocol` header passes through, so protocol v2 works for fetch.
+Every other path is a 404. The dumb HTTP protocol, other services and Git LFS are refused for now. The node sends the request to the real remote of the run's Git connection. It drops any `Authorization` header from the sandbox and adds the credential that `git_conn` and `GitCtx::auth` pick today: a GitHub app or personal token, an ADO token, or on an Entra connection the token of the sandbox's acting identity (an Agent ID agent user or the person; built: [sandbox.rs](../../crates/ether-identity/src/sandbox.rs) `token_for_sandbox`, minted from the deployment's identity). The `Git-Protocol` header passes through, so protocol v2 works for fetch.
 
 **Policy, per run token:**
 
@@ -870,7 +870,7 @@ flowchart LR
   G2["New gateway copy"] -. "adopts after moved<br/>or lease expiry" .-> SB
 ```
 
-**Proof tests** ([tests/owner.rs](../../crates/ether/tests/owner.rs): two nodes in one process and mesh, with a shared fake sandbox group; the runner is played by the test):
+**Proof tests** ([tests/owner.rs](../../crates/ether-e2e/tests/owner.rs): two nodes in one process and mesh, with a shared fake sandbox group; the runner is played by the test):
 
 - a gateway that crashes: the same sandbox reattaches to the other gateway with the next epoch, and no frame is handed on twice or lost;
 - a drain sends `moved`, and the other gateway takes the run before the lease would expire;
@@ -930,7 +930,7 @@ All of these must hold; else the run gets a new sandbox:
 - the fingerprint is equal: deployment, space, thread, project and its settings (the list of repositories with host and base branch, acting identity, Git policy, needs), repository, agent and its Agent ID, acting identity and person, sandbox kind, image, node version, the gateway's stable name, and egress policy;
 - the project is not archived, and the person or the agent still has access.
 
-The claim then binds the sandbox to the new run ([identity.rs](../../crates/ether/src/identity.rs)), and only within the same space and acting identity.
+The claim then binds the sandbox to the new run ([sandbox.rs](../../crates/ether-identity/src/sandbox.rs)), and only within the same space and acting identity.
 
 **The working tree.** The node sends `next` with the new stage. The runner stops the old harness, and brings each repository to what a new clone would have: it fetches the base, asks the remote for the run branch, and checks out the pushed branch, or the base if the branch is gone (merged and deleted). A push or a merge by a person is thus taken in. The tree must be clean before and after (Git-ignored files stay), with no merge or rebase under way. Then it answers `ready` with the head, runs the project's setup and starts the harness with the session of the checkpoint. The setup costs little in a kept sandbox: it asks mise what is missing, and installs nothing when the tools are there. The agent's instructions still have the install hint. An error in `ready`, a runner that does not connect in 45 s, or no `ready` in 120 s ends in a new sandbox.
 

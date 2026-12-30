@@ -1,0 +1,18 @@
+[package]
+name = "ether-pr-watch"
+description = "The PRs of the runs after their end: state, checks and reviews, and the run that fixes one"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-git = { path = "../ether-git" }
+ether-identity = { path = "../ether-identity" }
+ether-runs = { path = "../ether-runs" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

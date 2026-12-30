@@ -41,7 +41,7 @@ The newest state stays until the thread is deleted. The next run of the thread s
 - **Ignored files**: what `git ls-files --others --ignored` lists. In a work folder with no repository: every file.
 - **Left out**: folders named `node_modules`, `.venv`, `target`, `dist`, `build`, `.next`, `.cache` and so on ([scan.ts](../../runner/src/scan.ts), `CACHES` and `BUILD`). `BUILD` names count only where Git ignores them. Another repository inside the work folder is in `clones`, with at most 20 entries: Git is asked for its URL and commit only when its `HEAD`, reflog or config changed.
 - **Keep folder**: `.ether/keep/` in the work folder, outside of every repository. The instructions tell the agent about it. Neither the size per file nor the cache names count there; the total does.
-- **Limits**: 20 MiB per file, 500 MiB and 20,000 files in total, 1 MiB per secret file, 100 MiB for the pack. Constants in [step_files.rs](../../crates/ether/src/step_files.rs), sent in the stage. The node does not trust the runner with them: one run can hold at most 2 GiB and 60,000 pieces in the store (two full steps, because the old pieces go after the new ones), has 8 calls at work at the same time, and gets an error above 32 open calls. A file over such a limit stays out of the step, like a file that the store did not take.
+- **Limits**: 20 MiB per file, 500 MiB and 20,000 files in total, 1 MiB per secret file, 100 MiB for the pack. Constants in [ether-checkpoints](../../crates/ether-checkpoints/src/lib.rs), sent in the stage. The node does not trust the runner with them: one run can hold at most 2 GiB and 60,000 pieces in the store (two full steps, because the old pieces go after the new ones), has 8 calls at work at the same time, and gets an error above 32 open calls. A file over such a limit stays out of the step, like a file that the store did not take.
 - **Never**: the runner's state folder, `.git`, sockets and devices, symlinks that lead out of the work folder. Ether's tokens are in none of the saved places: the runner token leaves the environment at the start, and Git and models go through the node.
 
 ## Secret files
@@ -79,7 +79,7 @@ The key that seals is derived from 1, 2 and 3 with HMAC-SHA-256 and a label of i
 
 **A node that lacks a key of the record asks a node that has it, over the mesh**: at its start, then every 10 seconds until it has the key. The connection is encrypted between the two nodes. The node checks the ID of the key that it gets. So a node that joins, or that was away when the key was made, gets it while a node that has the key runs.
 
-**Who gets the key.** The node that is asked checks all of these ([mesh.rs](../../crates/ether-mesh/src/mesh.rs), [checkpoint_key.rs](../../crates/ether/src/checkpoint_key.rs)):
+**Who gets the key.** The node that is asked checks all of these ([mesh.rs](../../crates/ether-mesh/src/mesh.rs), [checkpoint_key.rs](../../crates/ether-keys/src/checkpoint_key.rs)):
 
 - the connection proves the node key of the caller;
 - the caller shows a certificate for that node key, signed by the deployment's owner and not expired;
@@ -132,7 +132,7 @@ The next turn of a thread can go on in the sandbox of the last one ([remote-runn
 - **Changes that the message kept** stay in the work folder, with their local commits, and are saved again ([remote-runner.md, section 15](remote-runner.md#15-keep-the-sandbox-between-turns)).
 - **What the run did not ship.** The agent's other branches in the kept repository count as local commits of the new run and are saved again. If the run branch has a commit that was never pushed (made after the ship), the runner refuses, and a new sandbox is used.
 
-Tests: [kept.test.ts](../../runner/test/kept.test.ts), [next.test.ts](../../runner/test/next.test.ts), and on the node [kept.rs](../../crates/ether/tests/kept.rs) (`step_files_go_on_with_a_kept_sandbox_but_not_to_another_person`).
+Tests: [kept.test.ts](../../runner/test/kept.test.ts), [next.test.ts](../../runner/test/next.test.ts), and on the node [kept.rs](../../crates/ether-e2e/tests/kept.rs) (`step_files_go_on_with_a_kept_sandbox_but_not_to_another_person`).
 
 ## Compatibility
 

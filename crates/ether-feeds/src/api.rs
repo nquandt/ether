@@ -1,0 +1,440 @@
+//! The routes: an owner connects, changes, checks and removes a private feed.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use ether_api::setup::ApiError;
+use ether_core::Core;
+use ether_data::model::{Cmd, DEPLOYMENT};
+use ether_data::types::{FeedAuth, Person, PrivateFeed, Project};
+use ether_data::util::{new_id, now_ms};
+use ether_http::{Fail, Me, R, bad, forbidden, not_found};
+
+use crate::private::{Open, PrivateFeeds, cause, refused, signed};
+
+type S = State<Arc<PrivateFeeds>>;
+
+const MAX_CREDENTIAL: usize = 16 * 1024;
+const CHECK_LIMIT: Duration = Duration::from_secs(20);
+
+fn checked_path(path: &str) -> Result<Option<String>, String> {
+    let p = path.trim().trim_matches('/');
+    if p.is_empty() {
+        return Ok(None);
+    }
+    let good = |s: &str| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-._~@+".contains(c))
+    };
+    if !p.split('/').all(good) {
+        return Err(format!(
+            "{path:?} is not a path: give for example /packages/npm, with no address and no spaces"
+        ));
+    }
+    Ok(Some(format!("/{p}")))
+}
+
+fn checked_host(host: &str) -> Result<String, String> {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.starts_with("*.") {
+        return Err("a private feed has one full host name, with no *".into());
+    }
+    ether_git::hosts::check_feed_host(&h)?;
+    Ok(h)
+}
+
+fn checked_credential(auth: FeedAuth, c: &str) -> Result<Option<String>, String> {
+    let c = c.trim();
+    match auth {
+        FeedAuth::None if c.is_empty() => Ok(None),
+        FeedAuth::None => Err("a feed with no sign-in takes no credential".into()),
+        _ if c.is_empty() => Err("give the token or the password".into()),
+        _ if c.len() > MAX_CREDENTIAL || !c.chars().all(|c| (' '..='~').contains(&c)) => {
+            Err("this is not a token or a password that a feed can take".into())
+        }
+        _ => Ok(Some(c.into())),
+    }
+}
+
+fn checked_user(auth: FeedAuth, user: &str) -> Result<Option<String>, String> {
+    let u = user.trim();
+    match auth {
+        FeedAuth::Basic if u.is_empty() => Err("give the user name".into()),
+        FeedAuth::Basic if u.contains(':') || u.chars().any(char::is_control) => {
+            Err("a user name has no colon".into())
+        }
+        FeedAuth::Basic => Ok(Some(u.into())),
+        _ => Ok(None),
+    }
+}
+
+fn checked_name(name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() || n.chars().count() > 80 || n.chars().any(char::is_control) {
+        return Err("give the feed a name of at most 80 characters".into());
+    }
+    Ok(n.into())
+}
+
+/// The projects of the choice that exist.
+async fn checked_projects(
+    app: &Core,
+    everywhere: bool,
+    projects: &[String],
+) -> Result<Vec<String>, Fail> {
+    if everywhere {
+        return Ok(Vec::new());
+    }
+    let team = app
+        .deployment()
+        .await?
+        .map(|d| d.team_space)
+        .unwrap_or_default();
+    let all = app.spaces.every::<Project>(&team, None).await?;
+    let out: Vec<String> = all
+        .into_iter()
+        .map(|p| p.id)
+        .filter(|id| projects.contains(id))
+        .collect();
+    if out.is_empty() {
+        return Err(bad("choose one project or more, or every project"));
+    }
+    Ok(out)
+}
+
+fn owner(p: &Person) -> Result<(), Fail> {
+    if p.owner {
+        Ok(())
+    } else {
+        Err(forbidden("only an owner can see and change private feeds"))
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewPrivateFeed {
+    pub name: String,
+    /// One full host name, for example `npm.pkg.github.com`.
+    pub host: String,
+    /// Only the paths under this one. None or empty: every path.
+    pub path: Option<String>,
+    pub auth: FeedAuth,
+    /// The user name, for `basic`.
+    pub user: Option<String>,
+    /// The token or the password. No answer has it.
+    pub credential: Option<String>,
+    /// The certificate authority of the feed (PEM), if it is not a public one.
+    pub ca: Option<String>,
+    /// Every run may read the feed, also a personal chat.
+    #[serde(default)]
+    pub everywhere: bool,
+    /// The projects whose runs may read the feed.
+    #[serde(default)]
+    pub projects: Vec<String>,
+}
+
+/// The host and the kind of the sign-in stay: a credential must not go to
+/// another host than the one that it was given for.
+#[derive(Deserialize, ToSchema)]
+pub struct PrivateFeedPatch {
+    pub name: Option<String>,
+    /// An empty text opens every path.
+    pub path: Option<String>,
+    pub user: Option<String>,
+    /// A new token or password.
+    pub credential: Option<String>,
+    /// An empty text removes it.
+    pub ca: Option<String>,
+    pub everywhere: Option<bool>,
+    pub projects: Option<Vec<String>>,
+}
+
+/// What a feed answered to the check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedCheckResult {
+    /// The feed answers, and it did not refuse the credential.
+    Good,
+    /// The feed refuses the credential.
+    Refused,
+    /// The certificate of the feed is not from a known authority.
+    Certificate,
+    NoAnswer,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct FeedCheck {
+    pub result: FeedCheckResult,
+    /// The HTTP status, if there was an answer.
+    pub status: Option<u16>,
+    /// What to do, in words.
+    pub text: String,
+}
+
+/// The part of the feature in the API.
+pub fn routes() -> OpenApiRouter<Arc<PrivateFeeds>> {
+    OpenApiRouter::new()
+        .routes(routes!(list_private_feeds, add_private_feed))
+        .routes(routes!(change_private_feed, remove_private_feed))
+        .routes(routes!(check_private_feed))
+}
+
+/// The private package feeds, with no credential.
+#[utoipa::path(get, path = "/private-feeds", tag = "feeds",
+    responses((status = 200, body = Vec<PrivateFeed>), (status = 403, body = ApiError)))]
+async fn list_private_feeds(State(feeds): S, p: Me) -> R<Vec<PrivateFeed>> {
+    owner(&p)?;
+    Ok(Json(feeds.core.spaces.every(DEPLOYMENT, None).await?))
+}
+
+/// Connects a private package feed. Runs that start later can read it.
+#[utoipa::path(post, path = "/private-feeds", tag = "feeds", request_body = NewPrivateFeed,
+    responses((status = 200, body = PrivateFeed), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
+async fn add_private_feed(State(feeds): S, p: Me, Json(b): Json<NewPrivateFeed>) -> R<PrivateFeed> {
+    owner(&p)?;
+    let text = |t: &Option<String>| t.clone().unwrap_or_default();
+    let credential = checked_credential(b.auth, &text(&b.credential)).map_err(bad)?;
+    let ca = checked_ca(&feeds, &text(&b.ca)).map_err(bad)?;
+    let feed = PrivateFeed {
+        id: new_id("pf"),
+        name: checked_name(&b.name).map_err(bad)?,
+        host: checked_host(&b.host).map_err(bad)?,
+        path: checked_path(&text(&b.path)).map_err(bad)?,
+        auth: b.auth,
+        user: checked_user(b.auth, &text(&b.user)).map_err(bad)?,
+        ca,
+        everywhere: b.everywhere,
+        projects: checked_projects(&feeds.core, b.everywhere, &b.projects).await?,
+        created: now_ms(),
+    };
+    // The credential first: a feed is never there without it.
+    if let Some(c) = &credential {
+        feeds.core.set_secret(&feed.id, c).await?;
+    }
+    feeds.core.spaces.put(DEPLOYMENT, &feed).await?;
+    feeds.forget();
+    Ok(Json(feed))
+}
+
+fn checked_ca(feeds: &PrivateFeeds, ca: &str) -> Result<Option<String>, String> {
+    let ca = ca.trim();
+    if ca.is_empty() {
+        return Ok(None);
+    }
+    // The clients must take it, so no run finds out first.
+    feeds.clients(Some(ca))?;
+    Ok(Some(ca.into()))
+}
+
+async fn one(app: &Core, id: &str) -> Result<PrivateFeed, Fail> {
+    app.spaces
+        .get::<PrivateFeed>(DEPLOYMENT, id)
+        .await?
+        .ok_or_else(|| not_found("private feed"))
+}
+
+/// Changes a private feed, or gives it a new credential.
+#[utoipa::path(patch, path = "/private-feeds/{id}", tag = "feeds", params(("id" = String, Path)), request_body = PrivateFeedPatch,
+    responses((status = 200, body = PrivateFeed), (status = 400, body = ApiError), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
+async fn change_private_feed(
+    State(feeds): S,
+    p: Me,
+    Path(id): Path<String>,
+    Json(b): Json<PrivateFeedPatch>,
+) -> R<PrivateFeed> {
+    owner(&p)?;
+    let mut f = one(&feeds.core, &id).await?;
+    if let Some(n) = &b.name {
+        f.name = checked_name(n).map_err(bad)?;
+    }
+    if let Some(x) = &b.path {
+        f.path = checked_path(x).map_err(bad)?;
+    }
+    if let Some(u) = &b.user {
+        f.user = checked_user(f.auth, u).map_err(bad)?;
+    }
+    if let Some(ca) = &b.ca {
+        f.ca = checked_ca(&feeds, ca).map_err(bad)?;
+    }
+    if b.everywhere.is_some() || b.projects.is_some() {
+        f.everywhere = b.everywhere.unwrap_or(f.everywhere);
+        let chosen = b.projects.as_ref().unwrap_or(&f.projects);
+        f.projects = checked_projects(&feeds.core, f.everywhere, chosen).await?;
+    }
+    if let Some(c) = &b.credential
+        && let Some(c) = checked_credential(f.auth, c).map_err(bad)?
+    {
+        feeds.core.set_secret(&f.id, &c).await?;
+    }
+    feeds.core.spaces.put(DEPLOYMENT, &f).await?;
+    feeds.forget();
+    feeds.core.refusals.wake();
+    Ok(Json(f))
+}
+
+/// Removes a private feed and its credential. Runs cannot read it any more,
+/// also those that run now.
+#[utoipa::path(delete, path = "/private-feeds/{id}", tag = "feeds", params(("id" = String, Path)),
+    responses((status = 204), (status = 403, body = ApiError)))]
+async fn remove_private_feed(
+    State(feeds): S,
+    p: Me,
+    Path(id): Path<String>,
+) -> Result<StatusCode, Fail> {
+    owner(&p)?;
+    // The ID of another object must not delete that one's secret.
+    if feeds
+        .core
+        .spaces
+        .get::<PrivateFeed>(DEPLOYMENT, &id)
+        .await?
+        .is_none()
+    {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    for kind in ["secret", "privatefeed"] {
+        let cmd = Cmd::Delete {
+            kind: kind.into(),
+            id: id.clone(),
+        };
+        feeds.core.spaces.write(DEPLOYMENT, cmd).await?;
+    }
+    feeds.forget();
+    feeds.core.refusals.wake();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Calls the feed one time from this node, with its credential.
+#[utoipa::path(post, path = "/private-feeds/{id}/check", tag = "feeds", params(("id" = String, Path)),
+    responses((status = 200, body = FeedCheck), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
+async fn check_private_feed(State(feeds): S, p: Me, Path(id): Path<String>) -> R<FeedCheck> {
+    owner(&p)?;
+    let feed = one(&feeds.core, &id).await?;
+    let credential = match feed.auth {
+        FeedAuth::None => None,
+        _ => feeds.core.secret(&feed.id).await?,
+    };
+    let o = Open { feed, credential };
+    let c = feeds.clients(o.feed.ca.as_deref()).map_err(bad)?;
+    let path = o.feed.path.clone().unwrap_or_default();
+    let mut said = None;
+    // Many feeds have no page at their root: the index of NuGet is next.
+    for tail in ["/", "/index.json"] {
+        let url = format!("https://{}{path}{tail}", o.feed.host);
+        let call = signed(c.feed.get(url).timeout(CHECK_LIMIT), &o);
+        match call.send().await {
+            Ok(r) => {
+                let s = r.status();
+                said = Some(s);
+                if s.is_success() || refused(&o, s).is_some() {
+                    break;
+                }
+            }
+            Err(e) => return Ok(Json(no_answer(&o.feed, &cause(&e)))),
+        }
+    }
+    let status = said.expect("a feed was called");
+    if o.credential.is_some() {
+        feeds.core.refusals.status(&o.feed.id, status.as_u16());
+    }
+    let (result, text) = match refused(&o, status) {
+        Some(_) if o.credential.is_none() => (
+            FeedCheckResult::Refused,
+            "The feed wants a sign-in. Remove it, and add it with a token or a password.".into(),
+        ),
+        Some(_) => (
+            FeedCheckResult::Refused,
+            format!(
+                "The feed refuses the credential ({}). Give a new one that may read packages.",
+                status.as_u16()
+            ),
+        ),
+        None if status.is_success() => (
+            FeedCheckResult::Good,
+            "The feed takes the credential.".into(),
+        ),
+        // Not proof: a feed can answer 404 to everybody.
+        None => (
+            FeedCheckResult::Good,
+            format!(
+                "The feed answers ({}) and does not refuse the credential. A run that gets a package is the full proof.",
+                status.as_u16()
+            ),
+        ),
+    };
+    Ok(Json(FeedCheck {
+        result,
+        status: Some(status.as_u16()),
+        text,
+    }))
+}
+
+fn no_answer(f: &PrivateFeed, why: &str) -> FeedCheck {
+    let trust = why.contains("certificate") || why.contains("UnknownIssuer");
+    let (result, text) = if trust {
+        (
+            FeedCheckResult::Certificate,
+            format!(
+                "Ether does not trust the certificate of {} ({why}). Add the certificate authority of your company to this feed.",
+                f.host
+            ),
+        )
+    } else {
+        (
+            FeedCheckResult::NoAnswer,
+            format!("{} does not answer: {why}", f.host),
+        )
+    };
+    FeedCheck {
+        result,
+        status: None,
+        text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::private::certs;
+
+    #[test]
+    fn the_settings_say_what_is_wrong() {
+        assert_eq!(checked_path(" /a/b/ ").unwrap().as_deref(), Some("/a/b"));
+        assert_eq!(checked_path("/").unwrap(), None);
+        for p in ["/a//b", "/a/../b", "/a b", "/a?x", "https://x/y", "/a%2fb"] {
+            assert!(checked_path(p).is_err(), "{p}");
+        }
+        assert_eq!(
+            checked_host(" NPM.pkg.github.com. ").unwrap(),
+            "npm.pkg.github.com"
+        );
+        for h in [
+            "*.example.com",
+            "github.com",
+            "api.github.com",
+            "dev.azure.com",
+            "localhost",
+            "10.0.0.1",
+            "a.example.com:8443",
+            "https://a.example.com",
+        ] {
+            assert!(checked_host(h).is_err(), "{h}");
+        }
+        assert!(checked_credential(FeedAuth::Bearer, " ").is_err());
+        assert!(checked_credential(FeedAuth::Bearer, "a\nb").is_err());
+        assert!(checked_credential(FeedAuth::None, "x").is_err());
+        assert!(checked_user(FeedAuth::Basic, "a:b").is_err());
+        assert!(certs("-----BEGIN PRIVATE KEY-----").is_err());
+        assert!(certs("text").is_err());
+    }
+}

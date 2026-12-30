@@ -1,0 +1,30 @@
+[package]
+name = "ether-config"
+description = "The settings of an Ether node"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+data-encoding = "2.11.1"
+ether-bucket = { path = "../ether-bucket" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-egress = { path = "../ether-egress" }
+ether-git = { path = "../ether-git" }
+ether-model-hosts = { path = "../ether-model-hosts" }
+ether-operations = { path = "../ether-operations" }
+ether-os = { path = "../ether-os" }
+ether-sandbox = { path = "../ether-sandbox" }
+ether-sign-in = { path = "../ether-sign-in" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+axum = "0.8"
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
+
+[lints]
+workspace = true

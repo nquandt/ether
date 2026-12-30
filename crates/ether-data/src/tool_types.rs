@@ -1,7 +1,7 @@
 //! What the Ether tools take and give, and what the node keeps of them.
 //!
 //! The input and output schemas of the registry come from these types and
-//! from the API's own types (see `ether::tools::registry`). The doc comment of a
+//! from the API's own types (see `ether_tools::registry`). The doc comment of a
 //! field is what the model reads about it.
 
 use serde::{Deserialize, Serialize};
@@ -547,4 +547,19 @@ impl Obj for WorkComment {
     fn sort(&self) -> i64 {
         self.created as i64
     }
+}
+
+/// Who a run is, for its tools.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    /// The Assistant in a person's own space.
+    /// In a sandbox or in a terminal (`ether chat`): the same tools.
+    Assistant,
+    /// The Assistant in a quick chat: it reads, and proposes buttons.
+    QuickChat,
+    /// A run of a project: only that project.
+    Project,
+    /// A run that helps another one: it reads the same as its parent, and
+    /// writes nothing.
+    Helper,
 }

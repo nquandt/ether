@@ -95,15 +95,6 @@ pub fn review_state(decisions: &[Decision]) -> ReviewState {
     }
 }
 
-/// At most `max` bytes of `s`, cut between two characters.
-pub fn clip(s: &str, max: usize) -> &str {
-    let mut n = s.len().min(max);
-    while !s.is_char_boundary(n) {
-        n -= 1;
-    }
-    &s[..n]
-}
-
 /// A name from outside on one line, with no control characters.
 pub fn one_line(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(100).collect()
@@ -114,10 +105,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cut_never_splits_a_character() {
-        assert_eq!(clip("abc", 10), "abc");
-        assert_eq!(clip("a\u{e9}", 2), "a");
-        assert_eq!(clip("a\u{e9}", 3), "a\u{e9}");
+    fn a_name_from_outside_is_one_line() {
         assert_eq!(one_line("bui\nld"), "build");
     }
 }

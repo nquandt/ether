@@ -5,8 +5,8 @@ use serde::Serialize;
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use crate::events::clip;
 use crate::html_text::to_markdown;
+use ether_data::util::clip;
 
 /// The longest text that Ether takes of an item.
 pub const MAX_BODY: usize = 20_000;

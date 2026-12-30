@@ -42,7 +42,7 @@ pub struct Spec {
     pub token: String,
     pub api: String,
     pub model: String,
-    /// The model in Pi's `models.json` (see `ether::pi_models::entry`).
+    /// The model in Pi's `models.json` (see `ether_model_hosts::pi_models::entry`).
     pub model_entry: Value,
     /// The system prompt addition (the persona and the rules of the run).
     pub instructions: String,
@@ -88,7 +88,7 @@ pub fn models_json(spec: &Spec) -> Value {
 }
 
 /// Ether as the one model provider of Pi, in a sandbox and in a terminal
-/// (`ether chat`). `entry` is of `ether::pi_models::entry`.
+/// (`ether chat`). `entry` is of `ether_model_hosts::pi_models::entry`.
 pub fn provider(base: &str, key: &str, api: &str, entry: &Value) -> Value {
     json!({
         "name": "Ether gateway",
@@ -329,10 +329,10 @@ pub fn with_cwd(session: &str, cwd: &str) -> String {
 }
 
 /// The tools whose call waits in the saved session: a question, and the wait
-/// for helpers (see `ether::helpers`).
+/// for helpers (see `ether_helpers`).
 const WAITING: [&str; 2] = ["ask_person", ether_data::parts::WAIT];
 
-/// A saved session that waits on a call of one of [`WAITING`], with `answer`
+/// A saved session that waits on a call of one of `WAITING`, with `answer`
 /// added as the result of that call. The call is in the last model message;
 /// after it can be the results of its other calls. None when the session does
 /// not end so.

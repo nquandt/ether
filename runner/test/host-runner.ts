@@ -1,5 +1,5 @@
 // The runner as a host sandbox's command in the node's tests
-// (crates/ether/tests/runpath.rs): ether-runner with the fake Pi
+// (crates/ether-e2e/tests/runpath.rs): ether-runner with the fake Pi
 // (or the Pi command in ETHER_TEST_RUNNER_PI) and a short reconnect backoff.
 
 import { resolve } from "node:path";

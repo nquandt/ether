@@ -15,12 +15,15 @@ Run the ones for what you changed. CI runs the same ones, on Linux.
 
 | Changed | Run |
 | --- | --- |
-| Rust | `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `bash .github/scripts/os-boundary.sh`, `cargo test --locked` |
+| Rust | `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked`, `bash .github/scripts/os-boundary.sh`, `bash .github/scripts/crate-boundary.sh`, `cargo test --locked` |
+| the `Cargo.toml` of a crate | also `bash .github/scripts/crate-boundary.sh each-crate-alone -p <crate>` |
 | `web/` | in `web/`: `npm run build` and `npm test` |
 | `runner/` | in `runner/`: `npm run typecheck` and `npm test`, then the Rust tests with the runner (below) |
 | the HTTP API | `cargo run -q -p ether -- openapi > web/openapi.json`, then `npm run gen` in `web/`. A test compares the file with the code |
 
-- One test: `cargo test --locked -p ether --test it runner::<name>`. All integration tests of the node are one program, `it`.
+- One test: `cargo test --locked -p ether --test it gate::<name>`. The integration tests of the node are one program, `it`.
+- You changed only a slice (a feature crate): its own tests, then all tests of `ether`: `cargo test --locked -p ether`. CI runs both.
+- The end-to-end tests (the run path, failover, restore) are one program too, in a crate of their own: `cargo test --locked -p ether-e2e --test e2e owner::<name>`. `crates/ether-e2e/groups.txt` says which of them run on a pull request, and a changed test file runs its own group. A new test file there needs a line in it.
 - The tests that start the real runner or the real Pi are off by default. `ETHER_TEST_RUNNER=1` and `ETHER_TEST_PI=1` turn them on; `.github/workflows/ci.yml` (job `end-to-end`) has the exact commands.
 - In a sandbox of Ether, use `cargo test` to run the tests, not the test program itself: Cargo starts it through `scripts/clean-env.sh`, which removes the proxy and the CA of the sandbox.
 - With little memory, use `CARGO_BUILD_JOBS=4`.
@@ -29,7 +32,7 @@ Run the ones for what you changed. CI runs the same ones, on Linux.
 ## Rules for the code
 
 - Prefer the small and clear solution. Use what is there before you add a type, an option or a dependency. A new dependency needs a permissive license (MIT, Apache-2.0, BSD).
-- `unsafe` is only in `crates/ether-os/src/sys`.
+- `unsafe` is only in `crates/ether-os/src/sys`, `crates/ether-supervisor/src/sys` and `crates/ether-speech/src/sherpa.rs`.
 - A comment says why, in one to three short sentences. It does not tell the history of the change.
 - A test that fails sometimes is a bug: repair it at once. A test waits for a state, never for a time, and gives its runs, threads and sandboxes names that no other test has.
 - Never let a test read or write the data folder, the sign-in or the services of the computer that it runs on.

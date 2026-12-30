@@ -1,0 +1,29 @@
+[package]
+name = "ether-keys"
+description = "The keys of a deployment: for saved secret files, and for the stores in the bucket"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+data-encoding = "2.11.1"
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-lease = { path = "../ether-lease" }
+ether-mesh = { path = "../ether-mesh" }
+ether-os = { path = "../ether-os" }
+ether-sign-in = { path = "../ether-sign-in" }
+ether-trust = { path = "../ether-trust" }
+futures-util = "0.3.34"
+getrandom = "0.3"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+ether-store = { version = "0.1.0", path = "../ether-store" }
+tempfile.workspace = true
+
+[lints]
+workspace = true

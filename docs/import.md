@@ -1,6 +1,6 @@
 # Bring an existing project into Ether
 
-Status: built 2026-12-23 for Claude Code sessions ([crates/ether/src/import/](../crates/ether/src/import/)). "Later" and "Not built" below say what is left. The decisions it depends on are in [decisions.md](decisions.md), "Agent tools" and "Durability and joining".
+Status: built 2026-12-23 for Claude Code sessions ([crates/ether-client/src/import/](../crates/ether-client/src/import/); the routes are in [ether-import](../crates/ether-import/src/lib.rs)). "Later" and "Not built" below say what is left. The decisions it depends on are in [decisions.md](decisions.md), "Agent tools" and "Durability and joining".
 
 A person who starts with Ether often has a project already: a repo, a tracker, and many hours of agent sessions in another tool. That history holds the plan, the decisions, the dead ends and the pages that were made. Import brings it in, so the Assistant can recall it and the project agent can read it, as if the work had happened in Ether.
 

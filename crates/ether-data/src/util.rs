@@ -1,4 +1,5 @@
-//! Small helpers that every part uses: the time, IDs, codes and hashes.
+//! Small helpers that every part uses: the time, IDs, codes, hashes and
+//! short texts.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,6 +37,49 @@ pub fn sha256_hex(s: &str) -> String {
     d.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+pub fn sha(data: &[u8]) -> String {
+    let d = Sha256::digest(data);
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// At most `max` bytes of `s`, cut between two characters.
+pub fn clip(s: &str, max: usize) -> &str {
+    let mut n = s.len().min(max);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    &s[..n]
+}
+
+/// The start of the IDs of the demo data (`--allow-seed`).
+pub const SEED_PREFIX: &str = "seed-";
+
+/// An object of the demo data: display only, nothing acts on it.
+pub fn is_seed(id: &str) -> bool {
+    id.starts_with(SEED_PREFIX)
+}
+
+/// `s` with at most `max` characters.
+pub fn cut(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", &s[..at]),
+        None => s.to_string(),
+    }
+}
+
+pub fn title_of(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("New thread")
+        .trim();
+    let mut t: String = line.chars().take(60).collect();
+    if line.chars().count() > 60 {
+        t.push('…');
+    }
+    t
+}
+
 /// A one-time code that is easy to type: 8 characters from an alphabet
 /// without 0, O, 1 and I.
 pub fn new_code() -> String {
@@ -62,6 +106,35 @@ pub fn new_pair_code() -> String {
     format!("{}-{}", &s[..3], &s[3..])
 }
 
+/// `YYYY-MM` of a time in ms.
+pub fn month_of(ms: u64) -> String {
+    let days = (ms / 86_400_000) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}")
+}
+
+/// A color as `#rrggbb` in small letters; none if it is not one. The colors go
+/// into SVG text, so nothing else may pass.
+pub fn hex_color(color: &str) -> Option<String> {
+    let c = color.trim().to_ascii_lowercase();
+    let digits = c.strip_prefix('#')?;
+    (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then_some(c)
+}
+
+/// The name of a repository as Ether keeps it.
+pub fn repo_name(name: &str) -> String {
+    let n = name.trim();
+    n.strip_suffix(".git").unwrap_or(n).to_string()
+}
+
 /// A time in ms as RFC 3339 in UTC, for example `2026-12-20T10:00:00Z`.
 pub fn iso_of(ms: u64) -> String {
     let secs = ms / 1000;
@@ -82,6 +155,12 @@ pub fn iso_of(ms: u64) -> String {
         rem % 3600 / 60,
         rem % 60
     )
+}
+
+/// The day of `ms`, for people: `2027-01-15`.
+pub fn day_of(ms: u64) -> String {
+    let day = iso_of(ms);
+    day.split('T').next().unwrap_or_default().to_string()
 }
 
 /// Parses an RFC 3339 time (`Z` or an offset, any fraction) into ms.
@@ -129,6 +208,16 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// `127.0.0.1:4747/` → `http://127.0.0.1:4747`.
+pub fn normalize_url(url: &str) -> String {
+    let u = url.trim().trim_end_matches('/');
+    if u.contains("://") {
+        u.to_string()
+    } else {
+        format!("http://{u}")
+    }
+}
+
 /// HMAC-SHA256 (RFC 2104).
 pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
     const BLOCK: usize = 64;
@@ -151,6 +240,46 @@ pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn month_of_known_dates() {
+        assert_eq!(month_of(0), "1970-01");
+        assert_eq!(month_of(1_798_675_200_000), "2026-12");
+        assert_eq!(month_of(1_709_164_800_000), "2024-02");
+    }
+
+    #[test]
+    fn a_day_reads_as_a_date() {
+        assert_eq!(day_of(1_800_000_000_000), "2027-01-15");
+    }
+
+    #[test]
+    fn pair_codes_have_the_short_shape() {
+        for _ in 0..50 {
+            let c = new_pair_code();
+            assert_eq!(c.len(), 7);
+            assert_eq!(&c[3..4], "-");
+            assert!(
+                c.chars()
+                    .filter(|x| *x != '-')
+                    .all(|x| "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(x))
+            );
+        }
+    }
+
+    #[test]
+    fn a_cut_never_splits_a_character() {
+        assert_eq!(clip("abc", 10), "abc");
+        assert_eq!(clip("a\u{e9}", 2), "a");
+        assert_eq!(clip("a\u{e9}", 3), "a\u{e9}");
+    }
+
+    #[test]
+    fn only_seed_ids_are_seeded() {
+        assert!(is_seed("seed-run-1"));
+        assert!(!is_seed("run_0123"));
+        assert!(!is_seed("th_sseed-1"));
+    }
 
     #[test]
     fn hmac_matches_rfc_4231_case_2() {

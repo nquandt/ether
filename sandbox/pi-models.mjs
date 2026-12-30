@@ -1,4 +1,4 @@
-// Prints crates/ether/src/pi_models.json: what the pinned Pi knows of the
+// Prints crates/ether-model-hosts/src/pi_models.json: what the pinned Pi knows of the
 // models that Ether offers (thinking, prices, limits, request settings).
 // Usage: node sandbox/pi-models.mjs <the pi-ai package folder>
 // The sandbox image workflow runs it in the image and compares the file, so

@@ -1,0 +1,133 @@
+# When a group of end-to-end tests runs on a pull request.
+#
+#   <group> <crates>...
+#
+# A group is a file of tests/. It runs when a pull request changes one of its
+# crates (a crate that only depends on a changed one does not count), or one of
+# the crates of the line `all`, which runs every group. After a merge to main
+# every group runs. .github/scripts/changes.sh reads this file, and
+# changes.test.sh checks it: every group and crate here is a real one, and every
+# file of tests/ and every crate of the workspace is here.
+#
+# Which crates: each one that has a route which the tests of the group call, or
+# that its files name (changes.test.sh finds these, and fails when one is
+# missing), and the ones that do the work behind them. In doubt, a group has the
+# crate. A crate that no group needs is in the line `none`, with the reason.
+
+all            ether ether-e2e ether-nodekit ether-config ether-core ether-data ether-api ether-bucket ether-store ether-lease ether-trust ether-mesh ether-os ether-http ether-runs ether-runner-protocol ether-cluster
+
+# - ether-supervisor: no group runs under it. The program `supervised_update` of
+#   `ether` does, and it runs for this crate.
+none           ether-supervisor
+
+# The run path.
+run_tokens     ether-sandbox ether-run-tokens ether-model-gateway ether-egress ether-runner-link
+runner         ether-sandbox ether-run-tokens ether-model-gateway ether-egress ether-runner-link ether-run-sandboxes ether-run
+runpath        ether-sandbox ether-git ether-identity ether-sign-in ether-client ether-usage ether-recall ether-testkit ether-run-tokens ether-model-gateway ether-outbox ether-egress ether-checkpoints ether-helpers ether-runner-link ether-run-sandboxes ether-run ether-connections ether-models ether-people ether-projects ether-threads ether-tools
+owner          ether-sandbox ether-keys ether-checkpoints ether-runner-link ether-run-sandboxes ether-run ether-connections ether-egress ether-model-gateway ether-models ether-people ether-projects ether-run-tokens ether-threads
+# ether-testkit has the fakes of Azure and Microsoft Entra: runpath, githost,
+# models, people and ado_feeds. A connection of ether-connections carries a
+# whole run in githost; the rest is in its own tests.
+githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-model-hosts ether-testkit ether-outbox ether-egress ether-pr-watch ether-run ether-automation ether-people ether-projects ether-threads
+reconcile      ether-sandbox ether-git ether-identity ether-outbox ether-pr-watch ether-connections ether-models ether-people ether-projects ether-threads
+services       ether-sandbox ether-run-tokens ether-egress ether-runner-link ether-run-sandboxes ether-run
+egress         ether-sandbox ether-git ether-identity ether-run-tokens ether-egress ether-connections ether-files ether-import
+stop           ether-sandbox ether-git ether-run ether-connections ether-models ether-people ether-projects ether-threads
+
+# The Git route and the model gateway of a node, with a fake Git host and fake
+# model hosts: the listener of the sandboxes, the token of the run, its rights
+# and limits, and the record of each call. ado_enterprise is the Git route on
+# Azure DevOps, with the identity of the agent or the person.
+git_route      ether-egress ether-run-tokens ether-git ether-identity ether-sandbox ether-testkit
+gateway        ether-model-gateway ether-run-tokens ether-model-hosts ether-usage ether-recall ether-sandbox ether-people ether-testkit
+ado_enterprise ether-egress ether-run-tokens ether-git ether-identity ether-sign-in ether-connections ether-projects ether-people ether-testkit
+
+# Failover and restore.
+cluster        ether-operations ether-people
+local
+takeover       ether-people
+slow_open      ether-people
+nodeloss       ether-sandbox ether-checkpoints ether-runner-link ether-run-sandboxes ether-run ether-models ether-people
+resume         ether-sandbox ether-checkpoints ether-runner-link ether-run-sandboxes ether-run ether-models ether-people ether-threads
+restore        ether-sandbox ether-keys ether-checkpoints ether-models ether-people ether-projects ether-run ether-threads
+
+# The stores and their keys.
+storage        ether-operations ether-people
+sealed_store   ether-keys ether-checkpoints ether-models ether-people ether-run ether-sandbox
+checkpoint_key ether-keys ether-checkpoints
+
+# The sandbox groups.
+sandbox_group  ether-sandbox
+aca_group      ether-sandbox ether-aca
+
+# Voice to text on another node: only real nodes prove the way there. The rest,
+# and the engine of ether-speech, is in the tests of ether-dictation.
+dictation      ether-dictation ether-speech ether-testkit
+
+# The model calls of a run: the gateway of a node, with the tokens and the
+# checks of ether-models. The rest is in the tests of ether-models.
+models         ether-models ether-model-hosts ether-git ether-testkit ether-usage ether-run-tokens ether-model-gateway ether-people ether-projects ether-threads
+
+# Notifications: what writes a notice, and the loop of the node. The rest is in
+# the tests of ether-notifications.
+notifications  ether-notifications ether-local-sessions ether-models ether-people ether-testkit ether-threads
+
+# People: what a removal does to the work and the projects, a schedule of a
+# person of a company, and the node that holds a personal space. The rest is in
+# the tests of ether-people.
+people         ether-people ether-automation ether-identity ether-sign-in ether-testkit ether-audit ether-models ether-operations ether-projects ether-threads
+
+# The end of a session: through another node, with no leader, and in a stream
+# that stays open (the two of ether-local-sessions). And a step of
+# ether-connections that belongs to one session. The rest is in the tests of
+# ether-people.
+sessions       ether-people ether-sign-in ether-local-sessions ether-models ether-testkit ether-dictation ether-threads ether-connections ether-egress
+
+# The work of the people of a project: a request to join, its answer in the
+# Inbox and the removal of the person; and what membership, the agents and the
+# archive of a project open and close in its threads, its work, its files, its
+# imports, its record of calls and the search. The rest is in the tests of
+# ether-projects and of ether-threads.
+work           ether-projects ether-threads ether-work ether-people ether-automation ether-client ether-files ether-models ether-testkit ether-audit ether-import ether-run-tokens ether-model-gateway
+
+# A work item of Azure DevOps that a person starts and changes, and the comment
+# that the outbox puts there; and a trigger after a change of its project or its
+# agent. Who a schedule starts work for is in people. The rest is in the tests of
+# ether-automation.
+automation     ether-automation ether-work ether-threads ether-identity ether-git ether-testkit ether-outbox ether-connections ether-models ether-people ether-projects ether-tools
+
+# Private feeds through the egress gateway, with the identity of a run, the Inbox
+# and the real npm and dotnet. The rest is in the tests of ether-feeds.
+ado_feeds      ether-feeds ether-sandbox ether-git ether-sign-in ether-testkit ether-run-tokens ether-egress ether-identity
+private_feeds  ether-feeds ether-problems ether-sandbox ether-git ether-run-tokens ether-egress ether-identity ether-people ether-threads
+
+# Problems in the Inbox: the features that hear a refusal and that give a new
+# credential, and the Inbox of the API. The rest is in the tests of
+# ether-problems.
+problems       ether-problems ether-threads ether-models ether-connections ether-identity ether-git ether-egress ether-people ether-projects
+
+# A file that a run saves: the tool of the run, the end of a quick chat, and
+# another node. The rest is in the tests of ether-files.
+files          ether-files ether-run-tokens ether-threads ether-model-gateway ether-client ether-models ether-people ether-projects ether-testkit
+
+# The tools of a run: what its token opens, a member that a project loses, and
+# the end of a quick chat. The rest is in the tests of ether-tools.
+tools          ether-tools ether-work ether-files ether-threads ether-client ether-model-gateway ether-models ether-people ether-projects ether-run-tokens ether-testkit
+
+# The command `ether import apply` against a node: what it writes is in the
+# threads, the files, the work and the search. The rules of each route are in
+# the tests of ether-import.
+import         ether-import ether-client ether-files ether-models ether-people ether-projects ether-testkit ether-threads
+
+# The program `ether` on a computer of a person, and where it comes from. What
+# the node decides for a session is in the tests of ether-local-sessions.
+local_session  ether-local-sessions ether-threads ether-recall ether-client ether-sandbox ether-git ether-install ether-model-gateway ether-helpers ether-connections ether-files ether-models ether-people ether-projects ether-tools
+get            ether-install ether-release ether-client ether-operations ether-people
+updates        ether-operations ether-install ether-release ether-people
+
+# The operations of a real node: its certificate from the start to a renewal, the
+# services of a company, and the answer to `ether doctor`. The rest is in the
+# tests of ether-operations and of ether-install.
+certs          ether-operations ether-problems ether-people ether-testkit ether-threads
+system         ether-operations ether-sign-in ether-tools ether-models ether-people ether-sandbox ether-threads
+reach          ether-operations ether-install

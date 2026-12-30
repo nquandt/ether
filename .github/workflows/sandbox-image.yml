@@ -35,15 +35,12 @@ on:
       - "runner/**"
       - "!runner/test/**"
       - "crates/ether-sandbox/**"
-      - "crates/ether/src/sandbox_image.rs"
-      - "crates/ether/src/services.rs"
+      - "crates/ether-run-sandboxes/src/sandbox_image.rs"
+      - "crates/ether-run-sandboxes/src/services.rs"
       - "crates/ether/src/node_group.rs"
-      - "crates/ether/src/install/msb.rs"
-      - "crates/ether/src/feeds.rs"
-      - "crates/ether/src/egress_gw.rs"
-      - "crates/ether/src/github_public.rs"
-      - "crates/ether/src/git_route.rs"
-      - "crates/ether/src/pi_models.json"
+      - "crates/ether-install/src/install/msb.rs"
+      - "crates/ether-egress/**"
+      - "crates/ether-model-hosts/src/pi_models.json"
       - ".github/workflows/sandbox-image.yml"
   workflow_dispatch:
 
@@ -96,7 +93,7 @@ jobs:
             exit 1
           fi
           # The version and the SHA-256 that Ether's own installer pins.
-          f=crates/ether/src/install/msb.rs
+          f=crates/ether-install/src/install/msb.rs
           b=microsandbox-linux-x86_64.tar.gz
           v=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";$/\1/p' $f)
           sha=$(sed -n "/\"$b\"/{n;s/^ *\"\([0-9a-f]*\)\",\$/\1/p}" $f)
@@ -126,7 +123,7 @@ jobs:
           ETHER_TEST_MSB_GROUP: "1"
         run: |
           set -o pipefail
-          cargo test --locked -p ether --test it -- --nocapture \
+          cargo test --locked -p ether-e2e --test e2e -- --nocapture \
             --exact sandbox_group::the_microsandbox_group_conforms 2>&1 | tee conformance.log
           grep -q "microsandbox: passed" conformance.log
       # What an agent does with Docker, in a real sandbox: services/proof/engine.sh
@@ -136,7 +133,7 @@ jobs:
       - name: Docker for an agent on microsandbox (builds, Compose, ports, names)
         run: |
           msb load -i "$RUNNER_TEMP/services.tar"
-          cargo test --locked -p ether --test it -- --ignored --nocapture \
+          cargo test --locked -p ether-e2e --test e2e -- --ignored --nocapture \
             --exact services::an_agent_uses_docker_in_a_real_sandbox
       - name: The image size, next to the published image
         run: |
@@ -149,7 +146,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD/sandbox/pi-models.mjs:/m.mjs:ro" --entrypoint sh ether-sandbox:proof -c \
             'node /m.mjs "$(npm root -g)/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai"' \
-            | diff crates/ether/src/pi_models.json -
+            | diff crates/ether-model-hosts/src/pi_models.json -
       - name: Build a project of each kind through the egress gateway
         env:
           # For the REST reads at the gateway, as the token of a GitHub App
@@ -160,7 +157,7 @@ jobs:
             docker run --rm --network host -e ETHER_EGRESS_PROXY -e ETHER_EGRESS_CA
             -v ${{ github.workspace }}/sandbox/proof:/proof:ro ether-sandbox:proof bash /proof/toolchains.sh
         run: >-
-          cargo test --locked -p ether --test it -- --ignored --nocapture
+          cargo test --locked -p ether-e2e --test e2e -- --ignored --nocapture
           --exact egress::a_command_reaches_the_package_hosts_through_the_presets
 
   # Not on a pull request: toolchains builds the same Dockerfile there (amd64).

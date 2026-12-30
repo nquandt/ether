@@ -14,14 +14,16 @@
 
 use std::collections::BTreeMap;
 
-use ether::client::{self, Api, ClientError, ClientFile, Login, Target};
 use ether::local::call;
-use ether::{LocalRequest, LocalResponse, NetworkKind, Node, NodeConfig};
+use ether::{LocalRequest, LocalResponse, Node};
+use ether_client::client::{self, Api, ClientError, ClientFile, Login, Target};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 const HOST: &str = "test-box";
@@ -110,12 +112,7 @@ async fn start_with(base_url: Option<&str>) -> World {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.base_url = base_url.map(String::from);
     cfg.save(&dir).unwrap();
@@ -182,8 +179,8 @@ async fn cli_login(w: &World, browser: &mut Browser) -> Login {
     login
 }
 
-fn folder_candidate(w: &World) -> ether::storage::Candidate {
-    ether::storage::Candidate {
+fn folder_candidate(w: &World) -> ether_api::storage::Candidate {
+    ether_api::storage::Candidate {
         location: w.tmp.path().join("elsewhere").display().to_string(),
         credential: None,
     }

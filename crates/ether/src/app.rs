@@ -1,98 +1,96 @@
 //! The app state that the HTTP API and the runner share, and small helpers.
 
-pub use ether_core::facts::{Clock, Core, refused, wall_clock};
-pub use ether_data::util::{
-    key_id, new_code, new_id, new_pair_code, now_ms, random_hex, sha256_hex,
-};
+use ether_core::facts::Core;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::model::DEPLOYMENT;
-use crate::spaces::{Res, SpaceError};
-use crate::types::*;
+use ether_core::spaces::Res;
 
 pub struct App {
     /// The facts of this node and its spaces; the features take this part.
-    pub core: Core,
-    /// See [`crate::NodeConfig::audit_days`].
-    pub audit_days: u32,
-    /// Sandbox slots on this node.
-    pub slots: usize,
-    /// The sandbox image is not on this computer yet: no runs until it is
-    /// (see [`crate::sandbox_image`]).
-    pub image_missing: std::sync::atomic::AtomicBool,
-    /// The runs that run on this node now.
-    pub running: std::sync::atomic::AtomicUsize,
+    pub core: Arc<Core>,
+    /// Who may ask: the check of each request (see [`ether_http::Me`]).
+    pub gate: Arc<ether_http::Gate>,
+    /// The records of the calls of the runs (see [`ether_audit`]).
+    pub audit: Arc<ether_audit::Audit>,
+    /// The files that a run saves for people (see [`ether_files`]).
+    pub files: Arc<ether_files::Files>,
+    /// The projects, their directory and the agents (see [`ether_projects`]).
+    pub projects: Arc<ether_projects::Projects>,
+    /// The threads, the work items and the Inbox (see [`ether_threads`]).
+    pub threads: Arc<ether_threads::Threads>,
+    /// The import of a project from another tool (see [`ether_import`]).
+    pub import: Arc<ether_import::Import>,
+    /// The schedules, the triggers and the work items of outside tools (see
+    /// [`ether_automation`]).
+    pub automation: Arc<ether_automation::Automation>,
+    /// The Ether tools of the runs, with their cards (see [`ether_tools`]).
+    pub tools: Arc<ether_tools::Tools>,
+    /// The helpers that the runs start (see [`ether_helpers`]).
+    pub helpers: Arc<ether_helpers::Helpers>,
+    /// The sandboxes of the runs of this node, and its slots.
+    pub sandboxes: Arc<ether_run_sandboxes::RunSandboxes>,
     /// The folder of the built web client, if any.
     pub web_dir: Option<PathBuf>,
-    /// Where the Git hosts are.
-    pub git_hosts: crate::config::GitHosts,
-    /// GitHub Copilot logins: sign-ins in progress and Copilot tokens.
-    pub copilot: crate::copilot::Copilot,
-    /// The sign-in to GitHub with the deployment's GitHub App.
-    pub github_device: Arc<crate::device_flow::DeviceFlow>,
-    /// Azure OpenAI with the node's managed identity.
-    pub azure_models: crate::azure_models::AzureModels,
-    /// The model services that limit their calls now.
-    pub throttle: crate::throttle::Throttle,
+    /// Who acts on a Git host or a cloud, and with which credential.
+    pub credentials: Arc<ether_identity::Credentials>,
+    /// The Git route of the runs.
+    pub git_gateway: Arc<ether_egress::GitGateway>,
+    /// The ways to connect a Git host.
+    pub connections: Arc<ether_connections::Connections>,
+    /// The models: their routes, GitHub Copilot and Azure OpenAI.
+    pub models: Arc<ether_models::Models>,
+    /// The model services that the gateway calls.
+    pub model_hosts: Arc<ether_model_hosts::ModelHosts>,
+    /// The model calls of the runs (see [`ether_model_gateway`]).
+    pub model_gateway: Arc<ether_model_gateway::ModelGateway>,
     /// The limits of the model calls of one run.
-    pub gateway_limits: crate::gateway::GatewayLimits,
+    pub gateway_limits: ether_data::parts::GatewayLimits,
     /// Self-update of this node.
-    pub updater: crate::update::Updater,
+    pub updater: Arc<ether_install::update::Updater>,
     /// The release that this node gives to computers (see [`crate::get`]).
     pub shelf: crate::get::Shelf,
-    /// Where the store is, and a move of it.
-    pub storage: crate::storage::Ctl,
-    /// The certificates of the nodes (see [`crate::certs`]).
-    pub certs: crate::certs::Ctl,
-    /// The outbox drain of this node (see [`crate::outbox`]).
-    pub outbox: crate::outbox::Ctl,
-    /// What the Git hosts said about authors (see [`crate::authors`]).
-    pub authors: crate::authors::Cache,
-    /// The problems that a person must correct (see [`crate::problems`]).
-    pub problems: Arc<crate::problems::Ctl>,
-    /// The private package feeds (see [`crate::private_feeds`]).
-    pub private_feeds: crate::private_feeds::PrivateFeeds,
-    /// Voice to text (see [`crate::speech`]).
-    pub speech: Arc<crate::speech::Speech>,
+    /// The nodes, their certificates, the storage and the updates (see
+    /// [`ether_operations`]).
+    pub operations: Arc<ether_operations::Operations>,
+    /// The outbox drain of this node (see [`ether_outbox`]).
+    pub outbox: Arc<ether_outbox::Outbox>,
+    /// The look for the problems that a person must correct (see [`ether_problems`]).
+    pub problems: Arc<ether_problems::Problems>,
+    /// The private package feeds (see [`ether_feeds`]).
+    pub private_feeds: Arc<ether_feeds::PrivateFeeds>,
+    /// Voice to text (see [`ether_dictation`]).
+    pub dictations: Arc<ether_dictation::Dictations>,
+    /// The local sessions, and the computers where one can start.
+    pub local_sessions: Arc<ether_local_sessions::LocalSessions>,
+    /// The PRs of the runs after their end (see [`ether_pr_watch`]).
+    pub pr_watch: Arc<ether_pr_watch::PrWatch>,
     /// Wakes the PR loop at once, for example after a PR event.
-    pub wake_prs: tokio::sync::Notify,
-    /// The sandbox capacities of this node and the others, for dispatch.
-    pub board: crate::dispatch::Board,
+    pub wake_prs: Arc<tokio::sync::Notify>,
     /// Enterprise sign-in with Microsoft Entra ID, if the deployment sets it:
     /// then claim codes and invites are off.
-    pub entra: Option<Arc<crate::entra_sign_in::Entra>>,
+    pub entra: Option<Arc<ether_sign_in::entra_sign_in::Entra>>,
     /// The keys that seal the secret files of checkpoints.
-    pub checkpoint_keys: Arc<crate::checkpoint_key::Keys>,
+    pub checkpoint_keys: Arc<ether_keys::checkpoint_key::Keys>,
+    /// The saved files of the runs (see [`ether_checkpoints`]).
+    pub step_files: Arc<ether_checkpoints::StepFiles>,
     /// What this node does: control (web app, API), gateway (runs and the
     /// sandbox routes), or both.
-    pub roles: crate::config::Roles,
+    pub roles: ether_config::config::Roles,
     /// Wakes the run placement at once, for example when a runner of a
     /// sandbox that outlived its gateway connects here.
-    pub wake_runs: tokio::sync::Notify,
+    pub wake_runs: Arc<tokio::sync::Notify>,
     /// Whether the traffic is here, for a new copy of a container.
-    pub traffic: crate::handover::Traffic,
-    /// The node's sandbox group is shared (every gateway node reaches the
-    /// same sandboxes, as on ACA): a sandbox outlives its gateway, so a run
-    /// moves by reattach. Set by the group's probe.
-    pub group_shared: std::sync::atomic::AtomicBool,
-    /// The deployment's runner key, once read (see [`crate::runner_token::key`]).
-    pub runner_key: std::sync::OnceLock<Vec<u8>>,
-    /// The sandboxes that stay between the turns of their threads.
-    pub keeper: Arc<crate::kept::Keeper>,
-    /// The notifications to phones and computers (see [`crate::push`]).
-    pub push: crate::push::Push,
+    pub traffic: Arc<ether_cluster::handover::Traffic>,
+    /// The connections of the runners in the sandboxes (see [`ether_runner_link`]).
+    pub runner_link: Arc<ether_runner_link::RunnerLink>,
+    /// The runs of this node (see [`ether_run`]).
+    pub runs: Arc<ether_run::Runs>,
+    /// Who may sign in, and with which devices (see [`ether_people`]).
+    pub people: Arc<ether_people::People>,
+    /// The notifications to phones and computers (see [`ether_notifications`]).
+    pub notifications: Arc<ether_notifications::Notifications>,
 }
-
-pub const CLAIM_LIFE_MS: u64 = 10 * 60 * 1000;
-/// A session expires this long after its last use.
-pub const SESSION_LIFE_MS: u64 = 30 * 24 * 3600 * 1000;
-/// A session in use is renewed at most once in this time.
-pub const SESSION_RENEW_MS: u64 = 24 * 3600 * 1000;
-/// A pairing request waits this long for an approval.
-pub const PAIR_LIFE_MS: u64 = 10 * 60 * 1000;
-/// At most this many pairing requests wait at one time in a deployment.
-pub const PAIR_OPEN_MAX: usize = 20;
 
 impl std::ops::Deref for App {
     type Target = Core;
@@ -101,161 +99,16 @@ impl std::ops::Deref for App {
     }
 }
 
+impl ether_http::HasGate for App {
+    fn gate(&self) -> &ether_http::Gate {
+        &self.gate
+    }
+}
+
 impl App {
-    /// Makes a one-time code: an owner code (from the machine) or an invite.
-    /// Before anyone claimed the deployment the link opens the claim page;
-    /// after, the sign-in page.
-    /// With Entra sign-in there are no codes: refused.
+    /// A one-time code to claim the deployment (`owner`), or an invite: see
+    /// [`ether_people::People::new_claim`].
     pub async fn new_claim(&self, owner: bool) -> Res<(String, String)> {
-        if self.entra.is_some() {
-            return Err(SpaceError::Refused(crate::entra_sign_in::CLAIM_OFF.into()));
-        }
-        let code = new_code();
-        let claim = Claim {
-            id: sha256_hex(&code),
-            expires: now_ms() + CLAIM_LIFE_MS,
-            used: false,
-            owner,
-        };
-        self.spaces.insert(DEPLOYMENT, &claim).await?;
-        let page = if self.deployment().await?.is_some() {
-            "sign-in"
-        } else {
-            "claim"
-        };
-        let link = format!("{}/{page}?code={code}", self.base_url);
-        Ok((code, link))
-    }
-}
-
-/// A short name of a device from its user agent: "Chrome on Windows",
-/// "Safari on iPhone". Unknown parts fall back to "A browser" and "a
-/// device"; a client that is not a browser keeps its first word.
-pub fn device_label(ua: &str) -> String {
-    // The Ether CLI says `ether-cli/<version> (<host>)`: "CLI on <host>".
-    if let Some(rest) = ua.strip_prefix(crate::client::CLI_AGENT) {
-        let host: String = rest
-            .split_once('(')
-            .and_then(|(_, h)| h.split_once(')'))
-            .map(|(h, _)| h)
-            .unwrap_or("")
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
-            .take(40)
-            .collect();
-        return if host.is_empty() {
-            "CLI".into()
-        } else {
-            format!("CLI on {host}")
-        };
-    }
-    let has = |s: &str| ua.contains(s);
-    let os = if has("iPhone") {
-        "iPhone"
-    } else if has("iPad") {
-        "iPad"
-    } else if has("Android") {
-        "Android"
-    } else if has("Windows") {
-        "Windows"
-    } else if has("CrOS") {
-        "ChromeOS"
-    } else if has("Mac OS X") || has("Macintosh") {
-        "Mac"
-    } else if has("Linux") {
-        "Linux"
-    } else {
-        ""
-    };
-    // The order matters: Edge and Opera also say Chrome, Chrome also says
-    // Safari, and browsers on iOS say Safari with their own token.
-    let browser = if has("Edg/") || has("EdgiOS") || has("EdgA/") {
-        "Edge"
-    } else if has("OPR/") || has("OPiOS") {
-        "Opera"
-    } else if has("Firefox/") || has("FxiOS") {
-        "Firefox"
-    } else if has("SamsungBrowser") {
-        "Samsung Internet"
-    } else if has("Chrome/") || has("CriOS") {
-        "Chrome"
-    } else if has("Safari/") {
-        "Safari"
-    } else {
-        ""
-    };
-    match (browser, os) {
-        ("", "") => {
-            let first = ua.split(['/', ' ']).next().unwrap_or("").trim();
-            if first.is_empty() || first == "Mozilla" {
-                "A browser".into()
-            } else {
-                first.chars().take(40).collect()
-            }
-        }
-        ("", os) => format!("A browser on {os}"),
-        (b, "") => b.into(),
-        (b, os) => format!("{b} on {os}"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn device_labels() {
-        let cases = [
-            (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
-                "Chrome on Windows",
-            ),
-            (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0",
-                "Edge on Windows",
-            ),
-            (
-                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
-                "Safari on iPhone",
-            ),
-            (
-                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/140.0 Mobile/15E148 Safari/604.1",
-                "Chrome on iPhone",
-            ),
-            (
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
-                "Safari on Mac",
-            ),
-            (
-                "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
-                "Firefox on Linux",
-            ),
-            (
-                "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
-                "Chrome on Android",
-            ),
-            ("curl/8.9.1", "curl"),
-            ("ether-cli/0.9.0 (build-box)", "CLI on build-box"),
-            ("ether-cli/0.9.0 (Windows-PC <x>)", "CLI on Windows-PCx"),
-            ("ether-cli/0.9.0", "CLI"),
-            ("", "A browser"),
-        ];
-        for (ua, want) in cases {
-            assert_eq!(device_label(ua), want, "{ua}");
-        }
-    }
-
-    #[test]
-    fn pair_codes_have_the_short_shape() {
-        for _ in 0..50 {
-            let c = new_pair_code();
-            assert_eq!(c.len(), 7);
-            assert_eq!(&c[3..4], "-");
-            assert!(
-                c.chars()
-                    .filter(|x| *x != '-')
-                    .all(|x| "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(x))
-            );
-        }
+        self.people.new_claim(owner).await
     }
 }

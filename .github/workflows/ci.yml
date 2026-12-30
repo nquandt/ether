@@ -29,11 +29,20 @@ concurrency:
 jobs:
   # What a pull request needs (.github/scripts/changes.sh). The Rust jobs do
   # not run for a change of only the web app, docs, deploy files or the
-  # version. A pull request runs on Linux only, but for the job `os`.
+  # version. Else they run for the changed crates and the crates that depend on
+  # them. A pull request runs on Linux only, but for the job `os`.
   changes:
     runs-on: ubuntu-latest
+    # The script reads the crates with Cargo. The Rust of the runner is enough
+    # for that: without this line, rustup installs the one of this repository.
+    env:
+      RUSTUP_TOOLCHAIN: stable
     outputs:
       rust: ${{ steps.c.outputs.rust }}
+      crates: ${{ steps.c.outputs.crates }}
+      tests: ${{ steps.c.outputs.tests }}
+      e2e: ${{ steps.c.outputs.e2e }}
+      end_to_end: ${{ steps.c.outputs.end_to_end }}
       os: ${{ steps.c.outputs.os }}
       os_crates: ${{ steps.c.outputs.os_crates }}
       web: ${{ steps.c.outputs.web }}
@@ -50,10 +59,13 @@ jobs:
           cat needs.txt >> "$GITHUB_OUTPUT"
       # Some seconds, and no job below runs for a change of deploy files only.
       - run: bash deploy/azure/agent-id-setup.test.sh
+      - run: bash .github/scripts/changes.test.sh
 
+  # On a pull request without ether-e2e: the job `end-to-end` runs what the
+  # change needs of it. After the merge all of it, on every OS.
   rust:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.tests != ''
     strategy:
       # One failure does not hide the result of another OS.
       fail-fast: false
@@ -75,7 +87,9 @@ jobs:
         run: |
           echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - run: cargo test --locked
+      # `tests` is `--workspace` or a list of `-p <crate>`. It is not an
+      # environment variable: PowerShell on Windows does not split one.
+      - run: cargo test --locked ${{ needs.changes.outputs.tests }}
 
   # Beside the tests, not before them.
   lint:
@@ -92,8 +106,20 @@ jobs:
       - uses: ./.github/actions/build-cache
       - run: bash .github/scripts/os-boundary.sh
         shell: bash
+      - run: bash .github/scripts/crate-boundary.sh
+        shell: bash
       - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy ${{ needs.changes.outputs.crates }} --all-targets --locked -- -D warnings
+      # On Linux only: one build of the docs finds a wrong link.
+      - if: runner.os == 'Linux'
+        run: cargo doc ${{ needs.changes.outputs.crates }} --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # The steps above build the crates together, so one can use a feature
+      # that only another one turns on. For all crates this takes some minutes,
+      # with no cache of its own: that would save about a quarter.
+      - if: runner.os == 'Linux'
+        run: bash .github/scripts/crate-boundary.sh each-crate-alone ${{ needs.changes.outputs.crates }}
 
   # The crates with the code for one OS, on the systems that the jobs above
   # leave out on a pull request. They do not compile the node.
@@ -138,9 +164,12 @@ jobs:
       - run: npm test
 
   end-to-end:
-    # The tests that need more than Rust. One job, so the crate compiles once.
+    # The tests of the whole node (crates/ether-e2e), and the ones that need
+    # more than Rust. One job, so the crate compiles once. A step runs only
+    # when `e2e` has its group: crates/ether-e2e/groups.txt says which change
+    # needs which group.
     # - ether-runner (runner/): the typecheck and its tests, then the node with
-    #   the runner as a plain process and a fake Pi (crates/ether/tests/runner.rs),
+    #   the runner as a plain process and a fake Pi (tests/runner.rs),
     #   and the run path through a host sandbox group (tests/runpath.rs).
     # - The cross-node resume proof and the Git host proof: Pi on the host with
     #   the Echo model, so no model account and no Docker. The Git hosts are
@@ -150,11 +179,14 @@ jobs:
     #   run. MinIO no longer publishes binaries or images, so the job builds a
     #   pinned release from source and caches it.
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.end_to_end == 'true'
     runs-on: ubuntu-latest
     env:
       MINIO_TAG: RELEASE.2025-10-15T17-29-55Z
       AZURITE_IMAGE: mcr.microsoft.com/azure-storage/azurite:3.38.0
+      # Both crates, so that Cargo takes the same features as for the cache of
+      # main. With `ether-e2e` alone it compiles `ether` again.
+      E2E: -p ether -p ether-e2e --test e2e
     steps:
       - uses: actions/checkout@v5
       # Node 22, as in the sandbox image.
@@ -173,27 +205,40 @@ jobs:
       # The version is in rust-toolchain.toml.
       - run: rustup toolchain install
       - uses: ./.github/actions/build-cache
-      - run: "cargo test --locked -p ether --test it runner:: -- --nocapture"
+      # The groups with no step of their own below. After a merge the job
+      # `rust` runs them.
+      - if: github.event_name == 'pull_request' && needs.changes.outputs.e2e != ''
+        run: >-
+          cargo test --locked $E2E -- ${{ needs.changes.outputs.e2e }}
+          --skip runner:: --skip runpath:: --skip resume:: --skip githost::
+          --skip local_session:: --skip sandbox_group:: --skip storage::
+      - if: contains(needs.changes.outputs.e2e, 'runner::')
+        run: "cargo test --locked $E2E runner:: -- --nocapture"
         env:
           ETHER_TEST_RUNNER: "1"
       # The node starts the runner, which clones and pushes through the Git
       # route.
-      - run: "cargo test --locked -p ether --test it runpath:: -- --nocapture"
+      - if: contains(needs.changes.outputs.e2e, 'runpath::')
+        run: "cargo test --locked $E2E runpath:: -- --nocapture"
         env:
           ETHER_TEST_RUNNER: "1"
-      - run: "cargo test --locked -p ether --test it resume::"
+      - if: contains(needs.changes.outputs.e2e, 'resume::')
+        run: "cargo test --locked $E2E resume::"
         env:
           ETHER_TEST_PI: "1"
-      - run: "cargo test --locked -p ether --test it githost::"
+      - if: contains(needs.changes.outputs.e2e, 'githost::')
+        run: "cargo test --locked $E2E githost::"
         env:
           ETHER_TEST_PI: "1"
       # `ether chat` in a terminal, with the TUI of Pi.
-      - run: 'ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture'
+      - if: contains(needs.changes.outputs.e2e, 'local_session::')
+        run: 'ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked $E2E local_session:: -- --nocapture'
         env:
           ETHER_TEST_PI: "1"
       # The sandbox-group conformance suite on host processes.
       # sandbox-image.yml runs it on microsandbox.
-      - run: "cargo test --locked -p ether --test it sandbox_group:: -- --nocapture"
+      - if: contains(needs.changes.outputs.e2e, 'sandbox_group::')
+        run: "cargo test --locked $E2E sandbox_group:: -- --nocapture"
         env:
           ETHER_TEST_HOST_GROUP: "1"
       - id: minio
@@ -243,8 +288,9 @@ jobs:
           ETHER_S3_ACCESS_KEY_ID: ethertest
           ETHER_TEST_BUCKETS_REQUIRED: "1"
       # Test a location and move a node's store from a folder to Azurite
-      # (crates/ether/tests/storage.rs).
-      - run: "cargo test --locked -p ether --test it storage:: -- --nocapture"
+      # (crates/ether-e2e/tests/storage.rs).
+      - if: contains(needs.changes.outputs.e2e, 'storage::')
+        run: "cargo test --locked $E2E storage:: -- --nocapture"
         env:
           ETHER_TEST_AZURITE: azure+http://127.0.0.1:10000/ethertest/ether-test
           ETHER_TEST_BUCKETS_REQUIRED: "1"

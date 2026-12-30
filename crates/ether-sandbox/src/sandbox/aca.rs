@@ -1249,7 +1249,7 @@ pub fn aca_egress(p: &EgressPolicy) -> Result<m::EgressPolicy, GroupError> {
     // sandbox's egress key and the host set by the platform (a value that
     // the sandbox sent under these names is overwritten), and the
     // sandbox's own `Authorization` removed. The node's egress gateway adds
-    // the credential (see `crate::egress_gw`).
+    // the credential (see `ether_egress`).
     if let Some(to) = &p.ruled_to {
         let key = p.key.as_ref().ok_or(GroupError::Other(
             "ruled hosts need the sandbox's egress key".into(),

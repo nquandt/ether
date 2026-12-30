@@ -1,0 +1,21 @@
+//! What `ether-notifications` needs from the other features.
+
+use std::sync::Arc;
+
+use ether_core::Core;
+use ether_core::spaces::Res;
+use futures_util::future::BoxFuture;
+
+/// The Inbox of this deployment.
+pub struct Inbox(pub Arc<Core>);
+
+impl ether_notifications::Inbox for Inbox {
+    fn pr_comes<'a>(
+        &'a self,
+        space: &'a str,
+        run: &'a str,
+        person: &'a str,
+    ) -> BoxFuture<'a, Res<bool>> {
+        Box::pin(ether_outbox::pr_comes(&self.0, space, run, person))
+    }
+}

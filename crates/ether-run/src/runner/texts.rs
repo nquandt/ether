@@ -1,0 +1,269 @@
+//! What the agent and the person read of a run.
+
+use super::*;
+
+/// The first turn of a run that moved to another node, with nothing new to
+/// say. A turn is never empty (see [`prompt_text`]).
+pub const CONTINUE_MOVED: &str = "Ether moved this run to another node after a stop. Your files are as you left them. Continue the task from where you stopped.";
+
+/// The first turn of a retry, or of a later run, that goes on from the
+/// saved session with nothing new to say.
+pub const CONTINUE_RETRY: &str = "Ether started this run again from where it stopped. Your files are as you left them. Continue the task from where you stopped; if it is done, say so and end with the summary.";
+
+/// The text of the first turn of a run: the messages after `seen` (with a
+/// saved session, the person's only: the session has the agent's own), the
+/// note first. With nothing new: [`CONTINUE_MOVED`] for a run that moved, or
+/// [`CONTINUE_RETRY`] for one that goes on from its saved session. With no
+/// session and no messages, nothing (a thread has its first message).
+pub fn prompt_text(
+    msgs: &[Message],
+    seen: u64,
+    has_session: bool,
+    resumed: bool,
+    note: Option<String>,
+) -> String {
+    let mut new: Vec<String> = note.into_iter().collect();
+    new.extend(
+        msgs.iter()
+            .filter(|m| m.created > seen)
+            .filter(|m| !(has_session && m.author == AuthorKind::Agent))
+            .map(|m| match m.author {
+                AuthorKind::Agent if !has_session => format!("(Your earlier answer) {}", m.body),
+                _ => m.body.clone(),
+            }),
+    );
+    if new.is_empty() {
+        if resumed {
+            return CONTINUE_MOVED.into();
+        }
+        if has_session {
+            return CONTINUE_RETRY.into();
+        }
+    }
+    new.join("\n\n")
+}
+
+/// What the agent hears of its keep folder (`KEEP` in the runner).
+pub(super) const KEEP_FOLDER: &str = "- Your work folder is saved at each step, and may move to a new sandbox. Not saved: caches, build output and files above 20 MB. Put a file that must stay but is not part of the change in .ether/keep/ in the work folder.\n";
+
+/// The line in the thread when another node goes on with a run: its node
+/// went away, or gave it over. None for each other start.
+pub(super) fn moved_text(run: &Run, node: &str, company: bool) -> Option<String> {
+    if run.state != RunState::Running
+        || run.parked
+        || run.holder_name.is_empty()
+        || run.holder_name == node
+    {
+        return None;
+    }
+    let gave = run.lease_until == 0;
+    let from = match run.step {
+        0 => "from the start".to_string(),
+        n => format!("from step {n}"),
+    };
+    Some(match (company, gave) {
+        (true, _) => format!("Ether moved this run to another gateway. It continues {from}."),
+        (false, true) => format!(
+            "{} gave this run to {node}. It continues {from}.",
+            run.holder_name
+        ),
+        (false, false) => format!(
+            "{} went offline. {node} continues this run {from}.",
+            run.holder_name
+        ),
+    })
+}
+
+/// A command in a sentence: its first line, not too long.
+pub(super) fn short_command(c: &str) -> String {
+    let line = c.trim().lines().next().unwrap_or_default();
+    match line.chars().count() > 80 {
+        true => line.chars().take(79).chain(['…']).collect(),
+        false => line.into(),
+    }
+}
+
+/// What the agent hears about the end of its message, in a run with a
+/// repository. It is part of the system prompt, so it depends on the
+/// project's setting only: the same text for each message of a thread.
+pub(super) fn end_rules(when_done: WhenDone) -> &'static str {
+    match when_done {
+        WhenDone::OpenPr => {
+            "- Do not commit or push yourself. When your message ends, Ether commits your changes, pushes the branch and opens the PR (or updates the open one), one for each repository that you changed.\n\
+             - If the person does not want a push or a PR now, call keep_changes. Ether then pushes nothing for this message, and the changes stay in the thread. It counts for one message: call it again in the next one while the person still wants no push. The last call of keep_changes or open_pr counts.\n\
+             - If an earlier message kept changes, a message in which you change no file does not push them. If the person asks for the push or the PR then, call open_pr.\n\
+             - Never say that nothing is pushed if you changed a file and did not call keep_changes.\n"
+        }
+        WhenDone::Keep => {
+            "- Do not commit or push yourself. In this project Ether keeps your changes in the thread when your message ends: it pushes nothing and opens no PR. The person can open the PR from the thread.\n\
+             - If the person asks for a push or a PR, call open_pr. When your message ends, Ether then commits the changes, pushes the branch and opens the PR (or updates the open one), one for each repository that you changed. It counts for one message. The last call of keep_changes or open_pr counts.\n\
+             - Never say that a PR is opened or updated if you did not call open_pr, or if the message is not from Ether about its PR.\n"
+        }
+    }
+}
+
+/// What the agent hears of the repositories of its task.
+pub(super) fn repos_text(repos: &[RunRepo]) -> String {
+    let mut s = match repos.len() {
+        0 => return String::new(),
+        1 => String::from("The repository of the task is in its own folder there:\n"),
+        _ => String::from("The repositories of the task are there, each in its own folder:\n"),
+    };
+    for r in repos {
+        let host = match r.host {
+            GitHost::Github => "GitHub",
+            GitHost::AzureDevops => "Azure DevOps",
+        };
+        let base = match &r.base {
+            Some(b) => format!(", base branch {b}"),
+            None => String::new(),
+        };
+        s.push_str(&format!(
+            "- /work/{}: {} on {host}{base}\n",
+            r.folder, r.name
+        ));
+    }
+    s.push_str(
+        "Before you work in a repository, read its AGENTS.md or CLAUDE.md, if it has one. \
+         Run the commands for a repository in its folder, Git too: /work itself is not a \
+         Git repository.\n",
+    );
+    s
+}
+
+/// A list of repositories with what went wrong in each.
+pub(super) fn lines(l: &[(String, String)]) -> String {
+    l.iter()
+        .map(|(name, why)| format!("- {name}: {why}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The agent that a run acts as, if any.
+pub(super) fn agent_of(run: &Run) -> Option<String> {
+    match &run.acts_as {
+        ActsAs::Agent { agent } => Some(agent.clone()),
+        ActsAs::Owner { .. } => None,
+    }
+}
+
+/// The warning at 80% of the budget. What comes at 100% is a problem that
+/// closes by itself: see `ether-problems`.
+pub(super) fn budget_item(a: &Agent, run: &Run, month: &str) -> InboxItem {
+    InboxItem {
+        effect: None,
+        about: None,
+        asker: None,
+        pushed: None,
+        id: key_id(
+            "ib",
+            &[&a.id, "budget", "80", month, &a.budget_cents.to_string()],
+        ),
+        space: a.space.clone(),
+        kind: InboxKind::Budget,
+        project: run.project.clone(),
+        // A helper talks with nobody: the thread that it works for.
+        thread: Some(run.helper.as_ref().unwrap_or(&run.thread).clone()),
+        run: run.helper.is_none().then(|| run.id.clone()),
+        agent: Some(a.id.clone()),
+        person: None,
+        title: format!("{} used 80% of its budget", a.name),
+        body: format!(
+            "{:.2} of {:.2} this month.",
+            a.spent_cents as f64 / 100.0,
+            a.budget_cents as f64 / 100.0
+        ),
+        options: Vec::new(),
+        answer: None,
+        resolved: None,
+        snoozed_until: None,
+        created: now_ms(),
+    }
+}
+
+pub(super) fn floor(s: &str, mut i: usize) -> usize {
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+pub(super) fn plan_of(text: &str) -> Vec<PlanItem> {
+    text.lines()
+        .filter_map(|l| {
+            let t = l.trim_start();
+            let (state, rest) = if let Some(r) = t.strip_prefix("- [ ] ") {
+                ("todo", r)
+            } else {
+                let r = t
+                    .strip_prefix("- [x] ")
+                    .or_else(|| t.strip_prefix("- [X] "))?;
+                ("done", r)
+            };
+            Some(PlanItem {
+                text: rest.trim().into(),
+                state: state.into(),
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .scan(false, |doing, mut p| {
+            if p.state == "todo" && !*doing {
+                p.state = "doing".into();
+                *doing = true;
+            }
+            Some(p)
+        })
+        .collect()
+}
+
+impl Job {
+    pub(super) fn instructions(
+        &self,
+        recall: bool,
+        tools: Option<Who>,
+        quick: Option<&str>,
+    ) -> String {
+        // The same text for each message: what changes from one to the next
+        // (a failed clone, a new sandbox) comes in the prompt.
+        let mut s = String::from("You work inside Ether, in a sandbox, in the folder /work.\n");
+        s.push_str(&repos_text(&self.run.repos));
+        if self.run.helper.is_some() {
+            s.push_str(ether_helpers::OWN_RULES);
+        }
+        s.push_str(match self.run.helper {
+            Some(_) => "",
+            None =>
+            "- Do the task completely. Run the tests if the project has them.\n\
+             - Start your first answer with a short plan as a checklist (`- [ ] step`), and send the checklist again with `- [x]` as you finish steps.\n\
+             - Use ask_person only when you cannot decide safely by yourself.\n\
+             - End with a short summary of what you changed.\n",
+        });
+        if !self.run.repos.is_empty() && self.run.helper.is_none() {
+            s.push_str(end_rules(self.when_done));
+        }
+        if let Some(who) = tools {
+            s.push_str((self.app().tools.rules)(who));
+        } else if recall {
+            s.push_str(
+                "\nYou are the person's Assistant, in their own space. You can look back at their whole history: \
+                 recall_search finds their past threads, messages, decisions, plans, work items and PRs, in their own space \
+                 and in every project they are a member of (archived projects too); recall_read_thread reads one thread. \
+                 When the person asks about earlier work (what was decided, what it cost, what the plan was), \
+                 search first, read the threads that matter, and say which thread and date each fact comes from.\n",
+            );
+        }
+        if let Some(q) = quick {
+            s.push_str(q);
+        }
+        if let Some(a) = &self.agent
+            && !a.persona.trim().is_empty()
+        {
+            s.push_str(&format!(
+                "\nYou are {}, an agent of this team.\n{}\n",
+                a.name, a.persona
+            ));
+        }
+        s
+    }
+}

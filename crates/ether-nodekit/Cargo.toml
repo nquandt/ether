@@ -1,0 +1,15 @@
+[package]
+name = "ether-nodekit"
+description = "What the tests that start a node share"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+ether-bucket = { path = "../ether-bucket" }
+ether-config = { path = "../ether-config" }
+
+[lints]
+workspace = true

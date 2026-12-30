@@ -1,6 +1,6 @@
 //! The colors of the logo: an owner sets them for the whole deployment, so
 //! people who use more than one Ether see which one a tab or an app on the
-//! home screen is ([`crate::types::LogoColors`]).
+//! home screen is ([`ether_data::types::LogoColors`]).
 //!
 //! With colors set, the node draws the icons itself: the tab icon, the icons
 //! of the manifest and the one that iOS takes. Without, the files of the web
@@ -18,7 +18,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use crate::app::App;
-use crate::types::LogoColors;
+use ether_data::types::LogoColors;
 
 /// The mark on its 32 grid (the same path as `web/src/ui/Logo.tsx`).
 const MARK: &str =
@@ -117,14 +117,6 @@ async fn manifest(app: &App, colors: &LogoColors) -> Option<Vec<u8>> {
         }
     }
     serde_json::to_vec(&m).ok()
-}
-
-/// A color as `#rrggbb` in small letters; none if it is not one. The colors go
-/// into SVG text, so nothing else may pass.
-pub fn hex(color: &str) -> Option<String> {
-    let c = color.trim().to_ascii_lowercase();
-    let digits = c.strip_prefix('#')?;
-    (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then_some(c)
 }
 
 fn rgb(color: &str) -> [f32; 3] {
@@ -250,6 +242,7 @@ fn png(c: &LogoColors, i: &Icon, px: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_data::util::hex_color;
     use std::io::Read;
 
     /// The pixels of a PNG that [`png`] wrote, as RGBA.
@@ -267,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_color_is_six_hex_digits_and_nothing_else() {
-        assert_eq!(hex(" #1A2b3C ").as_deref(), Some("#1a2b3c"));
+        assert_eq!(hex_color(" #1A2b3C ").as_deref(), Some("#1a2b3c"));
         for bad in [
             "",
             "red",
@@ -277,7 +270,7 @@ mod tests {
             "#1a2b3c\"/>",
             "#é2b3c",
         ] {
-            assert_eq!(hex(bad), None, "{bad}");
+            assert_eq!(hex_color(bad), None, "{bad}");
         }
     }
 

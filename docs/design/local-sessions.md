@@ -102,7 +102,7 @@ Built on 2026-12-26 (issue #265). A session that lost its process comes back on 
 
 `ether chat startup off` removes it. Then the sessions wait for the next `ether chat`. `ether uninstall` removes it too, and stops the starter. After an update of `ether`, the starter starts itself again as the new version.
 
-The code: [chat_starter.rs](../../crates/ether-client/src/chat_starter.rs), [chat_kept.rs](../../crates/ether-client/src/chat_kept.rs), [chat_startup.rs](../../crates/ether-client/src/chat_startup.rs), [install/startup.rs](../../crates/ether/src/install/startup.rs).
+The code: [chat_starter.rs](../../crates/ether-client/src/chat_starter.rs), [chat_kept.rs](../../crates/ether-client/src/chat_kept.rs), [chat_startup.rs](../../crates/ether-client/src/chat_startup.rs), [install/startup.rs](../../crates/ether-install/src/install/startup.rs).
 
 Limits:
 
@@ -166,7 +166,7 @@ Both use the same parts, and what Ether adds for one is there for the other:
 
 | Part | Shared? |
 | --- | --- |
-| Ether tools | the same list, rules and checks: a local session is the Assistant ([registry.rs](../../crates/ether/src/tools/registry.rs)). A change of the setup waits for the same card in the thread and the Inbox. |
+| Ether tools | the same list, rules and checks: a local session is the Assistant ([registry.rs](../../crates/ether-tools/src/registry.rs)). A change of the setup waits for the same card in the thread and the Inbox. |
 | The Pi extension for those tools | the same file ([ether-tools.ts](../../runner/assets/ether-tools.ts)) |
 | `ether_file_save` | the same code reads the file, with the same limits and the same check for secrets ([saved.ts](../../runner/src/saved.ts)) |
 | Pi, its version and its settings | the same |
@@ -217,7 +217,7 @@ The sandbox path does not change: Pi in RPC mode with `ether-runner`.
 - Ether cannot put files back.
 - The agent can save one file on purpose, with `ether_file_save`.
 
-**Secrets.** The CLI takes secrets of known shapes out of the thread and of the saved session file, with the cleaner of the import ([clean.rs](../../crates/ether/src/import/clean.rs)). It cannot know every secret. A model call is not changed, as with every agent. What the agent reads becomes part of the conversation, so it goes to the store. The file on the computer stays as it is.
+**Secrets.** The CLI takes secrets of known shapes out of the thread and of the saved session file, with the cleaner of the import ([clean.rs](../../crates/ether-client/src/import/clean.rs)). It cannot know every secret. A model call is not changed, as with every agent. What the agent reads becomes part of the conversation, so it goes to the store. The file on the computer stays as it is.
 
 ## Resume
 
@@ -297,7 +297,7 @@ sequenceDiagram
 - **When it does not start**, the web app shows the reason: not taken, folder not in the list, no Node.js and no mise, not signed in. If the computer says nothing after it took the start, the web app says so after 5 minutes.
 - **Versions.** With an older server the starter looks again once a minute and says nothing. An older `ether` on the computer does not show up, so the web app looks as before.
 
-The code: [computers.rs](../../crates/ether/src/computers.rs) on the server, [chat_web.rs](../../crates/ether-client/src/chat_web.rs) on the computer, [computers.ts](../../web/src/lib/computers.ts) in the web app.
+The code: [computers.rs](../../crates/ether-local-sessions/src/computers.rs) on the server, [chat_web.rs](../../crates/ether-client/src/chat_web.rs) on the computer, [computers.ts](../../web/src/lib/computers.ts) in the web app.
 
 Limits:
 
@@ -326,7 +326,7 @@ Not tested: macOS and Linux, a real model, a long session, Pi's `/new` and `/for
 
 2026-12-26, the window that comes and goes, with the real Pi and a fake model in a pseudo-terminal (`a_session_goes_on_without_its_terminal`), on Windows and Linux: a terminal that closes in the middle of a turn, a question that waits for the next window, a draft that is still there, each key once, another size, the takeover, the list and the end. Not tested: macOS, and by hand in a real terminal program.
 
-2026-12-26, the return after a crash ([tests/local_restart.rs](../../crates/ether/tests/local_restart.rs)), with the real starter and holder and, for the first four, the real Pi, on Windows. The test ends the processes hard:
+2026-12-26, the return after a crash ([tests/local_restart.rs](../../crates/ether-e2e/tests/local_restart.rs)), with the real starter and holder and, for the first four, the real Pi, on Windows. The test ends the processes hard:
 
 | Check | Result |
 | --- | --- |
@@ -341,7 +341,7 @@ Not tested: macOS and Linux, a real model, a long session, Pi's `/new` and `/for
 
 Not tested: a real sign-out or restart of a computer, and the real registration at the sign-in, on any system.
 
-2026-12-26, the start from the web app ([tests/local_web.rs](../../crates/ether/tests/local_web.rs)), on Windows:
+2026-12-26, the start from the web app ([tests/local_web.rs](../../crates/ether-e2e/tests/local_web.rs)), on Windows:
 
 | Check | Result |
 | --- | --- |
@@ -355,7 +355,7 @@ Not tested: macOS and Linux, a real model, and a real phone.
 
 ## Build order
 
-1. **The connection and the thread** (built): `ether chat`, the pinned Pi, the extension, the questions in the terminal, model calls and Ether tools through the API, the thread with its tool lines, resume on the same computer. [tests/local_session.rs](../../crates/ether/tests/local_session.rs) tests it, also with the real Pi in a terminal.
+1. **The connection and the thread** (built): `ether chat`, the pinned Pi, the extension, the questions in the terminal, model calls and Ether tools through the API, the thread with its tool lines, resume on the same computer. [tests/local_session.rs](../../crates/ether-e2e/tests/local_session.rs) tests it, also with the real Pi in a terminal.
 2. **Control from the web** (built): messages, questions, stop, and the states of the terminal.
 3. **Resume** (built): the saved session file, another computer, the takeover, two different files.
 4. **The background process** (built): `/detach`, `list`, `attach`, `kill`.

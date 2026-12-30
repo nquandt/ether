@@ -27,7 +27,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ether_lease::{Cond, FolderStore, ObjectStore, StoreError, Version};
+use ether_lease::{Cond, FolderStore, MemStore, ObjectStore, StoreError, Version};
 use reqwest::Url;
 
 pub use azure::{AzureAuth, AzureBlob};
@@ -493,6 +493,9 @@ pub enum Bucket {
     Folder(FolderStore),
     Azure(AzureBlob),
     S3(S3),
+    /// For tests, with no disk. No [`Location`] names it, so no config can.
+    #[doc(hidden)]
+    Memory(MemStore),
 }
 
 impl Bucket {
@@ -502,7 +505,7 @@ impl Bucket {
     /// that cannot list tries to make it, as [`Bucket::create_if_missing`].
     pub async fn ensure_container(&self) -> Result<Container, StoreError> {
         let there = match self {
-            Bucket::Folder(_) => return Ok(Container::There),
+            Bucket::Folder(_) | Bucket::Memory(_) => return Ok(Container::There),
             Bucket::Azure(a) => a.container_exists().await,
             Bucket::S3(s) => s.bucket_exists().await,
         };
@@ -516,7 +519,7 @@ impl Bucket {
     /// try-outs; a deployment's owner usually makes it.
     pub async fn create_if_missing(&self) -> Result<(), StoreError> {
         match self {
-            Bucket::Folder(_) => Ok(()),
+            Bucket::Folder(_) | Bucket::Memory(_) => Ok(()),
             Bucket::Azure(a) => a.create_container().await,
             Bucket::S3(s) => s.create_bucket().await,
         }
@@ -529,6 +532,10 @@ impl Bucket {
             Bucket::Folder(f) => f.delete(key).map_err(StoreError::Io),
             Bucket::Azure(a) => a.delete(key).await,
             Bucket::S3(s) => s.delete(key).await,
+            Bucket::Memory(m) => {
+                m.delete(key);
+                Ok(())
+            }
         }
     }
 
@@ -536,7 +543,7 @@ impl Bucket {
     /// `None` for a folder, or when the answer has no date.
     pub async fn server_time(&self) -> Result<Option<i64>, StoreError> {
         let date = match self {
-            Bucket::Folder(_) => return Ok(None),
+            Bucket::Folder(_) | Bucket::Memory(_) => return Ok(None),
             Bucket::Azure(a) => a.server_date().await?,
             Bucket::S3(s) => s.server_date().await?,
         };
@@ -546,7 +553,7 @@ impl Bucket {
     /// Lists in pages of `n` keys, so a test can cover paging.
     pub fn with_page_size(self, n: usize) -> Self {
         match self {
-            Bucket::Folder(f) => Bucket::Folder(f),
+            Bucket::Folder(_) | Bucket::Memory(_) => self,
             Bucket::Azure(a) => Bucket::Azure(a.with_page_size(n)),
             Bucket::S3(s) => Bucket::S3(s.with_page_size(n)),
         }
@@ -562,6 +569,7 @@ impl ObjectStore for Bucket {
             }
             Bucket::Azure(a) => a.get(key).await,
             Bucket::S3(s) => s.get(key).await,
+            Bucket::Memory(m) => m.get(key).await,
         }
     }
 
@@ -573,6 +581,7 @@ impl ObjectStore for Bucket {
             }
             Bucket::Azure(a) => a.put(key, data, cond).await,
             Bucket::S3(s) => s.put(key, data, cond).await,
+            Bucket::Memory(m) => m.put(key, data, cond).await,
         }
     }
 
@@ -584,6 +593,7 @@ impl ObjectStore for Bucket {
             }
             Bucket::Azure(a) => a.list(prefix).await,
             Bucket::S3(s) => s.list(prefix).await,
+            Bucket::Memory(m) => m.list(prefix).await,
         }
     }
 }

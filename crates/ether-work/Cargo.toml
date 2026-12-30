@@ -1,0 +1,19 @@
+[package]
+name = "ether-work"
+description = "What a person or a run makes in a project: a project, a work item, a schedule and a trigger"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = "0.8"
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-http = { path = "../ether-http" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+utoipa = { version = "6", features = ["axum_extras"] }
+
+[lints]
+workspace = true

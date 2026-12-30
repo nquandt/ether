@@ -7,66 +7,20 @@
 //! program of its own (seed.rs, container_copy.rs, supervised_update.rs; see
 //! Cargo.toml).
 //!
-//! One file: `cargo test -p ether --test it runpath::`.
+//! A node of a test takes its settings from `test_node::config`.
+//!
+//! What needs a whole node and several features at once is in
+//! `crates/ether-e2e`.
+//!
+//! One file: `cargo test -p ether --test it gate::`.
 
-#[path = "support/fake_azure.rs"]
-mod fake_azure;
-#[path = "support/fake_entra.rs"]
-mod fake_entra;
+use ether_nodekit::test_node;
+use ether_testkit::fake_entra;
 
-mod aca_group;
 mod access;
-mod ado_enterprise;
-mod ado_feeds;
 mod api;
-mod audit;
-mod azure_models;
-mod certs;
-mod checkpoint_key;
 mod cli;
-mod cluster;
-mod connections;
-mod copilot;
-mod egress;
-mod entra;
-mod entra_access;
-mod files;
-mod gateway;
-mod get;
-mod git_route;
-mod githost;
-mod github_manifest;
-mod import;
-mod local;
-mod local_session;
-mod nodeloss;
-mod offboard;
-mod oidc;
-mod outbox;
-mod owner;
-mod pairing;
-mod private_feeds;
-mod problems;
-mod push;
-mod quick;
-mod reach;
+mod gate;
 mod recall;
-mod reconcile;
-mod restore;
-mod resume;
-mod runner;
-mod runpath;
-mod sandbox_group;
-mod sealed_store;
-mod services;
+mod seams;
 mod settings;
-mod slow_open;
-mod speech;
-mod stop;
-mod storage;
-mod system;
-mod takeover;
-mod tools;
-mod triggers;
-mod updates;
-mod work_source;

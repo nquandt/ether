@@ -15,13 +15,55 @@ pub const GITHUB: &str = "github.com";
 
 pub const GITHUB_API: &str = "api.github.com";
 
+/// Azure DevOps: Git and REST on `dev.azure.com` and the older
+/// `<org>.visualstudio.com`.
+pub const ADO: &str = "dev.azure.com";
+pub const ADO_OLD: &str = "*.visualstudio.com";
+
+/// Whether `host` is one of the Git hosts above.
+fn is_git_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    [GITHUB, GITHUB_API, ADO].contains(&&*h) || h.ends_with(&ADO_OLD[1..])
+}
+
+/// Whether `h` can be a package host: a public DNS name, or `*.` and one, with
+/// no scheme, port, path or address. A Git host has its own rules.
+pub fn check_feed_host(h: &str) -> Result<(), String> {
+    let name = h.strip_prefix("*.").unwrap_or(h);
+    let label = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let labels: Vec<&str> = name.split('.').collect();
+    let numeric = labels
+        .last()
+        .is_some_and(|l| l.chars().all(|c| c.is_ascii_digit()));
+    if labels.len() < 2 || numeric || !labels.iter().all(|l| label(l)) {
+        return Err(format!(
+            "{h} is not a host name: give packages.example.com or *.example.com, with no scheme, port or path"
+        ));
+    }
+    if name.ends_with(".localhost") {
+        return Err(format!("{h} is a loopback name"));
+    }
+    if is_git_host(name) || h == ADO_OLD {
+        return Err(format!(
+            "{h} is a Git host: it has its own rules and cannot be a feed"
+        ));
+    }
+    Ok(())
+}
+
 /// The addresses of the Git hosts, for a test or a self-hosted host, and the
 /// Azure DevOps organization of a deployment. Each one falls back to its
 /// environment variable (`ETHER_GITHUB_API`, `ETHER_GITHUB_GIT`,
 /// `ETHER_GITHUB_FILES`, `ETHER_ADO_GIT`, `ETHER_ADO_PKGS`,
 /// `ETHER_ADO_ORG`), then to the public host. Who signs in
 /// to Azure DevOps is not here: the run's acting identity decides (see
-/// `ether::identity`).
+/// `ether_identity::sandbox`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHosts {
     /// The GitHub REST API base, for example `https://api.github.com`.
@@ -118,4 +160,35 @@ pub struct Repo {
 pub enum Host {
     Github(crate::github::Github),
     Ado(crate::ado::Ado),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_package_host_is_a_public_name_and_no_git_host() {
+        for h in [
+            "packages.example.com",
+            "*.feeds.example.com",
+            "npm.pkg.github.com",
+            "visualstudio.com",
+        ] {
+            assert_eq!(check_feed_host(h), Ok(()));
+        }
+        for (h, says) in [
+            ("github.com", "Git host"),
+            ("api.github.com", "Git host"),
+            ("DEV.azure.com", "Git host"),
+            ("acme.visualstudio.com", "Git host"),
+            ("*.visualstudio.com", "Git host"),
+            ("x.localhost", "loopback"),
+            ("localhost", "not a host name"),
+            ("10.0.0.1", "not a host name"),
+            ("packages.example.com:8443", "not a host name"),
+        ] {
+            let why = check_feed_host(h).unwrap_err();
+            assert!(why.contains(says), "{h}: {why}");
+        }
+    }
 }

@@ -2,12 +2,28 @@
 //! agent, start a thread, start a work item of an agent's project. The node
 //! has no run slots, so no run starts and the test needs no Docker and no Pi.
 
-use ether::{NetworkKind, Node, NodeConfig};
+use std::sync::Arc;
+
+use axum::Json;
+use axum::routing::post;
+use ether::Node;
+use ether_config::config::NodeConfig;
+use ether_data::effects::{OpenPr, open_pr};
+use ether_data::model::{Cmd, DEFAULT_SPACE};
+use ether_data::types::{ActsAs, GitHost, Project};
+use ether_git::device_flow::SignInState;
 use ether_mesh::node_id;
+use ether_model_hosts::copilot::CopilotHosts;
+use ether_models::copilot::start_sign_in;
+use ether_notifications::testing::{InboxWorld, inbox_contract};
+use ether_people::testing::{LeavingWorld, leaving_contract};
+use ether_testkit::{core, person, serve};
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::test_node;
 
 const T0: u64 = 1_800_000_000;
 
@@ -39,6 +55,10 @@ impl Client {
 }
 
 async fn start(tmp: &TempDir) -> Node {
+    start_with(tmp, |_| ()).await
+}
+
+async fn start_with(tmp: &TempDir, change: impl FnOnce(&mut NodeConfig)) -> Node {
     let owner = OwnerKey::generate();
     let trust = TrustRoot {
         deployment: "dep-1".into(),
@@ -51,13 +71,9 @@ async fn start(tmp: &TempDir) -> Node {
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
+    change(&mut cfg);
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await
         .expect("node starts")
@@ -346,189 +362,134 @@ fn the_api_file_of_the_web_app_is_current() {
     );
 }
 
-/// Behind HTTPS (a tunnel, a proxy), the session cookie is sent over HTTPS
-/// only; on a plain `http://` address it is not marked, or the browser would
-/// drop it.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_session_cookie_is_secure_behind_https() {
-    for (base_url, secure) in [(Some("https://ether.example.test"), true), (None, false)] {
-        let tmp = TempDir::new().unwrap();
-        let owner = OwnerKey::generate();
-        let trust = TrustRoot {
-            deployment: "dep-1".into(),
-            owners: vec![owner.id()],
+/// The real Inbox and outbox do what the notifications count on. The fake of
+/// `ether-notifications` passes the same checks there.
+#[tokio::test]
+async fn the_inbox_keeps_the_contract_of_the_notifications() {
+    let core = core("api-inbox").await;
+    let owner = person(&core, "Ana", true).await;
+    let member = person(&core, "Ben", false).await;
+    let effect = |run: &str, person: Option<&str>| {
+        let pr = OpenPr {
+            host: GitHost::Github,
+            acts_as: ActsAs::Owner {
+                person: owner.id.clone(),
+            },
+            repo: "team/app".into(),
+            branch: format!("ether/{run}"),
+            base: "main".into(),
+            title: "A change".into(),
+            body: String::new(),
+            run: run.into(),
+            thread: "t1".into(),
+            worker: "Assistant".into(),
+            project: None,
+            agent: None,
+            person: person.map(String::from),
+            team: None,
+            work_item: None,
+            source: None,
         };
-        let dir = tmp.path().join("node-1");
-        let id = node_id(&dir).unwrap().to_string();
-        let body = CertBody::new("dep-1", &id, "node-1", Spaces::All, T0);
-        let member = Membership {
-            trust,
-            cert: owner.certify(&body),
-        };
-        let mut cfg = NodeConfig::new(
-            tmp.path().join("referee"),
-            vec!["default".into()],
-            NetworkKind::Direct,
-        );
-        cfg.http = "127.0.0.1:0".into();
-        cfg.slots = 0;
-        cfg.base_url = base_url.map(String::from);
-        let node = Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
-            .await
-            .expect("node starts");
-        let (code, _) = node.app().new_claim(true).await.unwrap();
-        let resp = reqwest::Client::new()
-            .post(format!("http://{}/api/v1/claim", node.http()))
-            .json(&json!({"code": code, "name": "Ana"}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let cookie = resp.headers()["set-cookie"].to_str().unwrap().to_string();
-        assert_eq!(cookie.contains("; Secure"), secure, "{cookie}");
-        node.stop().await;
-    }
+        open_pr(&pr, DEFAULT_SPACE, 1)
+    };
+    let write = |cmd: Cmd| {
+        let spaces = core.spaces.clone();
+        async move {
+            spaces.write(DEFAULT_SPACE, cmd).await.unwrap();
+        }
+    };
+    let world = InboxWorld {
+        space: DEFAULT_SPACE,
+        owner: &owner,
+        member: &member,
+        ask_pr: &|run, person| {
+            Box::pin(write(Cmd::Batch {
+                cmds: vec![],
+                effects: vec![effect(run, person)],
+            }))
+        },
+        open_pr: &|run| {
+            Box::pin(write(Cmd::OutboxDone {
+                key: effect(run, None).key,
+                result: Value::Null,
+                now: 2,
+            }))
+        },
+    };
+    let inbox = ether::notifications::Inbox(core.clone());
+    inbox_contract(&inbox, world).await;
 }
 
-/// A message sent again with the same client ID (the client lost the answer)
-/// is saved one time; another ID, or no ID, adds a message.
+/// A real run, a real request to join and a real sign-in to GitHub Copilot end
+/// as a removal of a person counts on. The fake of `ether-people` passes the
+/// same checks there.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_repeated_client_id_adds_no_second_message() {
+async fn the_other_features_keep_the_contract_of_a_removal() {
+    // GitHub waits for the person: nobody types the code.
+    let code = json!({"device_code": "dc-1", "user_code": "ABCD-0001", "expires_in": 900,
+        "interval": 5, "verification_uri": "https://github.example/login/device"});
+    let wait = json!({"error": "authorization_pending"});
+    let github = axum::Router::new()
+        .route("/login/device/code", post(async || Json(code)))
+        .route("/login/oauth/access_token", post(async || Json(wait)));
+    let github = serve(github).await;
     let tmp = TempDir::new().unwrap();
-    let node = start(&tmp).await;
-    let mut c = Client {
-        http: reqwest::Client::new(),
-        base: format!("http://{}", node.http()),
-        cookie: None,
+    let node = start_with(&tmp, |cfg| {
+        cfg.copilot_hosts = CopilotHosts {
+            github: Some(github),
+            ..CopilotHosts::default()
+        };
+    })
+    .await;
+    let app = node.app();
+    person(app, "Kim", true).await;
+    let (ana, ben) = (
+        person(app, "Ana", false).await,
+        person(app, "Ben", false).await,
+    );
+    let project: Project = serde_json::from_value(json!({
+        "id": "pr-leaving", "space": DEFAULT_SPACE, "name": "Billing", "key": "BIL",
+        "repos": [], "acts_as": {"kind": "agent", "agent": "ag-rook"}, "members": [],
+        "next_item": 1, "created": 1,
+    }))
+    .unwrap();
+    app.spaces.insert(DEFAULT_SPACE, &project).await.unwrap();
+    let copilot_waits = |p: &str| {
+        let sign_in = app.models.sign_ins.status(p);
+        sign_in.is_some_and(|s| s.state == SignInState::Pending)
     };
-    let (code, _) = node.app().new_claim(true).await.unwrap();
-    let (s, me) = c
-        .send("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
-        .await;
-    assert_eq!(s, StatusCode::OK, "{me}");
-    let (s, v) = c
-        .send("PATCH", "/deployment", Some(json!({"mode": "just_me"})))
-        .await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    let (s, be) = c
-        .send(
-            "POST",
-            "/backends",
-            Some(json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{be}");
-    let (s, t) = c
-        .send("POST", "/threads", Some(json!({"text": "Tidy the README"})))
-        .await;
-    assert_eq!(s, StatusCode::OK, "{t}");
-    let space = t["thread"]["space"].as_str().unwrap().to_string();
-    let id = t["thread"]["id"].as_str().unwrap().to_string();
-    let path = format!("/s/{space}/threads/{id}/messages");
-    let bodies = |v: &Value| -> Vec<String> {
-        v["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| m["body"].as_str().unwrap().to_string())
-            .collect()
+    let world = LeavingWorld {
+        core: app,
+        space: DEFAULT_SPACE,
+        people: [&ana.id, &ben.id],
+        project: "pr-leaving",
+        sign_in: &|p| {
+            Box::pin(async move {
+                start_sign_in(&app.models, p).await.unwrap();
+            })
+        },
+        signs_in: &copilot_waits,
+        ask_to_join: &|p| {
+            let cookie = if p == ana.id {
+                &ana.cookie
+            } else {
+                &ben.cookie
+            };
+            let mut c = Client {
+                http: reqwest::Client::new(),
+                base: format!("http://{}", node.http()),
+                cookie: Some(cookie.clone()),
+            };
+            Box::pin(async move {
+                let (s, v) = c
+                    .send("POST", "/projects/pr-leaving/join", Some(json!({})))
+                    .await;
+                assert!(s.is_success(), "{v}");
+                v["id"].as_str().unwrap().to_string()
+            })
+        },
     };
-
-    let msg = json!({"text": "Also log each retry", "client_id": "c-1"});
-    let (s, first) = c.send("POST", &path, Some(msg.clone())).await;
-    assert_eq!(s, StatusCode::OK, "{first}");
-    let (s, again) = c.send("POST", &path, Some(msg)).await;
-    assert_eq!(s, StatusCode::OK, "{again}");
-    assert_eq!(bodies(&again), ["Tidy the README", "Also log each retry"]);
-    let mine = &again["messages"][1];
-    assert_eq!(mine["client_id"], "c-1");
-    assert_eq!(mine["id"], first["messages"][1]["id"]);
-
-    let (s, v) = c
-        .send(
-            "POST",
-            &path,
-            Some(json!({"text": "Also log each retry", "client_id": "c-2"})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    let (s, v) = c
-        .send("POST", &path, Some(json!({"text": "Also log each retry"})))
-        .await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(bodies(&v).len(), 4);
-
-    let long = "x".repeat(65);
-    let (s, v) = c
-        .send(
-            "POST",
-            &path,
-            Some(json!({"text": "Hi", "client_id": long})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
-
-    // The thread is gone: the client gets an answer, not a lost call.
-    let (s, _) = c
-        .send(
-            "POST",
-            &format!("/s/{space}/threads/th-none/messages"),
-            Some(json!({"text": "Hi", "client_id": "c-3"})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::NOT_FOUND);
-
-    node.stop().await;
-}
-
-/// The theme is a setting of each person: the system setting until the
-/// person picks light or dark, kept on the server, not shared with others.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_theme_is_kept_per_person() {
-    let tmp = TempDir::new().unwrap();
-    let node = start(&tmp).await;
-    let base = format!("http://{}", node.http());
-    let mut ana = Client {
-        http: reqwest::Client::new(),
-        base: base.clone(),
-        cookie: None,
-    };
-    let (code, _) = node.app().new_claim(true).await.unwrap();
-    let (s, me) = ana
-        .send("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
-        .await;
-    assert_eq!(s, StatusCode::OK, "{me}");
-    assert_eq!(me["theme"], "system");
-
-    let (s, p) = ana
-        .send("PATCH", "/me", Some(json!({"theme": "dark"})))
-        .await;
-    assert_eq!(s, StatusCode::OK, "{p}");
-    assert_eq!(p["theme"], "dark");
-    let (_, info) = ana.send("GET", "/me", None).await;
-    assert_eq!(info["person"]["theme"], "dark");
-    assert_eq!(info["person"]["name"], "Ana", "other fields stay");
-
-    let (s, _) = ana
-        .send("PATCH", "/me", Some(json!({"theme": "sepia"})))
-        .await;
-    assert!(s.is_client_error(), "an unknown theme is refused: {s}");
-
-    let (_, inv) = ana.send("POST", "/invites", None).await;
-    let mut ben = Client {
-        http: reqwest::Client::new(),
-        base,
-        cookie: None,
-    };
-    let (s, b) = ben
-        .send(
-            "POST",
-            "/claim",
-            Some(json!({"code": inv["code"], "name": "Ben"})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{b}");
-    assert_eq!(b["theme"], "system", "Ana's choice is hers only");
-
+    let leaving = ether::people::Leavers(Arc::downgrade(app));
+    leaving_contract(&leaving, world).await;
     node.stop().await;
 }

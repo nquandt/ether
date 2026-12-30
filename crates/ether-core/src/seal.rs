@@ -4,7 +4,7 @@
 //! Each space has its own key, derived from one of the deployment's keys. A
 //! sealed object names the key that sealed it, and it is bound to the
 //! deployment, the space, its own name and the format, so it opens only in
-//! its place. Where the keys come from: `ether::store_key`.
+//! its place. Where the keys come from: `ether_keys::store_key`.
 
 use std::sync::Arc;
 

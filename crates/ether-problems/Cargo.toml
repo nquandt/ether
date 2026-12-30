@@ -1,0 +1,23 @@
+[package]
+name = "ether-problems"
+description = "Problems that a person must correct, as Inbox items: who sees one, and when it closes"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+ether-api = { path = "../ether-api" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+futures-util = "0.3.34"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+ether-testkit = { path = "../ether-testkit" }
+ether-trust = { path = "../ether-trust" }
+
+[lints]
+workspace = true

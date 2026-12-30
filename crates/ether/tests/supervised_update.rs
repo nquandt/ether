@@ -15,10 +15,10 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
-use ether::release::{self, SigningKey};
-use ether::update::Supervisor as Mode;
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::Node;
+use ether_install::update::Supervisor as Mode;
 use ether_mesh::node_id;
+use ether_release::SigningKey;
 use ether_supervisor::channel::{Access, Server};
 use ether_supervisor::launch::{AppSpec, Launcher, OnExit};
 use ether_supervisor::layout::{Current, Layout};
@@ -28,6 +28,8 @@ use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot}
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use ether_nodekit::test_node;
 
 const T0: u64 = 1_800_000_000;
 const NOW: &str = env!("CARGO_PKG_VERSION");
@@ -70,7 +72,7 @@ fn exe() -> &'static str {
 /// Writes a signed release of `version` for this computer into
 /// `<mirror>/v<version>/` and points the channel at it.
 fn publish(mirror: &Path, key: &SigningKey, version: &str) {
-    let target = release::own_target().expect("a release target for this computer");
+    let target = ether_release::own_target().expect("a release target for this computer");
     let dir = mirror.join(format!("v{version}"));
     std::fs::create_dir_all(&dir).unwrap();
     let program = format!("program {version}");
@@ -85,7 +87,7 @@ fn publish(mirror: &Path, key: &SigningKey, version: &str) {
         ],
     )
     .unwrap();
-    let m = release::build_manifest(
+    let m = ether_release::build_manifest(
         &dir,
         version,
         "2027-01-15T10:00:00Z",
@@ -93,8 +95,8 @@ fn publish(mirror: &Path, key: &SigningKey, version: &str) {
     )
     .unwrap();
     let bytes = m.to_bytes();
-    std::fs::write(dir.join(release::MANIFEST), &bytes).unwrap();
-    std::fs::write(dir.join(release::SIGNATURE), key.sign(&bytes)).unwrap();
+    std::fs::write(dir.join(ether_release::MANIFEST), &bytes).unwrap();
+    std::fs::write(dir.join(ether_release::SIGNATURE), key.sign(&bytes)).unwrap();
     std::fs::write(
         mirror.join(format!("{}.json", m.channel)),
         json!({ "version": version }).to_string(),
@@ -197,8 +199,8 @@ async fn the_supervisor_checks_installs_and_switches_to_the_release_the_app_offe
 
     // The node is the app: it runs under the supervisor and gets its
     // listener from it.
-    ether::update::set_supervisor(Mode::Ether);
-    ether::supervised::set_channel(&ch);
+    ether_install::update::set_supervisor(Mode::Ether);
+    ether_install::supervised::set_channel(&ch);
     let owner = OwnerKey::generate();
     let trust = TrustRoot {
         deployment: "dep-1".into(),
@@ -210,12 +212,7 @@ async fn the_supervisor_checks_installs_and_switches_to_the_release_the_app_offe
         trust,
         cert: owner.certify(&body),
     };
-    let mut cfg = NodeConfig::new(
-        tmp.path().join("referee"),
-        vec!["default".into()],
-        NetworkKind::Direct,
-    );
-    cfg.http = "127.0.0.1:0".into();
+    let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.update_program = Some(here.clone());
     let node = Node::start(&data, &cfg, Some(member), ManualWall::new(T0))
@@ -262,11 +259,15 @@ async fn the_supervisor_checks_installs_and_switches_to_the_release_the_app_offe
     );
     assert!(!layout.version_dir(NEXT).exists());
 
-    // An admin adds it: the next turn installs the version and switches.
+    assert!(!node.app().sandboxes.draining());
+
+    // An admin adds it: the next turn installs the version and switches. The
+    // node takes no run from then on.
     assert!(layout.add_key(&key.public().to_string()).unwrap());
     let this = ana.check().await;
     assert_eq!(this["error"], Value::Null, "{this}");
     assert_eq!(this["state"], "applying", "{this}");
+    assert!(node.app().sandboxes.draining());
     assert_eq!(next(), Did::Stop);
     assert_eq!(next(), Did::Start(NEXT.into()));
     let installed = layout.version_dir(NEXT);
@@ -282,7 +283,10 @@ async fn the_supervisor_checks_installs_and_switches_to_the_release_the_app_offe
     assert!(
         !data
             .join("update")
-            .join(release::archive_name(NEXT, release::own_target().unwrap()))
+            .join(ether_release::archive_name(
+                NEXT,
+                ether_release::own_target().unwrap()
+            ))
             .exists()
     );
     // Until the new version is ready, the current one stays.

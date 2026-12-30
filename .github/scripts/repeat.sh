@@ -14,7 +14,7 @@ groups=(local_session:: owner:: runpath:: local:: stop:: takeover:: nodeloss::
   cluster:: resume:: restore:: outbox:: reconcile:: push::)
 
 cargo test --locked -p ether -p ether-os --lib --no-run || exit 1
-cargo test --locked -p ether --test it --no-run || exit 1
+cargo test --locked -p ether -p ether-outbox -p ether-e2e --test it --test e2e --no-run || exit 1
 
 rounds=0
 failed=0
@@ -24,11 +24,11 @@ while [ "$SECONDS" -lt "$end" ]; do
   rounds=$((rounds + 1))
   begun=$SECONDS
   ok=yes
-  cargo test --locked -p ether --test it -- "${groups[@]}" > "$log" 2>&1 || ok=no
+  cargo test --locked --no-fail-fast -p ether -p ether-outbox -p ether-e2e --test it --test e2e -- "${groups[@]}" > "$log" 2>&1 || ok=no
   cargo test --locked -p ether -p ether-os --lib >> "$log" 2>&1 || ok=no
-  # A round without tests proves nothing: three programs have tests here.
+  # A round without tests proves nothing: five programs have tests here.
   ran=$(awk '/^test result: ok\. [1-9]/ { n++ } END { print n + 0 }' "$log")
-  if [ "$ran" -lt 3 ]; then ok=no; fi
+  if [ "$ran" -lt 5 ]; then ok=no; fi
   echo "round $rounds: ok=$ok, $((SECONDS - begun)) s"
   if [ "$ok" = no ]; then
     failed=$((failed + 1))

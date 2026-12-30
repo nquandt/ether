@@ -116,6 +116,13 @@ pub struct Counted {
     pub run_tokens: u64,
 }
 
+/// Why a personal chat of a team does not start on a shared model.
+pub const OWN_MODEL: &str = "a personal chat uses a model of your own, not the shared models of the agents: add one in Settings, My models";
+
+/// Why nothing starts for a person who left the Entra groups, or whom an
+/// owner removed.
+pub const INACTIVE: &str = "this person has no access to this Ether any more";
+
 /// Why nothing is written in an imported thread.
 pub const READ_ONLY: &str =
     "this thread is history from another tool: start a new thread to go on with it";
@@ -149,8 +156,58 @@ pub fn most() -> u32 {
     MOST
 }
 
+/// Why nobody writes in the thread of a local session from the web app now.
+pub const IN_THE_TERMINAL: &str =
+    "this session runs in a terminal: write there, or resume it with `ether chat --resume`";
+
+/// The answer to a write in an archived project.
+pub const ARCHIVED: &str =
+    "this project is archived, so it is read-only: unarchive it to change it";
+
 /// Why a person cannot write to a helper.
 pub const FOR_ITS_PARENT: &str =
     "this agent helps another one: write in the thread of the agent that started it";
 
 pub const WAIT: &str = "ether_helper_wait";
+
+/// The limits of one run on the model gateway. A run over a limit gets an
+/// error with the reason, which its run log shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayLimits {
+    /// The most calls that one run makes on the gateway, over all its
+    /// resumes (429 after it). Default 2,000.
+    #[serde(default = "default_max_calls")]
+    pub max_calls: u64,
+    /// The largest request body, in bytes (413 above it). Default 32 MiB:
+    /// Pi sends the whole conversation at each call and keeps each image up
+    /// to 4.5 MiB, so a few images in the history pass 8 MiB; 32 MB is also
+    /// the most that the Anthropic API takes.
+    #[serde(default = "default_max_request_bytes")]
+    pub max_request_bytes: u64,
+    /// The longest time, in seconds, that one call waits for a model service
+    /// that is over its rate limit (see `ether-model-gateway`). Then the run
+    /// fails. Default 30 minutes; 0: do not wait.
+    #[serde(default = "default_max_wait_secs")]
+    pub max_wait_secs: u64,
+}
+
+impl Default for GatewayLimits {
+    fn default() -> Self {
+        GatewayLimits {
+            max_calls: default_max_calls(),
+            max_request_bytes: default_max_request_bytes(),
+            max_wait_secs: default_max_wait_secs(),
+        }
+    }
+}
+
+fn default_max_wait_secs() -> u64 {
+    30 * 60
+}
+
+fn default_max_calls() -> u64 {
+    2_000
+}
+fn default_max_request_bytes() -> u64 {
+    32 * 1024 * 1024
+}

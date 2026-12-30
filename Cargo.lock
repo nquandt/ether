@@ -1015,60 +1015,78 @@ name = "ether"
 version = "0.1.37"
 dependencies = [
  "async-trait",
- "aws-lc-rs",
  "axum",
  "axum-extra",
- "bzip2",
  "clap",
  "data-encoding",
- "ether-aca",
  "ether-api",
+ "ether-audit",
+ "ether-automation",
  "ether-bucket",
+ "ether-checkpoints",
  "ether-client",
+ "ether-cluster",
+ "ether-config",
+ "ether-connections",
  "ether-core",
  "ether-data",
+ "ether-dictation",
+ "ether-egress",
+ "ether-feeds",
+ "ether-files",
  "ether-git",
+ "ether-helpers",
+ "ether-http",
+ "ether-identity",
+ "ether-import",
+ "ether-install",
+ "ether-keys",
  "ether-lease",
+ "ether-local-sessions",
  "ether-mesh",
+ "ether-model-gateway",
+ "ether-model-hosts",
+ "ether-models",
+ "ether-nodekit",
+ "ether-notifications",
+ "ether-operations",
  "ether-os",
+ "ether-outbox",
+ "ether-people",
+ "ether-pr-watch",
+ "ether-problems",
+ "ether-projects",
+ "ether-recall",
  "ether-release",
+ "ether-run",
+ "ether-run-sandboxes",
+ "ether-run-tokens",
+ "ether-runner-link",
+ "ether-runs",
  "ether-sandbox",
  "ether-sign-in",
- "ether-speech",
  "ether-store",
  "ether-supervisor",
+ "ether-testkit",
+ "ether-threads",
+ "ether-tools",
  "ether-trust",
+ "ether-usage",
+ "ether-work",
  "flate2",
  "futures-util",
  "getrandom 0.3.4",
- "httpdate",
- "hyper",
- "hyper-util",
- "jsonwebtoken",
- "percent-encoding",
- "portable-pty",
- "rcgen",
- "regex",
  "reqwest",
- "rustls",
- "semver",
  "serde",
  "serde_json",
- "sha2",
- "tar",
  "tempfile",
- "thiserror 2.0.21",
  "time",
  "tokio",
- "tokio-rustls",
  "tokio-stream",
- "tokio-tungstenite",
  "tower",
  "tower-http 0.7.1",
  "utoipa",
  "utoipa-axum",
- "vt100",
- "zip",
 ]
 
 [[package]]
@@ -1098,6 +1116,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-audit"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "ether-testkit",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
+name = "ether-automation"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-api",
+ "ether-automation",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-http",
+ "ether-identity",
+ "ether-runs",
+ "ether-testkit",
+ "ether-work",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
 name = "ether-bucket"
 version = "0.1.37"
 dependencies = [
@@ -1117,6 +1177,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-checkpoints"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "data-encoding",
+ "ether-core",
+ "ether-data",
+ "ether-keys",
+ "ether-lease",
+ "ether-runner-protocol",
+ "futures-util",
+ "getrandom 0.3.4",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ether-client"
 version = "0.1.37"
 dependencies = [
@@ -1131,12 +1208,80 @@ dependencies = [
  "futures-util",
  "percent-encoding",
  "portable-pty",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
+]
+
+[[package]]
+name = "ether-cluster"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-bucket",
+ "ether-core",
+ "ether-data",
+ "ether-lease",
+ "ether-mesh",
+ "ether-run-sandboxes",
+ "ether-sandbox",
+ "ether-trust",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "ether-config"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "data-encoding",
+ "ether-bucket",
+ "ether-core",
+ "ether-data",
+ "ether-egress",
+ "ether-git",
+ "ether-model-hosts",
+ "ether-operations",
+ "ether-os",
+ "ether-sandbox",
+ "ether-sign-in",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "ether-connections"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "axum-extra",
+ "data-encoding",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-http",
+ "ether-identity",
+ "ether-testkit",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
 ]
 
 [[package]]
@@ -1175,19 +1320,320 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-dictation"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "bzip2",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-dictation",
+ "ether-http",
+ "ether-mesh",
+ "ether-os",
+ "ether-speech",
+ "ether-testkit",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
+name = "ether-e2e"
+version = "0.1.37"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "axum",
+ "data-encoding",
+ "ether",
+ "ether-aca",
+ "ether-api",
+ "ether-automation",
+ "ether-bucket",
+ "ether-checkpoints",
+ "ether-client",
+ "ether-config",
+ "ether-core",
+ "ether-data",
+ "ether-dictation",
+ "ether-egress",
+ "ether-feeds",
+ "ether-git",
+ "ether-helpers",
+ "ether-http",
+ "ether-identity",
+ "ether-install",
+ "ether-keys",
+ "ether-lease",
+ "ether-local-sessions",
+ "ether-mesh",
+ "ether-model-gateway",
+ "ether-model-hosts",
+ "ether-models",
+ "ether-nodekit",
+ "ether-notifications",
+ "ether-operations",
+ "ether-os",
+ "ether-people",
+ "ether-release",
+ "ether-run",
+ "ether-run-sandboxes",
+ "ether-run-tokens",
+ "ether-runner-link",
+ "ether-runner-protocol",
+ "ether-runs",
+ "ether-sandbox",
+ "ether-sign-in",
+ "ether-speech",
+ "ether-testkit",
+ "ether-threads",
+ "ether-tools",
+ "ether-trust",
+ "ether-usage",
+ "flate2",
+ "futures-util",
+ "getrandom 0.3.4",
+ "hyper",
+ "portable-pty",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "tokio-tungstenite",
+ "tower-http 0.7.1",
+ "vt100",
+]
+
+[[package]]
+name = "ether-egress"
+version = "0.1.37"
+dependencies = [
+ "async-trait",
+ "axum",
+ "data-encoding",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-identity",
+ "ether-run-tokens",
+ "ether-sandbox",
+ "ether-sign-in",
+ "futures-util",
+ "hyper",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "tokio",
+]
+
+[[package]]
+name = "ether-feeds"
+version = "0.1.37"
+dependencies = [
+ "async-trait",
+ "axum",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-egress",
+ "ether-feeds",
+ "ether-git",
+ "ether-http",
+ "ether-testkit",
+ "flate2",
+ "hyper",
+ "hyper-util",
+ "percent-encoding",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tar",
+ "tokio",
+ "tokio-rustls",
+ "utoipa",
+ "utoipa-axum",
+ "zip",
+]
+
+[[package]]
+name = "ether-files"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "data-encoding",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "ether-lease",
+ "ether-testkit",
+ "futures-util",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tower",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
 name = "ether-git"
 version = "0.1.37"
 dependencies = [
  "aws-lc-rs",
  "data-encoding",
  "ether-data",
- "percent-encoding",
  "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "utoipa",
+]
+
+[[package]]
+name = "ether-helpers"
+version = "0.1.37"
+dependencies = [
+ "data-encoding",
+ "ether-api",
+ "ether-checkpoints",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-identity",
+ "ether-recall",
+ "ether-runner-protocol",
+ "ether-runs",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ether-http"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "axum-extra",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-mesh",
+ "ether-testkit",
+ "futures-util",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "utoipa",
+]
+
+[[package]]
+name = "ether-identity"
+version = "0.1.37"
+dependencies = [
+ "ether-bucket",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-sign-in",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ether-import"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "data-encoding",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "ether-testkit",
+ "serde_json",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
+name = "ether-install"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-bucket",
+ "ether-client",
+ "ether-config",
+ "ether-core",
+ "ether-data",
+ "ether-mesh",
+ "ether-operations",
+ "ether-os",
+ "ether-release",
+ "ether-sandbox",
+ "ether-supervisor",
+ "ether-trust",
+ "futures-util",
+ "getrandom 0.3.4",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "ether-keys"
+version = "0.1.37"
+dependencies = [
+ "data-encoding",
+ "ether-core",
+ "ether-data",
+ "ether-lease",
+ "ether-mesh",
+ "ether-os",
+ "ether-sign-in",
+ "ether-store",
+ "ether-trust",
+ "futures-util",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1199,6 +1645,30 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "ether-local-sessions"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "axum-extra",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "ether-local-sessions",
+ "ether-testkit",
+ "flate2",
+ "futures-util",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tower",
+ "utoipa",
+ "utoipa-axum",
 ]
 
 [[package]]
@@ -1218,6 +1688,127 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-model-gateway"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-core",
+ "ether-data",
+ "ether-model-hosts",
+ "ether-recall",
+ "ether-run-tokens",
+ "ether-sandbox",
+ "ether-usage",
+ "futures-util",
+ "getrandom 0.3.4",
+ "httpdate",
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ether-model-hosts"
+version = "0.1.37"
+dependencies = [
+ "ether-bucket",
+ "ether-data",
+ "ether-git",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ether-models"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-http",
+ "ether-model-hosts",
+ "ether-models",
+ "ether-sandbox",
+ "ether-testkit",
+ "serde",
+ "serde_json",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
+name = "ether-nodekit"
+version = "0.1.37"
+dependencies = [
+ "ether-bucket",
+ "ether-config",
+]
+
+[[package]]
+name = "ether-notifications"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "axum-extra",
+ "data-encoding",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "ether-notifications",
+ "ether-testkit",
+ "futures-util",
+ "getrandom 0.3.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
+name = "ether-operations"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "data-encoding",
+ "ether-api",
+ "ether-bucket",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "ether-lease",
+ "ether-mesh",
+ "ether-operations",
+ "ether-os",
+ "ether-release",
+ "ether-sandbox",
+ "ether-sign-in",
+ "ether-testkit",
+ "ether-trust",
+ "futures-util",
+ "jsonwebtoken",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
 name = "ether-os"
 version = "0.1.37"
 dependencies = [
@@ -1226,6 +1817,117 @@ dependencies = [
  "tokio",
  "windows-service",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ether-outbox"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-identity",
+ "ether-lease",
+ "ether-runs",
+ "ether-store",
+ "ether-testkit",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "ether-people"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "axum-extra",
+ "data-encoding",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-http",
+ "ether-identity",
+ "ether-lease",
+ "ether-people",
+ "ether-sign-in",
+ "ether-testkit",
+ "futures-util",
+ "jsonwebtoken",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
+name = "ether-pr-watch"
+version = "0.1.37"
+dependencies = [
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-identity",
+ "ether-runs",
+ "serde_json",
+]
+
+[[package]]
+name = "ether-problems"
+version = "0.1.37"
+dependencies = [
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-testkit",
+ "ether-trust",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ether-projects"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-http",
+ "ether-identity",
+ "ether-sign-in",
+ "ether-testkit",
+ "ether-work",
+ "serde",
+ "serde_json",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
+name = "ether-recall"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "serde",
+ "thiserror 2.0.21",
+ "time",
+ "utoipa",
 ]
 
 [[package]]
@@ -1248,6 +1950,116 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-run"
+version = "0.1.37"
+dependencies = [
+ "async-trait",
+ "axum",
+ "data-encoding",
+ "ether-api",
+ "ether-checkpoints",
+ "ether-core",
+ "ether-data",
+ "ether-egress",
+ "ether-git",
+ "ether-helpers",
+ "ether-http",
+ "ether-identity",
+ "ether-model-gateway",
+ "ether-model-hosts",
+ "ether-run-sandboxes",
+ "ether-run-tokens",
+ "ether-runner-link",
+ "ether-runner-protocol",
+ "ether-runs",
+ "ether-sandbox",
+ "ether-usage",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
+name = "ether-run-sandboxes"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "data-encoding",
+ "ether-api",
+ "ether-checkpoints",
+ "ether-core",
+ "ether-data",
+ "ether-egress",
+ "ether-run-tokens",
+ "ether-runner-link",
+ "ether-runner-protocol",
+ "ether-runs",
+ "ether-sandbox",
+ "futures-util",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
+name = "ether-run-tokens"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-core",
+ "ether-data",
+ "ether-sandbox",
+ "ether-usage",
+ "tokio",
+]
+
+[[package]]
+name = "ether-runner-link"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "data-encoding",
+ "ether-checkpoints",
+ "ether-core",
+ "ether-data",
+ "ether-egress",
+ "ether-model-gateway",
+ "ether-run-tokens",
+ "ether-runner-protocol",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-stream",
+]
+
+[[package]]
+name = "ether-runner-protocol"
+version = "0.1.37"
+dependencies = [
+ "ether-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ether-runs"
+version = "0.1.37"
+dependencies = [
+ "ether-core",
+ "ether-data",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ether-sandbox"
 version = "0.1.37"
 dependencies = [
@@ -1263,7 +2075,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
@@ -1279,7 +2090,6 @@ dependencies = [
  "ether-data",
  "getrandom 0.3.4",
  "jsonwebtoken",
- "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
@@ -1321,19 +2131,86 @@ dependencies = [
  "clap",
  "data-encoding",
  "ether-release",
- "flate2",
- "libc",
  "nix 0.32.0",
  "semver",
  "serde",
  "serde_json",
  "sha1 0.11.0",
  "signal-hook",
- "tar",
  "tempfile",
  "windows-service",
  "windows-sys 0.61.2",
- "zip",
+]
+
+[[package]]
+name = "ether-testkit"
+version = "0.1.37"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "data-encoding",
+ "ether-bucket",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "ether-lease",
+ "ether-mesh",
+ "ether-sign-in",
+ "ether-trust",
+ "futures-util",
+ "jsonwebtoken",
+ "reqwest",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "ether-threads"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "ether-lease",
+ "ether-recall",
+ "ether-runs",
+ "ether-testkit",
+ "ether-threads",
+ "ether-work",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
+name = "ether-tools"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-api",
+ "ether-core",
+ "ether-data",
+ "ether-git",
+ "ether-http",
+ "ether-recall",
+ "ether-runs",
+ "ether-testkit",
+ "ether-tools",
+ "ether-work",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "utoipa",
+ "utoipa-axum",
 ]
 
 [[package]]
@@ -1345,8 +2222,32 @@ dependencies = [
  "p256",
  "serde",
  "serde_json",
- "sha2",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ether-usage"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-data",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ether-work"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-core",
+ "ether-data",
+ "ether-http",
+ "serde",
+ "serde_json",
+ "utoipa",
 ]
 
 [[package]]

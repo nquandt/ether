@@ -20,17 +20,16 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use ether_data::util::normalize_url;
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use ether_api::setup::{
-    ApiError, MeInfo, NodesView, PairOutcome, PairStart, PairStatus, VersionInfo,
+    ApiError, CLI_AGENT, MeInfo, NodesView, PairOutcome, PairStart, PairStatus, VersionInfo,
 };
 use ether_api::storage::{Candidate, CheckReport, MoveState, StorageInfo};
 
-/// The first part of the CLI's user agent: `ether-cli/<version> (<host>)`.
-pub const CLI_AGENT: &str = "ether-cli/";
 /// The node of a default install on this computer.
 pub const DEFAULT_URL: &str = "http://127.0.0.1:4747";
 const SESSION_COOKIE: &str = "ether_session";
@@ -147,16 +146,6 @@ impl ClientFile {
             self.current = self.logins.last().map(|l| l.url.clone());
         }
         Some(login)
-    }
-}
-
-/// `127.0.0.1:4747/` → `http://127.0.0.1:4747`.
-pub fn normalize_url(url: &str) -> String {
-    let u = url.trim().trim_end_matches('/');
-    if u.contains("://") {
-        u.to_string()
-    } else {
-        format!("http://{u}")
     }
 }
 

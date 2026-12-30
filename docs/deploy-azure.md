@@ -15,7 +15,7 @@ What is in the repository:
 | Part | File |
 | --- | --- |
 | The server image | [deploy/server/Dockerfile](../deploy/server/Dockerfile), built by [.github/workflows/server-image.yml](../.github/workflows/server-image.yml) |
-| Container mode | `ether node run --container` ([container.rs](../crates/ether/src/container.rs)) |
+| Container mode | `ether node run --container` ([container.rs](../crates/ether-config/src/container.rs)) |
 | The template | [deploy/azure/main.bicep](../deploy/azure/main.bicep), example values in [main.example.bicepparam](../deploy/azure/main.example.bicepparam) |
 | The sandbox group (optional; runs use it with an internal environment and `sandboxImage`) | [deploy/azure/modules/sandbox-group.bicep](../deploy/azure/modules/sandbox-group.bicep) |
 | The preflight (read-only) | [deploy/azure/preflight.sh](../deploy/azure/preflight.sh) |
@@ -357,7 +357,7 @@ The app is in single revision mode with one replica: one copy holds the node key
 
 1. The new copy starts, reads the same key and membership, and restores the spaces from the bucket. Each lease record names the holder by node ID **and** by process: a random instance ID that each process makes at start ([elector.rs](../crates/ether-lease/src/elector.rs), `process_instance`). The node ID is the same, the instance is not, so the new copy treats the old one like any other node: it follows, and does not take the lease (`Took::Mine` is only for the same process).
 2. The new copy answers `GET /api/v1/version`, becomes ready, and traffic moves to it. Until then the old copy keeps the leases and writes; a write that reaches the new copy goes to the leader, as on any follower.
-3. The new copy asks the old one to hand over ([handover.rs](../crates/ether/src/handover.rs)), because the platform keeps the old copy for about 40 s more. It asks at its first request that is not a health probe, or 15 s after its first health probe. The request is the object `handover/<node id>.json` in the referee, and each copy looks there every 3 s. The old copy hands over only to a process that started later than itself. Its process then waits for the SIGTERM (5 minutes at most), so the platform does not start it again. If the old copy has a version before 0.1.22, or if the request does not arrive, step 4 does the same work later.
+3. The new copy asks the old one to hand over ([handover.rs](../crates/ether-cluster/src/handover.rs)), because the platform keeps the old copy for about 40 s more. It asks at its first request that is not a health probe, or 15 s after its first health probe. The request is the object `handover/<node id>.json` in the referee, and each copy looks there every 3 s. The old copy hands over only to a process that started later than itself. Its process then waits for the SIGTERM (5 minutes at most), so the platform does not start it again. If the old copy has a version before 0.1.22, or if the request does not arrive, step 4 does the same work later.
 4. The platform stops the old copy with SIGTERM. The node stops as on any clean stop: its runs hand over, it ships its last writes and **releases each lease**. The new copy reads the released lease at its next poll (each second) and takes it with the next epoch (`Took::Released`). The hand-over takes about a second after the old copy's release (a test on the paused clock proves under 3 s).
 5. If the old copy is killed with no release (no SIGTERM, or the grace period ran out), the new copy takes each lease when it runs out: 10 s of lease plus 2 s of grace, so about 12 s with no leader for its spaces.
    While it waits, the log of the new copy says one time: `an earlier copy of this node still runs and leads its spaces. This is normal in an update`. A line with `PROBLEM: an earlier copy of this node still leads …` comes after 2 minutes: then the old copy did not stop. Look for an old revision that still runs, or for another computer with the same node key.
@@ -511,7 +511,7 @@ A run's sandbox reaches GitHub and Azure DevOps at their real URLs, and the node
 
 **On with the gateway app.** `aca.egress_gateway` (`ETHER_ACA_EGRESS_GATEWAY`) names the gateway's host name. The template sets it to the gateway app's FQDN, which resolves in the sandbox subnet through the private DNS zone ([Two apps](#two-apps-the-web-app-and-the-gateway)). By hand, give `https://<fqdn>` (the app's ingress on 443) or `http://<fqdn>` (80, with insecure connections allowed on the ingress). A Rewrite action names a host and a scheme, not a port, so an IP address and port is refused. A policy with a TCP transport rule drops the HTTP rules under Deny [verified], so the runner's route is the gateway's FQDN too, not an address and port. Unset, a run's Git goes over the runner connection as before (`/git/<run token>/...`).
 
-The egress policy that the driver writes with the setting on ([sandbox/aca.rs](../crates/ether-sandbox/src/sandbox/aca.rs) `aca_egress`, checked by `set_egress_and_stage_file_send_what_the_service_reads` in [tests/aca_group.rs](../crates/ether/tests/aca_group.rs)):
+The egress policy that the driver writes with the setting on ([sandbox/aca.rs](../crates/ether-sandbox/src/sandbox/aca.rs) `aca_egress`, checked by `set_egress_and_stage_file_send_what_the_service_reads` in [tests/aca_group.rs](../crates/ether-e2e/tests/aca_group.rs)):
 
 ```json
 {
@@ -879,7 +879,7 @@ Stopping and starting both apps was run on a real deployment. The other commands
 
 ### What is proved
 
-[tests/restore.rs](../crates/ether/tests/restore.rs) runs in CI, with real nodes in one process and a store in a folder:
+[tests/restore.rs](../crates/ether-e2e/tests/restore.rs) runs in CI, with real nodes in one process and a store in a folder:
 
 - A deployment has an owner, a project, a personal space with a finished run, a model key and saved files. The store is encrypted, and no object of the copy shows any of it. Its node stops, the folder is copied, and the old store is deleted. A node without the key opens nothing and changes nothing. A new node, signed with the recovery key, starts from the copy. The owner's session and a new sign-in work, the data and the secrets are there, the personal space opens after its person adds the node, and a new message in the old thread runs from the saved session.
 - An older copy starts with the state of its time and takes writes, also after a restart. A copy taken after a crash starts when the old leases ran out.
