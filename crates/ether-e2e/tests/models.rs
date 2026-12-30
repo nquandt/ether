@@ -468,3 +468,32 @@ async fn a_person_signs_in_to_copilot_and_only_their_runs_use_it() {
 
     node.stop().await;
 }
+
+/// The setup counts a model as each way to get one gives it: in a team, the
+/// login of one person is not enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_team_has_a_model_only_when_it_is_shared() {
+    let github = GitHub::start(T0 * 1000).await;
+    let tmp = TempDir::new().unwrap();
+    let (node, mut ana, ana_id) = start(&tmp, github.hosts()).await;
+    let sign_ins = &node.app().models.sign_ins;
+    sign_ins.set_poll_unit(Duration::ZERO);
+    let has_model = async |c: &mut Client| c.ok("GET", "/setup", None).await["has_model"].clone();
+    assert_eq!(has_model(&mut ana).await, false);
+
+    ana.ok("POST", "/copilot/sign-in", None).await;
+    let mut rx = sign_ins.watch(&ana_id).expect("a sign-in");
+    let settled = rx.wait_for(|s| s.state != SignInState::Pending);
+    let settled = tokio::time::timeout(GUARD, settled).await;
+    let state = settled.expect("the sign-in settles").unwrap().state;
+    assert_eq!(state, SignInState::SignedIn);
+    for (mode, has) in [("just_me", true), ("team", false)] {
+        ana.ok("PATCH", "/deployment", Some(json!({ "mode": mode })))
+            .await;
+        assert_eq!(has_model(&mut ana).await, has, "{mode}");
+    }
+    let echo = json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"});
+    ana.ok("POST", "/backends", Some(echo)).await;
+    assert_eq!(has_model(&mut ana).await, true);
+    node.stop().await;
+}

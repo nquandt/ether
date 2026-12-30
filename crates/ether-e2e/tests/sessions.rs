@@ -117,6 +117,8 @@ struct Answer {
     forwarded: bool,
     retry_after: Option<String>,
     set_cookie: Vec<String>,
+    /// Where it sends the browser.
+    location: Option<String>,
     text: String,
 }
 
@@ -160,6 +162,7 @@ impl Ask<'_> {
                 .iter()
                 .map(|v| v.to_str().unwrap().to_string())
                 .collect(),
+            location: one("location"),
             text: r.text().await.unwrap(),
         }
     }
@@ -511,4 +514,43 @@ async fn an_open_stream_ends_with_the_session() {
     end(all).await;
     follower.stop().await;
     leader.stop().await;
+}
+
+/// A step that one session started does not go on in the next session of the
+/// same person: the owner signs in again with a code, as a browser with an old
+/// link of GitHub does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_sign_in_does_not_take_over_a_step_of_the_old_session() {
+    let w = World::new();
+    // A GitHub that knows no code.
+    let hub = ether_testkit::serve(axum::Router::new()).await;
+    let node = w
+        .start_with("sessions-step", Spaces::All, |cfg| {
+            cfg.git_hosts.github_api = Some(hub);
+        })
+        .await;
+    let http = http();
+    let ask = at(&http, &node);
+    let (old, ana) = owner(&ask, &node, "Ana").await;
+    let headers = [("cookie", &*cookie(&old)), JSON];
+    let r = ask.send("POST", "/git/github-app", &headers, "{}").await;
+    assert_eq!(r.status, 200, "{r:?}");
+    let form = r.json();
+    let (_, state) = form["action"]
+        .as_str()
+        .unwrap()
+        .split_once("state=")
+        .unwrap();
+    let path = format!("/git/github-app/created?code=code-1&state={state}");
+
+    let (new, again) = owner(&ask, &node, "").await;
+    assert_eq!(again, ana, "the same person");
+    assert_ne!(new, old);
+    for (token, note) in [(&new, "other_session"), (&old, "github")] {
+        let r = signed(&ask, "GET", &path, token).await;
+        assert_eq!(r.status, 303, "{r:?}");
+        let to = r.location.unwrap();
+        assert!(to.ends_with(&format!("?github_app={note}")), "{to}");
+    }
+    node.stop().await;
 }

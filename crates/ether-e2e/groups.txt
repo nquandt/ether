@@ -78,19 +78,22 @@ notifications  ether-notifications ether-local-sessions ether-models ether-peopl
 people         ether-people ether-automation ether-identity ether-sign-in ether-testkit ether-audit ether-models ether-operations ether-projects ether-threads
 
 # The end of a session: through another node, with no leader, and in a stream
-# that stays open (the two of ether-local-sessions). The rest is in the tests of
+# that stays open (the two of ether-local-sessions). And a step of
+# ether-connections that belongs to one session. The rest is in the tests of
 # ether-people.
-sessions       ether-people ether-sign-in ether-local-sessions ether-models ether-testkit ether-dictation ether-threads
+sessions       ether-people ether-sign-in ether-local-sessions ether-models ether-testkit ether-dictation ether-threads ether-connections ether-egress
 
 # The work of the people of a project: a request to join, its answer in the
-# Inbox and the removal of the person; and what membership and the archive of a
-# project open and close in its threads, its work and the search. The rest is in
-# the tests of ether-projects and of ether-threads.
-work           ether-projects ether-threads ether-work ether-people ether-automation ether-client ether-files ether-models ether-testkit
+# Inbox and the removal of the person; and what membership, the agents and the
+# archive of a project open and close in its threads, its work, its files, its
+# imports, its record of calls and the search. The rest is in the tests of
+# ether-projects and of ether-threads.
+work           ether-projects ether-threads ether-work ether-people ether-automation ether-client ether-files ether-models ether-testkit ether-audit ether-import ether-run-tokens ether-model-gateway
 
 # A work item of Azure DevOps that a person starts and changes, and the comment
-# that the outbox puts there. Who a schedule starts work for is in people. The
-# rest is in the tests of ether-automation.
+# that the outbox puts there; and a trigger after a change of its project or its
+# agent. Who a schedule starts work for is in people. The rest is in the tests of
+# ether-automation.
 automation     ether-automation ether-work ether-threads ether-identity ether-git ether-testkit ether-outbox ether-connections ether-models ether-people ether-projects ether-tools
 
 # Private feeds through the egress gateway, with the identity of a run, the Inbox
