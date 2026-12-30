@@ -25,8 +25,10 @@ async fn no_slot_taken(node: &Node) {
     until("free slot", move || async move { taken(node) == 0 }).await;
 }
 
-/// `next` gets the only slot, does its turn, and gives it back.
-async fn has_the_slot(
+/// `next` gets the only slot and does its turn. A run that waits for the slot
+/// takes it at once when this one ends, so nobody may see it free: the start
+/// of that run shows that it was.
+async fn does_its_turn(
     node: &Node,
     creates: &mut mpsc::UnboundedReceiver<SandboxSpec>,
     next: &Posted,
@@ -37,6 +39,16 @@ async fn has_the_slot(
     let (_ws, _) = whole_turn(node, &spec, &next.run, S3).await;
     let r = done_on(node, &next.run, &next.thread).await;
     assert_eq!(r.state, RunState::Done, "{r:#?}");
+}
+
+/// `next` gets the only slot, does its turn, and gives it back. No other run
+/// waits for the slot.
+async fn has_the_slot(
+    node: &Node,
+    creates: &mut mpsc::UnboundedReceiver<SandboxSpec>,
+    next: &Posted,
+) {
+    does_its_turn(node, creates, next).await;
     no_slot_taken(node).await;
 }
 
@@ -134,7 +146,7 @@ async fn a_run_whose_task_panics_gives_its_slot_back_and_runs_again() {
     no_slot_taken(&a).await;
     // The slot is free for another run at once.
     let next = other_thread(&a, &p, "run-slot-after-panic").await;
-    has_the_slot(&a, &mut creates, &next).await;
+    does_its_turn(&a, &mut creates, &next).await;
 
     // Nobody renews the lease any more, so it runs out, and a node takes the
     // run again.
@@ -267,7 +279,7 @@ async fn two_queued_runs_never_take_the_same_slot() {
         a.app().wake_runs.notify_one();
     }
     drop(hold);
-    has_the_slot(&a, &mut creates, has).await;
+    does_its_turn(&a, &mut creates, has).await;
     has_the_slot(&a, &mut creates, waits).await;
     assert_eq!(w.group.fake.creates(), 3);
     a.stop().await;
