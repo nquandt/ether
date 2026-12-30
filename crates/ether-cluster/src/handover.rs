@@ -45,8 +45,6 @@ use ether_lease::{Cond, ObjectStore, StoreError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use crate::app::App;
-
 /// How often a copy looks whether a newer one asks.
 pub const LOOK_EVERY: Duration = Duration::from_secs(3);
 
@@ -194,7 +192,7 @@ pub async fn watch_elder(store: &impl ObjectStore, node: &str, me: &Ask, elder: 
 
 /// Asks the older copies of `node` to hand over once the traffic is here,
 /// and returns when a newer copy asks this one.
-pub(crate) async fn run(store: &impl ObjectStore, node: &str, traffic: &Traffic, me: &Ask) -> Ask {
+pub async fn run(store: &impl ObjectStore, node: &str, traffic: &Traffic, me: &Ask) -> Ask {
     let mut look = tokio::time::interval(LOOK_EVERY);
     look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let (mut moved, mut said) = (false, false);
@@ -253,8 +251,8 @@ impl Traffic {
 }
 
 /// Notes each request.
-pub(crate) async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
-    app.traffic.note(req.uri().path());
+pub async fn layer(State(traffic): State<Arc<Traffic>>, req: Request, next: Next) -> Response {
+    traffic.note(req.uri().path());
     next.run(req).await
 }
 
@@ -268,6 +266,22 @@ mod tests {
         Ask {
             instance: instance.into(),
             started,
+        }
+    }
+
+    /// The copy before this one can have another version.
+    #[tokio::test]
+    async fn the_form_of_an_ask_and_of_the_list_stays() {
+        let store = MemStore::new();
+        let new = copy("b", 200);
+        ask(&store, "n1", &new).await.unwrap();
+        enter(&store, "n1", &new).await.unwrap();
+        for (key, form) in [
+            ("handover/n1.json", r#"{"instance":"b","started":200}"#),
+            ("copies/n1.json", r#"[{"instance":"b","started":200}]"#),
+        ] {
+            let (raw, _) = store.get(key).await.unwrap().expect(key);
+            assert_eq!(String::from_utf8(raw).unwrap(), form);
         }
     }
 

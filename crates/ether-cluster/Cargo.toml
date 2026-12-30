@@ -1,0 +1,28 @@
+[package]
+name = "ether-cluster"
+description = "How the nodes of a deployment work together: the record of each node, the lease of each space, and the handover of an update"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = "0.8"
+ether-bucket = { path = "../ether-bucket" }
+ether-core = { path = "../ether-core" }
+ether-data = { path = "../ether-data" }
+ether-lease = { path = "../ether-lease" }
+ether-mesh = { path = "../ether-mesh" }
+ether-run-sandboxes = { path = "../ether-run-sandboxes" }
+ether-sandbox = { path = "../ether-sandbox" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+ether-trust = { path = "../ether-trust" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

@@ -1762,7 +1762,7 @@ async fn run(
     node.stop().await;
     if newer {
         println!("{name}: handed over, leases released; waits for the stop of the platform");
-        let _ = tokio::time::timeout(crate::handover::IDLE, signal).await;
+        let _ = tokio::time::timeout(ether_cluster::handover::IDLE, signal).await;
     }
     if restart {
         println!("{name}: stopped, leases released; restarting into the new version");

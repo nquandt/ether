@@ -1,7 +1,6 @@
 //! A running node: the mesh, one leader lease per configured space, and the
 //! local socket.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,11 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ether_bucket::Bucket;
-use ether_lease::{Cond, Elector, ElectorConfig, LeaseRecord, ObjectStore, Role, SystemClock};
+use ether_cluster::leases::{Leases, lease_keys, observe_leader, retire_record};
+use ether_cluster::node_record::{NODE_RECORD_EVERY, find, learn_all, publish};
+use ether_lease::{ElectorConfig, ObjectStore, Role};
 use ether_mesh::{Mesh, MeshConfig, Network, Ticket};
 use ether_os::files::Locked;
 use ether_trust::{Membership, Removal, Wall};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -33,42 +34,9 @@ struct Inner {
     mesh: Arc<Mesh>,
     spaces: Arc<Spaces>,
     app: Arc<App>,
-    leased: Mutex<BTreeSet<String>>,
-    /// One join of a lease at a time per space: a second `lease` call waits
-    /// until the first turn of the first one is done.
-    joining: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    leases: Mutex<LeaseTasks>,
-    /// Ends the lease task of a space for good, for a move of the store.
-    retire: Mutex<BTreeMap<String, mpsc::UnboundedSender<Retire>>>,
-    /// Ends the lease task of a space that this node may no longer hold (a
-    /// personal space whose person did not opt this node in): it releases
-    /// the lease, and the answer comes when it is done.
-    leave: Mutex<BTreeMap<String, mpsc::UnboundedSender<oneshot::Sender<()>>>>,
-    referee: Arc<Mutex<Bucket>>,
-    elector: ElectorConfig,
-    /// An older copy of this node still works ([`crate::handover`]).
-    elder: Arc<std::sync::atomic::AtomicBool>,
+    leases: Leases,
     /// The last trouble with the key of the store: logged once.
     said: Mutex<String>,
-    stopped: watch::Receiver<bool>,
-}
-
-/// The lease tasks of a node.
-#[derive(Default)]
-struct LeaseTasks {
-    tasks: Vec<JoinHandle<()>>,
-    /// The node stops or is aborted: no new lease task starts. A lease task
-    /// ships the led spaces when the node stops, so one that starts after
-    /// the stop took the list would write to the store after the stop.
-    closed: bool,
-}
-
-impl LeaseTasks {
-    /// The tasks to end; none starts after this.
-    fn close(&mut self) -> Vec<JoinHandle<()>> {
-        self.closed = true;
-        std::mem::take(&mut self.tasks)
-    }
 }
 
 pub struct Node {
@@ -92,7 +60,7 @@ pub struct Node {
     /// The first address of the gateway.
     gateway: std::net::SocketAddr,
     /// This process, for the other copies of a container.
-    me: crate::handover::Ask,
+    me: ether_cluster::handover::Ask,
     /// It is in the list of the copies that run.
     listed: bool,
     /// The bounds of a stop (see [`Node::stop`]).
@@ -510,16 +478,14 @@ impl Node {
             mesh: mesh.clone(),
             spaces: spaces.clone(),
             app: app.clone(),
-            leased: Mutex::new(BTreeSet::new()),
-            joining: Mutex::new(BTreeMap::new()),
-            leases: Default::default(),
-            retire: Mutex::new(BTreeMap::new()),
-            leave: Mutex::new(BTreeMap::new()),
-            referee,
-            elector: elector_config(cfg),
-            elder: Default::default(),
+            leases: Leases::new(
+                mesh.clone(),
+                spaces.clone(),
+                referee,
+                elector_config(cfg),
+                stopped.clone(),
+            ),
             said: Default::default(),
-            stopped: stopped.clone(),
         });
         // The web app and the API. The graceful shutdown waits for every open
         // connection; the event stream ends on `stopped`, and the stop aborts
@@ -574,7 +540,7 @@ impl Node {
         // Auto-join: this node's record in the referee, and the lookup of a
         // node that is not a peer yet by its record.
         {
-            let referee = inner.referee.lock().expect("lock").clone();
+            let referee = inner.leases.referee();
             if let Err(e) = publish(&referee, &mesh, app.operations.sandboxes.mine()).await {
                 eprintln!("the node record: {e}");
             }
@@ -585,7 +551,7 @@ impl Node {
                     let Some(inner) = weak.upgrade() else {
                         return false;
                     };
-                    let referee = inner.referee.lock().expect("lock").clone();
+                    let referee = inner.leases.referee();
                     find(&referee, &inner.mesh, &inner.app.sandboxes.slots.board, id).await
                 })
             }));
@@ -596,14 +562,14 @@ impl Node {
                 let weak = weak.clone();
                 Box::pin(async move {
                     let inner = weak.upgrade()?;
-                    let referee = inner.referee.lock().expect("lock").clone();
+                    let referee = inner.leases.referee();
                     observe_leader(&referee, &space).await
                 })
             }));
         }
         // The key for saved secret files, before the first run can start.
         {
-            let referee = inner.referee.lock().expect("lock").clone();
+            let referee = inner.leases.referee();
             let learn = learn_all(&referee, &mesh, &app.sandboxes.slots.board);
             app.checkpoint_keys.sync(&referee, &mesh, learn).await;
         }
@@ -617,16 +583,17 @@ impl Node {
         inner.settle_store_key(seal_store, &cfg.spaces).await;
         // In a container a second copy of this node may run. Before the first
         // lease: this copy must know then whether an older one works.
-        let me = crate::handover::Ask {
+        let me = ether_cluster::handover::Ask {
             instance: ether_lease::process_instance().into(),
             started: began_ms,
         };
         let listed = app.updater.supervisor == ether_install::update::Supervisor::Image;
         if listed {
-            let referee = inner.referee.lock().expect("lock").clone();
+            let referee = inner.leases.referee();
             let id = mesh.id().to_string();
-            match crate::handover::enter(&referee, &id, &me).await {
+            match ether_cluster::handover::enter(&referee, &id, &me).await {
                 Ok(elder) => inner
+                    .leases
                     .elder
                     .store(elder, std::sync::atomic::Ordering::SeqCst),
                 Err(e) => {
@@ -636,22 +603,22 @@ impl Node {
         }
         phases.mark("node record");
         // Every member serves the deployment space.
-        inner.lease(DEPLOYMENT.to_string()).await?;
+        inner.leases.lease(DEPLOYMENT.to_string()).await?;
         for space in &cfg.spaces {
-            inner.lease(space.clone()).await?;
+            inner.leases.lease(space.clone()).await?;
         }
         phases.mark("leases");
 
         let mut tasks = Vec::new();
-        if inner.elder.load(std::sync::atomic::Ordering::SeqCst) {
+        if inner.leases.elder.load(std::sync::atomic::Ordering::SeqCst) {
             let (inner, me, mut stopped) = (inner.clone(), me.clone(), stopped.clone());
             tasks.push((
                 "the watch of an older copy",
                 tokio::spawn(async move {
-                    let referee = inner.referee.lock().expect("lock").clone();
+                    let referee = inner.leases.referee();
                     let id = inner.mesh.id().to_string();
                     tokio::select! {
-                        _ = crate::handover::watch_elder(&referee, &id, &me, &inner.elder) => {}
+                        _ = ether_cluster::handover::watch_elder(&referee, &id, &me, &inner.leases.elder) => {}
                         _ = stopped.wait_for(|s| *s) => {}
                     }
                 }),
@@ -680,7 +647,7 @@ impl Node {
                         tokio::select! {
                             _ = timer.tick() => {
                                 inner.spaces.note_handover();
-                                let referee = inner.referee.lock().expect("lock").clone();
+                                let referee = inner.leases.referee();
                                 ether_operations::certs::turn(&inner.app.operations).await;
                                 let capacity = inner.app.operations.sandboxes.mine();
                                 if let Err(e) = publish(&referee, &inner.mesh, capacity).await {
@@ -725,7 +692,7 @@ impl Node {
                                 if inner.spaces.may_hold(&space) == Some(false) {
                                     continue;
                                 }
-                                if let Err(e) = inner.lease(space.clone()).await {
+                                if let Err(e) = inner.leases.lease(space.clone()).await {
                                     eprintln!("{space}: lease failed: {e}");
                                 }
                                 let _ = done.send(());
@@ -972,11 +939,11 @@ impl Node {
 
     /// For a container: asks the copy of this node before it to hand over
     /// once the traffic is here, and resolves when a newer copy asks this
-    /// one. Then [`Node::stop`] it (see [`crate::handover`]).
+    /// one. Then [`Node::stop`] it (see [`ether_cluster::handover`]).
     pub async fn handover_asked(&self) {
         let id = self.inner.mesh.id().to_string();
-        let referee = self.inner.referee.lock().expect("lock").clone();
-        crate::handover::run(&referee, &id, &self.app().traffic, &self.me).await;
+        let referee = self.inner.leases.referee();
+        ether_cluster::handover::run(&referee, &id, &self.app().traffic, &self.me).await;
         ether_data::log::log_line(
             "a newer copy of this node has the traffic and asked for the leases",
         );
@@ -1043,7 +1010,7 @@ impl Node {
         // tasks ship the last writes before they release. One after the
         // other, such a task waited out the whole bound, and the leases got
         // none of it left.
-        let leases = self.inner.leases.lock().expect("lock").close();
+        let leases = self.inner.leases.close();
         let tasks = self
             .tasks
             .into_iter()
@@ -1072,9 +1039,9 @@ impl Node {
         // here a newer one left the leases to it.
         let leave = async {
             if self.listed {
-                let referee = self.inner.referee.lock().expect("lock").clone();
+                let referee = self.inner.leases.referee();
                 let id = self.inner.mesh.id().to_string();
-                let leave = crate::handover::leave(&referee, &id, &self.me);
+                let leave = ether_cluster::handover::leave(&referee, &id, &self.me);
                 if let Ok(Err(e)) = tokio::time::timeout(self.stop_drain, leave).await {
                     ether_data::log::log_line(&format!("the list of the copies of this node: {e}"));
                 }
@@ -1181,7 +1148,7 @@ impl Node {
             t.abort();
             let _ = t.await;
         }
-        let leases = self.inner.leases.lock().expect("lock").close();
+        let leases = self.inner.leases.close();
         for t in leases {
             t.abort();
             let _ = t.await;
@@ -1195,117 +1162,6 @@ impl Node {
         }
         let _ = fs::remove_file(self.dir.join("local.json"));
         self.inner.mesh.shutdown().await;
-    }
-}
-
-/// How often a node writes its record in the referee and reads the others:
-/// the capacity in it is live for dispatch (see [`ether_run_sandboxes::dispatch`]).
-pub const NODE_RECORD_EVERY: Duration = ether_run_sandboxes::dispatch::RECORD_EVERY;
-
-/// What another node of the deployment needs to call this one, in the
-/// referee at `nodes/<node id>.json`: the certificate that the owner signed,
-/// and the address. A node whose certificate checks becomes a peer with no
-/// `ether join`; a removed or expired certificate is refused.
-///
-/// It also carries the node's sandbox capacity (slots, free slots, kinds,
-/// images, labels, the time of the write), for dispatch across local nodes.
-/// A node with slots writes it every 10 s, since the time changes. A record
-/// without it (an older node, or a node with no slots) still reads, and
-/// dispatch leaves that node out.
-#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
-struct NodeRecord {
-    cert: ether_mesh::Cert,
-    addr: ether_mesh::EndpointAddr,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    capacity: Option<ether_sandbox::sandbox::Capacity>,
-}
-
-fn record_key(id: &str) -> String {
-    format!("nodes/{id}.json")
-}
-
-/// Writes this node's record, if it changed.
-async fn publish(
-    referee: &Bucket,
-    mesh: &Mesh,
-    capacity: Option<ether_sandbox::sandbox::Capacity>,
-) -> Result<(), String> {
-    let rec = NodeRecord {
-        cert: mesh.signed_cert(),
-        addr: mesh.addr(),
-        capacity,
-    };
-    let raw = serde_json::to_vec(&rec).map_err(|e| e.to_string())?;
-    let key = record_key(&mesh.id().to_string());
-    let cond = match referee.get(&key).await.map_err(|e| e.to_string())? {
-        Some((old, _))
-            if serde_json::from_slice::<NodeRecord>(&old).ok().as_ref() == Some(&rec) =>
-        {
-            return Ok(());
-        }
-        Some((_, v)) => Cond::IfMatch(v),
-        None => Cond::IfAbsent,
-    };
-    referee
-        .put(&key, &raw, cond)
-        .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
-/// Makes node `id` a peer from its record, if its certificate checks, and
-/// takes in its capacity.
-async fn find(
-    referee: &Bucket,
-    mesh: &Mesh,
-    board: &ether_run_sandboxes::dispatch::Board,
-    id: ether_mesh::EndpointId,
-) -> bool {
-    // During an update the old process of this node can still lead a space.
-    if id == mesh.id() {
-        return false;
-    }
-    let raw = match referee.get(&record_key(&id.to_string())).await {
-        Ok(Some((raw, _))) => raw,
-        Ok(None) => return false,
-        Err(e) => {
-            eprintln!("node {}: no record: {e}", id.fmt_short());
-            return false;
-        }
-    };
-    let Ok(rec) = serde_json::from_slice::<NodeRecord>(&raw) else {
-        return false;
-    };
-    match mesh.learn(id, &rec.cert, &rec.addr) {
-        Ok(_) => {
-            board.seen(&id.to_string(), rec.capacity);
-            true
-        }
-        Err(e) => {
-            board.seen(&id.to_string(), None);
-            eprintln!("node {}: not taken in: {e}", id.fmt_short());
-            false
-        }
-    }
-}
-
-/// Takes in every node of the records whose certificate checks.
-async fn learn_all(referee: &Bucket, mesh: &Mesh, board: &ether_run_sandboxes::dispatch::Board) {
-    let Ok(keys) = referee.list("nodes/").await else {
-        return;
-    };
-    let me = mesh.id();
-    for key in keys {
-        let Some(id) = key
-            .strip_prefix("nodes/")
-            .and_then(|k| k.strip_suffix(".json"))
-            .and_then(|k| k.parse::<ether_mesh::EndpointId>().ok())
-        else {
-            continue;
-        };
-        if id != me {
-            find(referee, mesh, board, id).await;
-        }
     }
 }
 
@@ -1420,41 +1276,24 @@ impl Inner {
             }
             self.spaces.set_personal(&p.space, may);
             if may {
-                if let Err(e) = self.lease(p.space.clone()).await {
+                if let Err(e) = self.leases.lease(p.space.clone()).await {
                     eprintln!("{}: lease failed: {e}", p.space);
                 }
             } else if ether_core::spaces::is_personal(&p.space) {
                 // The opt-in is about personal spaces only. A space of the
                 // node's config stays: the next request would join it again,
                 // and the node would leave it again, without end.
-                self.leave(&p.space).await;
+                self.leases.leave(&p.space).await;
             }
         }
         Ok(())
-    }
-
-    /// Leaves the lease of `space`, if this node takes part in it: ships the
-    /// last writes, releases the lease if it leads, and stops serving the
-    /// space here.
-    async fn leave(&self, space: &str) {
-        let tx = self.leave.lock().expect("lock").remove(space);
-        let Some(tx) = tx else {
-            return;
-        };
-        let (done, wait) = oneshot::channel();
-        if tx.send(done).is_ok() {
-            let _ = wait.await;
-        }
-        self.retire.lock().expect("lock").remove(space);
-        self.leased.lock().expect("lock").remove(space);
-        self.spaces.forget(space);
     }
 
     /// One turn of [`ether_keys::store_key::settle`]. A node that cannot open the
     /// stores leaves every lease, so that a node with the key leads; it
     /// joins those of its config again when it has the key.
     async fn settle_store_key(self: &Arc<Self>, want: Option<bool>, own: &[String]) {
-        let referee = self.referee.lock().expect("lock").clone();
+        let referee = self.leases.referee();
         let old_nodes = async {
             learn_all(&referee, &self.mesh, &self.app.sandboxes.slots.board).await;
             let answers = self.mesh.ping_peers(ether_mesh::PEER_PING_LIMIT).await;
@@ -1496,107 +1335,21 @@ impl Inner {
                 if was.as_ref() != Some(&why) {
                     eprintln!("this node leads no space: {why}");
                 }
-                let leased = self.leased.lock().expect("lock").clone();
+                let leased = self.leases.leased();
                 for space in leased {
-                    self.leave(&space).await;
+                    self.leases.leave(&space).await;
                 }
             }
             None if was.is_some() => {
                 println!("this node has the key of the store now");
                 for space in std::iter::once(DEPLOYMENT).chain(own.iter().map(String::as_str)) {
-                    if let Err(e) = self.lease(space.to_string()).await {
+                    if let Err(e) = self.leases.lease(space.to_string()).await {
                         eprintln!("{space}: lease failed: {e}");
                     }
                 }
             }
             None => {}
         }
-    }
-
-    /// Joins the lease of `space`, once. The first turn runs before this
-    /// returns, for every caller: a call that comes while another one joins
-    /// waits for that first turn. If the first turn fails, the space is not
-    /// joined, and the next call tries again.
-    ///
-    /// A node that cannot open the stores joins none: it forwards to the
-    /// node that leads the space.
-    async fn lease(self: &Arc<Self>, space: String) -> Result<(), Error> {
-        if self.spaces.locked().is_some() {
-            return Ok(());
-        }
-        let gate = self
-            .joining
-            .lock()
-            .expect("lock")
-            .entry(space.clone())
-            .or_default()
-            .clone();
-        let _joining = gate.lock().await;
-        if !self.leased.lock().expect("lock").insert(space.clone()) {
-            return Ok(());
-        }
-        let joined = self.join_lease(space.clone()).await;
-        if joined.is_err() {
-            self.leased.lock().expect("lock").remove(&space);
-        }
-        joined
-    }
-
-    async fn join_lease(self: &Arc<Self>, space: String) -> Result<(), Error> {
-        let store = self.referee.lock().expect("lock").clone();
-        let ecfg = self.elector.clone();
-        // After a referee error, the next turn waits at least this long,
-        // so a turn that is due at once does not spin.
-        let after_error = ecfg.ttl / 10;
-        let key = format!("spaces/{space}/lease");
-        let id = self.mesh.id().to_string();
-        let mut elector =
-            Elector::new(store, SystemClock::new(), &key, &id, ecfg).with_elder(self.elder.clone());
-        let first = elector.tick().await?;
-        let (retire_tx, retire) = mpsc::unbounded_channel::<Retire>();
-        self.retire
-            .lock()
-            .expect("lock")
-            .insert(space.clone(), retire_tx);
-        let (leave_tx, leave) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
-        self.leave
-            .lock()
-            .expect("lock")
-            .insert(space.clone(), leave_tx);
-        let control = LeaseControl {
-            retire,
-            leave,
-            stopped: self.stopped.clone(),
-            after_error,
-        };
-        // The first turn ends when its role is in: a new leader has opened
-        // the space. The lease renews in the meantime.
-        let (joined_tx, joined) = oneshot::channel();
-        // The check and the start are one step under the lock, so a stop
-        // either gets this task or prevents it.
-        let late = {
-            let mut leases = self.leases.lock().expect("lock");
-            if leases.closed {
-                Some(elector)
-            } else {
-                leases.tasks.push(tokio::spawn(run_lease(
-                    elector,
-                    space,
-                    self.spaces.clone(),
-                    first,
-                    joined_tx,
-                    control,
-                )));
-                None
-            }
-        };
-        if let Some(mut elector) = late {
-            // The node stops: give the lease back. Nothing opened the space.
-            elector.release().await?;
-            return Ok(());
-        }
-        let _ = joined.await;
-        Ok(())
     }
 
     /// Moves the store (the bucket and the referee) to `job.to`. See
@@ -1675,31 +1428,9 @@ impl Inner {
                 ));
             }
         }
-        let referee = self.referee.lock().expect("lock").clone();
+        let referee = self.leases.referee();
         let me = self.mesh.id().to_string();
-        // Wait for the joins under way (a new person's space): a space is in
-        // `leased` only while its join gate is held or after its first turn,
-        // so after taking each gate every leased space has its role. The
-        // gates stay held until the move is over, so these spaces do not
-        // join again on the old store meanwhile.
-        let mut joins = BTreeMap::new();
-        let leased: Vec<String> = loop {
-            let leased = self.leased.lock().expect("lock").clone();
-            let gates: Vec<_> = {
-                let joining = self.joining.lock().expect("lock");
-                leased
-                    .iter()
-                    .filter(|s| !joins.contains_key(*s))
-                    .filter_map(|s| Some((s.clone(), joining.get(s)?.clone())))
-                    .collect()
-            };
-            if gates.is_empty() {
-                break leased.into_iter().collect();
-            }
-            for (space, gate) in gates {
-                joins.insert(space, gate.lock_owned().await);
-            }
-        };
+        let (joins, leased) = self.leases.hold_joins().await;
         let roles = self.spaces.roles.lock().expect("lock").clone();
         for space in &leased {
             if !matches!(roles.get(space), Some(Role::Leader { .. })) {
@@ -1780,20 +1511,7 @@ impl Inner {
         };
         step("retiring the old leases");
         let to = job.to.public();
-        let retire: Vec<_> = std::mem::take(&mut *self.retire.lock().expect("lock"))
-            .into_iter()
-            .collect();
-        for (space, tx) in retire {
-            let (reply, answer) = oneshot::channel();
-            if tx.send((to.clone(), reply)).is_err() {
-                continue;
-            }
-            match answer.await {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => warn(format!("{space}: retire the old lease: {e}")),
-                Err(_) => warn(format!("{space}: the old lease task ended")),
-            }
-        }
+        self.leases.retire(&to, warn).await;
         // The leases that no task of this node held (released ones).
         for (key, _) in lease_keys {
             if let Err(e) = retire_record(&referee, &key, &to).await {
@@ -1802,16 +1520,13 @@ impl Inner {
         }
 
         step("starting on the new store");
-        *self.referee.lock().expect("lock") = new.clone();
-        self.spaces.switch_bucket(new);
-        self.leased.lock().expect("lock").clear();
-        drop(joins);
+        self.leases.switch(new, joins);
         self.app
             .operations
             .storage
             .set_locations(job.to.clone(), job.to.clone());
         for space in leased {
-            if let Err(e) = self.lease(space.clone()).await {
+            if let Err(e) = self.leases.lease(space.clone()).await {
                 warn(format!("{space}: lease on the new store: {e}"));
             }
         }
@@ -1917,228 +1632,6 @@ impl Inner {
     }
 }
 
-/// A request to retire a lease: the new location, and the answer.
-type Retire = (String, oneshot::Sender<Result<(), String>>);
-
-/// What a lease turn acts on: [`Spaces`] on a node; a test puts in its own.
-pub(crate) trait LeaseHost: Send + Sync + 'static {
-    /// Takes in a new role. A new leader opens the space here: a restore
-    /// from the bucket, and file work that can take seconds on a slow disk.
-    fn set_role(&self, space: &str, role: Role) -> impl Future<Output = ()> + Send;
-    fn leads(&self, space: &str) -> bool;
-    /// Ships the last writes of the led spaces.
-    fn ship_all(&self) -> impl Future<Output = ()> + Send;
-    /// Stops serving the space here.
-    fn forget(&self, space: &str);
-}
-
-impl LeaseHost for Spaces {
-    fn set_role(&self, space: &str, role: Role) -> impl Future<Output = ()> + Send {
-        Spaces::set_role(self, space, role)
-    }
-
-    fn leads(&self, space: &str) -> bool {
-        Spaces::leads(self, space)
-    }
-
-    fn ship_all(&self) -> impl Future<Output = ()> + Send {
-        Spaces::ship_all(self, false)
-    }
-
-    fn forget(&self, space: &str) {
-        Spaces::forget(self, space)
-    }
-}
-
-/// What ends or slows the lease task of a space, besides its own turns.
-pub(crate) struct LeaseControl {
-    /// The store moved: retire the lease for good.
-    retire: mpsc::UnboundedReceiver<Retire>,
-    /// This node may no longer hold the space: release the lease.
-    leave: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
-    stopped: watch::Receiver<bool>,
-    /// After a referee error, the next turn waits at least this long, so a
-    /// turn that is due at once does not spin.
-    after_error: Duration,
-}
-
-/// Takes in `role` on a thread of the blocking pool: the open of a space
-/// is file and SQLite work that blocks its thread, and on a runtime worker
-/// it would hold up the renewals of every other lease of the node.
-fn apply_role<H: LeaseHost>(host: &Arc<H>, space: &str, role: Role) -> JoinHandle<()> {
-    let (host, space) = (host.clone(), space.to_string());
-    let rt = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || rt.block_on(host.set_role(&space, role)))
-}
-
-/// The lease task of `space`, after its first turn (`first`). A leader
-/// renews at a third of the lease and a follower reads the record each
-/// second, also while a role is still going in: the open of a space that
-/// takes longer than the lease must not cost the lease. `joined` hears when
-/// the first role is in. Roles go in one at a time, in order; a role that
-/// comes while one goes in waits, and only the latest one goes in next.
-pub(crate) async fn run_lease<S, C, H>(
-    mut elector: Elector<S, C>,
-    space: String,
-    host: Arc<H>,
-    first: Role,
-    joined: oneshot::Sender<()>,
-    mut control: LeaseControl,
-) where
-    S: ObjectStore,
-    C: ether_lease::Clock,
-    H: LeaseHost,
-{
-    let mut told = elector.moved_to().is_some();
-    if let Some(to) = elector.moved_to() {
-        eprintln!("{space}: {}", moved_note(to));
-    }
-    let mut joined = Some(joined);
-    // The role that went in last or goes in now, and the one that waits.
-    let mut applied = first.clone();
-    let mut applying = Some(apply_role(&host, &space, first));
-    let mut next: Option<Role> = None;
-    let mut failed = false;
-    loop {
-        // A leader renews at a third of the lease; a follower reads the
-        // record each second and at the moment it can run out.
-        let mut wait = elector.next_tick();
-        if failed {
-            wait = wait.max(control.after_error);
-        }
-        tokio::select! {
-            _ = async { applying.as_mut().expect("a role goes in").await }, if applying.is_some() => {
-                applying = None;
-                if let Some(tx) = joined.take() {
-                    let _ = tx.send(());
-                }
-                if let Some(role) = next.take() {
-                    applied = role.clone();
-                    applying = Some(apply_role(&host, &space, role));
-                }
-            }
-            _ = tokio::time::sleep(wait) => {
-                let was = elector.role();
-                failed = false;
-                match elector.tick().await {
-                    Ok(role) => {
-                        if let (Role::Leader { epoch }, Role::Follower { .. }, Some(why)) =
-                            (&role, &was, elector.took())
-                        {
-                            println!("space {space}: lease taken, epoch {epoch}: {why}");
-                        }
-                        if applying.is_some() {
-                            next = (role != applied).then_some(role);
-                        } else if role != applied || matches!(role, Role::Leader { .. }) {
-                            // A leader's role goes in again at each renewal:
-                            // a space that a failed restore or a fenced ship
-                            // dropped opens again.
-                            applied = role.clone();
-                            applying = Some(apply_role(&host, &space, role));
-                        }
-                    }
-                    Err(e) => {
-                        failed = true;
-                        eprintln!("{space}: referee error: {e}");
-                    }
-                }
-                if let (Some(to), false) = (elector.moved_to(), told) {
-                    eprintln!("{space}: {}", moved_note(to));
-                    told = true;
-                }
-            }
-            Some((to, reply)) = control.retire.recv() => {
-                // The store moved: end this lease for good. The move has
-                // shipped everything already.
-                if let Some(h) = applying.take() {
-                    let _ = h.await;
-                }
-                let _ = reply.send(elector.retire(&to).await.map_err(|e| e.to_string()));
-                return;
-            }
-            Some(done) = control.leave.recv() => {
-                // This node may no longer hold the space: ship the last
-                // writes and give the lease up, so a node that may hold it
-                // takes it. An open that is under way ends first, so it does
-                // not serve the space again after this.
-                if let Some(h) = applying.take() {
-                    let _ = h.await;
-                }
-                if host.leads(&space) {
-                    host.ship_all().await;
-                }
-                host.forget(&space);
-                if let Err(e) = elector.release().await {
-                    eprintln!("{space}: release failed: {e}");
-                }
-                let _ = done.send(());
-                return;
-            }
-            _ = control.stopped.changed() => {
-                // Ship the last writes before another node takes over.
-                host.ship_all().await;
-                if let Err(e) = elector.release().await {
-                    eprintln!("{space}: release failed: {e}");
-                }
-                // An open that is under way claims the manifest: it ends
-                // before the stop does, so nothing writes to the store
-                // after it. The lease is free already.
-                if let Some(h) = applying.take() {
-                    let _ = h.await;
-                }
-                return;
-            }
-        }
-    }
-}
-
-fn moved_note(to: &str) -> String {
-    format!(
-        "the store moved to {to}: this node stays a follower here; set it up with `ether setup --referee {to}` (and its credential)"
-    )
-}
-
-/// The lease records at a referee, by key.
-async fn lease_keys(referee: &Bucket) -> Result<Vec<(String, LeaseRecord)>, String> {
-    let mut out = Vec::new();
-    let keys = referee.list("spaces/").await.map_err(|e| e.to_string())?;
-    for k in keys.into_iter().filter(|k| k.ends_with("/lease")) {
-        if let Some((raw, _)) = referee.get(&k).await.map_err(|e| e.to_string())?
-            && let Ok(rec) = serde_json::from_slice::<LeaseRecord>(&raw)
-        {
-            out.push((k, rec));
-        }
-    }
-    Ok(out)
-}
-
-/// The leader of `space` by its lease record: its holder, unless the lease
-/// was released or moved. For a node that does not take part in the lease.
-async fn observe_leader(referee: &Bucket, space: &str) -> Option<String> {
-    let (raw, _) = referee.get(&format!("spaces/{space}/lease")).await.ok()??;
-    let rec: LeaseRecord = serde_json::from_slice(&raw).ok()?;
-    (!rec.released && rec.moved.is_none()).then_some(rec.holder)
-}
-
-/// Marks a lease record moved, if it is not yet, with a conditional write.
-async fn retire_record(referee: &Bucket, key: &str, to: &str) -> Result<(), String> {
-    let Some((raw, v)) = referee.get(key).await.map_err(|e| e.to_string())? else {
-        return Ok(());
-    };
-    let mut rec: LeaseRecord = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-    if rec.moved.is_some() {
-        return Ok(());
-    }
-    rec.moved = Some(to.to_string());
-    rec.beat += 1;
-    let data = serde_json::to_vec(&rec).map_err(|e| e.to_string())?;
-    referee
-        .put(key, &data, Cond::IfMatch(v))
-        .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
 fn serve(
     socket: &str,
     token: String,
@@ -2196,7 +1689,7 @@ fn uses_federation(cfg: &NodeConfig) -> bool {
 mod tests {
     use super::*;
     use ether_install::folder::SERVICE_STOP_TIMEOUT;
-    use ether_lease::{Clock, FOLLOW_POLL, MemStore};
+    use ether_lease::{Clock, Elector, FOLLOW_POLL, LeaseRecord, MemStore};
 
     /// A clock on tokio's time, so that the paused test clock moves it.
     #[derive(Clone)]
@@ -2312,148 +1805,6 @@ mod tests {
         assert!(slowest > fastest, "{fastest:?} to {slowest:?}");
     }
 
-    /// A referee in memory that tells each write (each renewal).
-    #[derive(Clone)]
-    struct Counted {
-        inner: MemStore,
-        puts: Arc<watch::Sender<u64>>,
-    }
-
-    impl ObjectStore for Counted {
-        async fn get(
-            &self,
-            key: &str,
-        ) -> Result<Option<(Vec<u8>, ether_lease::Version)>, ether_lease::StoreError> {
-            self.inner.get(key).await
-        }
-
-        async fn put(
-            &self,
-            key: &str,
-            data: &[u8],
-            cond: Cond,
-        ) -> Result<ether_lease::Version, ether_lease::StoreError> {
-            let v = self.inner.put(key, data, cond).await?;
-            self.puts.send_modify(|n| *n += 1);
-            Ok(v)
-        }
-
-        async fn list(&self, prefix: &str) -> Result<Vec<String>, ether_lease::StoreError> {
-            self.inner.list(prefix).await
-        }
-    }
-
-    /// A host whose first open of a space blocks its thread until the test
-    /// lets it go, as a restore on a slow disk does.
-    struct StuckOpen {
-        release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-        roles: Mutex<Vec<Role>>,
-    }
-
-    impl LeaseHost for StuckOpen {
-        async fn set_role(&self, _space: &str, role: Role) {
-            if matches!(role, Role::Leader { .. }) {
-                let stuck = self.release.lock().unwrap().take();
-                if let Some(rx) = stuck {
-                    let _ = rx.recv();
-                }
-            }
-            self.roles.lock().unwrap().push(role);
-        }
-
-        fn leads(&self, _space: &str) -> bool {
-            false
-        }
-
-        async fn ship_all(&self) {}
-
-        fn forget(&self, _space: &str) {}
-    }
-
-    /// The open of a space that takes longer than the lease does not cost
-    /// the lease: while the open blocks its thread, the leader goes on
-    /// renewing, and the first turn ends once the open is done. Before,
-    /// the lease task waited for the open inside its turn, so an open
-    /// longer than the lease (13 to 22 s on a slow CI runner, with the
-    /// 10 s default) lost the lead, and the write that waited for its ship
-    /// failed with "this node lost the lead".
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_open_longer_than_the_lease_keeps_the_lease() {
-        let ecfg = ElectorConfig {
-            ttl: Duration::from_secs(3),
-            grace: Duration::from_millis(600),
-        };
-        let referee = Counted {
-            inner: MemStore::new(),
-            puts: Arc::new(watch::Sender::new(0)),
-        };
-        let mut puts = referee.puts.subscribe();
-        let key = "spaces/s/lease";
-        let mut elector = Elector::new(referee.clone(), SystemClock::new(), key, "a", ecfg.clone());
-        let first = elector.tick().await.unwrap();
-        assert_eq!(first, Role::Leader { epoch: 1 });
-
-        let (release, stuck) = std::sync::mpsc::channel();
-        let host = Arc::new(StuckOpen {
-            release: Mutex::new(Some(stuck)),
-            roles: Mutex::new(Vec::new()),
-        });
-        let (_retire_tx, retire) = mpsc::unbounded_channel();
-        let (_leave_tx, leave) = mpsc::unbounded_channel();
-        let (stop, stopped) = watch::channel(false);
-        let control = LeaseControl {
-            retire,
-            leave,
-            stopped,
-            after_error: ecfg.ttl / 10,
-        };
-        let (joined_tx, mut joined) = oneshot::channel();
-        let task = tokio::spawn(run_lease(
-            elector,
-            "s".to_string(),
-            host.clone(),
-            first,
-            joined_tx,
-            control,
-        ));
-
-        // Four renewals after the first write: the open has blocked for
-        // longer than the lease by then. The bound only ends a failed run.
-        // (The guard of `wait_for` is dropped at once: it would hold up the
-        // next renewal.)
-        let renewed = tokio::time::timeout(ecfg.ttl * 4, puts.wait_for(|n| *n >= 5))
-            .await
-            .is_ok_and(|r| r.is_ok());
-        assert!(
-            renewed,
-            "the lease did not renew while the open was under way"
-        );
-        assert!(
-            matches!(joined.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
-            "the first turn ends only when the open is done"
-        );
-        let (raw, _) = referee.get(key).await.unwrap().unwrap();
-        let record: LeaseRecord = serde_json::from_slice(&raw).unwrap();
-        assert_eq!((record.holder.as_str(), record.epoch), ("a", 1));
-        assert!(record.beat >= 4, "{record:?}");
-
-        release.send(()).unwrap();
-        joined.await.unwrap();
-        assert!(
-            host.roles
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|r| *r == Role::Leader { epoch: 1 }),
-            "the lease was never lost"
-        );
-        stop.send(true).unwrap();
-        task.await.unwrap();
-        let (raw, _) = referee.get(key).await.unwrap().unwrap();
-        let record: LeaseRecord = serde_json::from_slice(&raw).unwrap();
-        assert!(record.released && record.epoch == 1, "{record:?}");
-    }
-
     /// A node that stopped (or was aborted) writes nothing to the led
     /// stores any more, also when a join of a lease ends after that. The
     /// lease task of such a join found the node stopped, and shipped the
@@ -2491,8 +1842,8 @@ mod tests {
             led.lock().await.write(a_write(1)).unwrap();
             let before = led.lock().await.shipped_seq();
 
-            inner.lease("late".into()).await.unwrap();
-            let late = std::mem::take(&mut inner.leases.lock().unwrap().tasks);
+            inner.leases.lease("late".into()).await.unwrap();
+            let late = inner.leases.close();
             let started = late.len();
             for t in late {
                 t.await.unwrap();
@@ -2500,7 +1851,7 @@ mod tests {
             assert_eq!(led.lock().await.shipped_seq(), before, "abort: {abort}");
             assert_eq!(started, 0, "abort: {abort}");
             // The late lease is free for the next node.
-            let bucket = inner.referee.lock().unwrap().clone();
+            let bucket = inner.leases.referee();
             let (raw, _) = bucket.get("spaces/late/lease").await.unwrap().unwrap();
             let record: LeaseRecord = serde_json::from_slice(&raw).unwrap();
             assert!(record.released, "{record:?}");
@@ -2534,45 +1885,5 @@ mod tests {
         assert_eq!(at("0.0.0.0:8080"), "http://localhost:8080");
         assert_eq!(at("[::]:9000"), "http://localhost:9000");
         assert_eq!(at("192.168.1.20:4747"), "http://192.168.1.20:4747");
-    }
-
-    #[test]
-    fn a_node_record_without_capacity_still_reads() {
-        let owner = ether_trust::OwnerKey::generate();
-        let cert = owner.certify(&ether_trust::CertBody::new(
-            "dep",
-            "node",
-            "a node",
-            ether_trust::Spaces::All,
-            0,
-        ));
-        // The ed25519 base point: a valid public key.
-        let mut key = [0x66u8; 32];
-        key[0] = 0x58;
-        let id = ether_mesh::EndpointId::from_bytes(&key).expect("a key");
-        let rec = NodeRecord {
-            cert,
-            addr: ether_mesh::EndpointAddr::new(id),
-            capacity: None,
-        };
-        let old = serde_json::to_value(&rec).expect("json");
-        assert!(old.get("capacity").is_none(), "no field when unknown");
-        let back: NodeRecord = serde_json::from_value(old.clone()).expect("an old record reads");
-        assert!(back.capacity.is_none());
-
-        let mut with = old;
-        with["capacity"] = serde_json::json!({
-            "slots": 4, "free": 3, "kinds": ["docker"], "images": ["img"],
-            "labels": ["gpu"], "repos": []
-        });
-        // "docker": the record of a node with an older version.
-        let back: NodeRecord = serde_json::from_value(with).expect("a new record reads");
-        let c = back.capacity.expect("capacity");
-        assert_eq!((c.slots, c.free), (4, 3));
-        assert_eq!(
-            c.kinds,
-            vec![ether_sandbox::harness::SandboxKind::Microsandbox]
-        );
-        assert_eq!(c.labels, vec!["gpu".to_string()]);
     }
 }

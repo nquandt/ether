@@ -10,7 +10,6 @@ pub mod first_start;
 pub mod forward;
 pub mod gateway;
 pub mod get;
-pub mod handover;
 pub mod local;
 pub mod local_sessions;
 pub mod logo;

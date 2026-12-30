@@ -1025,6 +1025,7 @@ dependencies = [
  "ether-bucket",
  "ether-checkpoints",
  "ether-client",
+ "ether-cluster",
  "ether-config",
  "ether-connections",
  "ether-core",
@@ -1215,6 +1216,25 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "time",
+ "tokio",
+]
+
+[[package]]
+name = "ether-cluster"
+version = "0.1.37"
+dependencies = [
+ "axum",
+ "ether-bucket",
+ "ether-core",
+ "ether-data",
+ "ether-lease",
+ "ether-mesh",
+ "ether-run-sandboxes",
+ "ether-sandbox",
+ "ether-trust",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
 ]
 

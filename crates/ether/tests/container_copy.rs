@@ -38,7 +38,7 @@ async fn a_new_copy_waits_for_the_old_one_with_a_released_lease() {
 
     // The old copy runs, and another node just released its lease.
     let referee = FolderStore::new(store).unwrap();
-    let copies = ether::handover::copies_key(&id);
+    let copies = ether_cluster::handover::copies_key(&id);
     let old = json!({"instance": "the-old-copy", "started": 1});
     let raw = serde_json::to_vec(&json!([old])).unwrap();
     referee.put(&copies, &raw, Cond::IfAbsent).await.unwrap();

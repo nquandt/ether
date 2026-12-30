@@ -58,8 +58,8 @@ pub fn service(app: Arc<App>, egress: Option<Arc<ether_egress::NodeEgress>>) -> 
             ether_egress::middleware,
         ))
         .layer(axum::middleware::from_fn_with_state(
-            app.clone(),
-            crate::handover::layer,
+            app.traffic.clone(),
+            ether_cluster::handover::layer,
         ))
         .with_state(app)
 }

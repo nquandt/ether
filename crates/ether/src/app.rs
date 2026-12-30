@@ -81,7 +81,7 @@ pub struct App {
     /// sandbox that outlived its gateway connects here.
     pub wake_runs: Arc<tokio::sync::Notify>,
     /// Whether the traffic is here, for a new copy of a container.
-    pub traffic: crate::handover::Traffic,
+    pub traffic: Arc<ether_cluster::handover::Traffic>,
     /// The connections of the runners in the sandboxes (see [`ether_runner_link`]).
     pub runner_link: Arc<ether_runner_link::RunnerLink>,
     /// The runs of this node (see [`ether_run`]).
