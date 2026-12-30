@@ -1593,11 +1593,17 @@ mod tests {
     fn a_kept_print_is_of_the_change_itself() {
         let at = |blob: &str, line: u32, text: &str| {
             kept_print(&format!(
-                "diff --git a/x b/x\nindex {blob}..2 100644\n--- a/x\n+++ b/x\nApp -{line} +{line} App\n-a\n+{text}\n"
+                "diff --git a/x b/x\nindex {blob}..2 100644\n--- a/x\n+++ b/x\n@@ -{line} +{line} @@\n-a\n+{text}\n"
             ))
         };
         assert_eq!(at("1", 3, "b"), at("7", 9, "b"));
         assert_ne!(at("1", 3, "b"), at("1", 3, "c"));
+        // Threads store the print: with another form of it, each kept change
+        // looks like a new one, and Ether pushes it. The bytes are escapes, so
+        // no replacement in these files can change both the text and the code.
+        let stored = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n\x40\x40 -3 +3 \x40\x40 fn main() {\n-a\n+b\n";
+        let print = "6e1c79f639c005647aa1cba0ed0ec9e87b9cffdf85e78a24aef4d25925181bc7";
+        assert_eq!(kept_print(stored), print);
     }
 
     /// The stdio path's tools are the ones of the runner path, in words too:

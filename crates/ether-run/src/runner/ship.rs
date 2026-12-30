@@ -8,7 +8,7 @@ pub(super) fn kept_print(diff: &str) -> String {
     use sha2::Digest as _;
     let mut h = sha2::Sha256::new();
     for l in diff.lines() {
-        if !l.starts_with("index ") && !l.starts_with("App ") {
+        if !l.starts_with("index ") && !l.starts_with("@@ ") {
             h.update(l);
             h.update("\n");
         }
