@@ -7,7 +7,7 @@ Ether is one Rust binary (`crates/`), a web app (`web/`) and the runner that wor
 - **Rust:** the version in `rust-toolchain.toml`.
 - **Node:** 22. The sandbox image has it.
 - **Packages:** `npm ci` in `web/` and in `runner/`.
-- **No Docker in a sandbox.** The tests that need it stay off there and run in CI.
+- **Docker:** Agents can use Docker from microsandbox sandboxes, unless the project turns it off; Azure sandboxes do not have Docker yet. CI explicitly selects `services::an_agent_uses_docker_in_a_real_sandbox` with `--ignored --exact` in `.github/workflows/sandbox-image.yml`; `.github/workflows/ci.yml` starts Azurite with Docker for the bucket contract test and the `storage::` group when selected.
 
 ## Checks
 
