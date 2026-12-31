@@ -946,29 +946,28 @@ async fn preset_registry_keeps_its_bearer_but_owner_added_host_does_not() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_private_feed_closed_to_this_run_does_not_fall_through_to_a_preset() {
+async fn a_private_feed_outside_its_path_falls_back_to_public_preset() {
     let tmp = TempDir::new().unwrap();
     let node = start(&tmp).await;
     let (base, calls) = fake_feed().await;
+    let feed = PrivateFeed {
+        id: "private-preset-overlap".into(),
+        name: "Private npm".into(),
+        host: "registry.npmjs.org".into(),
+        path: Some("/@acme/".into()),
+        auth: FeedAuth::Bearer,
+        user: None,
+        ca: None,
+        everywhere: true,
+        projects: vec![],
+        created: T0,
+    };
     node.app()
-        .spaces
-        .put(
-            "deployment",
-            &PrivateFeed {
-                id: "private-preset-overlap".into(),
-                name: "Private npm".into(),
-                host: "registry.npmjs.org".into(),
-                path: None,
-                auth: FeedAuth::None,
-                user: None,
-                ca: None,
-                everywhere: false,
-                projects: vec![],
-                created: T0,
-            },
-        )
+        .set_secret(&feed.id, "private-feed-credential")
         .await
         .unwrap();
+    node.app().spaces.put("deployment", &feed).await.unwrap();
+
     let private_config = EgressConfig::local();
     let private = ether_feeds::PrivateFeeds::with_public_hosts(
         node.app().core.clone(),
@@ -986,16 +985,19 @@ async fn a_private_feed_closed_to_this_run_does_not_fall_through_to_a_preset() {
         path: None,
         upstream: Some(base),
     });
-    let gateway = NodeEgress::new(
-        Parts {
-            git: node.app().git_gateway.clone(),
-            packages: ether_feeds::SandboxFeeds::new(private, vec![], GitHosts::default()),
-            filters: Filters::default(),
-            vault: Arc::new(|| Ok(None)),
-        },
-        "dep-1",
-        cfg,
-    );
+    let make_gateway = |private| {
+        NodeEgress::new(
+            Parts {
+                git: node.app().git_gateway.clone(),
+                packages: ether_feeds::SandboxFeeds::new(private, vec![], GitHosts::default()),
+                filters: Filters::default(),
+                vault: Arc::new(|| Ok(None)),
+            },
+            "dep-1",
+            cfg.clone(),
+        )
+    };
+    let gateway = make_gateway(private);
     let (token, run, sandbox) = (
         "egress-private-preset-token",
         "run-private-preset",
@@ -1009,23 +1011,37 @@ async fn a_private_feed_closed_to_this_run_does_not_fall_through_to_a_preset() {
     open_run(&node, token, run, &none);
     let key = egress_gw::new_key();
     assert!(run_tokens::bind_egress(token, &key, sandbox));
-    let response = gateway
-        .serve_ruled(
-            RuledCall {
-                sandbox: sandbox.into(),
-                key: Some(Secret::new(key)),
-                host: "registry.npmjs.org".into(),
-                plain: false,
-            },
-            Request::builder()
-                .method("GET")
-                .uri("/v2/")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await;
+    let call = || {
+        Request::builder()
+            .method("GET")
+            .uri("/v2/")
+            .body(axum::body::Body::empty())
+            .unwrap()
+    };
+    let ruled = || RuledCall {
+        sandbox: sandbox.into(),
+        key: Some(Secret::new(key.clone())),
+        host: "registry.npmjs.org".into(),
+        plain: false,
+    };
+    let response = gateway.serve_ruled(ruled(), call()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        [("GET /v2/".into(), String::new())]
+    );
+
+    let mut disabled = EgressConfig::local();
+    disabled.packages = "none".into();
+    let private = ether_feeds::PrivateFeeds::with_public_hosts(
+        node.app().core.clone(),
+        node.app().gate.clone(),
+        BTreeMap::new(),
+        (&disabled).into(),
+    );
+    let response = make_gateway(private).serve_ruled(ruled(), call()).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(calls.lock().unwrap().len(), 1);
     run_tokens::finish(token).await;
 }
 

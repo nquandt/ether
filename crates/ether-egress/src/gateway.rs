@@ -676,8 +676,8 @@ impl NodeEgress {
                 let resp = o.read(reader.as_ref(), &public, req).await;
                 return self.filters.response(&ctx, resp);
             }
-            (Found::Closed, _) => return crate::closed(&call.host),
-            (Found::None, Some(k)) => k,
+            (_, Some(k)) => k,
+            (Found::Closed, None) => return crate::closed(&call.host),
             (Found::None, None) => {
                 let why = if closed_on_page {
                     format!(

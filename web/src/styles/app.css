@@ -512,6 +512,29 @@ body {
   gap: 8px;
   flex-wrap: wrap;
 }
+.o .network-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.o .network-row-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.o .network-row-copy code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.o .network-row-copy small {
+  display: block;
+}
+.o .network-row-action {
+  flex: 0 0 auto;
+}
 .o .check {
   display: flex;
   align-items: center;

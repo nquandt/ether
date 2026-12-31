@@ -28,17 +28,17 @@ export function NetworkAccessPage() {
             <p className="s-note">The settings of this deployment set these hosts.</p>
           )}
           {settings.data?.presets.map((preset) => (
-            <div className="acts" key={preset.preset}>
-              <div>
+            <div className="network-row" key={preset.preset}>
+              <div className="network-row-copy">
                 <b>{preset.preset}</b>
-                <small className="s-note" style={{ display: 'block' }}>
+                <small className="s-note">
                   {preset.hosts.map((name) => <code key={name}>{name} </code>)}
                 </small>
                 {preset.changed_by_name && (
-                  <small className="s-note" style={{ display: 'block' }}>Changed by {preset.changed_by_name}</small>
+                  <small className="s-note">Changed by {preset.changed_by_name}</small>
                 )}
               </div>
-              <label className="switch">
+              <label className="switch network-row-action">
                 <input
                   type="checkbox"
                   aria-label={`${preset.preset} package preset`}
@@ -70,9 +70,9 @@ export function NetworkAccessPage() {
           </div>
         </Card>
       )}
-      <Card title="Hosts added here">
-        <div className="form">
-          {!settings.data?.locked && (
+      {!settings.data?.locked && (
+        <Card title="Hosts added here">
+          <div className="form">
             <form
               className="acts"
               onSubmit={(e) => {
@@ -92,20 +92,24 @@ export function NetworkAccessPage() {
               </Field>
               <button className="f-btn pri" disabled={add.blocked || !host.trim()}>Add host</button>
             </form>
-          )}
-          {openEntries.map((entry) => (
-            <div className="acts" key={entry.id}>
-              <code>{entry.host}</code>
-              {!configured.has(entry.host.toLowerCase()) && (
-                <button className="f-btn danger" disabled={close.blocked} onClick={() => close.mutate(entry.id)}>
-                  Close
-                </button>
-              )}
-            </div>
-          ))}
-          <ErrorLine error={add.error ?? close.error} />
-        </div>
-      </Card>
+            {openEntries.map((entry) => (
+              <div className="network-row" key={entry.id}>
+                <code className="network-row-copy">{entry.host}</code>
+                {!configured.has(entry.host.toLowerCase()) && (
+                  <button
+                    className="f-btn danger network-row-action"
+                    disabled={close.blocked}
+                    onClick={() => close.mutate(entry.id)}
+                  >
+                    Close
+                  </button>
+                )}
+              </div>
+            ))}
+            <ErrorLine error={add.error ?? close.error} />
+          </div>
+        </Card>
+      )}
       {(!!settings.data?.changes.length || !!settings.data?.preset_changes.length) && (
         <Card title="Change history">
           <div className="form">
