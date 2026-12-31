@@ -3898,6 +3898,121 @@
         }
       }
     },
+    "/public-hosts": {
+      "get": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "The public package hosts that new runs may read, and the changes that added them.",
+        "operationId": "list_public_hosts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicHostSettings"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "Adds a public host for the next run. Each row is also its audit record.",
+        "operationId": "add_public_host",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPublicHost"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicHost"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/public-hosts/{id}": {
+      "delete": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "Closes an owner-added host. Configured package hosts cannot be changed here.",
+        "operationId": "close_public_host",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/quick": {
       "get": {
         "tags": [
@@ -10759,6 +10874,19 @@
           }
         }
       },
+      "NewPublicHost": {
+        "type": "object",
+        "description": "One host to add to the public list.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "A single full DNS name, without a scheme, port or path."
+          }
+        }
+      },
       "NewQuickChat": {
         "type": "object",
         "required": [
@@ -12503,6 +12631,127 @@
             "format": "int32",
             "description": "Its time limit; 10 minutes with none.",
             "minimum": 0
+          }
+        }
+      },
+      "PublicHost": {
+        "type": "object",
+        "description": "The current owner-managed state for one public sandbox host.",
+        "required": [
+          "id",
+          "host",
+          "active",
+          "added_by",
+          "added_by_name",
+          "created"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "added_by": {
+            "type": "string",
+            "description": "The person who first allowed the host."
+          },
+          "added_by_name": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "host": {
+            "type": "string",
+            "description": "A single full DNS name; no wildcard, scheme, port or path."
+          },
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "PublicHostAction": {
+        "type": "string",
+        "description": "One append-only audit record for an owner changing a public host.",
+        "enum": [
+          "allowed",
+          "closed"
+        ]
+      },
+      "PublicHostChange": {
+        "type": "object",
+        "required": [
+          "id",
+          "host",
+          "action",
+          "changed_by",
+          "changed_by_name",
+          "created"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/PublicHostAction"
+          },
+          "changed_by": {
+            "type": "string"
+          },
+          "changed_by_name": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "PublicHostSettings": {
+        "type": "object",
+        "description": "The owner-managed public hosts and whether deployment settings lock them.",
+        "required": [
+          "locked",
+          "configured_hosts",
+          "hosts",
+          "entries",
+          "changes"
+        ],
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicHostChange"
+            },
+            "description": "The immutable audit entries for every change."
+          },
+          "configured_hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Hosts from immutable node or container settings."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicHost"
+            },
+            "description": "Owner-managed entries, including closed hosts."
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Effective hosts from the deployment and, if unlocked, Settings."
+          },
+          "locked": {
+            "type": "boolean"
           }
         }
       },

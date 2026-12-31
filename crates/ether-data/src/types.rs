@@ -544,6 +544,39 @@ pub struct PrivateFeed {
 }
 obj!(PrivateFeed, "privatefeed", sort: created);
 
+/// The current owner-managed state for one public sandbox host.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct PublicHost {
+    pub id: String,
+    /// A single full DNS name; no wildcard, scheme, port or path.
+    pub host: String,
+    pub active: bool,
+    /// The person who first allowed the host.
+    pub added_by: String,
+    pub added_by_name: String,
+    pub created: u64,
+}
+obj!(PublicHost, "publichost", sort: created);
+
+/// One append-only audit record for an owner changing a public host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicHostAction {
+    Allowed,
+    Closed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct PublicHostChange {
+    pub id: String,
+    pub host: String,
+    pub action: PublicHostAction,
+    pub changed_by: String,
+    pub changed_by_name: String,
+    pub created: u64,
+}
+obj!(PublicHostChange, "publichostchange", sort: created);
+
 /// A person's sign-in to GitHub with the deployment's GitHub App. One per
 /// person, in the deployment space, so each node can show it. The device
 /// code is not here: it stays on the node that polls GitHub.

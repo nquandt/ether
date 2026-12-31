@@ -1,6 +1,6 @@
 # Private packages
 
-For an owner. Public packages (npm, NuGet, PyPI and others) work with no setting. A package that needs a sign-in works after you connect its feed.
+For an owner. Public packages (npm, NuGet, PyPI and others) work with no setting. An owner may open another public host for package reads in Settings, Sandboxes. A package that needs a sign-in works after you connect its private feed.
 
 ## Connect a feed
 
@@ -19,6 +19,14 @@ A project needs only its normal `.npmrc` or `nuget.config`, with the address of 
 Open the row of the feed. **Change** gives a new token, another name or path, or other projects. A new token works at once, also in runs that work now. To change the host, remove the feed and add it again.
 
 **Remove** closes the feed at once, and Ether forgets the token.
+
+## Open a public package host
+
+For an owner, open **Settings**, **Sandboxes**, and add one full DNS name, such as `packages.example.com`. Ether accepts no wildcard, URL, port, path, Git host or IP address. The host gets no credential; runs may make only `GET` and `HEAD` requests. Its name must resolve to public addresses, not to the node's private network. A request URL can still carry data to that host, so open only hosts you trust.
+
+The host is available to new runs on every node without restarting them. **Close** stops the host from being used by the gateway and records who closed it. The change history records every opening and closing; opening an already-open host makes no extra entry.
+
+Node or container package settings take precedence and are read-only in Settings. A local node with its default `egress.packages: all` starts with all package presets. When a deployment sets a package list or custom feeds, Ether shows that configured list and does not add owner-managed hosts to it. In container mode `ETHER_EGRESS_FEEDS` remains the allow-list; unset means no public package hosts.
 
 ## When it does not work
 

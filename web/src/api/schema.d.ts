@@ -1474,6 +1474,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/public-hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The public package hosts that new runs may read, and the changes that added them. */
+        get: operations["list_public_hosts"];
+        put?: never;
+        /** Adds a public host for the next run. Each row is also its audit record. */
+        post: operations["add_public_host"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/public-hosts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Closes an owner-added host. Configured package hosts cannot be changed here. */
+        delete: operations["close_public_host"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/quick": {
         parameters: {
             query?: never;
@@ -4140,6 +4175,11 @@ export interface components {
              */
             repos?: components["schemas"]["NewRepo"][];
         };
+        /** @description One host to add to the public list. */
+        NewPublicHost: {
+            /** @description A single full DNS name, without a scheme, port or path. */
+            host: string;
+        };
         NewQuickChat: {
             /** @description A model backend; else the person's first one. */
             backend?: string | null;
@@ -4852,6 +4892,44 @@ export interface components {
              * @description Its time limit; 10 minutes with none.
              */
             setup_minutes?: number | null;
+        };
+        /** @description The current owner-managed state for one public sandbox host. */
+        PublicHost: {
+            active: boolean;
+            /** @description The person who first allowed the host. */
+            added_by: string;
+            added_by_name: string;
+            /** Format: int64 */
+            created: number;
+            /** @description A single full DNS name; no wildcard, scheme, port or path. */
+            host: string;
+            id: string;
+        };
+        /**
+         * @description One append-only audit record for an owner changing a public host.
+         * @enum {string}
+         */
+        PublicHostAction: "allowed" | "closed";
+        PublicHostChange: {
+            action: components["schemas"]["PublicHostAction"];
+            changed_by: string;
+            changed_by_name: string;
+            /** Format: int64 */
+            created: number;
+            host: string;
+            id: string;
+        };
+        /** @description The owner-managed public hosts and whether deployment settings lock them. */
+        PublicHostSettings: {
+            /** @description The immutable audit entries for every change. */
+            changes: components["schemas"]["PublicHostChange"][];
+            /** @description Hosts from immutable node or container settings. */
+            configured_hosts: string[];
+            /** @description Owner-managed entries, including closed hosts. */
+            entries: components["schemas"]["PublicHost"][];
+            /** @description Effective hosts from the deployment and, if unlocked, Settings. */
+            hosts: string[];
+            locked: boolean;
         };
         /** @description What this device gets a notification for, besides what needs the person. */
         PushChange: {
@@ -8869,6 +8947,107 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_public_hosts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicHostSettings"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    add_public_host: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewPublicHost"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicHost"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    close_public_host: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::http::{Method, response::Parts};
+use axum::body::Body;
+use axum::http::{Method, Request, response::Parts};
 use ether_core::refusals::{is_refused, keep};
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::{ActsAs, PrivateFeed, Project, Run};
+use ether_data::types::{ActsAs, BackendKind, PrivateFeed, Project, PublicHostChange, Run};
 use ether_egress::testing::{FakeIdentity, PackagesWorld, private_packages_contract};
 use ether_egress::{Reader, closed};
 use ether_feeds::testing::{BASIC, FEED, FILES, FakeAzure, FakeCompany, PUBLIC, TOKEN, tgz};
@@ -17,8 +18,25 @@ use ether_git::ado_feeds::{PKGS, parse};
 use ether_http::{Runs, rule};
 use ether_testkit::{Client, Someone, TestCore, core, gate, person};
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 use crate::{answer, from_sandbox, reason};
+
+fn active_run_token(token: &str) {
+    ether_run_tokens::open(
+        token,
+        ether_run_tokens::Route {
+            kind: BackendKind::Echo,
+            upstream: "http://example.test".into(),
+            secret: None,
+            provider: None,
+            backend: "echo".into(),
+            person: None,
+            azure: None,
+            recall: None,
+        },
+    );
+}
 
 struct World {
     core: TestCore,
@@ -32,9 +50,23 @@ struct World {
 impl World {
     /// Ana is an owner, Ben is a member; the projects are `web` and `api`.
     async fn new(name: &str) -> World {
+        Self::with_lock(name, false).await
+    }
+
+    async fn with_lock(name: &str, locked: bool) -> World {
+        Self::with_hosts(name, locked, vec![]).await
+    }
+
+    async fn with_hosts(name: &str, locked: bool, configured: Vec<String>) -> World {
         let core = core(name).await;
         let up = FakeCompany::start().await;
-        let feeds = PrivateFeeds::new(core.clone(), gate(&core), up.resolve());
+        let feeds = PrivateFeeds::with_public_hosts(
+            core.clone(),
+            gate(&core),
+            up.resolve(),
+            locked,
+            configured,
+        );
         let router = routes().with_state(feeds.clone()).split_for_parts().0;
         let ana = person(&core, "Ana", true).await;
         let ben = person(&core, "Ben", false).await;
@@ -55,6 +87,23 @@ impl World {
             ana,
             ben,
         }
+    }
+
+    async fn no_session(&self, token: &str) -> u16 {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/public-hosts")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"host":"packages.example.com"}"#))
+            .unwrap();
+        self.router
+            .clone()
+            .oneshot(req)
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
     }
 
     async fn send(&self, who: &Someone, method: &str, path: &str, body: Value) -> (u16, Value) {
@@ -218,6 +267,239 @@ async fn an_owner_connects_changes_and_removes_a_feed() {
     assert_eq!(list, json!([]));
     let id = f["id"].as_str().unwrap();
     assert_eq!(w.core.secret(id).await.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_owner_can_add_public_hosts_and_each_add_is_audit_data() {
+    let w = World::new("public-hosts-owner").await;
+    for (method, path) in [
+        ("GET", "/public-hosts"),
+        ("POST", "/public-hosts"),
+        ("DELETE", "/public-hosts/not-a-host"),
+    ] {
+        assert_eq!(
+            w.send(&w.ben, method, path, json!({"host":"packages.example.com"}))
+                .await
+                .0,
+            403
+        );
+    }
+    let before = w.ok("GET", "/public-hosts", Value::Null).await;
+    assert_eq!(
+        before,
+        json!({"locked":false,"configured_hosts":[],"hosts":[],"entries":[],"changes":[]})
+    );
+    for host in [
+        "github.com",
+        "raw.githubusercontent.com",
+        "pkgs.dev.azure.com",
+        "*.packages.example.com",
+        "127.0.0.1",
+        "169.254.169.254",
+        "https://packages.example.com",
+        "packages.example.com:8443",
+        "packages.example.com/path",
+        "bad..example.com",
+    ] {
+        let (status, _) = w
+            .send(&w.ana, "POST", "/public-hosts", json!({"host":host}))
+            .await;
+        assert_eq!(status, 400, "{host}");
+    }
+    let added = w
+        .ok(
+            "POST",
+            "/public-hosts",
+            json!({"host":" Packages.Example.com. "}),
+        )
+        .await;
+    assert_eq!(added["host"], "packages.example.com");
+    assert_eq!(added["added_by"], w.ana.id);
+    assert_eq!(added["added_by_name"], "Ana");
+    assert_eq!(added["active"], true);
+    assert!(added["created"].as_u64().unwrap() > 0);
+    let again = w
+        .ok(
+            "POST",
+            "/public-hosts",
+            json!({"host":"packages.example.com"}),
+        )
+        .await;
+    assert_eq!(
+        again, added,
+        "adding an existing host does not make another change"
+    );
+
+    let list = w.ok("GET", "/public-hosts", Value::Null).await;
+    assert_eq!(list["hosts"], json!(["packages.example.com"]));
+    assert_eq!(list["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(list["changes"].as_array().unwrap().len(), 1);
+    let audit: Vec<PublicHostChange> = w.core.spaces.every(DEPLOYMENT, None).await.unwrap();
+    assert_eq!(
+        audit.len(),
+        1,
+        "the immutable change row is the audit record"
+    );
+    assert_eq!(w.feeds.hosts(None).await.unwrap(), ["packages.example.com"]);
+    assert!(w.feeds.public_host("PACKAGES.EXAMPLE.COM.").await.unwrap());
+    let other_node = PrivateFeeds::with_public_hosts(
+        w.core.clone(),
+        gate(&w.core),
+        w.up.resolve(),
+        false,
+        vec![],
+    );
+    assert_eq!(
+        other_node.hosts(None).await.unwrap(),
+        ["packages.example.com"]
+    );
+
+    let id = added["id"].as_str().unwrap();
+    assert_eq!(
+        w.send(
+            &w.ana,
+            "DELETE",
+            &format!("/public-hosts/{id}"),
+            Value::Null
+        )
+        .await
+        .0,
+        204
+    );
+    assert!(!w.feeds.public_host("packages.example.com").await.unwrap());
+    assert!(w.feeds.hosts(None).await.unwrap().is_empty());
+    let list = w.ok("GET", "/public-hosts", Value::Null).await;
+    assert!(list["entries"][0]["active"] == false);
+    assert_eq!(list["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(list["changes"][0]["action"], "closed");
+
+    // Reopening a closed host creates a new audit event, not a second row.
+    w.ok(
+        "POST",
+        "/public-hosts",
+        json!({"host":"packages.example.com"}),
+    )
+    .await;
+    let list = w.ok("GET", "/public-hosts", Value::Null).await;
+    assert_eq!(list["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(list["changes"].as_array().unwrap().len(), 3);
+
+    let preset = World::with_hosts(
+        "public-hosts-preset",
+        false,
+        vec!["packages.default.example.com".into()],
+    )
+    .await;
+    assert_eq!(
+        preset
+            .send(
+                &preset.ana,
+                "POST",
+                "/public-hosts",
+                json!({"host":"packages.default.example.com"})
+            )
+            .await
+            .0,
+        400
+    );
+    assert!(preset.feeds.public_hosts().await.unwrap().is_empty());
+
+    // There is no replacement route or alternate method to change an entry.
+    let (status, _) = w.send(&w.ana, "PATCH", "/public-hosts", json!({})).await;
+    assert_eq!(status, 405);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_host_cannot_overlap_a_private_feed() {
+    let w = World::new("public-hosts-private-overlap").await;
+    let private = w
+        .ok(
+            "POST",
+            "/private-feeds",
+            json!({
+                "name":"Internal packages",
+                "host":"packages.example.com",
+                "path":null,
+                "auth":"none",
+                "user":null,
+                "credential":null,
+                "ca":null,
+                "everywhere":true,
+                "projects":[]
+            }),
+        )
+        .await;
+    assert_eq!(
+        w.send(
+            &w.ana,
+            "POST",
+            "/public-hosts",
+            json!({"host":"packages.example.com"})
+        )
+        .await
+        .0,
+        400
+    );
+    assert!(w.feeds.public_hosts().await.unwrap().is_empty());
+    assert_eq!(
+        w.send(
+            &w.ana,
+            "DELETE",
+            &format!("/private-feeds/{}", private["id"].as_str().unwrap()),
+            Value::Null
+        )
+        .await
+        .0,
+        204
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_live_run_token_cannot_manage_public_hosts() {
+    let w = World::new("public-hosts-agent-auth").await;
+    active_run_token("agent-run-token");
+    assert_eq!(w.no_session("agent-run-token").await, 401);
+    ether_run_tokens::finish("agent-run-token").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_run_token_cannot_manage_public_hosts() {
+    let w = World::new("public-hosts-run-auth").await;
+    active_run_token("run-token");
+    assert_eq!(w.no_session("run-token").await, 401);
+    ether_run_tokens::finish("run-token").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_settings_lock_the_managed_public_host_list() {
+    let w = World::with_hosts(
+        "public-hosts-locked",
+        true,
+        vec!["feeds.example.com".into(), "registry.example.com".into()],
+    )
+    .await;
+    let list = w.ok("GET", "/public-hosts", Value::Null).await;
+    assert_eq!(list["locked"], true);
+    assert_eq!(
+        list["configured_hosts"],
+        json!(["feeds.example.com", "registry.example.com"])
+    );
+    assert_eq!(
+        list["hosts"],
+        json!(["feeds.example.com", "registry.example.com"])
+    );
+    let (status, body) = w
+        .send(
+            &w.ana,
+            "POST",
+            "/public-hosts",
+            json!({"host":"packages.example.com"}),
+        )
+        .await;
+    assert_eq!(status, 403);
+    assert!(body.to_string().contains("set by the deployment"), "{body}");
+    assert!(w.feeds.hosts(None).await.unwrap().is_empty());
+    assert!(!w.feeds.public_host("packages.example.com").await.unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -58,6 +58,13 @@ impl PrivatePackages for SandboxFeeds {
         })
     }
 
+    async fn public_host(&self, host: &str) -> Result<bool, String> {
+        self.connected
+            .public_host(host)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     fn azure(&self, host: &str, method: &Method, path: &str) -> Result<bool, (StatusCode, String)> {
         self.azure.check(host, method, path)
     }

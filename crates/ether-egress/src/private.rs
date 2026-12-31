@@ -40,6 +40,12 @@ pub trait PrivatePackages: Send + Sync {
     /// why the feeds are not known now.
     async fn find(&self, reader: Option<&Reader>, host: &str, path: &str) -> Result<Found, String>;
 
+    /// Whether an owner added this public host in Settings. It has no
+    /// credential and is not one of the node's configured feeds.
+    async fn public_host(&self, _host: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
     /// Whether the settings open this call to Azure Artifacts as it is, with no
     /// lookup: `Ok(true)`. `Ok(false)`: the path has IDs, which
     /// [`PrivatePackages::read_azure`] must find. An error is a refusal, for

@@ -546,7 +546,7 @@ The egress policy that the driver writes with the setting on ([sandbox/aca.rs](.
 
 ### Package feeds
 
-A run can build a project only if its sandbox can read the toolchain and the packages. `egressFeeds` (`ETHER_EGRESS_FEEDS` on the gateway app) names the public hosts, separated by commas. Each becomes a ruled host: a Rewrite rule to the egress gateway, which forwards `GET` and `HEAD`, refuses other methods with 405, and adds no credential.
+A run can build a project only if its sandbox can read the toolchain and the packages. `egressFeeds` (`ETHER_EGRESS_FEEDS` on the gateway app) names the public hosts, separated by commas. Each becomes a ruled host: a Rewrite rule to the egress gateway, which forwards `GET` and `HEAD`, refuses other methods with 405, and adds no credential. In container mode this setting remains the allow-list and Settings, Sandboxes displays it read-only; an unset value stays closed (no package hosts). The owner-managed list never widens a container's deployment setting.
 
 | Preset | For | Hosts |
 | --- | --- | --- |

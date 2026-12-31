@@ -33,7 +33,7 @@ use reqwest::Url;
 use ether_core::Core;
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::{FeedAuth, PrivateFeed, Run};
+use ether_data::types::{FeedAuth, PrivateFeed, PublicHost, PublicHostChange, Run};
 use ether_egress::{Reader, refuse};
 use ether_http::{Gate, HasGate};
 
@@ -81,6 +81,10 @@ pub struct PrivateFeeds {
     clients: Mutex<HashMap<Option<String>, Clients>>,
     /// `egress.resolve` of the node's settings.
     resolve: BTreeMap<String, SocketAddr>,
+    /// A deployment list in config.json or container settings takes priority
+    /// over the owner-managed list.
+    public_hosts_locked: bool,
+    configured_public_hosts: Vec<String>,
 }
 
 impl HasGate for PrivateFeeds {
@@ -97,6 +101,17 @@ impl PrivateFeeds {
         gate: Arc<Gate>,
         resolve: BTreeMap<String, SocketAddr>,
     ) -> Arc<PrivateFeeds> {
+        Self::with_public_hosts(core, gate, resolve, false, Vec::new())
+    }
+
+    /// Constructs the feed service with the deployment's public host policy.
+    pub fn with_public_hosts(
+        core: Arc<Core>,
+        gate: Arc<Gate>,
+        resolve: BTreeMap<String, SocketAddr>,
+        public_hosts_locked: bool,
+        configured_public_hosts: Vec<String>,
+    ) -> Arc<PrivateFeeds> {
         Arc::new(PrivateFeeds {
             core,
             gate,
@@ -104,6 +119,8 @@ impl PrivateFeeds {
             projects: Default::default(),
             clients: Default::default(),
             resolve,
+            public_hosts_locked,
+            configured_public_hosts,
         })
     }
 
@@ -154,12 +171,93 @@ impl PrivateFeeds {
         Ok(project)
     }
 
-    /// The hosts of the feeds that a run of `project` may read.
+    /// Whether deployment configuration locks the public host list.
+    pub fn public_hosts_locked(&self) -> bool {
+        self.public_hosts_locked
+    }
+
+    /// Whether a host comes from immutable node or container settings.
+    pub fn configured_public_host(&self, host: &str) -> bool {
+        self.configured_public_hosts
+            .iter()
+            .any(|configured| configured.eq_ignore_ascii_case(host))
+    }
+
+    /// The public hosts from immutable node or container settings.
+    pub fn configured_public_hosts(&self) -> &[String] {
+        &self.configured_public_hosts
+    }
+
+    /// Every owner-added public host. Each row is also the immutable audit
+    /// record for the change that opened it.
+    pub async fn public_hosts(&self) -> Res<Vec<PublicHost>> {
+        Ok(self
+            .core
+            .spaces
+            .every::<PublicHost>(DEPLOYMENT, None)
+            .await?
+            .into_iter()
+            .filter(|host| host.active)
+            .collect())
+    }
+
+    /// Every immutable change record, newest first.
+    pub async fn public_host_changes(&self) -> Res<Vec<PublicHostChange>> {
+        let mut changes = self
+            .core
+            .spaces
+            .every::<PublicHostChange>(DEPLOYMENT, None)
+            .await?;
+        changes.sort_by_key(|change| std::cmp::Reverse(change.created));
+        Ok(changes)
+    }
+
+    /// All current records, including closed hosts, for an owner to inspect.
+    pub async fn public_host_records(&self) -> Res<Vec<PublicHost>> {
+        self.core.spaces.every(DEPLOYMENT, None).await
+    }
+
+    /// Current public package hosts, including the deployment's configured
+    /// presets. Owners can extend these only when the list is not locked.
+    pub async fn public_host_names(&self) -> Res<Vec<String>> {
+        let mut out = self.configured_public_hosts.clone();
+        if !self.public_hosts_locked {
+            for row in self.public_hosts().await? {
+                if !out.iter().any(|host| host.eq_ignore_ascii_case(&row.host)) {
+                    out.push(row.host);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether an owner-added host may pass through this node's egress.
+    pub async fn public_host(&self, host: &str) -> Res<bool> {
+        if self.public_hosts_locked {
+            return Ok(false);
+        }
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        Ok(self
+            .core
+            .spaces
+            .get::<PublicHost>(DEPLOYMENT, &public_host_id(&host))
+            .await?
+            .is_some_and(|row| row.active))
+    }
+
+    /// The hosts of the feeds and public hosts that a run may read.
     pub async fn hosts(&self, project: Option<&str>) -> Res<Vec<String>> {
         let mut out: Vec<String> = Vec::new();
         for o in self.all().await?.iter() {
             if may_read(&o.feed, project) && !out.contains(&o.feed.host) {
                 out.push(o.feed.host.clone());
+            }
+        }
+        if !self.public_hosts_locked {
+            for host in self.public_hosts().await? {
+                if !out.contains(&host.host) {
+                    out.push(host.host);
+                }
             }
         }
         Ok(out)
@@ -358,6 +456,10 @@ impl PrivateFeeds {
         }
         (status, h, Body::from_stream(r.bytes_stream())).into_response()
     }
+}
+
+pub(crate) fn public_host_id(host: &str) -> String {
+    format!("ph_{}", &ether_data::util::sha256_hex(host)[..24])
 }
 
 fn same_host(f: &PrivateFeed, host: &str) -> bool {

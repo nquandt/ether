@@ -45,6 +45,7 @@
 use crate::settings::ruled::{RuledKind, kind_of};
 use ether_git::hosts::{GITHUB, GITHUB_API};
 use ether_sandbox::names::{HOST_HEADER, KEY_HEADER};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -458,9 +459,11 @@ pub struct NodeEgress {
     source: Arc<dyn CredentialSource>,
     filters: Filters,
     http: reqwest::Client,
-    /// For the feeds and public GitHub: a redirect goes back to the sandbox, so a feed cannot
-    /// send the node to a host that is not allowed.
+    /// For configured feeds and public GitHub. A redirect goes back to the
+    /// sandbox, so a feed cannot send the node to a host that is not allowed.
     feeds: reqwest::Client,
+    /// Owner-added hosts use a public-only resolver and never get a credential.
+    public_feeds: reqwest::Client,
     packages: Arc<dyn PrivatePackages>,
 }
 
@@ -491,6 +494,12 @@ impl NodeEgress {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("the HTTP client builds");
+        let public_feeds = http()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .dns_resolver(Arc::new(PublicOnly))
+            .build()
+            .expect("the public-only HTTP client builds");
         Arc::new(NodeEgress {
             packages: parts.packages,
             git: parts.git,
@@ -502,6 +511,7 @@ impl NodeEgress {
             filters: Filters::default(),
             http: http().build().expect("the HTTP client builds"),
             feeds,
+            public_feeds,
         })
     }
 
@@ -554,7 +564,20 @@ impl NodeEgress {
             );
         }
         let reader = ether_run_tokens::run_of(&token).map(|(space, run)| Reader { space, run });
-        let kind = kind_in(&call.host, &self.cfg);
+        let kind = match kind_in(&call.host, &self.cfg) {
+            Some(kind) => Some(kind),
+            None => match self.packages.public_host(&call.host).await {
+                Ok(true) => Some(RuledKind::OwnerFeed),
+                Ok(false) => None,
+                Err(e) => {
+                    return crate::refuse(
+                        &call.host,
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        &format!("the public host settings are not known now: {e}"),
+                    );
+                }
+            },
+        };
         let private = match self
             .packages
             .find(reader.as_ref(), &call.host, req.uri().path())
@@ -569,7 +592,10 @@ impl NodeEgress {
             }
         };
         let package = matches!(&private, Found::Feed(_))
-            || matches!(&kind, Some(RuledKind::Feed(_) | RuledKind::AdoFeed));
+            || matches!(
+                &kind,
+                Some(RuledKind::Feed(_) | RuledKind::OwnerFeed | RuledKind::AdoFeed)
+            );
         if services.is_some() && !package {
             return refuse(
                 StatusCode::FORBIDDEN,
@@ -584,17 +610,19 @@ impl NodeEgress {
             run: git.first().and_then(|s| s.run()),
             host: call.host.clone(),
         };
-        if call.plain && !matches!((&private, &kind), (Found::None, Some(RuledKind::Feed(_)))) {
+        if call.plain
+            && !matches!(
+                (&private, &kind),
+                (Found::None, Some(RuledKind::Feed(_) | RuledKind::OwnerFeed))
+            )
+        {
             return refuse(
                 StatusCode::FORBIDDEN,
                 "only https:// is allowed for this host".into(),
             );
         }
         let mut req = req;
-        let registry_token = match (&private, &kind) {
-            (Found::None, Some(RuledKind::Feed(_))) => reader_token(&req),
-            _ => None,
-        };
+        let registry_token = registry_token(&private, &kind, &req);
         strip_credentials(req.headers_mut());
         if let Some(t) = registry_token {
             req.headers_mut()
@@ -648,6 +676,7 @@ impl NodeEgress {
                 return refuse(StatusCode::FORBIDDEN, "not a ruled host".into());
             }
             RuledKind::Feed(feed) => self.feed(&call.host, &feed, req).await,
+            RuledKind::OwnerFeed => self.owner_feed(&call.host, req).await,
             RuledKind::AdoFeed => self.ado_feed(&sandbox, &call.host, req).await,
             RuledKind::GithubGit | RuledKind::GithubApi | RuledKind::Ado => {
                 if git.is_empty() {
@@ -838,10 +867,32 @@ impl NodeEgress {
             .await
     }
 
-    /// A read of a public package feed: forwarded, with no credential. A
-    /// sandbox never writes to a feed.
+    /// A read of a configured public package feed, with its configured path
+    /// and upstream.
     async fn feed(&self, host: &str, feed: &FeedHost, req: Request) -> Response {
-        if req.method() != Method::GET && req.method() != Method::HEAD {
+        self.feed_with(&self.feeds, host, feed, req).await
+    }
+
+    /// A public host that an owner added in Settings. It has no credentials
+    /// and DNS may lead only to public addresses.
+    async fn owner_feed(&self, host: &str, mut req: Request) -> Response {
+        strip_credentials(req.headers_mut());
+        let feed = FeedHost {
+            host: host.into(),
+            path: None,
+            upstream: None,
+        };
+        self.feed_with(&self.public_feeds, host, &feed, req).await
+    }
+
+    async fn feed_with(
+        &self,
+        http: &reqwest::Client,
+        host: &str,
+        feed: &FeedHost,
+        req: Request,
+    ) -> Response {
+        if !feed_method_allowed(req.method()) {
             ether_data::log::log_line(&format!(
                 "egress: {host} refused: {} on a feed",
                 req.method()
@@ -873,7 +924,7 @@ impl NodeEgress {
             )
                 .into_response();
         }
-        self.forward(&self.feeds, req, &url, None).await
+        self.forward(http, req, &url, None).await
     }
 
     async fn forward(
@@ -970,6 +1021,21 @@ fn reader_token(req: &Request) -> Option<axum::http::HeaderValue> {
     bearer.then(|| v.clone())
 }
 
+fn registry_token(
+    private: &Found,
+    kind: &Option<RuledKind>,
+    req: &Request,
+) -> Option<axum::http::HeaderValue> {
+    match (private, kind) {
+        (Found::None, Some(RuledKind::Feed(_))) => reader_token(req),
+        _ => None,
+    }
+}
+
+fn feed_method_allowed(method: &Method) -> bool {
+    method == Method::GET || method == Method::HEAD
+}
+
 /// Drops what a sandbox sent as a credential: `Authorization` (a
 /// placeholder such as `GH_TOKEN=ether-managed`, `SYSTEM_ACCESSTOKEN`, or a
 /// token that leaked in), `Proxy-Authorization`, `Cookie`, and the egress
@@ -988,6 +1054,58 @@ pub fn strip_credentials(h: &mut HeaderMap) {
         .collect();
     for k in drop {
         h.remove(k);
+    }
+}
+
+/// DNS for an owner-added public host. Filtering every answer prevents a
+/// name from making the node connect to a private or local address.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let addresses = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let public: Vec<SocketAddr> = addresses.filter(|a| is_public(a.ip())).collect();
+            if public.is_empty() {
+                return Err("its address is not public".into());
+            }
+            Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => {
+            let [x, y, z, _] = a.octets();
+            !(a.is_private()
+                || a.is_loopback()
+                || a.is_link_local()
+                || a.is_multicast()
+                || x == 0
+                || x >= 240
+                || (x == 100 && (64..128).contains(&y))
+                || (x == 192 && (y == 0 && z == 0 || y == 0 && z == 2 || y == 88 && z == 99))
+                || (x == 198 && (y == 18 || y == 19 || y == 51 && z == 100))
+                || (x == 203 && y == 0 && z == 113)
+                || a == Ipv4Addr::new(168, 63, 129, 16))
+        }
+        IpAddr::V6(a) => {
+            let s = a.segments();
+            let v4 = |hi: u16, lo: u16| {
+                let ([a, b], [c, d]) = (hi.to_be_bytes(), lo.to_be_bytes());
+                is_public(Ipv4Addr::new(a, b, c, d).into())
+            };
+            match s {
+                [0, 0, 0, 0, 0, 0xffff, h, l] | [0x64, 0xff9b, 0, 0, 0, 0, h, l] => v4(h, l),
+                [0x2002, h, l, ..] => v4(h, l),
+                _ => {
+                    s[0] & 0xe000 == 0x2000
+                        && !(s[0] == 0x2001 && (s[1] < 0x200 || s[1] == 0x0db8))
+                        && s[0] & 0xfff0 != 0x3ff0
+                }
+            }
+        }
     }
 }
 
@@ -1302,6 +1420,61 @@ mod tests {
         strip_credentials(&mut h);
         assert_eq!(h.len(), 1);
         assert!(h.contains_key("accept"));
+    }
+
+    #[test]
+    fn owner_added_hosts_are_read_only_public_feeds_without_credentials() {
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/v2/token")
+            .header("authorization", "Bearer a-short-registry-token")
+            .body(Body::empty())
+            .unwrap();
+        let configured = Some(RuledKind::Feed(FeedHost {
+            host: "registry.example.test".into(),
+            path: None,
+            upstream: None,
+        }));
+        assert!(registry_token(&Found::None, &configured, &req).is_some());
+        assert!(registry_token(&Found::None, &Some(RuledKind::OwnerFeed), &req).is_none());
+        assert!(registry_token(&Found::None, &Some(RuledKind::GithubGit), &req).is_none());
+        assert!(feed_method_allowed(&Method::GET));
+        assert!(feed_method_allowed(&Method::HEAD));
+        for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+            assert!(!feed_method_allowed(&method), "{method}");
+        }
+    }
+
+    #[test]
+    fn public_host_dns_cannot_resolve_to_private_or_reserved_addresses() {
+        for ip in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "168.63.129.16",
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "2001:db8::1",
+            "3fff::1",
+        ] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "2606:4700:4700::1111",
+            "2001:4860:4860::8888",
+        ] {
+            assert!(is_public(ip.parse().unwrap()), "{ip}");
+        }
     }
 
     #[tokio::test]
