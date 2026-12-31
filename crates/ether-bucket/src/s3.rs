@@ -10,13 +10,15 @@
 //! (the beat and the epoch only go up), so this is safe for them.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use ether_lease::{Cond, StoreError, Version};
 use reqwest::{Method, StatusCode, Url};
 use time::OffsetDateTime;
+use tokio::time::Instant;
 
 use crate::sign::{amz_date, enc, hmac, sha256_hex, tags};
-use crate::{check_key, err, http_client, http_err};
+use crate::{LONGEST, body, check_key, err, headers, http_client, http_err, limit};
 
 #[derive(Clone)]
 pub struct S3Credentials {
@@ -97,16 +99,19 @@ impl S3 {
 
     pub async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
         check_key(key)?;
-        let r = self
-            .request(Method::GET, &self.path(key), &[], vec![], vec![])
-            .await?;
+        let start = Instant::now();
+        let r = headers(
+            start,
+            self.request(Method::GET, &self.path(key), &[], vec![], vec![], LONGEST),
+        )
+        .await?;
         let s = r.status();
         if s == StatusCode::OK {
             let v = etag(&r)?;
-            let data = r.bytes().await.map_err(http_err)?.to_vec();
-            return Ok(Some((data, v)));
+            return Ok(Some((body(start, r).await?, v)));
         }
-        let body = r.text().await.unwrap_or_default();
+        let body = body(start, r).await.unwrap_or_default();
+        let body = String::from_utf8_lossy(&body);
         match s {
             StatusCode::NOT_FOUND if body.contains("NoSuchKey") => Ok(None),
             s => Err(fail("get", s, &body)),
@@ -120,7 +125,14 @@ impl S3 {
             Cond::IfMatch(v) => vec![("if-match", v.0.clone())],
         };
         let r = self
-            .request(Method::PUT, &self.path(key), &[], headers, data.to_vec())
+            .request(
+                Method::PUT,
+                &self.path(key),
+                &[],
+                headers,
+                data.to_vec(),
+                limit(data.len() as u64),
+            )
             .await?;
         let s = r.status();
         if s == StatusCode::OK {
@@ -221,7 +233,10 @@ impl S3 {
         headers: Vec<(&'static str, String)>,
         body: Vec<u8>,
     ) -> Result<(StatusCode, String), StoreError> {
-        let r = self.request(method, path, query, headers, body).await?;
+        let limit = limit(body.len() as u64);
+        let r = self
+            .request(method, path, query, headers, body, limit)
+            .await?;
         let s = r.status();
         Ok((s, r.text().await.map_err(http_err)?))
     }
@@ -233,6 +248,7 @@ impl S3 {
         query: &[(&str, String)],
         headers: Vec<(&'static str, String)>,
         body: Vec<u8>,
+        limit: Duration,
     ) -> Result<reqwest::Response, StoreError> {
         let now = OffsetDateTime::now_utc();
         let date = amz_date(now);
@@ -271,7 +287,7 @@ impl S3 {
             url.push('?');
             url.push_str(&qs);
         }
-        let mut req = self.http.request(method.clone(), &url);
+        let mut req = self.http.request(method.clone(), &url).timeout(limit);
         if method == Method::PUT {
             req = req.header("content-length", body.len());
         }

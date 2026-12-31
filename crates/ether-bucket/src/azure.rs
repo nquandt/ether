@@ -14,10 +14,11 @@ use std::sync::Arc;
 use ether_lease::{Cond, StoreError, Version};
 use reqwest::{Method, StatusCode, Url};
 use time::OffsetDateTime;
+use tokio::time::Instant;
 
 use crate::sign::{enc, hmac, rfc1123, tags};
 use crate::token::CachedToken;
-use crate::{check_key, err, http_client, http_err};
+use crate::{LONGEST, body, check_key, err, headers, http_client, http_err, limit};
 
 const API_VERSION: &str = "2021-12-02";
 
@@ -98,14 +99,16 @@ impl AzureBlob {
 
     pub async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
         check_key(key)?;
-        let r = self
-            .send(Method::GET, Some(key), &[], vec![], vec![])
-            .await?;
+        let start = Instant::now();
+        let r = headers(
+            start,
+            self.send(Method::GET, Some(key), &[], vec![], vec![]),
+        )
+        .await?;
         match r.status() {
             StatusCode::OK => {
                 let v = etag(&r)?;
-                let data = r.bytes().await.map_err(http_err)?.to_vec();
-                Ok(Some((data, v)))
+                Ok(Some((body(start, r).await?, v)))
             }
             StatusCode::NOT_FOUND if code(&r) == "BlobNotFound" => Ok(None),
             s => Err(fail("get", s, &r)),
@@ -238,7 +241,13 @@ impl AzureBlob {
             }
             AzureAuth::Sas(_) => {}
         }
-        let mut req = self.http.request(method.clone(), &url);
+        // Only `get` asks for an object; it sets its own limits.
+        let limit = if method == Method::GET && key.is_some() {
+            LONGEST
+        } else {
+            limit(body.len() as u64)
+        };
+        let mut req = self.http.request(method.clone(), &url).timeout(limit);
         if method == Method::PUT {
             // Azure wants the length even for an empty body.
             req = req.header("content-length", body.len());

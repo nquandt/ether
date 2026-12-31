@@ -134,6 +134,35 @@ pub struct Shipped {
     pub last_seq: u64,
 }
 
+/// A snapshot that is not in the bucket yet: see [`SpaceStore::draft`].
+pub struct Draft<S> {
+    bucket: S,
+    seal: Seal,
+    key: String,
+    data: Vec<u8>,
+    made: Made,
+}
+
+/// A snapshot in the bucket that no manifest names yet: see
+/// [`SpaceStore::adopt`].
+pub struct Made {
+    snap: Snap,
+    /// The snapshot of the manifest at the draft.
+    base: Option<Snap>,
+    /// How many segments of the manifest at the draft are in this snapshot.
+    segments: usize,
+}
+
+impl<S: ObjectStore> Draft<S> {
+    /// Puts the snapshot in the bucket. Nothing uses it before
+    /// [`SpaceStore::adopt`].
+    pub async fn upload(self) -> Result<Made, Error> {
+        let mut made = self.made;
+        made.snap.key = put_new(&self.bucket, &self.seal, self.key, self.data).await?;
+        Ok(made)
+    }
+}
+
 pub struct SpaceStore<M: Machine, S: ObjectStore + Clone> {
     conn: Connection,
     path: PathBuf,
@@ -486,15 +515,23 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
     /// the clear one.
     pub async fn snapshot(&mut self) -> Result<Shipped, Error> {
         let shipped = self.ship().await?;
-        if !self.wants_seal()
-            && self.manifest.segments.is_empty()
-            && self
-                .manifest
-                .snapshot
-                .as_ref()
-                .is_some_and(|s| s.seq == self.seq)
-        {
-            return Ok(shipped);
+        if let Some(draft) = self.draft()? {
+            let made = draft.upload().await?;
+            self.adopt(made).await?;
+        }
+        Ok(shipped)
+    }
+
+    /// A snapshot of what is shipped, not in the bucket yet; none when the
+    /// bucket has it, or while a write waits for its ship. With
+    /// [`Draft::upload`] and [`SpaceStore::adopt`] it is a
+    /// [`SpaceStore::snapshot`] that does not need the store during the
+    /// upload: writes and ships go on.
+    pub fn draft(&mut self) -> Result<Option<Draft<S>>, Error> {
+        let m = &self.manifest;
+        let has = m.segments.is_empty() && m.snapshot.as_ref().is_some_and(|s| s.seq == self.seq);
+        if !self.pending.is_empty() || (has && !self.wants_seal()) {
+            return Ok(None);
         }
         let tmp = self.path.with_extension("snapshot");
         let _ = fs::remove_file(&tmp);
@@ -502,20 +539,47 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             .execute("VACUUM INTO ?1", [tmp.to_string_lossy()])?;
         let data = fs::read(&tmp)?;
         fs::remove_file(&tmp)?;
-        let key = format!(
-            "{}/snap/{:010}-{:020}.db",
-            self.prefix,
-            self.epoch(),
-            self.seq
-        );
-        let key = put_new(&self.bucket, &self.seal, key, data).await?;
+        Ok(Some(Draft {
+            bucket: self.bucket.clone(),
+            seal: self.seal.clone(),
+            key: format!(
+                "{}/snap/{:010}-{:020}.db",
+                self.prefix,
+                self.epoch(),
+                self.seq
+            ),
+            data,
+            made: Made {
+                snap: Snap {
+                    key: String::new(),
+                    seq: self.seq,
+                },
+                base: self.manifest.snapshot.clone(),
+                segments: self.manifest.segments.len(),
+            },
+        }))
+    }
+
+    /// Makes an uploaded snapshot the one of the manifest. The segments that
+    /// shipped after its draft stay. False, and nothing changes, when it is
+    /// out of date: another snapshot came first, or the store seals now and
+    /// this snapshot is clear.
+    pub async fn adopt(&mut self, made: Made) -> Result<bool, Error> {
+        if let Some((mine, current)) = self.fenced {
+            return Err(Error::Fenced { mine, current });
+        }
+        if made.base != self.manifest.snapshot || (self.seals() && !made.snap.key.ends_with(SEALED))
+        {
+            return Ok(false);
+        }
         let next = Manifest {
-            last_seq: self.seq,
-            snapshot: Some(Snap { key, seq: self.seq }),
-            segments: Vec::new(),
+            last_seq: self.manifest.last_seq,
+            snapshot: Some(made.snap),
+            // With the same base, the list only grew since the draft.
+            segments: self.manifest.segments[made.segments..].to_vec(),
         };
         self.write_manifest(next).await?;
-        Ok(shipped)
+        Ok(true)
     }
 
     async fn write_manifest(&mut self, next: Manifest) -> Result<(), Error> {
