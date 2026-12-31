@@ -56,7 +56,7 @@ pub struct NodeConfig {
     /// The egress layer of the local sandbox groups: calls to ruled hosts
     /// (GitHub, Azure DevOps, the package feeds here) go through the node's
     /// egress gateway, which adds the credential outside the sandbox.
-    #[serde(default)]
+    #[serde(default = "EgressConfig::local")]
     pub egress: EgressConfig,
     /// Keep a bare mirror of each repository that runs fetch, in
     /// `git-mirror` in the data folder, and serve fetches from it after a
@@ -608,10 +608,14 @@ mod tests {
     #[test]
     fn a_local_node_opens_the_package_hosts_also_with_an_older_file() {
         let dir = tempfile::tempdir().unwrap();
-        let load = |egress: &str| {
+        let load = |egress: Option<&str>| {
             let new = NodeConfig::new(dir.path().to_path_buf(), vec![], NetworkKind::Direct);
             let mut v = serde_json::to_value(new).unwrap();
-            v["egress"] = serde_json::from_str(egress).unwrap();
+            if let Some(egress) = egress {
+                v["egress"] = serde_json::from_str(egress).unwrap();
+            } else {
+                v.as_object_mut().unwrap().remove("egress");
+            }
             std::fs::write(dir.path().join("config.json"), v.to_string()).unwrap();
             NodeConfig::load(dir.path())
         };
@@ -621,19 +625,23 @@ mod tests {
                 assert!(all.contains(&f), "{f:?}");
             }
         }
+        // A file without `egress` gets the local defaults too.
+        let missing = load(None).unwrap();
+        assert_eq!(missing.egress, EgressConfig::local());
+        assert_eq!(missing.egress.all_feeds().unwrap(), all);
         // The file of an earlier version has an empty list and no `packages`.
-        let old = load(r#"{"intercept": true, "bypass": [], "feeds": []}"#).unwrap();
+        let old = load(Some(r#"{"intercept": true, "bypass": [], "feeds": []}"#)).unwrap();
         assert_eq!(old.egress, EgressConfig::local());
         assert_eq!(old.egress.all_feeds().unwrap(), all);
         // Closed by the owner; one preset; a host with its own setting.
-        let none = load(r#"{"packages": "none"}"#).unwrap();
+        let none = load(Some(r#"{"packages": "none"}"#)).unwrap();
         assert!(none.egress.all_feeds().unwrap().is_empty());
         let own = r#"{"packages": "npm", "feeds": [{"host": "registry.npmjs.org", "upstream": "https://mirror.example.com"}]}"#;
-        let own = load(own).unwrap().egress.all_feeds().unwrap();
+        let own = load(Some(own)).unwrap().egress.all_feeds().unwrap();
         let hosts: Vec<_> = own.iter().map(|f| f.host.as_str()).collect();
         assert_eq!(hosts, ["registry.npmjs.org", "registry.yarnpkg.com"]);
         assert!(own[0].upstream.is_some());
-        let err = load(r#"{"packages": "nmp"}"#).unwrap_err().to_string();
+        let err = load(Some(r#"{"packages": "nmp"}"#)).unwrap_err().to_string();
         assert!(
             err.contains("egress.packages") && err.contains("npm"),
             "{err}"
