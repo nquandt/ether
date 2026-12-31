@@ -110,6 +110,68 @@ async fn a_second_snapshot_of_the_same_state_succeeds() {
     assert_eq!(b.seq(), 2);
 }
 
+/// The store writes and ships while its snapshot uploads: the manifest then
+/// names the snapshot and the segments after it, and a restore has it all.
+#[tokio::test]
+async fn writes_go_on_while_a_snapshot_uploads() {
+    let tmp = TempDir::new().unwrap();
+    let bucket = MemStore::new();
+    let mut a: Store<_> = SpaceStore::open(bucket.clone(), "s", 1, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    a.write(add("1", "before")).unwrap();
+    // Not shipped yet: no draft, else the snapshot is ahead of the log.
+    assert!(a.draft().unwrap().is_none());
+    a.ship().await.unwrap();
+    let draft = a.draft().unwrap().expect("a new snapshot");
+    a.write(add("2", "during")).unwrap();
+    a.ship().await.unwrap();
+    let made = draft.upload().await.unwrap();
+    a.write(add("3", "after the upload")).unwrap();
+    assert!(a.adopt(made).await.unwrap());
+    // The snapshot has the first segment; the second one stays.
+    assert_eq!((a.segments(), a.shipped_seq(), a.seq()), (1, 2, 3));
+    a.ship().await.unwrap();
+
+    let b: Store<_> = SpaceStore::open(bucket.clone(), "s", 2, &tmp.path().join("b.db"))
+        .await
+        .unwrap();
+    assert!(b.restored().snapshot_bytes.is_some());
+    assert_eq!((notes(&b), b.seq()), (notes(&a), 3));
+}
+
+/// A snapshot that comes late changes nothing: after another snapshot, and
+/// after another node took the space.
+#[tokio::test]
+async fn a_late_snapshot_changes_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let bucket = MemStore::new();
+    let mut a: Store<_> = SpaceStore::open(bucket.clone(), "s", 1, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    a.write(add("1", "one")).unwrap();
+    a.ship().await.unwrap();
+    let late = a.draft().unwrap().unwrap().upload().await.unwrap();
+    a.write(add("2", "two")).unwrap();
+    a.snapshot().await.unwrap();
+    assert!(!a.adopt(late).await.unwrap());
+    a.write(add("3", "three")).unwrap();
+    a.ship().await.unwrap();
+    let late = a.draft().unwrap().unwrap().upload().await.unwrap();
+
+    let mut b: Store<_> = SpaceStore::open(bucket.clone(), "s", 2, &tmp.path().join("b.db"))
+        .await
+        .unwrap();
+    b.write(add("4", "four")).unwrap();
+    b.ship().await.unwrap();
+    assert!(matches!(a.adopt(late).await, Err(Error::Fenced { .. })));
+
+    let c: Store<_> = SpaceStore::open(bucket.clone(), "s", 3, &tmp.path().join("c.db"))
+        .await
+        .unwrap();
+    assert_eq!((notes(&c), c.seq()), (notes(&b), 4));
+}
+
 /// An older copy of the store is put back over the newer one: the manifest
 /// goes back, and the later objects are still there. The next leader has an
 /// epoch and sequence numbers that were used before.

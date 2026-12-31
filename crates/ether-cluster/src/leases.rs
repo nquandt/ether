@@ -280,8 +280,9 @@ impl LeaseHost for Spaces {
         Spaces::leads(self, space)
     }
 
-    fn ship_all(&self) -> impl Future<Output = ()> + Send {
-        Spaces::ship_all(self, false)
+    async fn ship_all(&self) {
+        // A lease that ends needs no new snapshot.
+        let _ = Spaces::ship_all(self, false).await;
     }
 
     fn forget(&self, space: &str) {

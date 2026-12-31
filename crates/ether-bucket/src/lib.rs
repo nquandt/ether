@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use ether_lease::{Cond, FolderStore, MemStore, ObjectStore, StoreError, Version};
 use reqwest::Url;
+use tokio::time::Instant;
 
 pub use azure::{AzureAuth, AzureBlob};
 pub use entra::EntraMode;
@@ -612,12 +613,51 @@ async fn off_worker<T: Send + 'static>(
     }
 }
 
-/// One HTTP client per store. A request that hangs ends after 10 s, so a
-/// leader's renewal never outlives its lease by much.
+/// The limit of a request with little data. A request that hangs ends after
+/// it, so a leader's renewal never outlives its lease by much.
+const HANG: Duration = Duration::from_secs(10);
+
+/// The slowest connection that a store must work on, in bytes per second.
+const SLOWEST: u64 = 100 * 1024;
+
+/// The limit of the request for an object, before its size is known. The
+/// caller sets the real one with [`headers`] and [`body`].
+const LONGEST: Duration = Duration::from_secs(24 * 3600);
+
+/// How long a request may take that carries `bytes`: with one limit for all,
+/// a slow connection could never upload the snapshot of a large space, or
+/// restore it. Less than [`SLOWEST`] bytes, as a lease record, gets no more
+/// than [`HANG`].
+fn limit(bytes: u64) -> Duration {
+    HANG + Duration::from_secs(bytes / SLOWEST)
+}
+
+/// The answer to a request for an object that started at `start`, before
+/// its data.
+async fn headers(
+    start: Instant,
+    answer: impl Future<Output = Result<reqwest::Response, StoreError>>,
+) -> Result<reqwest::Response, StoreError> {
+    tokio::time::timeout_at(start + HANG, answer)
+        .await
+        .map_err(|_| err("the store gave no answer in time"))?
+}
+
+/// The data of that answer, within the [`limit`] for its size.
+async fn body(start: Instant, r: reqwest::Response) -> Result<Vec<u8>, StoreError> {
+    let limit = limit(r.content_length().unwrap_or(0));
+    let data = tokio::time::timeout_at(start + limit, r.bytes())
+        .await
+        .map_err(|_| err("the store did not send all the data in time"))?;
+    Ok(data.map_err(http_err)?.to_vec())
+}
+
+/// One HTTP client per store, with the limit [`HANG`] for a request that
+/// sets no other.
 fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(10))
+        .timeout(HANG)
         .build()
         .expect("the HTTP client builds")
 }
@@ -701,6 +741,13 @@ pub fn parse_http_date(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_object_gets_more_time_and_a_lease_record_does_not() {
+        assert_eq!(limit(0), HANG);
+        assert_eq!(limit(4096), HANG);
+        assert_eq!(limit(60 * SLOWEST), HANG + Duration::from_secs(60));
+    }
 
     #[test]
     fn a_key_has_no_dot_parts() {

@@ -112,6 +112,8 @@ pub struct Spaces {
     /// For each led space with a sealed store: how far the removal of its
     /// clear objects is, by the epoch of the store.
     cleaning: Mutex<HashMap<String, (u64, Clean)>>,
+    /// The spaces whose snapshot uploads now, or failed a short time ago.
+    snapshotting: Mutex<HashMap<String, Upload>>,
     led: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Store>>>>,
     pub roles: Mutex<BTreeMap<String, Role>>,
     changes: broadcast::Sender<String>,
@@ -138,10 +140,26 @@ pub struct Spaces {
     observed: Mutex<HashMap<String, (String, Instant)>>,
     /// Runs before each open of a space (tests: a slow disk).
     open_hook: std::sync::OnceLock<OpenHook>,
+    /// Runs before each upload of a snapshot (tests: a slow connection).
+    upload_hook: std::sync::OnceLock<UploadHook>,
     /// The node stops: as a leader it takes no run for another node (see
     /// [`Spaces::close_takes`]).
     takes_closed: std::sync::atomic::AtomicBool,
 }
+
+/// A space that this node leads, with its store.
+pub type Led = (String, Arc<tokio::sync::Mutex<Store>>);
+
+/// Where the snapshot of a space is.
+enum Upload {
+    Runs,
+    Failed(Instant),
+}
+
+/// Runs before each upload of a snapshot, with the space's name: see
+/// [`Spaces::on_upload`].
+pub type UploadHook =
+    Arc<dyn Fn(String) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// Where the removal of the clear objects of a space is.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -199,6 +217,7 @@ impl Spaces {
             sealing: Default::default(),
             sealed: Default::default(),
             cleaning: Default::default(),
+            snapshotting: Default::default(),
             led: Mutex::new(HashMap::new()),
             roles: Mutex::new(BTreeMap::new()),
             changes,
@@ -213,6 +232,7 @@ impl Spaces {
             observed: Mutex::new(HashMap::new()),
             takes_closed: Default::default(),
             open_hook: std::sync::OnceLock::new(),
+            upload_hook: std::sync::OnceLock::new(),
         })
     }
 
@@ -221,6 +241,13 @@ impl Spaces {
     #[doc(hidden)]
     pub fn on_open(&self, f: OpenHook) {
         let _ = self.open_hook.set(f);
+    }
+
+    /// For tests: `f` runs before each upload of a snapshot in the
+    /// background, so a test can make it as slow as a slow connection does.
+    #[doc(hidden)]
+    pub fn on_upload(&self, f: UploadHook) {
+        let _ = self.upload_hook.set(f);
     }
 
     /// The node gives the reader of lease records.
@@ -419,10 +446,74 @@ impl Spaces {
     pub async fn ship_loop(self: Arc<Self>, group: Duration, stopped: watch::Receiver<bool>) {
         let me = &self;
         shipper(&self.ship_wake, group, stopped, |snapshot| async move {
-            me.ship_all(snapshot).await;
+            let due = me.ship_all(snapshot).await;
+            me.snapshots(due);
             me.clean(snapshot);
         })
         .await
+    }
+
+    /// Uploads a snapshot of each store in `due`, one at a time for each
+    /// space. It takes as long as the connection needs for the whole space,
+    /// so it must not hold the store: writes, reads and ships go on.
+    fn snapshots(self: &Arc<Self>, due: Vec<Led>) {
+        for (space, store) in due {
+            {
+                let mut now = self.snapshotting.lock().expect("lock");
+                match now.get(&space) {
+                    Some(Upload::Runs) => continue,
+                    Some(Upload::Failed(at)) if at.elapsed() < SNAPSHOT_RETRY => continue,
+                    _ => now.insert(space.clone(), Upload::Runs),
+                };
+            }
+            let me = self.clone();
+            tokio::spawn(async move {
+                let res = me.snapshot(&space, &store).await;
+                let mut now = me.snapshotting.lock().expect("lock");
+                match res {
+                    Ok(()) => now.remove(&space),
+                    Err(e) => {
+                        eprintln!("{space}: snapshot failed (tried again later): {e}");
+                        now.insert(space, Upload::Failed(Instant::now()))
+                    }
+                };
+            });
+        }
+    }
+
+    async fn snapshot(
+        &self,
+        space: &str,
+        store: &Arc<tokio::sync::Mutex<Store>>,
+    ) -> Result<(), ether_store::Error> {
+        // A move of the store copies its keys and then changes the bucket:
+        // it waits for this upload.
+        let _gate = self.gate.read().await;
+        // Another node can lead the space by now, or the bucket changed.
+        let led = || {
+            let led = self.led.lock().expect("lock").get(space).cloned();
+            led.is_some_and(|l| Arc::ptr_eq(&l, store))
+        };
+        let draft = {
+            let mut s = store.lock().await;
+            if !led() {
+                return Ok(());
+            }
+            s.ship().await?;
+            s.draft()?
+        };
+        let Some(draft) = draft else {
+            return Ok(());
+        };
+        if let Some(hook) = self.upload_hook.get() {
+            hook(space.to_string()).await;
+        }
+        let made = draft.upload().await?;
+        let mut s = store.lock().await;
+        if led() {
+            s.adopt(made).await?;
+        }
+        Ok(())
     }
 
     pub fn set_sealing(&self, s: Sealing) {
@@ -665,7 +756,10 @@ impl Spaces {
 
     /// Ships each led space to the bucket. Call about once a second. A space
     /// whose fence refuses the ship is dropped: another node leads it now.
-    pub async fn ship_all(&self, snapshot: bool) {
+    /// Returns the stores that need a new snapshot: all with `snapshot`,
+    /// else those with many segments.
+    pub async fn ship_all(&self, snapshot: bool) -> Vec<Led> {
+        let mut due = Vec::new();
         let _gate = self.gate.read().await;
         let mut failed = self.locked();
         let led: Vec<_> = self
@@ -682,7 +776,9 @@ impl Spaces {
             {
                 s.seal_with(seal);
             }
-            let res = if snapshot || s.segments() >= SNAPSHOT_SEGMENTS || s.wants_seal() {
+            // The first seal of a store comes once, and the cleaner needs it
+            // in the manifest: not in the background.
+            let res = if s.wants_seal() {
                 s.snapshot().await
             } else {
                 s.ship().await
@@ -695,11 +791,16 @@ impl Spaces {
                 } else {
                     failed = Some(format!("{space}: {e}"));
                 }
-            } else if s.seals() {
-                let mut cleaning = self.cleaning.lock().expect("lock");
-                let c = cleaning.entry(space).or_insert((0, Clean::First));
-                if c.0 != s.epoch() {
-                    *c = (s.epoch(), Clean::First);
+            } else {
+                if s.seals() {
+                    let mut cleaning = self.cleaning.lock().expect("lock");
+                    let c = cleaning.entry(space.clone()).or_insert((0, Clean::First));
+                    if c.0 != s.epoch() {
+                        *c = (s.epoch(), Clean::First);
+                    }
+                }
+                if snapshot || s.segments() >= SNAPSHOT_SEGMENTS {
+                    due.push((space, store.clone()));
                 }
             }
         }
@@ -708,6 +809,7 @@ impl Spaces {
             h.after(failed, ether_data::util::now_ms());
         }
         self.shipped.send_modify(|n| *n += 1);
+        due
     }
 
     pub async fn ask(&self, space: &str, ask: Ask) -> Res<Value> {
@@ -901,7 +1003,10 @@ impl Spaces {
         match tokio::time::timeout(DURABLE_LIMIT, wait).await {
             Ok(r) => r,
             Err(_) => {
-                let why = self.health().error.unwrap_or_default();
+                let why = self
+                    .health()
+                    .error
+                    .unwrap_or_else(|| "the bucket is slow, it gave no error".into());
                 Err(SpaceError::Unavailable(format!(
                     "the write is not in the store after {} s (it may be saved later): {why}",
                     DURABLE_LIMIT.as_secs()
@@ -1339,6 +1444,10 @@ pub const SNAPSHOT_EVERY: u32 = 600;
 /// 1.1 s when fetched one after the other.
 pub const SNAPSHOT_SEGMENTS: usize = 120;
 
+/// How long after a failed snapshot the next try comes. The segments are in
+/// the bucket, so nothing is lost meanwhile.
+pub const SNAPSHOT_RETRY: Duration = Duration::from_secs(30);
+
 /// Ships with `ship` until `stopped`, then ships once more. A write that
 /// waits wakes it (`wake`): the ship starts at once, but at most one ship
 /// starts per `group`, so the writes that come within it share one ship.
@@ -1439,16 +1548,8 @@ mod tests {
         assert_eq!((h.last_ok, h.error), (Some(127_000), None));
     }
 
-    /// A node that loses the lease of a space and takes it back opens the
-    /// space again, while the store of the lost lease is still open: here a
-    /// request that waits for its ship holds it. The new store restores
-    /// into a file of its own; on Windows a restore into the file of the
-    /// old store failed with "being used by another process" (os error 32)
-    /// and the node did not lead the space. The old store deletes its
-    /// file when the last holder drops it.
-    #[tokio::test]
-    async fn a_lease_taken_back_opens_while_the_old_store_is_open() {
-        let tmp = tempfile::TempDir::new().unwrap();
+    /// The spaces of a node with a mesh of its own, all in `tmp`.
+    async fn on_a_node(tmp: &tempfile::TempDir) -> Arc<Spaces> {
         let data_dir = tmp.path().join("node");
         let owner = ether_trust::OwnerKey::generate();
         let id = ether_mesh::node_id(&data_dir).unwrap().to_string();
@@ -1473,7 +1574,75 @@ mod tests {
         .unwrap();
         let referee = ether_lease::FolderStore::new(tmp.path().join("bucket")).unwrap();
         let dir = tmp.path().join("spaces");
-        let spaces = Spaces::new(Arc::new(mesh), Bucket::Folder(referee), dir.clone());
+        Spaces::new(Arc::new(mesh), Bucket::Folder(referee), dir)
+    }
+
+    /// A snapshot that uploads for as long as it likes: the writes, the
+    /// reads and the ships of its space go on. The upload held the store
+    /// before, so each write of a busy run failed after [`DURABLE_LIMIT`].
+    /// No second upload starts meanwhile, and the snapshot counts at its end.
+    #[tokio::test]
+    async fn writes_go_on_while_a_slow_snapshot_uploads() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let spaces = on_a_node(&tmp).await;
+        let (started, mut uploads) = mpsc::unbounded_channel();
+        let go = Arc::new(tokio::sync::Semaphore::new(0));
+        let wait = go.clone();
+        spaces.on_upload(Arc::new(move |space| {
+            let _ = started.send(space);
+            let wait = wait.clone();
+            Box::pin(async move { wait.acquire().await.unwrap().forget() })
+        }));
+        spaces.set_role("s", Role::Leader { epoch: 1 }).await;
+        let (_stop, stopped) = watch::channel(false);
+        tokio::spawn(spaces.clone().ship_loop(Duration::ZERO, stopped));
+        let put = |n: usize| {
+            let cmd = Cmd::Put {
+                kind: "note".into(),
+                id: format!("n{n}"),
+                parent: None,
+                sort: 0,
+                data: serde_json::json!({ "n": n }),
+            };
+            spaces.write("s", cmd)
+        };
+        // Each answer comes after its ship, so each write is a segment.
+        for n in 0..SNAPSHOT_SEGMENTS {
+            put(n).await.unwrap();
+        }
+        assert_eq!(uploads.recv().await.as_deref(), Some("s"));
+        for n in 0..5 {
+            put(SNAPSHOT_SEGMENTS + n).await.unwrap();
+        }
+        assert!(spaces.seq("s").await.unwrap() > SNAPSHOT_SEGMENTS as u64);
+        assert!(uploads.try_recv().is_err(), "one upload at a time");
+
+        go.add_permits(1);
+        let store = spaces.led_store("s").unwrap();
+        while spaces.snapshotting.lock().unwrap().contains_key("s") {
+            tokio::task::yield_now().await;
+        }
+        let s = store.lock().await;
+        assert!(s.segments() >= 5, "the writes during the upload stay");
+        assert!(s.segments() < SNAPSHOT_SEGMENTS, "the snapshot counts");
+        let (seq, epoch) = (s.seq(), 2);
+        drop(s);
+        spaces.set_role("s", Role::Leader { epoch }).await;
+        assert_eq!(spaces.seq("s").await.unwrap(), seq);
+    }
+
+    /// A node that loses the lease of a space and takes it back opens the
+    /// space again, while the store of the lost lease is still open: here a
+    /// request that waits for its ship holds it. The new store restores
+    /// into a file of its own; on Windows a restore into the file of the
+    /// old store failed with "being used by another process" (os error 32)
+    /// and the node did not lead the space. The old store deletes its
+    /// file when the last holder drops it.
+    #[tokio::test]
+    async fn a_lease_taken_back_opens_while_the_old_store_is_open() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("spaces");
+        let spaces = on_a_node(&tmp).await;
         let led = |spaces: &Spaces| spaces.led.lock().unwrap().get("s").cloned();
 
         spaces.set_role("s", Role::Leader { epoch: 1 }).await;
