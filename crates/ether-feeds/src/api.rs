@@ -206,15 +206,15 @@ pub struct PublicHostSettings {
     pub locked: bool,
     /// Package setting used as the starting value on this node.
     pub package_setting: String,
-    /// Explicit feed rules from deployment or container settings.
+    /// Feed rules from deployment or container settings.
     pub configured_feeds: Vec<DeploymentFeed>,
-    /// Effective hosts from the deployment and, if unlocked, Settings.
+    /// Host names allowed by the deployment and current page choices.
     pub hosts: Vec<String>,
     /// Each known preset, its hosts, and the source of its current choice.
     pub presets: Vec<PublicPresetSetting>,
     /// The immutable audit entries for preset changes.
     pub preset_changes: Vec<PublicPresetChange>,
-    /// Owner-managed entries, including closed hosts.
+    /// Current owner-managed host entries.
     pub entries: Vec<PublicHost>,
     /// The immutable audit entries for every change.
     pub changes: Vec<PublicHostChange>,
@@ -280,48 +280,18 @@ fn checked_public_host(host: &str) -> Result<String, String> {
 async fn list_public_hosts(State(feeds): S, p: Me) -> R<PublicHostSettings> {
     owner(&p)?;
     let locked = feeds.public_hosts_locked();
-    let choices = feeds.public_presets().await?;
-    let presets = ether_egress::settings::feeds::PRESETS
-        .iter()
-        .map(|preset| {
-            let saved = choices.iter().find(|choice| choice.preset == preset.name);
-            let default_enabled = feeds.default_preset_enabled(preset.name);
-            let enabled = if locked {
-                default_enabled
-            } else {
-                saved.map_or(default_enabled, |choice| choice.enabled)
-            };
-            PublicPresetSetting {
-                preset: preset.name.into(),
-                hosts: preset
-                    .hosts
-                    .iter()
-                    .map(|(host, path)| match path {
-                        Some(path) => format!("{host}{path}"),
-                        None => (*host).into(),
-                    })
-                    .collect(),
-                default_enabled,
-                enabled,
-                source: if locked {
-                    "deployment"
-                } else if saved.is_some() {
-                    "page"
-                } else {
-                    "default"
-                }
-                .into(),
-                changed_by_name: if locked {
-                    None
-                } else {
-                    saved.map(|choice| choice.changed_by_name.clone())
-                },
-                updated: if locked {
-                    None
-                } else {
-                    saved.map(|choice| choice.updated)
-                },
-            }
+    let presets = feeds
+        .public_preset_states()
+        .await?
+        .into_iter()
+        .map(|state| PublicPresetSetting {
+            preset: state.preset,
+            hosts: state.hosts,
+            default_enabled: state.default_enabled,
+            enabled: state.enabled,
+            source: state.source.into(),
+            changed_by_name: state.changed_by_name,
+            updated: state.updated,
         })
         .collect();
     let configured_feeds = feeds
@@ -345,7 +315,7 @@ async fn list_public_hosts(State(feeds): S, p: Me) -> R<PublicHostSettings> {
     }))
 }
 
-/// Adds a public host for the next run. Each row is also its audit record.
+/// Adds a public host for the next run. The change is also written to the audit history.
 #[utoipa::path(post, path = "/public-hosts", tag = "feeds", request_body = NewPublicHost,
     responses((status = 200, body = PublicHost), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
 async fn add_public_host(State(feeds): S, p: Me, Json(body): Json<NewPublicHost>) -> R<PublicHost> {
@@ -426,6 +396,7 @@ async fn add_public_host(State(feeds): S, p: Me, Json(body): Json<NewPublicHost>
             },
         )
         .await?;
+    feeds.forget_public();
     Ok(Json(record))
 }
 
@@ -479,6 +450,7 @@ async fn close_public_host(
             },
         )
         .await?;
+    feeds.forget_public();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -543,6 +515,7 @@ async fn set_public_preset(
             },
         )
         .await?;
+    feeds.forget_public();
     Ok(Json(record))
 }
 
@@ -566,7 +539,7 @@ async fn add_private_feed(State(feeds): S, p: Me, Json(b): Json<NewPrivateFeed>)
         ether_egress::PublicHostDecision::Open(_)
     ) {
         return Err(bad(
-            "close this public host or disable its preset before adding a private feed",
+            "close this host in Settings, Network access before adding a private feed",
         ));
     }
     let credential = checked_credential(b.auth, &text(&b.credential)).map_err(bad)?;

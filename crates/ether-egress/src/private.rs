@@ -4,6 +4,8 @@
 use axum::extract::Request;
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use std::future::Future;
+use std::pin::Pin;
 
 use crate::settings::FeedHost;
 
@@ -33,7 +35,9 @@ pub enum PublicHostDecision {
     Configured,
     /// An owner explicitly closed this host or its preset.
     Closed,
-    /// An owner opened this host or its preset.
+    /// An enabled package preset. Keep the configured feed client and registry token rules.
+    Preset(FeedHost),
+    /// A host the owner added on the Network access page.
     Open(FeedHost),
 }
 
@@ -78,6 +82,10 @@ pub trait PrivatePackages: Send + Sync {
     ) -> Response;
 }
 
+/// Whether a private-feed redirect target is public under the live settings.
+pub type PublicHostCheck =
+    dyn Fn(&str) -> Pin<Box<dyn Future<Output = bool> + Send + 'static>> + Send + Sync;
+
 /// A feed that [`PrivatePackages::find`] gave for a run.
 #[async_trait::async_trait]
 pub trait Feed: Send + Sync {
@@ -86,7 +94,7 @@ pub trait Feed: Send + Sync {
     async fn read(
         &self,
         reader: Option<&Reader>,
-        public: &(dyn for<'h> Fn(&'h str) -> bool + Send + Sync),
+        public: &PublicHostCheck,
         req: Request,
     ) -> Response;
 }

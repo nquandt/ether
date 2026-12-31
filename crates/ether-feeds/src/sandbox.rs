@@ -6,7 +6,9 @@ use std::time::Duration;
 use axum::extract::Request;
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
-use ether_egress::{AdoIdentity, Feed, PrivatePackages, PublicHostDecision, Reader};
+use ether_egress::{
+    AdoIdentity, Feed, PrivatePackages, PublicHostCheck, PublicHostDecision, Reader,
+};
 use ether_git::ado_feeds::AdoFeed;
 use ether_git::hosts::GitHosts;
 
@@ -92,7 +94,7 @@ impl Feed for Connected {
     async fn read(
         &self,
         reader: Option<&Reader>,
-        public: &(dyn for<'h> Fn(&'h str) -> bool + Send + Sync),
+        public: &PublicHostCheck,
         req: Request,
     ) -> Response {
         self.feeds.read(reader, &self.open, public, req).await

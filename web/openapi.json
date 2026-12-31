@@ -3930,7 +3930,7 @@
         "tags": [
           "feeds"
         ],
-        "summary": "Adds a public host for the next run. Each row is also its audit record.",
+        "summary": "Adds a public host for the next run. The change is also written to the audit history.",
         "operationId": "add_public_host",
         "requestBody": {
           "content": {
@@ -12819,21 +12819,21 @@
             "items": {
               "$ref": "#/components/schemas/DeploymentFeed"
             },
-            "description": "Explicit feed rules from deployment or container settings."
+            "description": "Feed rules from deployment or container settings."
           },
           "entries": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/PublicHost"
             },
-            "description": "Owner-managed entries, including closed hosts."
+            "description": "Current owner-managed host entries."
           },
           "hosts": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Effective hosts from the deployment and, if unlocked, Settings."
+            "description": "Host names allowed by the deployment and current page choices."
           },
           "locked": {
             "type": "boolean"

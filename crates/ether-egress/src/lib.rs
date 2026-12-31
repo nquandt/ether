@@ -29,5 +29,6 @@ pub use gateway::{
 };
 pub use git_route::{GitGateway, mirror_name};
 pub use private::{
-    AdoIdentity, Feed, Found, PrivatePackages, PublicHostDecision, Reader, closed, refuse,
+    AdoIdentity, Feed, Found, PrivatePackages, PublicHostCheck, PublicHostDecision, Reader, closed,
+    refuse,
 };

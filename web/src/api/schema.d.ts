@@ -1484,7 +1484,7 @@ export interface paths {
         /** The public package hosts that new runs may read, and the changes that added them. */
         get: operations["list_public_hosts"];
         put?: never;
-        /** Adds a public host for the next run. Each row is also its audit record. */
+        /** Adds a public host for the next run. The change is also written to the audit history. */
         post: operations["add_public_host"];
         delete?: never;
         options?: never;
@@ -4946,11 +4946,11 @@ export interface components {
         PublicHostSettings: {
             /** @description The immutable audit entries for every change. */
             changes: components["schemas"]["PublicHostChange"][];
-            /** @description Explicit feed rules from deployment or container settings. */
+            /** @description Feed rules from deployment or container settings. */
             configured_feeds: components["schemas"]["DeploymentFeed"][];
-            /** @description Owner-managed entries, including closed hosts. */
+            /** @description Current owner-managed host entries. */
             entries: components["schemas"]["PublicHost"][];
-            /** @description Effective hosts from the deployment and, if unlocked, Settings. */
+            /** @description Host names allowed by the deployment and current page choices. */
             hosts: string[];
             locked: boolean;
             /** @description Package setting used as the starting value on this node. */

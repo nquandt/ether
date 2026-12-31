@@ -82,12 +82,7 @@ fn read_only(method: &Method) -> Result<(), (StatusCode, String)> {
 
 #[async_trait::async_trait]
 impl Feed for FakeFeed {
-    async fn read(
-        &self,
-        _: Option<&Reader>,
-        _: &(dyn for<'h> Fn(&'h str) -> bool + Send + Sync),
-        req: Request,
-    ) -> Response {
+    async fn read(&self, _: Option<&Reader>, _: &crate::PublicHostCheck, req: Request) -> Response {
         let host = FakePackages::HOST;
         if let Err((status, why)) = read_only(req.method()) {
             return refuse(host, status, &why);
@@ -184,7 +179,9 @@ pub async fn private_packages_contract(
     let Found::Feed(feed) = find(may, w.host, w.path).await else {
         panic!("the run of the project reads the feed");
     };
-    let public = |_: &str| false;
+    let public = |_: &str| -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
+        Box::pin(async { false })
+    };
     let write = feed.read(may, &public, req(&Method::PUT, w.path)).await;
     assert_eq!(write.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(sent(), 0, "nothing went out until now");

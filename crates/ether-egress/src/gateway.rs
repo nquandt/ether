@@ -446,6 +446,8 @@ pub type Vault = Arc<dyn Fn() -> Result<Option<Box<dyn SecretStore>>, String> + 
 pub struct Parts {
     pub git: Arc<GitGateway>,
     pub packages: Arc<dyn PrivatePackages>,
+    /// Hooks for requests and responses on ruled hosts.
+    pub filters: Filters,
     /// Asked when the CA is needed for the first time.
     pub vault: Vault,
 }
@@ -509,7 +511,7 @@ impl NodeEgress {
             cfg,
             ca: tokio::sync::OnceCell::new(),
             source,
-            filters: Filters::default(),
+            filters: parts.filters,
             http: http().build().expect("the HTTP client builds"),
             feeds,
             public_feeds,
@@ -565,10 +567,8 @@ impl NodeEgress {
             );
         }
         let reader = ether_run_tokens::run_of(&token).map(|(space, run)| Reader { space, run });
-        let kind = match self.packages.public_host(&call.host).await {
-            Ok(crate::PublicHostDecision::Configured) => kind_in(&call.host, &self.cfg),
-            Ok(crate::PublicHostDecision::Closed) => None,
-            Ok(crate::PublicHostDecision::Open(feed)) => Some(RuledKind::OwnerFeed(feed)),
+        let decision = match self.packages.public_host(&call.host).await {
+            Ok(decision) => decision,
             Err(e) => {
                 return crate::refuse(
                     &call.host,
@@ -576,6 +576,19 @@ impl NodeEgress {
                     &format!("the public host settings are not known now: {e}"),
                 );
             }
+        };
+        let closed_on_page = matches!(&decision, crate::PublicHostDecision::Closed);
+        let kind = match decision {
+            crate::PublicHostDecision::Configured => kind_in(&call.host, &self.cfg),
+            crate::PublicHostDecision::Closed => None,
+            crate::PublicHostDecision::Preset(feed) => {
+                let feed = match kind_in(&call.host, &self.cfg) {
+                    Some(RuledKind::Feed(configured)) => configured,
+                    _ => feed,
+                };
+                Some(RuledKind::Feed(feed))
+            }
+            crate::PublicHostDecision::Open(feed) => Some(RuledKind::OwnerFeed(feed)),
         };
         let private = match self
             .packages
@@ -636,20 +649,45 @@ impl NodeEgress {
         };
         let kind = match (private, kind) {
             (Found::Feed(o), _) => {
-                // A Git host has rules that a redirect must not go around.
-                let public = |h: &str| {
-                    matches!(
-                        kind_in(h, &self.cfg),
-                        Some(RuledKind::Feed(_) | RuledKind::AdoFeed)
-                    )
+                // A private feed may return to a host only if its live public
+                // settings still allow the sandbox to read that host.
+                let packages = self.packages.clone();
+                let cfg = self.cfg.clone();
+                let public = move |host: &str| -> std::pin::Pin<
+                    Box<dyn std::future::Future<Output = bool> + Send + 'static>,
+                > {
+                    let packages = packages.clone();
+                    let cfg = cfg.clone();
+                    let host = host.to_string();
+                    Box::pin(async move {
+                        match packages.public_host(&host).await {
+                            Ok(
+                                crate::PublicHostDecision::Preset(_)
+                                | crate::PublicHostDecision::Open(_),
+                            ) => true,
+                            Ok(crate::PublicHostDecision::Configured) => matches!(
+                                kind_in(&host, &cfg),
+                                Some(RuledKind::Feed(_) | RuledKind::AdoFeed)
+                            ),
+                            Ok(crate::PublicHostDecision::Closed) | Err(_) => false,
+                        }
+                    })
                 };
                 let resp = o.read(reader.as_ref(), &public, req).await;
                 return self.filters.response(&ctx, resp);
             }
-            (_, Some(k)) => k,
-            (Found::Closed, None) => return crate::closed(&call.host),
+            (Found::Closed, _) => return crate::closed(&call.host),
+            (Found::None, Some(k)) => k,
             (Found::None, None) => {
-                return refuse(StatusCode::FORBIDDEN, "not a ruled host".into());
+                let why = if closed_on_page {
+                    format!(
+                        "{0} is not a ruled host; it is closed in Settings, Network access",
+                        call.host
+                    )
+                } else {
+                    "not a ruled host".into()
+                };
+                return refuse(StatusCode::FORBIDDEN, why);
             }
         };
         let own: Vec<String> = git

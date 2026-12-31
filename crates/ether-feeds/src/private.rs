@@ -39,7 +39,7 @@ use ether_data::types::{
 use ether_egress::public::PublicOnly;
 use ether_egress::settings::ruled::host_matches;
 use ether_egress::settings::{EgressConfig, FeedHost, feeds};
-use ether_egress::{PublicHostDecision, Reader, refuse};
+use ether_egress::{PublicHostCheck, PublicHostDecision, Reader, refuse};
 use ether_http::{Gate, HasGate};
 
 use crate::wire::{BACK, SENT};
@@ -68,6 +68,24 @@ pub enum Found {
     None,
 }
 
+/// Current deployment-space choices that the gateway reads on each call.
+struct PublicChoices {
+    hosts: Vec<PublicHost>,
+    presets: Vec<PublicPreset>,
+}
+
+/// The preset choice and attribution shown on Network access.
+#[derive(Clone, Debug)]
+pub struct PublicPresetState {
+    pub preset: String,
+    pub hosts: Vec<String>,
+    pub default_enabled: bool,
+    pub enabled: bool,
+    pub source: &'static str,
+    pub changed_by_name: Option<String>,
+    pub updated: Option<u64>,
+}
+
 /// The clients of one certificate authority: to the feed, and to its storage.
 #[derive(Clone)]
 pub(crate) struct Clients {
@@ -81,6 +99,7 @@ pub struct PrivateFeeds {
     pub(crate) core: Arc<Core>,
     gate: Arc<Gate>,
     known: Mutex<Option<(Instant, Arc<Vec<Open>>)>>,
+    public_known: Mutex<Option<(Instant, Arc<PublicChoices>)>>,
     /// The projects of the runs that read now.
     projects: Mutex<HashMap<Reader, (Instant, Option<String>)>>,
     clients: Mutex<HashMap<Option<String>, Clients>>,
@@ -143,6 +162,7 @@ impl PrivateFeeds {
             core,
             gate,
             known: Default::default(),
+            public_known: Default::default(),
             projects: Default::default(),
             clients: Default::default(),
             resolve,
@@ -153,6 +173,11 @@ impl PrivateFeeds {
     /// After a change on this node.
     pub(crate) fn forget(&self) {
         *self.known.lock().expect("lock") = None;
+    }
+
+    /// After an owner changes public host or preset settings on this node.
+    pub(crate) fn forget_public(&self) {
+        *self.public_known.lock().expect("lock") = None;
     }
 
     async fn all(&self) -> Res<Arc<Vec<Open>>> {
@@ -178,6 +203,22 @@ impl PrivateFeeds {
         let out = Arc::new(out);
         *self.known.lock().expect("lock") = Some((at, out.clone()));
         Ok(out)
+    }
+
+    async fn public_choices(&self) -> Res<Arc<PublicChoices>> {
+        if let Some((at, choices)) = &*self.public_known.lock().expect("lock")
+            && at.elapsed() < KNOWN_FOR
+        {
+            return Ok(choices.clone());
+        }
+        let at = Instant::now();
+        let (hosts, presets) = tokio::try_join!(
+            self.core.spaces.every::<PublicHost>(DEPLOYMENT, None),
+            self.core.spaces.every::<PublicPreset>(DEPLOYMENT, None),
+        )?;
+        let choices = Arc::new(PublicChoices { hosts, presets });
+        *self.public_known.lock().expect("lock") = Some((at, choices.clone()));
+        Ok(choices)
     }
 
     async fn project_of(&self, reader: Option<&Reader>) -> Res<Option<String>> {
@@ -236,18 +277,66 @@ impl PrivateFeeds {
         &self.public_config.packages
     }
 
-    /// Every owner-added public host. Each row is also the immutable audit
-    /// record for the change that opened it.
+    /// Every owner-added public host, including closed entries.
     pub async fn public_hosts(&self) -> Res<Vec<PublicHost>> {
-        self.core.spaces.every::<PublicHost>(DEPLOYMENT, None).await
+        Ok(self.public_choices().await?.hosts.clone())
     }
 
     /// The owner's saved choices for presets.
     pub async fn public_presets(&self) -> Res<Vec<PublicPreset>> {
-        self.core
-            .spaces
-            .every::<PublicPreset>(DEPLOYMENT, None)
-            .await
+        Ok(self.public_choices().await?.presets.clone())
+    }
+
+    fn preset_states(&self, saved: &[PublicPreset]) -> Vec<PublicPresetState> {
+        let defaults = feeds::selected_presets(&self.public_config.packages).unwrap_or_default();
+        feeds::PRESETS
+            .iter()
+            .map(|preset| {
+                let choice = saved.iter().find(|row| row.preset == preset.name);
+                let default_enabled = defaults.contains(&preset.name);
+                let enabled = if self.public_config.locked {
+                    default_enabled
+                } else {
+                    choice.map_or(default_enabled, |row| row.enabled)
+                };
+                PublicPresetState {
+                    preset: preset.name.into(),
+                    hosts: preset
+                        .hosts
+                        .iter()
+                        .map(|(host, path)| match path {
+                            Some(path) => format!("{host}{path}"),
+                            None => (*host).into(),
+                        })
+                        .collect(),
+                    default_enabled,
+                    enabled,
+                    source: if self.public_config.locked {
+                        "deployment"
+                    } else if choice.is_some() {
+                        "page"
+                    } else {
+                        "default"
+                    },
+                    changed_by_name: if self.public_config.locked {
+                        None
+                    } else {
+                        choice.map(|row| row.changed_by_name.clone())
+                    },
+                    updated: if self.public_config.locked {
+                        None
+                    } else {
+                        choice.map(|row| row.updated)
+                    },
+                }
+            })
+            .collect()
+    }
+
+    /// Current preset choices, calculated from the node defaults and saved owner changes.
+    pub async fn public_preset_states(&self) -> Res<Vec<PublicPresetState>> {
+        let choices = self.public_choices().await?;
+        Ok(self.preset_states(&choices.presets))
     }
 
     /// Every immutable public-host change, newest first.
@@ -277,24 +366,16 @@ impl PrivateFeeds {
         self.public_hosts().await
     }
 
-    /// The package feed rules that are effective on this node now.
+    /// Package feeds that the deployment and current preset choices allow.
     pub async fn effective_public_feeds(&self) -> Res<Vec<FeedHost>> {
-        let choices = self.public_presets().await?;
-        let configured = self.configured_public_feeds();
-        let defaults = feeds::selected_presets(&self.public_config.packages).unwrap_or_default();
-        let enabled: Vec<&str> = feeds::PRESETS
+        let choices = self.public_choices().await?;
+        let states = self.preset_states(&choices.presets);
+        let enabled = states
             .iter()
-            .filter_map(|preset| {
-                let saved = choices.iter().find(|choice| choice.preset == preset.name);
-                let on = if self.public_config.locked {
-                    defaults.contains(&preset.name)
-                } else {
-                    saved.map_or_else(|| defaults.contains(&preset.name), |choice| choice.enabled)
-                };
-                on.then_some(preset.name)
-            })
-            .collect();
-        let mut out = configured;
+            .filter(|state| state.enabled)
+            .map(|state| state.preset.as_str())
+            .collect::<Vec<_>>();
+        let mut out = self.configured_public_feeds();
         for feed in feeds::parse(&enabled.join(",")).unwrap_or_default() {
             if !out
                 .iter()
@@ -304,13 +385,13 @@ impl PrivateFeeds {
             }
         }
         if !self.public_config.locked {
-            for host in self.public_hosts().await?.into_iter().filter(|h| h.active) {
+            for host in choices.hosts.iter().filter(|host| host.active) {
                 if !out
                     .iter()
                     .any(|feed| feed.host.eq_ignore_ascii_case(&host.host))
                 {
                     out.push(FeedHost {
-                        host: host.host,
+                        host: host.host.clone(),
                         path: None,
                         upstream: None,
                     });
@@ -335,8 +416,8 @@ impl PrivateFeeds {
         if self.public_config.locked || self.configured_public_host(host) {
             return Ok(PublicHostDecision::Configured);
         }
-        let choices = self.public_presets().await?;
-        let defaults = feeds::selected_presets(&self.public_config.packages).unwrap_or_default();
+        let choices = self.public_choices().await?;
+        let states = self.preset_states(&choices.presets);
         let matching: Vec<&str> = feeds::PRESETS
             .iter()
             .filter(|preset| {
@@ -348,34 +429,26 @@ impl PrivateFeeds {
             .map(|preset| preset.name)
             .collect();
         if !matching.is_empty() {
-            let enabled: Vec<&str> = feeds::PRESETS
+            let feed = states
                 .iter()
-                .filter_map(|preset| {
-                    let saved = choices.iter().find(|choice| choice.preset == preset.name);
-                    let on = saved
-                        .map_or_else(|| defaults.contains(&preset.name), |choice| choice.enabled);
-                    (on && matching.contains(&preset.name)).then_some(preset.name)
-                })
-                .collect();
-            let active = feeds::parse(&enabled.join(",")).unwrap_or_default();
-            if let Some(feed) = active
-                .into_iter()
-                .find(|feed| host_matches(&feed.host, host))
-            {
-                return Ok(PublicHostDecision::Open(feed));
-            }
-            return Ok(PublicHostDecision::Closed);
+                .filter(|state| state.enabled && matching.contains(&state.preset.as_str()))
+                .find_map(|state| {
+                    feeds::parse(&state.preset)
+                        .ok()?
+                        .into_iter()
+                        .find(|feed| host_matches(&feed.host, host))
+                });
+            return Ok(feed.map_or(PublicHostDecision::Closed, PublicHostDecision::Preset));
         }
-        let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+        let normalized = host.trim_end_matches('.');
         Ok(
-            match self
-                .core
-                .spaces
-                .get::<PublicHost>(DEPLOYMENT, &public_host_id(&normalized))
-                .await?
+            match choices
+                .hosts
+                .iter()
+                .find(|row| row.host.eq_ignore_ascii_case(normalized))
             {
                 Some(row) if row.active => PublicHostDecision::Open(FeedHost {
-                    host: row.host,
+                    host: row.host.clone(),
                     path: None,
                     upstream: None,
                 }),
@@ -478,7 +551,7 @@ impl PrivateFeeds {
         &self,
         reader: Option<&Reader>,
         o: &Open,
-        public: impl Fn(&str) -> bool,
+        public: &PublicHostCheck,
         req: Request,
     ) -> Response {
         let feed = &o.feed;
@@ -544,7 +617,7 @@ impl PrivateFeeds {
                 ));
             };
             let to_host = u.host_str().unwrap_or_default().to_string();
-            if self.reads(reader, &u).await || public(&to_host) {
+            if self.reads(reader, &u).await || public(&to_host).await {
                 back = Some(u);
                 break;
             }

@@ -8,7 +8,7 @@
 //!
 //! Public package hosts have no credential. The node's package settings limit
 //! what its sandboxes may reach; when those settings leave the list open, an
-//! owner can add a host in Settings, Sandboxes.
+//! owner can add a host in Settings, Network access.
 //!
 //! The egress gateway (`ether-egress`) gets each call of a sandbox, and knows its
 //! run. It asks this crate which feed serves the call, and passes the call on.

@@ -201,8 +201,13 @@ impl World {
         let r = match self.found(run, path).await {
             Found::Feed(o) => {
                 let req = from_sandbox(method, path);
-                let public = |h: &str| h == PUBLIC;
-                self.feeds.read(Some(run), &o, public, req).await
+                let public = |h: &str| -> std::pin::Pin<
+                    Box<dyn std::future::Future<Output = bool> + Send>,
+                > {
+                    let allowed = h == PUBLIC;
+                    Box::pin(async move { allowed })
+                };
+                self.feeds.read(Some(run), &o, &public, req).await
             }
             Found::Closed => closed(FEED),
             Found::None => panic!("no feed is on {FEED}"),
@@ -503,6 +508,38 @@ async fn a_public_host_cannot_overlap_a_private_feed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_private_feed_takes_priority_over_an_enabled_preset() {
+    let w = World::with_package_setting("private-feed-over-preset", false, "npm").await;
+    w.ok(
+        "POST",
+        "/private-feeds",
+        json!({
+            "name":"Private npm",
+            "host":"registry.npmjs.org",
+            "path":null,
+            "auth":"none",
+            "user":null,
+            "credential":null,
+            "ca":null,
+            "everywhere":true,
+            "projects":[]
+        }),
+    )
+    .await;
+    assert!(matches!(
+        w.feeds.public_host("registry.npmjs.org").await.unwrap(),
+        PublicHostDecision::Preset(_)
+    ));
+    assert!(matches!(
+        w.feeds
+            .find(None, "registry.npmjs.org", "/npm/test")
+            .await
+            .unwrap(),
+        Found::Feed(_)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agents_live_run_token_cannot_manage_public_hosts() {
     let w = World::new("public-hosts-agent-auth").await;
     active_run_token("agent-run-token");
@@ -593,7 +630,7 @@ async fn owners_change_preset_choices_live_and_locked_nodes_ignore_them() {
         .await;
     assert!(matches!(
         w.feeds.public_host("registry.npmjs.org").await.unwrap(),
-        PublicHostDecision::Open(_)
+        PublicHostDecision::Preset(_)
     ));
     assert!(
         w.feeds

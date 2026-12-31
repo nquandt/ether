@@ -156,6 +156,8 @@ fn answer(seen: &Mutex<Calls>, req: Request) -> Response {
         "/npm/address" => to("https://169.254.169.254/x".into()),
         "/npm/plain" => to(format!("http://{FILES}/tgz?sig=s1")),
         "/npm/moved" => to("/npm/@acme/ui".into()),
+        "/redirect/npm" => to("https://registry.npmjs.org/artifact".into()),
+        "/redirect/owner" => to("https://packages.example.invalid/artifact".into()),
         "/npm/outside" => to("/other/x".into()),
         "/npm/public" => to(format!("https://{PUBLIC}/x")),
         "/npm/forbidden" => StatusCode::FORBIDDEN.into_response(),
