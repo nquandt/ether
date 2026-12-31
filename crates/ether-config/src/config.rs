@@ -641,7 +641,9 @@ mod tests {
         let hosts: Vec<_> = own.iter().map(|f| f.host.as_str()).collect();
         assert_eq!(hosts, ["registry.npmjs.org", "registry.yarnpkg.com"]);
         assert!(own[0].upstream.is_some());
-        let err = load(Some(r#"{"packages": "nmp"}"#)).unwrap_err().to_string();
+        let err = load(Some(r#"{"packages": "nmp"}"#))
+            .unwrap_err()
+            .to_string();
         assert!(
             err.contains("egress.packages") && err.contains("npm"),
             "{err}"
