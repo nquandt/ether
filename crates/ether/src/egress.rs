@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use ether_core::spaces::Res;
 use ether_egress::settings::EgressConfig;
-use ether_egress::{NodeEgress, Parts};
+use ether_egress::{Filters, NodeEgress, Parts};
 use ether_feeds::SandboxFeeds;
 use ether_sign_in::key_vault::{KeyVault, SecretStore};
 
@@ -24,6 +24,7 @@ pub fn parts(app: &App, cfg: &EgressConfig) -> Parts {
             cfg.ado_feeds.clone(),
             app.credentials.git_hosts.clone(),
         ),
+        filters: Filters::default(),
         vault: Arc::new(|| {
             let env = |k: &str| std::env::var(k).ok();
             let vault = ether_config::container::KeyVaultSettings::from_env(&env)?;

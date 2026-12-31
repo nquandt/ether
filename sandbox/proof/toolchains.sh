@@ -136,7 +136,7 @@ X
     exit 1
   fi
   echo "$out"
-  case "$out" in *"Blocked: "*ETHER_EGRESS_FEEDS*) ;; *) echo "blocked: the host is not named"; exit 1 ;; esac
+  case "$out" in *"Blocked: "*"Settings, Network access"*) ;; *) echo "blocked: the host is not named"; exit 1 ;; esac
 fi
 
 if [ -x /opt/ether-runner/bin/mise ]; then

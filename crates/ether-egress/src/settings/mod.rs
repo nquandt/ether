@@ -26,11 +26,15 @@ pub struct EgressConfig {
     /// ([`feeds`]).
     #[serde(default)]
     pub feeds: Vec<FeedHost>,
+    /// Keep the public package hosts in this file or container environment
+    /// authoritative. False by default for a personal node.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
     /// The public package hosts that a sandbox may read, besides `feeds`:
     /// preset names and hosts, `all` or `none` ([`feeds::parse`]). A
     /// local node has `all`, also with a file from before this setting: its
-    /// sandboxes had open internet access until 0.1.20. In a container
-    /// `ETHER_EGRESS_FEEDS` alone decides, so this is `none`.
+    /// sandboxes had open internet access until 0.1.20. Container mode starts
+    /// from `ETHER_EGRESS_FEEDS`, or `none` when it is unset.
     #[serde(default = "all_packages")]
     pub packages: String,
     /// The private Azure Artifacts feeds that a sandbox may read (NuGet and
@@ -56,6 +60,10 @@ fn yes() -> bool {
     true
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 fn all_packages() -> String {
     "all".into()
 }
@@ -67,6 +75,7 @@ impl Default for EgressConfig {
             intercept: true,
             bypass: Vec::new(),
             feeds: Vec::new(),
+            locked: false,
             packages: "none".into(),
             ado_feeds: Vec::new(),
             github: Default::default(),

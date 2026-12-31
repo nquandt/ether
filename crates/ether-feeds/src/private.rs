@@ -19,7 +19,7 @@
 //! goes back to the sandbox, where the rules hold again.
 
 use std::collections::{BTreeMap, HashMap};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,8 +33,13 @@ use reqwest::Url;
 use ether_core::Core;
 use ether_core::spaces::Res;
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::{FeedAuth, PrivateFeed, Run};
-use ether_egress::{Reader, refuse};
+use ether_data::types::{
+    FeedAuth, PrivateFeed, PublicHost, PublicHostChange, PublicPreset, PublicPresetChange, Run,
+};
+use ether_egress::public::PublicOnly;
+use ether_egress::settings::ruled::host_matches;
+use ether_egress::settings::{EgressConfig, FeedHost, feeds};
+use ether_egress::{PublicHostCheck, PublicHostDecision, Reader, refuse};
 use ether_http::{Gate, HasGate};
 
 use crate::wire::{BACK, SENT};
@@ -63,6 +68,24 @@ pub enum Found {
     None,
 }
 
+/// Current deployment-space choices that the gateway reads on each call.
+struct PublicChoices {
+    hosts: Vec<PublicHost>,
+    presets: Vec<PublicPreset>,
+}
+
+/// The preset choice and attribution shown on Network access.
+#[derive(Clone, Debug)]
+pub struct PublicPresetState {
+    pub preset: String,
+    pub hosts: Vec<String>,
+    pub default_enabled: bool,
+    pub enabled: bool,
+    pub source: &'static str,
+    pub changed_by_name: Option<String>,
+    pub updated: Option<u64>,
+}
+
 /// The clients of one certificate authority: to the feed, and to its storage.
 #[derive(Clone)]
 pub(crate) struct Clients {
@@ -76,16 +99,35 @@ pub struct PrivateFeeds {
     pub(crate) core: Arc<Core>,
     gate: Arc<Gate>,
     known: Mutex<Option<(Instant, Arc<Vec<Open>>)>>,
+    public_known: Mutex<Option<(Instant, Arc<PublicChoices>)>>,
     /// The projects of the runs that read now.
     projects: Mutex<HashMap<Reader, (Instant, Option<String>)>>,
     clients: Mutex<HashMap<Option<String>, Clients>>,
     /// `egress.resolve` of the node's settings.
     resolve: BTreeMap<String, SocketAddr>,
+    /// The node's starting values for public hosts and its explicit lock.
+    public_config: PublicFeedsConfig,
 }
 
 impl HasGate for PrivateFeeds {
     fn gate(&self) -> &Gate {
         &self.gate
+    }
+}
+
+pub struct PublicFeedsConfig {
+    pub locked: bool,
+    pub packages: String,
+    pub feeds: Vec<FeedHost>,
+}
+
+impl From<&EgressConfig> for PublicFeedsConfig {
+    fn from(config: &EgressConfig) -> Self {
+        PublicFeedsConfig {
+            locked: config.locked,
+            packages: config.packages.clone(),
+            feeds: config.feeds.clone(),
+        }
     }
 }
 
@@ -97,19 +139,45 @@ impl PrivateFeeds {
         gate: Arc<Gate>,
         resolve: BTreeMap<String, SocketAddr>,
     ) -> Arc<PrivateFeeds> {
+        Self::with_public_hosts(
+            core,
+            gate,
+            resolve,
+            PublicFeedsConfig {
+                locked: false,
+                packages: "none".into(),
+                feeds: Vec::new(),
+            },
+        )
+    }
+
+    /// Constructs the feed service with the deployment's public host policy.
+    pub fn with_public_hosts(
+        core: Arc<Core>,
+        gate: Arc<Gate>,
+        resolve: BTreeMap<String, SocketAddr>,
+        public_config: PublicFeedsConfig,
+    ) -> Arc<PrivateFeeds> {
         Arc::new(PrivateFeeds {
             core,
             gate,
             known: Default::default(),
+            public_known: Default::default(),
             projects: Default::default(),
             clients: Default::default(),
             resolve,
+            public_config,
         })
     }
 
     /// After a change on this node.
     pub(crate) fn forget(&self) {
         *self.known.lock().expect("lock") = None;
+    }
+
+    /// After an owner changes public host or preset settings on this node.
+    pub(crate) fn forget_public(&self) {
+        *self.public_known.lock().expect("lock") = None;
     }
 
     async fn all(&self) -> Res<Arc<Vec<Open>>> {
@@ -137,6 +205,22 @@ impl PrivateFeeds {
         Ok(out)
     }
 
+    async fn public_choices(&self) -> Res<Arc<PublicChoices>> {
+        if let Some((at, choices)) = &*self.public_known.lock().expect("lock")
+            && at.elapsed() < KNOWN_FOR
+        {
+            return Ok(choices.clone());
+        }
+        let at = Instant::now();
+        let (hosts, presets) = tokio::try_join!(
+            self.core.spaces.every::<PublicHost>(DEPLOYMENT, None),
+            self.core.spaces.every::<PublicPreset>(DEPLOYMENT, None),
+        )?;
+        let choices = Arc::new(PublicChoices { hosts, presets });
+        *self.public_known.lock().expect("lock") = Some((at, choices.clone()));
+        Ok(choices)
+    }
+
     async fn project_of(&self, reader: Option<&Reader>) -> Res<Option<String>> {
         let Some(reader) = reader else {
             return Ok(None);
@@ -154,12 +238,239 @@ impl PrivateFeeds {
         Ok(project)
     }
 
-    /// The hosts of the feeds that a run of `project` may read.
+    /// Whether deployment configuration explicitly locks the network page.
+    pub fn public_hosts_locked(&self) -> bool {
+        self.public_config.locked
+    }
+
+    /// The explicit host rules that remain set by the deployment.
+    pub fn configured_public_feeds(&self) -> Vec<FeedHost> {
+        let mut out = self.public_config.feeds.clone();
+        for host in feeds::explicit_hosts(&self.public_config.packages).unwrap_or_default() {
+            if !out.iter().any(|feed| feed.host.eq_ignore_ascii_case(&host)) {
+                out.push(FeedHost {
+                    host,
+                    path: None,
+                    upstream: None,
+                });
+            }
+        }
+        out
+    }
+
+    /// Whether an explicit deployment feed is responsible for `host`.
+    pub fn configured_public_host(&self, host: &str) -> bool {
+        self.configured_public_feeds()
+            .iter()
+            .any(|feed| host_matches(&feed.host, host))
+    }
+
+    /// Whether a preset is enabled in the node's initial package setting.
+    pub fn default_preset_enabled(&self, preset: &str) -> bool {
+        feeds::selected_presets(&self.public_config.packages)
+            .unwrap_or_default()
+            .contains(&preset)
+    }
+
+    /// The deployment's initial package setting.
+    pub fn package_setting(&self) -> &str {
+        &self.public_config.packages
+    }
+
+    /// Every owner-added public host, including closed entries.
+    pub async fn public_hosts(&self) -> Res<Vec<PublicHost>> {
+        Ok(self.public_choices().await?.hosts.clone())
+    }
+
+    /// The owner's saved choices for presets.
+    pub async fn public_presets(&self) -> Res<Vec<PublicPreset>> {
+        Ok(self.public_choices().await?.presets.clone())
+    }
+
+    fn preset_states(&self, saved: &[PublicPreset]) -> Vec<PublicPresetState> {
+        let defaults = feeds::selected_presets(&self.public_config.packages).unwrap_or_default();
+        feeds::PRESETS
+            .iter()
+            .map(|preset| {
+                let choice = saved.iter().find(|row| row.preset == preset.name);
+                let default_enabled = defaults.contains(&preset.name);
+                let enabled = if self.public_config.locked {
+                    default_enabled
+                } else {
+                    choice.map_or(default_enabled, |row| row.enabled)
+                };
+                PublicPresetState {
+                    preset: preset.name.into(),
+                    hosts: preset
+                        .hosts
+                        .iter()
+                        .map(|(host, path)| match path {
+                            Some(path) => format!("{host}{path}"),
+                            None => (*host).into(),
+                        })
+                        .collect(),
+                    default_enabled,
+                    enabled,
+                    source: if self.public_config.locked {
+                        "deployment"
+                    } else if choice.is_some() {
+                        "page"
+                    } else {
+                        "default"
+                    },
+                    changed_by_name: if self.public_config.locked {
+                        None
+                    } else {
+                        choice.map(|row| row.changed_by_name.clone())
+                    },
+                    updated: if self.public_config.locked {
+                        None
+                    } else {
+                        choice.map(|row| row.updated)
+                    },
+                }
+            })
+            .collect()
+    }
+
+    /// Current preset choices, calculated from the node defaults and saved owner changes.
+    pub async fn public_preset_states(&self) -> Res<Vec<PublicPresetState>> {
+        let choices = self.public_choices().await?;
+        Ok(self.preset_states(&choices.presets))
+    }
+
+    /// Every immutable public-host change, newest first.
+    pub async fn public_host_changes(&self) -> Res<Vec<PublicHostChange>> {
+        let mut changes = self
+            .core
+            .spaces
+            .every::<PublicHostChange>(DEPLOYMENT, None)
+            .await?;
+        changes.sort_by_key(|change| std::cmp::Reverse(change.created));
+        Ok(changes)
+    }
+
+    /// Every immutable preset change, newest first.
+    pub async fn public_preset_changes(&self) -> Res<Vec<PublicPresetChange>> {
+        let mut changes = self
+            .core
+            .spaces
+            .every::<PublicPresetChange>(DEPLOYMENT, None)
+            .await?;
+        changes.sort_by_key(|change| std::cmp::Reverse(change.created));
+        Ok(changes)
+    }
+
+    /// All current public-host records, including closed hosts.
+    pub async fn public_host_records(&self) -> Res<Vec<PublicHost>> {
+        self.public_hosts().await
+    }
+
+    /// Package feeds that the deployment and current preset choices allow.
+    pub async fn effective_public_feeds(&self) -> Res<Vec<FeedHost>> {
+        let choices = self.public_choices().await?;
+        let states = self.preset_states(&choices.presets);
+        let enabled = states
+            .iter()
+            .filter(|state| state.enabled)
+            .map(|state| state.preset.as_str())
+            .collect::<Vec<_>>();
+        let mut out = self.configured_public_feeds();
+        for feed in feeds::parse(&enabled.join(",")).unwrap_or_default() {
+            if !out
+                .iter()
+                .any(|old| old.host.eq_ignore_ascii_case(&feed.host))
+            {
+                out.push(feed);
+            }
+        }
+        if !self.public_config.locked {
+            for host in choices.hosts.iter().filter(|host| host.active) {
+                if !out
+                    .iter()
+                    .any(|feed| feed.host.eq_ignore_ascii_case(&host.host))
+                {
+                    out.push(FeedHost {
+                        host: host.host.clone(),
+                        path: None,
+                        upstream: None,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The current public package host names, for Settings and new sandboxes.
+    pub async fn public_host_names(&self) -> Res<Vec<String>> {
+        Ok(self
+            .effective_public_feeds()
+            .await?
+            .into_iter()
+            .map(|feed| feed.host)
+            .collect())
+    }
+
+    /// The live public-host choice that the gateway applies to `host`.
+    pub async fn public_host(&self, host: &str) -> Res<PublicHostDecision> {
+        if self.public_config.locked || self.configured_public_host(host) {
+            return Ok(PublicHostDecision::Configured);
+        }
+        let choices = self.public_choices().await?;
+        let states = self.preset_states(&choices.presets);
+        let matching: Vec<&str> = feeds::PRESETS
+            .iter()
+            .filter(|preset| {
+                preset
+                    .hosts
+                    .iter()
+                    .any(|(pattern, _)| host_matches(pattern, host))
+            })
+            .map(|preset| preset.name)
+            .collect();
+        if !matching.is_empty() {
+            let feed = states
+                .iter()
+                .filter(|state| state.enabled && matching.contains(&state.preset.as_str()))
+                .find_map(|state| {
+                    feeds::parse(&state.preset)
+                        .ok()?
+                        .into_iter()
+                        .find(|feed| host_matches(&feed.host, host))
+                });
+            return Ok(feed.map_or(PublicHostDecision::Closed, PublicHostDecision::Preset));
+        }
+        let normalized = host.trim_end_matches('.');
+        Ok(
+            match choices
+                .hosts
+                .iter()
+                .find(|row| row.host.eq_ignore_ascii_case(normalized))
+            {
+                Some(row) if row.active => PublicHostDecision::Open(FeedHost {
+                    host: row.host.clone(),
+                    path: None,
+                    upstream: None,
+                }),
+                Some(_) => PublicHostDecision::Closed,
+                None => PublicHostDecision::Configured,
+            },
+        )
+    }
+
+    /// The hosts of the feeds and public hosts that a run may read.
     pub async fn hosts(&self, project: Option<&str>) -> Res<Vec<String>> {
         let mut out: Vec<String> = Vec::new();
         for o in self.all().await?.iter() {
-            if may_read(&o.feed, project) && !out.contains(&o.feed.host) {
+            if may_read(&o.feed, project)
+                && !out.iter().any(|h| h.eq_ignore_ascii_case(&o.feed.host))
+            {
                 out.push(o.feed.host.clone());
+            }
+        }
+        for feed in self.effective_public_feeds().await? {
+            if !out.iter().any(|host| host.eq_ignore_ascii_case(&feed.host)) {
+                out.push(feed.host);
             }
         }
         Ok(out)
@@ -240,7 +551,7 @@ impl PrivateFeeds {
         &self,
         reader: Option<&Reader>,
         o: &Open,
-        public: impl Fn(&str) -> bool,
+        public: &PublicHostCheck,
         req: Request,
     ) -> Response {
         let feed = &o.feed;
@@ -306,7 +617,7 @@ impl PrivateFeeds {
                 ));
             };
             let to_host = u.host_str().unwrap_or_default().to_string();
-            if self.reads(reader, &u).await || public(&to_host) {
+            if self.reads(reader, &u).await || public(&to_host).await {
                 back = Some(u);
                 break;
             }
@@ -358,6 +669,14 @@ impl PrivateFeeds {
         }
         (status, h, Body::from_stream(r.bytes_stream())).into_response()
     }
+}
+
+pub(crate) fn public_host_id(host: &str) -> String {
+    format!("ph_{}", &ether_data::util::sha256_hex(host)[..24])
+}
+
+pub(crate) fn public_preset_id(preset: &str) -> String {
+    format!("pp_{}", &ether_data::util::sha256_hex(preset)[..24])
 }
 
 fn same_host(f: &PrivateFeed, host: &str) -> bool {
@@ -467,56 +786,6 @@ pub(crate) fn cause(e: &reqwest::Error) -> String {
     }
 }
 
-/// Finds only public addresses: a feed must not send the node to a service
-/// in the network of the node.
-struct PublicOnly;
-
-impl reqwest::dns::Resolve for PublicOnly {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        Box::pin(async move {
-            let all = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let public: Vec<SocketAddr> = all.filter(|a| is_public(a.ip())).collect();
-            if public.is_empty() {
-                return Err("its address is not public".into());
-            }
-            Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
-        })
-    }
-}
-
-fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(a) => {
-            let [x, y, z, _] = a.octets();
-            !(a.is_private()
-                || a.is_loopback()
-                || a.is_link_local()
-                || a.is_multicast()
-                || x == 0
-                || x >= 240
-                || (x == 100 && (64..128).contains(&y))
-                || (x == 192 && y == 0 && z == 0)
-                || (x == 198 && (y == 18 || y == 19))
-                // The platform service of an Azure machine.
-                || a == Ipv4Addr::new(168, 63, 129, 16))
-        }
-        IpAddr::V6(a) => {
-            let s = a.segments();
-            // An IPv4 address in an IPv6 one: mapped, NAT64 and 6to4.
-            let v4 = |hi: u16, lo: u16| {
-                let ([a, b], [c, d]) = (hi.to_be_bytes(), lo.to_be_bytes());
-                is_public(Ipv4Addr::new(a, b, c, d).into())
-            };
-            match s {
-                [0, 0, 0, 0, 0, 0xffff, h, l] | [0x64, 0xff9b, 0, 0, 0, 0, h, l] => v4(h, l),
-                [0x2002, h, l, ..] => v4(h, l),
-                // Global unicast, without the ranges for tunnels and tests.
-                _ => s[0] & 0xe000 == 0x2000 && !(s[0] == 0x2001 && s[1] < 0x200),
-            }
-        }
-    }
-}
-
 pub(crate) fn certs(pem: &str) -> Result<Vec<reqwest::Certificate>, String> {
     const FORM: &str = "the certificate must be text in PEM form, with -----BEGIN CERTIFICATE-----";
     if pem.contains("PRIVATE KEY") {
@@ -623,7 +892,10 @@ mod tests {
     #[test]
     fn only_public_addresses_are_public() {
         for a in ["8.8.8.8", "140.82.112.3", "2606:4700::1", "::ffff:8.8.8.8"] {
-            assert!(is_public(a.parse().unwrap()), "{a}");
+            assert!(
+                ether_egress::public::is_public_ip(a.parse().unwrap()),
+                "{a}"
+            );
         }
         for a in [
             "0.0.0.0",
@@ -649,7 +921,10 @@ mod tests {
             "64:ff9b::a9fe:a9fe",
             "2002:7f00:1::1",
         ] {
-            assert!(!is_public(a.parse().unwrap()), "{a}");
+            assert!(
+                !ether_egress::public::is_public_ip(a.parse().unwrap()),
+                "{a}"
+            );
         }
     }
 }

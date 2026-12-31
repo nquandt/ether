@@ -23,19 +23,29 @@
 //! only the node's credential. Skipped when `git` is missing. No sleeps: each
 //! wait is on an event (a record on a channel, a process that ends).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Request, State};
+use axum::http::{Method, StatusCode};
+use axum::response::{IntoResponse, Response};
 use ether::Node;
 use ether_data::parts::GatewayLimits;
 use ether_data::parts::GitLimits;
-use ether_data::types::{BackendKind, EgressCall, GitCall, GitHost};
+use ether_data::types::{
+    BackendKind, EgressCall, FeedAuth, GitCall, GitHost, PrivateFeed, PublicHost, PublicPreset,
+};
 use ether_egress::AdoIdentity;
 use ether_egress::settings::github::PublicGithub;
 use ether_egress::settings::{EgressConfig, FeedHost};
 use ether_egress::{self as egress_gw, NodeEgress};
 use ether_egress::{Credential, CredentialSource, Purpose, RuledSandbox};
+use ether_egress::{
+    EgressFilter, FilterCtx, Filters, Found, Parts, PrivatePackages, PublicHostDecision,
+};
+use ether_feeds::testing::{FEED, FakeCompany};
 use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
 use ether_run_tokens::{self as run_tokens, Route as GwRoute, RunAudit};
@@ -74,6 +84,19 @@ async fn start(tmp: &TempDir) -> Node {
 }
 
 async fn start_with(tmp: &TempDir, hosts: GitHosts) -> Node {
+    start_with_policy(tmp, hosts, None).await
+}
+
+async fn start_with_policy(tmp: &TempDir, hosts: GitHosts, packages: Option<&str>) -> Node {
+    start_with_options(tmp, hosts, packages, BTreeMap::new()).await
+}
+
+async fn start_with_options(
+    tmp: &TempDir,
+    hosts: GitHosts,
+    packages: Option<&str>,
+    resolve: BTreeMap<String, std::net::SocketAddr>,
+) -> Node {
     let owner = OwnerKey::generate();
     let trust = TrustRoot {
         deployment: "dep-1".into(),
@@ -89,6 +112,10 @@ async fn start_with(tmp: &TempDir, hosts: GitHosts) -> Node {
     let mut cfg = test_node::config(tmp.path().join("referee"), vec!["default".into()]);
     cfg.slots = 0;
     cfg.git_hosts = hosts;
+    if let Some(packages) = packages {
+        cfg.egress.packages = packages.into();
+    }
+    cfg.egress.resolve = resolve;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await
         .expect("node starts")
@@ -696,6 +723,553 @@ async fn fake_feed() -> (String, Calls) {
         .with_state(calls.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (base, calls)
+}
+
+struct GatewayPublicHost {
+    host: String,
+    upstream: Option<String>,
+    open: Arc<AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl PrivatePackages for GatewayPublicHost {
+    async fn find(
+        &self,
+        _: Option<&ether_egress::Reader>,
+        _: &str,
+        _: &str,
+    ) -> Result<Found, String> {
+        Ok(Found::None)
+    }
+
+    async fn public_host(&self, host: &str) -> Result<PublicHostDecision, String> {
+        if !self.host.eq_ignore_ascii_case(host) {
+            return Ok(PublicHostDecision::Configured);
+        }
+        Ok(if self.open.load(Ordering::SeqCst) {
+            PublicHostDecision::Open(FeedHost {
+                host: self.host.clone(),
+                path: None,
+                upstream: self.upstream.clone(),
+            })
+        } else {
+            PublicHostDecision::Closed
+        })
+    }
+
+    fn azure(&self, _: &str, _: &Method, _: &str) -> Result<bool, (StatusCode, String)> {
+        Err((StatusCode::FORBIDDEN, "no Azure feed".into()))
+    }
+
+    async fn read_azure(
+        &self,
+        _: &dyn AdoIdentity,
+        _: &str,
+        host: &str,
+        _: bool,
+        _: Request,
+    ) -> Response {
+        (StatusCode::FORBIDDEN, format!("no Azure feed on {host}")).into_response()
+    }
+}
+
+struct CaptureAuthorization(Arc<Mutex<Vec<(String, String)>>>);
+
+impl EgressFilter for CaptureAuthorization {
+    fn request(
+        &self,
+        ctx: &FilterCtx,
+        head: &mut axum::http::request::Parts,
+    ) -> Result<(), String> {
+        let authorization = head
+            .headers
+            .get("authorization")
+            .map(|value| value.to_str().unwrap_or_default().to_string())
+            .unwrap_or_default();
+        self.0
+            .lock()
+            .unwrap()
+            .push((ctx.host.clone(), authorization));
+        Ok(())
+    }
+}
+
+fn owner_host_gateway(
+    node: &Node,
+    host: &str,
+    upstream: Option<String>,
+    open: Arc<AtomicBool>,
+) -> Arc<NodeEgress> {
+    NodeEgress::new(
+        Parts {
+            git: node.app().git_gateway.clone(),
+            packages: Arc::new(GatewayPublicHost {
+                host: host.into(),
+                upstream,
+                open,
+            }),
+            filters: Filters::default(),
+            vault: Arc::new(|| Ok(None)),
+        },
+        "dep-1",
+        EgressConfig::default(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn preset_registry_keeps_its_bearer_but_owner_added_host_does_not() {
+    let tmp = TempDir::new().unwrap();
+    let node = start_with_policy(&tmp, GitHosts::default(), Some("none")).await;
+    let (base, calls) = fake_feed().await;
+    let preset = "docker";
+    node.app()
+        .spaces
+        .put(
+            "deployment",
+            &PublicPreset {
+                id: format!("pp_{}", &ether_data::util::sha256_hex(preset)[..24]),
+                preset: preset.into(),
+                enabled: true,
+                changed_by: "owner".into(),
+                changed_by_name: "Owner".into(),
+                updated: T0,
+            },
+        )
+        .await
+        .unwrap();
+    let owner_host = "packages.example.invalid";
+    node.app()
+        .spaces
+        .put(
+            "deployment",
+            &PublicHost {
+                id: format!("ph_{}", &ether_data::util::sha256_hex(owner_host)[..24]),
+                host: owner_host.into(),
+                active: true,
+                added_by: "owner".into(),
+                added_by_name: "Owner".into(),
+                created: T0,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        node.app()
+            .private_feeds
+            .public_host("registry-1.docker.io")
+            .await
+            .unwrap(),
+        PublicHostDecision::Preset(_)
+    ));
+    assert!(matches!(
+        node.app()
+            .private_feeds
+            .public_host(owner_host)
+            .await
+            .unwrap(),
+        PublicHostDecision::Open(_)
+    ));
+
+    let (token, run, sandbox) = ("egress-preset-token", "run-preset", "sb-preset");
+    let none = Upstream {
+        base: "http://127.0.0.1:9".into(),
+        root: tmp.path().into(),
+        calls: Calls::default(),
+    };
+    open_run(&node, token, run, &none);
+    let key = egress_gw::new_key();
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
+
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let cfg = EgressConfig {
+        packages: "none".into(),
+        feeds: vec![FeedHost {
+            host: "registry-1.docker.io".into(),
+            path: None,
+            upstream: Some(base),
+        }],
+        ..Default::default()
+    };
+    let gateway = NodeEgress::new(
+        Parts {
+            git: node.app().git_gateway.clone(),
+            packages: ether_feeds::SandboxFeeds::new(
+                node.app().private_feeds.clone(),
+                vec![],
+                node.app().credentials.git_hosts.clone(),
+            ),
+            filters: Filters(vec![Arc::new(CaptureAuthorization(captured.clone()))]),
+            vault: Arc::new(|| Ok(None)),
+        },
+        "dep-1",
+        cfg,
+    );
+    let send = async |host: &str| {
+        let req = Request::builder()
+            .method("GET")
+            .uri("/v2/")
+            .header("authorization", "Bearer short-lived-registry-token")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        gateway
+            .serve_ruled(
+                RuledCall {
+                    sandbox: sandbox.into(),
+                    key: Some(Secret::new(key.clone())),
+                    host: host.into(),
+                    plain: false,
+                },
+                req,
+            )
+            .await
+    };
+    assert_eq!(send("registry-1.docker.io").await.status(), StatusCode::OK);
+    assert_eq!(send(owner_host).await.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        captured.lock().unwrap().as_slice(),
+        [
+            (
+                "registry-1.docker.io".into(),
+                "Bearer short-lived-registry-token".into()
+            ),
+            (owner_host.into(), String::new()),
+        ]
+    );
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        [(
+            "GET /v2/".into(),
+            "Bearer short-lived-registry-token".into()
+        )]
+    );
+    run_tokens::finish(token).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_feed_outside_its_path_falls_back_to_public_preset() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let (base, calls) = fake_feed().await;
+    let feed = PrivateFeed {
+        id: "private-preset-overlap".into(),
+        name: "Private npm".into(),
+        host: "registry.npmjs.org".into(),
+        path: Some("/@acme/".into()),
+        auth: FeedAuth::Bearer,
+        user: None,
+        ca: None,
+        everywhere: true,
+        projects: vec![],
+        created: T0,
+    };
+    node.app()
+        .set_secret(&feed.id, "private-feed-credential")
+        .await
+        .unwrap();
+    node.app().spaces.put("deployment", &feed).await.unwrap();
+
+    let private_config = EgressConfig::local();
+    let private = ether_feeds::PrivateFeeds::with_public_hosts(
+        node.app().core.clone(),
+        node.app().gate.clone(),
+        BTreeMap::new(),
+        (&private_config).into(),
+    );
+    assert!(matches!(
+        private.public_host("registry.npmjs.org").await.unwrap(),
+        PublicHostDecision::Preset(_)
+    ));
+    let mut cfg = EgressConfig::local();
+    cfg.feeds.push(FeedHost {
+        host: "registry.npmjs.org".into(),
+        path: None,
+        upstream: Some(base),
+    });
+    let make_gateway = |private| {
+        NodeEgress::new(
+            Parts {
+                git: node.app().git_gateway.clone(),
+                packages: ether_feeds::SandboxFeeds::new(private, vec![], GitHosts::default()),
+                filters: Filters::default(),
+                vault: Arc::new(|| Ok(None)),
+            },
+            "dep-1",
+            cfg.clone(),
+        )
+    };
+    let gateway = make_gateway(private);
+    let (token, run, sandbox) = (
+        "egress-private-preset-token",
+        "run-private-preset",
+        "sb-private-preset",
+    );
+    let none = Upstream {
+        base: "http://127.0.0.1:9".into(),
+        root: tmp.path().into(),
+        calls: Calls::default(),
+    };
+    open_run(&node, token, run, &none);
+    let key = egress_gw::new_key();
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
+    let call = || {
+        Request::builder()
+            .method("GET")
+            .uri("/v2/")
+            .body(axum::body::Body::empty())
+            .unwrap()
+    };
+    let ruled = || RuledCall {
+        sandbox: sandbox.into(),
+        key: Some(Secret::new(key.clone())),
+        host: "registry.npmjs.org".into(),
+        plain: false,
+    };
+    let response = gateway.serve_ruled(ruled(), call()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        [("GET /v2/".into(), String::new())]
+    );
+
+    let mut disabled = EgressConfig::local();
+    disabled.packages = "none".into();
+    let private = ether_feeds::PrivateFeeds::with_public_hosts(
+        node.app().core.clone(),
+        node.app().gate.clone(),
+        BTreeMap::new(),
+        (&disabled).into(),
+    );
+    let response = make_gateway(private).serve_ruled(ruled(), call()).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    run_tokens::finish(token).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_page_host_is_not_public_for_a_private_feed_redirect() {
+    let company = FakeCompany::start().await;
+    let mut resolve = company.resolve();
+    let local = resolve[FEED];
+    resolve.insert("registry.npmjs.org".into(), local);
+    let owner_host = "packages.example.invalid";
+    resolve.insert(owner_host.into(), local);
+    let tmp = TempDir::new().unwrap();
+    let node = start_with_options(&tmp, GitHosts::default(), Some("all"), resolve).await;
+    let preset = "npm";
+    node.app()
+        .spaces
+        .put(
+            "deployment",
+            &PublicPreset {
+                id: format!("pp_{}", &ether_data::util::sha256_hex(preset)[..24]),
+                preset: preset.into(),
+                enabled: false,
+                changed_by: "owner".into(),
+                changed_by_name: "Owner".into(),
+                updated: T0,
+            },
+        )
+        .await
+        .unwrap();
+    node.app()
+        .spaces
+        .put(
+            "deployment",
+            &PublicHost {
+                id: format!("ph_{}", &ether_data::util::sha256_hex(owner_host)[..24]),
+                host: owner_host.into(),
+                active: true,
+                added_by: "owner".into(),
+                added_by_name: "Owner".into(),
+                created: T0,
+            },
+        )
+        .await
+        .unwrap();
+    let feed = PrivateFeed {
+        id: "private-redirect-feed".into(),
+        name: "Company packages".into(),
+        host: FEED.into(),
+        path: None,
+        auth: FeedAuth::Bearer,
+        user: None,
+        ca: Some(company.ca.clone()),
+        everywhere: true,
+        projects: vec![],
+        created: T0,
+    };
+    node.app()
+        .set_secret(&feed.id, ether_feeds::testing::TOKEN)
+        .await
+        .unwrap();
+    node.app().spaces.put("deployment", &feed).await.unwrap();
+    assert!(matches!(
+        node.app()
+            .private_feeds
+            .public_host("registry.npmjs.org")
+            .await
+            .unwrap(),
+        PublicHostDecision::Closed
+    ));
+
+    let (token, run, sandbox) = (
+        "egress-closed-redirect-token",
+        "run-closed-redirect",
+        "sb-closed-redirect",
+    );
+    let none = Upstream {
+        base: "http://127.0.0.1:9".into(),
+        root: tmp.path().into(),
+        calls: Calls::default(),
+    };
+    open_run(&node, token, run, &none);
+    let key = egress_gw::new_key();
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
+    let gateway = ether::egress::gateway(node.app(), "dep-1", EgressConfig::local());
+    let response = gateway
+        .serve_ruled(
+            RuledCall {
+                sandbox: sandbox.into(),
+                key: Some(Secret::new(key.clone())),
+                host: FEED.into(),
+                plain: false,
+            },
+            Request::builder()
+                .method("GET")
+                .uri("/redirect/npm")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(response.headers().get("location").is_none());
+
+    let response = gateway
+        .serve_ruled(
+            RuledCall {
+                sandbox: sandbox.into(),
+                key: Some(Secret::new(key.clone())),
+                host: FEED.into(),
+                plain: false,
+            },
+            Request::builder()
+                .method("GET")
+                .uri("/redirect/owner")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(
+        response.headers().get("location").unwrap(),
+        "https://packages.example.invalid/artifact"
+    );
+    run_tokens::finish(token).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn public_host_goes_through_the_gateway_and_closes_and_filters_dns() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let (base, calls) = fake_feed().await;
+    let none = Upstream {
+        base: "http://127.0.0.1:9".into(),
+        root: tmp.path().into(),
+        calls: Calls::default(),
+    };
+    let (token, run, sandbox) = (
+        "egress-public-host-token",
+        "run-public-host",
+        "sb-public-host",
+    );
+    open_run(&node, token, run, &none);
+    let key = egress_gw::new_key();
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
+
+    let open = Arc::new(AtomicBool::new(true));
+    let gateway = owner_host_gateway(&node, "packages.example.test", Some(base), open.clone());
+    let send = async |gateway: &Arc<NodeEgress>, method: &str, host: &str| {
+        let req = Request::builder()
+            .method(method)
+            .uri("/package.tgz")
+            .header("authorization", "Bearer sandbox-secret")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        gateway
+            .serve_ruled(
+                RuledCall {
+                    sandbox: sandbox.into(),
+                    key: Some(Secret::new(key.clone())),
+                    host: host.into(),
+                    plain: false,
+                },
+                req,
+            )
+            .await
+    };
+
+    let opened = send(&gateway, "GET", "packages.example.test").await;
+    assert_eq!(opened.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(opened.into_body(), 1024)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"a package");
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        [("GET /package.tgz".into(), String::new())]
+    );
+
+    let post = send(&gateway, "POST", "packages.example.test").await;
+    assert_eq!(post.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        1,
+        "POST must not reach the host"
+    );
+
+    open.store(false, Ordering::SeqCst);
+    let closed = send(&gateway, "GET", "packages.example.test").await;
+    assert_eq!(
+        closed.status(),
+        StatusCode::FORBIDDEN,
+        "Close is live at the gateway"
+    );
+    let closed_text = axum::body::to_bytes(closed.into_body(), 1024)
+        .await
+        .unwrap();
+    let closed_text = String::from_utf8_lossy(&closed_text);
+    assert!(closed_text.contains("not a ruled host"), "{closed_text}");
+    assert!(
+        closed_text.contains("closed in Settings, Network access"),
+        "{closed_text}"
+    );
+    assert_eq!(calls.lock().unwrap().len(), 1, "a closed host gets no call");
+
+    for host in ["127.0.0.0x1", "0x7f.0.0.0x1"] {
+        let numeric = owner_host_gateway(
+            &node,
+            host,
+            Some("http://127.0.0.1:9".into()),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let refused = send(&numeric, "GET", host).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{host}");
+    }
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        1,
+        "numeric IP names get no call"
+    );
+
+    let loopback = owner_host_gateway(&node, "localhost", None, Arc::new(AtomicBool::new(true)));
+    let refused = send(&loopback, "GET", "localhost").await;
+    assert_eq!(refused.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        1,
+        "DNS to localhost is rejected before a call"
+    );
+    run_tokens::finish(token).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -6,7 +6,9 @@ use std::time::Duration;
 use axum::extract::Request;
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
-use ether_egress::{AdoIdentity, Feed, PrivatePackages, Reader};
+use ether_egress::{
+    AdoIdentity, Feed, PrivatePackages, PublicHostCheck, PublicHostDecision, Reader,
+};
 use ether_git::ado_feeds::AdoFeed;
 use ether_git::hosts::GitHosts;
 
@@ -58,6 +60,13 @@ impl PrivatePackages for SandboxFeeds {
         })
     }
 
+    async fn public_host(&self, host: &str) -> Result<PublicHostDecision, String> {
+        self.connected
+            .public_host(host)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     fn azure(&self, host: &str, method: &Method, path: &str) -> Result<bool, (StatusCode, String)> {
         self.azure.check(host, method, path)
     }
@@ -85,7 +94,7 @@ impl Feed for Connected {
     async fn read(
         &self,
         reader: Option<&Reader>,
-        public: &(dyn for<'h> Fn(&'h str) -> bool + Send + Sync),
+        public: &PublicHostCheck,
         req: Request,
     ) -> Response {
         self.feeds.read(reader, &self.open, public, req).await

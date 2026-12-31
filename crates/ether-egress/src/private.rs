@@ -4,6 +4,10 @@
 use axum::extract::Request;
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use std::future::Future;
+use std::pin::Pin;
+
+use crate::settings::FeedHost;
 
 /// The run whose sandbox makes a call: its space and its ID. Its project says
 /// which feeds it reads.
@@ -24,6 +28,19 @@ pub enum Found {
     None,
 }
 
+/// How the deployment-space public host settings affect a host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PublicHostDecision {
+    /// No owner setting applies; use this node's configured rules.
+    Configured,
+    /// An owner explicitly closed this host or its preset.
+    Closed,
+    /// An enabled package preset. Keep the configured feed client and registry token rules.
+    Preset(FeedHost),
+    /// A host the owner added on the Network access page.
+    Open(FeedHost),
+}
+
 /// Which private feeds a run reads, and the reads of them.
 ///
 /// An implementation promises, and `testing::private_packages_contract`
@@ -39,6 +56,12 @@ pub trait PrivatePackages: Send + Sync {
     /// The feed that an owner connected for a call of `reader`. An error says
     /// why the feeds are not known now.
     async fn find(&self, reader: Option<&Reader>, host: &str, path: &str) -> Result<Found, String>;
+
+    /// Whether deployment-space public host choices override this node's
+    /// configured rules for `host`.
+    async fn public_host(&self, _host: &str) -> Result<PublicHostDecision, String> {
+        Ok(PublicHostDecision::Configured)
+    }
 
     /// Whether the settings open this call to Azure Artifacts as it is, with no
     /// lookup: `Ok(true)`. `Ok(false)`: the path has IDs, which
@@ -59,6 +82,10 @@ pub trait PrivatePackages: Send + Sync {
     ) -> Response;
 }
 
+/// Whether a private-feed redirect target is public under the live settings.
+pub type PublicHostCheck =
+    dyn Fn(&str) -> Pin<Box<dyn Future<Output = bool> + Send + 'static>> + Send + Sync;
+
 /// A feed that [`PrivatePackages::find`] gave for a run.
 #[async_trait::async_trait]
 pub trait Feed: Send + Sync {
@@ -67,7 +94,7 @@ pub trait Feed: Send + Sync {
     async fn read(
         &self,
         reader: Option<&Reader>,
-        public: &(dyn for<'h> Fn(&'h str) -> bool + Send + Sync),
+        public: &PublicHostCheck,
         req: Request,
     ) -> Response;
 }

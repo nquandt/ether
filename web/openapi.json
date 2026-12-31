@@ -3898,6 +3898,179 @@
         }
       }
     },
+    "/public-hosts": {
+      "get": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "The public package hosts that new runs may read, and the changes that added them.",
+        "operationId": "list_public_hosts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicHostSettings"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "Adds a public host for the next run. The change is also written to the audit history.",
+        "operationId": "add_public_host",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPublicHost"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicHost"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/public-hosts/{id}": {
+      "delete": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "Closes an owner-added host. Configured package hosts cannot be changed here.",
+        "operationId": "close_public_host",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/public-presets/{preset}": {
+      "post": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "Changes whether one package preset is available to sandbox runs.",
+        "operationId": "set_public_preset",
+        "parameters": [
+          {
+            "name": "preset",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPublicPreset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicPreset"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/quick": {
       "get": {
         "tags": [
@@ -7771,6 +7944,30 @@
           }
         }
       },
+      "DeploymentFeed": {
+        "type": "object",
+        "description": "One deployment-defined feed, including any path and upstream.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "upstream": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "DeploymentPatch": {
         "type": "object",
         "properties": {
@@ -10759,6 +10956,19 @@
           }
         }
       },
+      "NewPublicHost": {
+        "type": "object",
+        "description": "One host to add to the public list.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "A single full DNS name, without a scheme, port or path."
+          }
+        }
+      },
       "NewQuickChat": {
         "type": "object",
         "required": [
@@ -12506,6 +12716,262 @@
           }
         }
       },
+      "PublicHost": {
+        "type": "object",
+        "description": "The current owner-managed state for one public sandbox host.",
+        "required": [
+          "id",
+          "host",
+          "active",
+          "added_by",
+          "added_by_name",
+          "created"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "added_by": {
+            "type": "string",
+            "description": "The person who first allowed the host."
+          },
+          "added_by_name": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "host": {
+            "type": "string",
+            "description": "A single full DNS name; no wildcard, scheme, port or path."
+          },
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "PublicHostAction": {
+        "type": "string",
+        "description": "One append-only audit record for an owner changing a public host.",
+        "enum": [
+          "allowed",
+          "closed"
+        ]
+      },
+      "PublicHostChange": {
+        "type": "object",
+        "required": [
+          "id",
+          "host",
+          "action",
+          "changed_by",
+          "changed_by_name",
+          "created"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/PublicHostAction"
+          },
+          "changed_by": {
+            "type": "string"
+          },
+          "changed_by_name": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "PublicHostSettings": {
+        "type": "object",
+        "description": "The owner-managed public hosts and whether deployment settings lock them.",
+        "required": [
+          "locked",
+          "package_setting",
+          "configured_feeds",
+          "hosts",
+          "presets",
+          "preset_changes",
+          "entries",
+          "changes"
+        ],
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicHostChange"
+            },
+            "description": "The immutable audit entries for every change."
+          },
+          "configured_feeds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentFeed"
+            },
+            "description": "Feed rules from deployment or container settings."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicHost"
+            },
+            "description": "Current owner-managed host entries."
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Host names allowed by the deployment and current page choices."
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "package_setting": {
+            "type": "string",
+            "description": "Package setting used as the starting value on this node."
+          },
+          "preset_changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicPresetChange"
+            },
+            "description": "The immutable audit entries for preset changes."
+          },
+          "presets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicPresetSetting"
+            },
+            "description": "Each known preset, its hosts, and the source of its current choice."
+          }
+        }
+      },
+      "PublicPreset": {
+        "type": "object",
+        "description": "The owner's current choice for one package preset.",
+        "required": [
+          "id",
+          "preset",
+          "enabled",
+          "changed_by",
+          "changed_by_name",
+          "updated"
+        ],
+        "properties": {
+          "changed_by": {
+            "type": "string"
+          },
+          "changed_by_name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "preset": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "PublicPresetChange": {
+        "type": "object",
+        "description": "One append-only audit record for an owner changing a package preset.",
+        "required": [
+          "id",
+          "preset",
+          "enabled",
+          "changed_by",
+          "changed_by_name",
+          "created"
+        ],
+        "properties": {
+          "changed_by": {
+            "type": "string"
+          },
+          "changed_by_name": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "preset": {
+            "type": "string"
+          }
+        }
+      },
+      "PublicPresetSetting": {
+        "type": "object",
+        "description": "A preset as its current value appears on Network access.",
+        "required": [
+          "preset",
+          "hosts",
+          "default_enabled",
+          "enabled",
+          "source"
+        ],
+        "properties": {
+          "changed_by_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default_enabled": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "preset": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "`default`, `page`, or `deployment`."
+          },
+          "updated": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "PushChange": {
         "type": "object",
         "description": "What this device gets a notification for, besides what needs the person.",
@@ -13328,6 +13794,18 @@
           "gateway",
           "web_and_gateway"
         ]
+      },
+      "SetPublicPreset": {
+        "type": "object",
+        "description": "Changes one preset in Settings.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
       },
       "SetupState": {
         "type": "object",

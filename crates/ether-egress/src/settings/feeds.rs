@@ -151,15 +151,41 @@ fn names() -> String {
         .join(", ")
 }
 
+fn items(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// The preset names named by a package setting. `all` names every preset;
+/// hosts in the setting are not presets.
+pub fn selected_presets(list: &str) -> Result<Vec<&'static str>, String> {
+    parse(list)?;
+    let items = items(list);
+    Ok(PRESETS
+        .iter()
+        .filter(|preset| items == ["all"] || items.iter().any(|item| item == preset.name))
+        .map(|preset| preset.name)
+        .collect())
+}
+
+/// The explicit hosts named beside presets in a package setting.
+pub fn explicit_hosts(list: &str) -> Result<Vec<String>, String> {
+    parse(list)?;
+    let items = items(list);
+    Ok(items
+        .into_iter()
+        .filter(|item| item != "all" && item != "none")
+        .filter(|item| !PRESETS.iter().any(|preset| preset.name == item))
+        .collect())
+}
+
 /// The feeds of a comma-separated list of preset names and hosts
 /// (`npm,node,packages.example.com,*.feeds.example.com`). `all` is every
 /// preset. `none` or an empty list is no feed.
 pub fn parse(list: &str) -> Result<Vec<FeedHost>, String> {
-    let items: Vec<String> = list
-        .split(',')
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
+    let items = items(list);
     if items == ["none"] {
         return Ok(Vec::new());
     }

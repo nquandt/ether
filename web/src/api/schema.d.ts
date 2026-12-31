@@ -1474,6 +1474,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/public-hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The public package hosts that new runs may read, and the changes that added them. */
+        get: operations["list_public_hosts"];
+        put?: never;
+        /** Adds a public host for the next run. The change is also written to the audit history. */
+        post: operations["add_public_host"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/public-hosts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Closes an owner-added host. Configured package hosts cannot be changed here. */
+        delete: operations["close_public_host"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/public-presets/{preset}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Changes whether one package preset is available to sandbox runs. */
+        post: operations["set_public_preset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/quick": {
         parameters: {
             query?: never;
@@ -2959,6 +3011,12 @@ export interface components {
              */
             version?: number;
         };
+        /** @description One deployment-defined feed, including any path and upstream. */
+        DeploymentFeed: {
+            host: string;
+            path?: string | null;
+            upstream?: string | null;
+        };
         DeploymentPatch: {
             checklist_done?: boolean | null;
             /**
@@ -4140,6 +4198,11 @@ export interface components {
              */
             repos?: components["schemas"]["NewRepo"][];
         };
+        /** @description One host to add to the public list. */
+        NewPublicHost: {
+            /** @description A single full DNS name, without a scheme, port or path. */
+            host: string;
+        };
         NewQuickChat: {
             /** @description A model backend; else the person's first one. */
             backend?: string | null;
@@ -4853,6 +4916,82 @@ export interface components {
              */
             setup_minutes?: number | null;
         };
+        /** @description The current owner-managed state for one public sandbox host. */
+        PublicHost: {
+            active: boolean;
+            /** @description The person who first allowed the host. */
+            added_by: string;
+            added_by_name: string;
+            /** Format: int64 */
+            created: number;
+            /** @description A single full DNS name; no wildcard, scheme, port or path. */
+            host: string;
+            id: string;
+        };
+        /**
+         * @description One append-only audit record for an owner changing a public host.
+         * @enum {string}
+         */
+        PublicHostAction: "allowed" | "closed";
+        PublicHostChange: {
+            action: components["schemas"]["PublicHostAction"];
+            changed_by: string;
+            changed_by_name: string;
+            /** Format: int64 */
+            created: number;
+            host: string;
+            id: string;
+        };
+        /** @description The owner-managed public hosts and whether deployment settings lock them. */
+        PublicHostSettings: {
+            /** @description The immutable audit entries for every change. */
+            changes: components["schemas"]["PublicHostChange"][];
+            /** @description Feed rules from deployment or container settings. */
+            configured_feeds: components["schemas"]["DeploymentFeed"][];
+            /** @description Current owner-managed host entries. */
+            entries: components["schemas"]["PublicHost"][];
+            /** @description Host names allowed by the deployment and current page choices. */
+            hosts: string[];
+            locked: boolean;
+            /** @description Package setting used as the starting value on this node. */
+            package_setting: string;
+            /** @description The immutable audit entries for preset changes. */
+            preset_changes: components["schemas"]["PublicPresetChange"][];
+            /** @description Each known preset, its hosts, and the source of its current choice. */
+            presets: components["schemas"]["PublicPresetSetting"][];
+        };
+        /** @description The owner's current choice for one package preset. */
+        PublicPreset: {
+            changed_by: string;
+            changed_by_name: string;
+            enabled: boolean;
+            id: string;
+            preset: string;
+            /** Format: int64 */
+            updated: number;
+        };
+        /** @description One append-only audit record for an owner changing a package preset. */
+        PublicPresetChange: {
+            changed_by: string;
+            changed_by_name: string;
+            /** Format: int64 */
+            created: number;
+            enabled: boolean;
+            id: string;
+            preset: string;
+        };
+        /** @description A preset as its current value appears on Network access. */
+        PublicPresetSetting: {
+            changed_by_name?: string | null;
+            default_enabled: boolean;
+            enabled: boolean;
+            hosts: string[];
+            preset: string;
+            /** @description `default`, `page`, or `deployment`. */
+            source: string;
+            /** Format: int64 */
+            updated?: number | null;
+        };
         /** @description What this device gets a notification for, besides what needs the person. */
         PushChange: {
             /** @description The end of a turn that the person started. */
@@ -5180,6 +5319,10 @@ export interface components {
          * @enum {string}
          */
         ServiceKind: "web" | "gateway" | "web_and_gateway";
+        /** @description Changes one preset in Settings. */
+        SetPublicPreset: {
+            enabled: boolean;
+        };
         SetupState: {
             checklist_done: boolean;
             /**
@@ -8869,6 +9012,148 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_public_hosts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicHostSettings"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    add_public_host: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewPublicHost"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicHost"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    close_public_host: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    set_public_preset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                preset: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetPublicPreset"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicPreset"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

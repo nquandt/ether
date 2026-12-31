@@ -14,11 +14,16 @@ use utoipa_axum::routes;
 use ether_api::setup::ApiError;
 use ether_core::Core;
 use ether_data::model::{Cmd, DEPLOYMENT};
-use ether_data::types::{FeedAuth, Person, PrivateFeed, Project};
+use ether_data::types::{
+    FeedAuth, Person, PrivateFeed, Project, PublicHost, PublicHostAction, PublicHostChange,
+    PublicPreset, PublicPresetChange,
+};
 use ether_data::util::{new_id, now_ms};
 use ether_http::{Fail, Me, R, bad, forbidden, not_found};
 
-use crate::private::{Open, PrivateFeeds, cause, refused, signed};
+use crate::private::{
+    Open, PrivateFeeds, cause, public_host_id, public_preset_id, refused, signed,
+};
 
 type S = State<Arc<PrivateFeeds>>;
 
@@ -117,7 +122,7 @@ fn owner(p: &Person) -> Result<(), Fail> {
     if p.owner {
         Ok(())
     } else {
-        Err(forbidden("only an owner can see and change private feeds"))
+        Err(forbidden("only an owner can manage package hosts"))
     }
 }
 
@@ -185,8 +190,333 @@ pub struct FeedCheck {
 pub fn routes() -> OpenApiRouter<Arc<PrivateFeeds>> {
     OpenApiRouter::new()
         .routes(routes!(list_private_feeds, add_private_feed))
+        .routes(routes!(
+            list_public_hosts,
+            add_public_host,
+            close_public_host
+        ))
+        .routes(routes!(set_public_preset))
         .routes(routes!(change_private_feed, remove_private_feed))
         .routes(routes!(check_private_feed))
+}
+
+/// The owner-managed public hosts and whether deployment settings lock them.
+#[derive(Serialize, ToSchema)]
+pub struct PublicHostSettings {
+    pub locked: bool,
+    /// Package setting used as the starting value on this node.
+    pub package_setting: String,
+    /// Feed rules from deployment or container settings.
+    pub configured_feeds: Vec<DeploymentFeed>,
+    /// Host names allowed by the deployment and current page choices.
+    pub hosts: Vec<String>,
+    /// Each known preset, its hosts, and the source of its current choice.
+    pub presets: Vec<PublicPresetSetting>,
+    /// The immutable audit entries for preset changes.
+    pub preset_changes: Vec<PublicPresetChange>,
+    /// Current owner-managed host entries.
+    pub entries: Vec<PublicHost>,
+    /// The immutable audit entries for every change.
+    pub changes: Vec<PublicHostChange>,
+}
+
+/// One deployment-defined feed, including any path and upstream.
+#[derive(Serialize, ToSchema)]
+pub struct DeploymentFeed {
+    pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+}
+
+/// A preset as its current value appears on Network access.
+#[derive(Serialize, ToSchema)]
+pub struct PublicPresetSetting {
+    pub preset: String,
+    pub hosts: Vec<String>,
+    pub default_enabled: bool,
+    pub enabled: bool,
+    /// `default`, `page`, or `deployment`.
+    pub source: String,
+    pub changed_by_name: Option<String>,
+    pub updated: Option<u64>,
+}
+
+/// Changes one preset in Settings.
+#[derive(Deserialize, ToSchema)]
+pub struct SetPublicPreset {
+    pub enabled: bool,
+}
+
+/// One host to add to the public list.
+#[derive(Deserialize, ToSchema)]
+pub struct NewPublicHost {
+    /// A single full DNS name, without a scheme, port or path.
+    pub host: String,
+}
+
+fn checked_public_host(host: &str) -> Result<String, String> {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.starts_with("*.") {
+        return Err("give one full host name, with no *".into());
+    }
+    if h.len() > 253 {
+        return Err("the host name is too long".into());
+    }
+    ether_git::hosts::check_feed_host(&h)?;
+    if ether_git::ado_feeds::is_host(&h)
+        || ether_egress::settings::github::FILE_HOSTS.contains(&h.as_str())
+        || ether_egress::settings::github::SIGNING_HOSTS.contains(&h.as_str())
+    {
+        return Err(format!("{h} already has its own egress rules"));
+    }
+    Ok(h)
+}
+
+/// The public package hosts that new runs may read, and the changes that added them.
+#[utoipa::path(get, path = "/public-hosts", tag = "feeds",
+    responses((status = 200, body = PublicHostSettings), (status = 403, body = ApiError)))]
+async fn list_public_hosts(State(feeds): S, p: Me) -> R<PublicHostSettings> {
+    owner(&p)?;
+    let locked = feeds.public_hosts_locked();
+    let presets = feeds
+        .public_preset_states()
+        .await?
+        .into_iter()
+        .map(|state| PublicPresetSetting {
+            preset: state.preset,
+            hosts: state.hosts,
+            default_enabled: state.default_enabled,
+            enabled: state.enabled,
+            source: state.source.into(),
+            changed_by_name: state.changed_by_name,
+            updated: state.updated,
+        })
+        .collect();
+    let configured_feeds = feeds
+        .configured_public_feeds()
+        .into_iter()
+        .map(|feed| DeploymentFeed {
+            host: feed.host,
+            path: feed.path,
+            upstream: feed.upstream,
+        })
+        .collect();
+    Ok(Json(PublicHostSettings {
+        locked,
+        package_setting: feeds.package_setting().to_string(),
+        configured_feeds,
+        hosts: feeds.public_host_names().await?,
+        presets,
+        preset_changes: feeds.public_preset_changes().await?,
+        entries: feeds.public_host_records().await?,
+        changes: feeds.public_host_changes().await?,
+    }))
+}
+
+/// Adds a public host for the next run. The change is also written to the audit history.
+#[utoipa::path(post, path = "/public-hosts", tag = "feeds", request_body = NewPublicHost,
+    responses((status = 200, body = PublicHost), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
+async fn add_public_host(State(feeds): S, p: Me, Json(body): Json<NewPublicHost>) -> R<PublicHost> {
+    owner(&p)?;
+    if feeds.public_hosts_locked() {
+        return Err(forbidden("the public host list is set by the deployment"));
+    }
+    let host = checked_public_host(&body.host).map_err(bad)?;
+    let private = feeds
+        .core
+        .spaces
+        .every::<PrivateFeed>(DEPLOYMENT, None)
+        .await?;
+    if private
+        .iter()
+        .any(|feed| feed.host.eq_ignore_ascii_case(&host))
+    {
+        return Err(bad(
+            "this host already has a private feed; close that feed before opening it publicly",
+        ));
+    }
+    if feeds.configured_public_host(&host) {
+        return Err(bad(
+            "this host is already in the deployment's package settings",
+        ));
+    }
+    if ether_egress::settings::feeds::PRESETS.iter().any(|preset| {
+        preset
+            .hosts
+            .iter()
+            .any(|(pattern, _)| ether_egress::settings::ruled::host_matches(pattern, &host))
+    }) {
+        return Err(bad(
+            "this host is part of a package preset; change that preset instead",
+        ));
+    }
+    let id = public_host_id(&host);
+    let old = feeds.core.spaces.get::<PublicHost>(DEPLOYMENT, &id).await?;
+    if let Some(old) = old.as_ref()
+        && old.active
+    {
+        return Ok(Json(old.clone()));
+    }
+    let who = p.into_person();
+    let record = PublicHost {
+        id,
+        host: host.clone(),
+        active: true,
+        added_by: old
+            .as_ref()
+            .map(|old| old.added_by.clone())
+            .unwrap_or_else(|| who.id.clone()),
+        added_by_name: old
+            .as_ref()
+            .map(|old| old.added_by_name.clone())
+            .unwrap_or_else(|| who.name.clone()),
+        created: old.as_ref().map_or_else(now_ms, |old| old.created),
+    };
+    let change = PublicHostChange {
+        id: new_id("phc"),
+        host,
+        action: PublicHostAction::Allowed,
+        changed_by: who.id,
+        changed_by_name: who.name,
+        created: now_ms(),
+    };
+    feeds
+        .core
+        .spaces
+        .write(
+            DEPLOYMENT,
+            Cmd::Batch {
+                cmds: vec![
+                    ether_data::model::put_cmd(&record),
+                    ether_data::model::insert_cmd(&change),
+                ],
+                effects: vec![],
+            },
+        )
+        .await?;
+    feeds.forget_public();
+    Ok(Json(record))
+}
+
+/// Closes an owner-added host. Configured package hosts cannot be changed here.
+#[utoipa::path(delete, path = "/public-hosts/{id}", tag = "feeds", params(("id" = String, Path)),
+    responses((status = 204), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
+async fn close_public_host(
+    State(feeds): S,
+    p: Me,
+    Path(id): Path<String>,
+) -> Result<StatusCode, Fail> {
+    owner(&p)?;
+    if feeds.public_hosts_locked() {
+        return Err(forbidden("the public host list is set by the deployment"));
+    }
+    let mut record = feeds
+        .core
+        .spaces
+        .get::<PublicHost>(DEPLOYMENT, &id)
+        .await?
+        .ok_or_else(|| not_found("public host"))?;
+    if feeds.configured_public_host(&record.host) {
+        return Err(forbidden(
+            "this host is set by the deployment and cannot be changed here",
+        ));
+    }
+    if !record.active {
+        return Err(not_found("open public host"));
+    }
+    let who = p.into_person();
+    record.active = false;
+    let change = PublicHostChange {
+        id: new_id("phc"),
+        host: record.host.clone(),
+        action: PublicHostAction::Closed,
+        changed_by: who.id,
+        changed_by_name: who.name,
+        created: now_ms(),
+    };
+    feeds
+        .core
+        .spaces
+        .write(
+            DEPLOYMENT,
+            Cmd::Batch {
+                cmds: vec![
+                    ether_data::model::put_cmd(&record),
+                    ether_data::model::insert_cmd(&change),
+                ],
+                effects: vec![],
+            },
+        )
+        .await?;
+    feeds.forget_public();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Changes whether one package preset is available to sandbox runs.
+#[utoipa::path(post, path = "/public-presets/{preset}", tag = "feeds", params(("preset" = String, Path)), request_body = SetPublicPreset,
+    responses((status = 200, body = PublicPreset), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
+async fn set_public_preset(
+    State(feeds): S,
+    p: Me,
+    Path(preset): Path<String>,
+    Json(body): Json<SetPublicPreset>,
+) -> R<PublicPreset> {
+    owner(&p)?;
+    if feeds.public_hosts_locked() {
+        return Err(forbidden("package presets are set by the deployment"));
+    }
+    let preset = preset.trim().to_ascii_lowercase();
+    if !ether_egress::settings::feeds::PRESETS
+        .iter()
+        .any(|known| known.name == preset)
+    {
+        return Err(bad("this package preset is not known"));
+    }
+    let id = public_preset_id(&preset);
+    if let Some(old) = feeds
+        .core
+        .spaces
+        .get::<PublicPreset>(DEPLOYMENT, &id)
+        .await?
+        && old.enabled == body.enabled
+    {
+        return Ok(Json(old));
+    }
+    let who = p.into_person();
+    let record = PublicPreset {
+        id,
+        preset: preset.clone(),
+        enabled: body.enabled,
+        changed_by: who.id.clone(),
+        changed_by_name: who.name.clone(),
+        updated: now_ms(),
+    };
+    let change = PublicPresetChange {
+        id: new_id("ppc"),
+        preset,
+        enabled: body.enabled,
+        changed_by: who.id,
+        changed_by_name: who.name,
+        created: record.updated,
+    };
+    feeds
+        .core
+        .spaces
+        .write(
+            DEPLOYMENT,
+            Cmd::Batch {
+                cmds: vec![
+                    ether_data::model::put_cmd(&record),
+                    ether_data::model::insert_cmd(&change),
+                ],
+                effects: vec![],
+            },
+        )
+        .await?;
+    feeds.forget_public();
+    Ok(Json(record))
 }
 
 /// The private package feeds, with no credential.
@@ -203,12 +533,21 @@ async fn list_private_feeds(State(feeds): S, p: Me) -> R<Vec<PrivateFeed>> {
 async fn add_private_feed(State(feeds): S, p: Me, Json(b): Json<NewPrivateFeed>) -> R<PrivateFeed> {
     owner(&p)?;
     let text = |t: &Option<String>| t.clone().unwrap_or_default();
+    let host = checked_host(&b.host).map_err(bad)?;
+    if matches!(
+        feeds.public_host(&host).await?,
+        ether_egress::PublicHostDecision::Open(_)
+    ) {
+        return Err(bad(
+            "close this host in Settings, Network access before adding a private feed",
+        ));
+    }
     let credential = checked_credential(b.auth, &text(&b.credential)).map_err(bad)?;
     let ca = checked_ca(&feeds, &text(&b.ca)).map_err(bad)?;
     let feed = PrivateFeed {
         id: new_id("pf"),
         name: checked_name(&b.name).map_err(bad)?,
-        host: checked_host(&b.host).map_err(bad)?,
+        host,
         path: checked_path(&text(&b.path)).map_err(bad)?,
         auth: b.auth,
         user: checked_user(b.auth, &text(&b.user)).map_err(bad)?,

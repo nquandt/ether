@@ -67,7 +67,8 @@ test("a blocked host is named, with the error and without the noise", async () =
   const last = p.steps.at(-1)!;
   assert.equal(last.state, "failed");
   assert.equal(last.title, "Could not install x 1 (0 ms)");
-  assert.match(last.detail!, /^Blocked: dl\.example\.com\. .*ETHER_EGRESS_FEEDS/);
+  assert.match(last.detail!, /^Blocked: dl\.example\.com\. .*Settings, Network access/);
+  assert.doesNotMatch(last.detail!, /ETHER_EGRESS_FEEDS/);
   assert.match(last.detail!, /Failed to install core:x@1/);
   assert.doesNotMatch(last.detail!, /retrying|░|Version:/);
   assert.match(note!, /failed.*\n.*Blocked: dl\.example\.com/s);

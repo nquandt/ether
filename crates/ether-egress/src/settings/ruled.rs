@@ -1,7 +1,7 @@
 //! The hosts that the egress gateway has rules for.
 
 use ether_git::hosts::{ADO, ADO_OLD, GITHUB, GITHUB_API};
-use ether_sandbox::sandbox::egress::host_matches;
+pub use ether_sandbox::sandbox::egress::host_matches;
 
 use super::github::{FILE_HOSTS, SIGNING_HOSTS};
 use super::{EgressConfig, FeedHost};
@@ -38,6 +38,9 @@ pub enum RuledKind {
     /// `raw.githubusercontent.com`, `codeload.github.com`: public files.
     GithubFiles,
     Feed(FeedHost),
+    /// A host an owner added in Settings. It gets no credential, including
+    /// registry challenge tokens.
+    OwnerFeed(FeedHost),
     /// `pkgs.dev.azure.com`, `<org>.pkgs.visualstudio.com`: private feeds.
     AdoFeed,
 }

@@ -17,6 +17,7 @@ mod gateway;
 mod git_route;
 mod github_public;
 mod private;
+pub mod public;
 pub mod settings;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -27,4 +28,7 @@ pub use gateway::{
     NodeEgress, Parts, Purpose, RuledSandbox, Vault, ca_env, middleware, new_key,
 };
 pub use git_route::{GitGateway, mirror_name};
-pub use private::{AdoIdentity, Feed, Found, PrivatePackages, Reader, closed, refuse};
+pub use private::{
+    AdoIdentity, Feed, Found, PrivatePackages, PublicHostCheck, PublicHostDecision, Reader, closed,
+    refuse,
+};

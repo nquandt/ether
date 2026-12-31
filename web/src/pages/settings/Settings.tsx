@@ -9,6 +9,7 @@ import { SettingsFrame } from '../../ui/SettingsFrame';
 import { AuditPage } from './Audit';
 import { GeneralPage, PeoplePage, SharedGitPage, SharedModelsPage, SystemPage } from './Ether';
 import { PrivateFeedsPage } from './Feeds';
+import { NetworkAccessPage } from './Network';
 import { NodesPage } from './Nodes';
 import { SandboxesPage } from './Sandbox';
 import { UpdatesPage } from './Updates';
@@ -25,6 +26,7 @@ const VIEWS: Record<SettingsPageId, () => React.ReactNode> = {
   'shared-models': SharedModelsPage,
   'shared-git': SharedGitPage,
   'private-packages': PrivateFeedsPage,
+  'network-access': NetworkAccessPage,
   sandboxes: SandboxesPage,
   voice: VoicePage,
   nodes: NodesPage,

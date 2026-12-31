@@ -1,6 +1,6 @@
 # Private packages
 
-For an owner. Public packages (npm, NuGet, PyPI and others) work with no setting. A package that needs a sign-in works after you connect its feed.
+For an owner. Public packages (npm, NuGet, PyPI and others) work with no setting. An owner manages public package access in Settings, Network access. A package that needs a sign-in works after you connect its private feed.
 
 ## Connect a feed
 
@@ -19,6 +19,14 @@ A project needs only its normal `.npmrc` or `nuget.config`, with the address of 
 Open the row of the feed. **Change** gives a new token, another name or path, or other projects. A new token works at once, also in runs that work now. To change the host, remove the feed and add it again.
 
 **Remove** closes the feed at once, and Ether forgets the token.
+
+## Open a public package host
+
+For an owner, open **Settings**, **Network access**, and add one full DNS name, such as `packages.example.com`. Ether accepts no wildcard, URL, port, path, Git host or IP address. The host gets no credential; runs may make only `GET` and `HEAD` requests. Its name must resolve to public addresses, not to the node's private network. A request URL can still carry data to that host, so open only hosts you trust.
+
+The host is available to new runs on every node without restarting them. **Close** stops the host from being used by the gateway and records who closed it. The change history records every opening and closing; opening an already-open host makes no extra entry.
+
+The preset switches on **Network access** start with `egress.packages` (all presets by default on a local node). The page saves an owner's on/off choices, which the gateway and new runs read live. `egress.packages` is not a lock: a package list update alone does not open or close access. Set `egress.locked: true` to make the node settings authoritative regardless of the page. Explicit `egress.feeds` entries remain deployment-set, including their `path` and `upstream`; the page shows those rules read-only. It labels every preset choice as coming from the default, the page or the deployment. Container mode starts with `ETHER_EGRESS_FEEDS` unset (no hosts) and `ETHER_EGRESS_LOCKED=true`; set `ETHER_EGRESS_LOCKED=false` to let owners change preset choices. Owner choices and their audit records are shared deployment data; the page shows the current choices and history, and changes apply across nodes without a restart.
 
 ## When it does not work
 

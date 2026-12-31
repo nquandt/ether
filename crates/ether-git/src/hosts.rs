@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
 use utoipa::ToSchema;
 
 /// Hears the HTTP status of each answer that a client gets, so that the node
@@ -48,6 +49,14 @@ pub fn check_feed_host(h: &str) -> Result<(), String> {
     }
     if name.ends_with(".localhost") {
         return Err(format!("{h} is a loopback name"));
+    }
+    let url = reqwest::Url::parse(&format!("https://{name}"))
+        .map_err(|_| format!("{h} is not a valid DNS name"))?;
+    if url
+        .host_str()
+        .is_some_and(|host| host.parse::<IpAddr>().is_ok())
+    {
+        return Err(format!("{h} is an IP address, not a DNS name"));
     }
     if is_git_host(name) || h == ADO_OLD {
         return Err(format!(
@@ -185,6 +194,8 @@ mod tests {
             ("x.localhost", "loopback"),
             ("localhost", "not a host name"),
             ("10.0.0.1", "not a host name"),
+            ("127.0.0.0x1", "IP address"),
+            ("0x7f.0.0.0x1", "IP address"),
             ("packages.example.com:8443", "not a host name"),
         ] {
             let why = check_feed_host(h).unwrap_err();

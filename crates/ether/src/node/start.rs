@@ -154,6 +154,7 @@ impl Node {
             ether_local_sessions::CAP_COMPUTERS.to_string(),
             ether_import::CAP_IMPORT.to_string(),
             ether_feeds::CAP_PRIVATE_FEEDS.to_string(),
+            ether_feeds::CAP_PUBLIC_HOSTS.to_string(),
             ether_projects::CAP_DIRECTORY.to_string(),
             ether_automation::CAP_WORK_SOURCE.to_string(),
         ];
@@ -247,8 +248,12 @@ impl Node {
             gate.clone(),
             Arc::new(crate::notifications::Inbox(core.clone())),
         );
-        let private_feeds =
-            ether_feeds::PrivateFeeds::new(core.clone(), gate.clone(), cfg.egress.resolve.clone());
+        let private_feeds = ether_feeds::PrivateFeeds::with_public_hosts(
+            core.clone(),
+            gate.clone(),
+            cfg.egress.resolve.clone(),
+            (&cfg.egress).into(),
+        );
         let updater = Arc::new(ether_install::update::Updater::new(
             cfg.update_program
                 .clone()
@@ -905,6 +910,29 @@ mod tests {
     }
 
     type TestStore = ether_store::SpaceStore<ether_data::model::Model, MemStore>;
+
+    #[test]
+    fn package_values_are_defaults_unless_explicitly_locked() {
+        let local = ether_egress::settings::EgressConfig::local();
+        assert!(!local.locked);
+        assert_eq!(local.packages, "all");
+        assert!(!local.all_feeds().unwrap().is_empty());
+
+        let mut configured = local;
+        configured.packages = "none".into();
+        configured.feeds.push(ether_egress::settings::FeedHost {
+            host: "mirror.example.com".into(),
+            path: Some("/packages/".into()),
+            upstream: Some("https://mirror.internal.example".into()),
+        });
+        assert!(!configured.locked);
+        assert_eq!(
+            configured.all_feeds().unwrap()[0].path.as_deref(),
+            Some("/packages/")
+        );
+        configured.locked = true;
+        assert!(configured.locked);
+    }
 
     fn a_write(n: u64) -> ether_data::model::Cmd {
         ether_data::model::Cmd::Lease {

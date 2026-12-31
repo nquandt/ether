@@ -6,8 +6,9 @@
 //! - **Every other server** ([`PrivateFeeds`]). An owner connects it in the web
 //!   app, with a credential that Ether keeps, and says which projects read it.
 //!
-//! The public package hosts are not here. They have no credential, and the
-//! settings of a node name them (`ether_egress::settings::feeds`).
+//! Public package hosts have no credential. The node's package settings limit
+//! what its sandboxes may reach; when those settings leave the list open, an
+//! owner can add a host in Settings, Network access.
 //!
 //! The egress gateway (`ether-egress`) gets each call of a sandbox, and knows its
 //! run. It asks this crate which feed serves the call, and passes the call on.
@@ -25,17 +26,28 @@ pub mod testing;
 mod wire;
 
 pub use ado::AdoFeeds;
-pub use api::{FeedCheck, FeedCheckResult, NewPrivateFeed, PrivateFeedPatch, routes};
-pub use private::{Found, Open, PrivateFeeds};
+pub use api::{
+    DeploymentFeed, FeedCheck, FeedCheckResult, NewPrivateFeed, NewPublicHost, PrivateFeedPatch,
+    PublicHostSettings, PublicPresetSetting, SetPublicPreset, routes,
+};
+pub use private::{Found, Open, PrivateFeeds, PublicFeedsConfig};
 pub use sandbox::SandboxFeeds;
 
 use ether_http::{Rule, Runs};
 
 /// The capability of a node that knows the routes of this crate.
 pub const CAP_PRIVATE_FEEDS: &str = "private-feeds/1";
+/// The capability of a node that knows public-host owner settings.
+pub const CAP_PUBLIC_HOSTS: &str = "public-hosts/1";
 
 /// Where the requests run.
 pub const FORWARD: &[Rule] = &[
+    Rule {
+        paths: &["/public-hosts", "/public-hosts/*", "/public-presets/*"],
+        runs: Runs::Leader {
+            cap: Some(CAP_PUBLIC_HOSTS),
+        },
+    },
     // This node calls the feed.
     Rule {
         paths: &["/private-feeds/*/check"],

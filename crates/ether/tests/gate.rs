@@ -824,6 +824,15 @@ async fn a_gateway_that_leads_has_the_routes_of_each_feature() {
         ),
         ("audit", "GET", "/audit", "", 200, false),
         ("private_feeds", "GET", "/private-feeds", "", 200, true),
+        ("network_access", "GET", "/public-hosts", "", 200, true),
+        (
+            "network_access",
+            "POST",
+            "/public-presets/nope",
+            r#"{"enabled":true}"#,
+            400,
+            true,
+        ),
         ("directory", "GET", "/projects/directory", "", 200, true),
         (
             "work_source",

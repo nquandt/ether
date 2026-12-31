@@ -259,8 +259,8 @@ async fn the_gateway_reads_the_feeds_of_the_project_of_the_run() {
     assert_eq!(w.status(&web, npm).await, 200);
     // The sandbox of a run of this project gets the host too.
     let of_runs = &w.node.app().runs.private_feeds;
-    assert_eq!(of_runs.hosts(Some("web")).await.unwrap(), [FEED]);
-    assert!(of_runs.hosts(None).await.unwrap().is_empty());
+    assert_eq!(of_runs.hosts(Some("web")).await.unwrap(), [FEED, PUBLIC]);
+    assert_eq!(of_runs.hosts(None).await.unwrap(), [PUBLIC]);
     let want = (format!("GET {FEED} {npm}"), format!("Bearer {TOKEN}"));
     assert_eq!(w.up.take(), [want]);
     let (h, body) = w.call(&chat, "GET", FEED, npm).await;
