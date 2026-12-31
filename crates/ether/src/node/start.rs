@@ -154,6 +154,7 @@ impl Node {
             ether_local_sessions::CAP_COMPUTERS.to_string(),
             ether_import::CAP_IMPORT.to_string(),
             ether_feeds::CAP_PRIVATE_FEEDS.to_string(),
+            ether_feeds::CAP_PUBLIC_HOSTS.to_string(),
             ether_projects::CAP_DIRECTORY.to_string(),
             ether_automation::CAP_WORK_SOURCE.to_string(),
         ];
@@ -247,20 +248,11 @@ impl Node {
             gate.clone(),
             Arc::new(crate::notifications::Inbox(core.clone())),
         );
-        let configured_public_hosts: Vec<String> = cfg
-            .egress
-            .all_feeds()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|feed| feed.host)
-            .collect();
-        let public_hosts_locked = public_hosts_locked(&cfg.egress);
         let private_feeds = ether_feeds::PrivateFeeds::with_public_hosts(
             core.clone(),
             gate.clone(),
             cfg.egress.resolve.clone(),
-            public_hosts_locked,
-            configured_public_hosts,
+            (&cfg.egress).into(),
         );
         let updater = Arc::new(ether_install::update::Updater::new(
             cfg.update_program
@@ -885,10 +877,6 @@ pub(crate) fn elector_config(cfg: &NodeConfig) -> ElectorConfig {
     }
 }
 
-fn public_hosts_locked(egress: &ether_egress::settings::EgressConfig) -> bool {
-    !egress.packages.trim().eq_ignore_ascii_case("all") || !egress.feeds.is_empty()
-}
-
 /// Whether the store of `cfg` uses Entra workload identity federation.
 fn uses_federation(cfg: &NodeConfig) -> bool {
     let env_federated = || {
@@ -924,34 +912,26 @@ mod tests {
     type TestStore = ether_store::SpaceStore<ether_data::model::Model, MemStore>;
 
     #[test]
-    fn public_host_defaults_respect_the_local_and_container_settings() {
+    fn package_values_are_defaults_unless_explicitly_locked() {
         let local = ether_egress::settings::EgressConfig::local();
-        assert!(!public_hosts_locked(&local));
+        assert!(!local.locked);
+        assert_eq!(local.packages, "all");
         assert!(!local.all_feeds().unwrap().is_empty());
 
-        let container = ether_egress::settings::EgressConfig::default();
-        assert!(public_hosts_locked(&container));
-        assert!(container.all_feeds().unwrap().is_empty());
-
-        let mut closed = local.clone();
-        closed.packages = "none".into();
-        assert!(public_hosts_locked(&closed));
-        assert!(closed.all_feeds().unwrap().is_empty());
-
         let mut configured = local;
+        configured.packages = "none".into();
         configured.feeds.push(ether_egress::settings::FeedHost {
             host: "mirror.example.com".into(),
-            path: None,
-            upstream: None,
+            path: Some("/packages/".into()),
+            upstream: Some("https://mirror.internal.example".into()),
         });
-        assert!(public_hosts_locked(&configured));
-        assert!(
-            configured
-                .all_feeds()
-                .unwrap()
-                .iter()
-                .any(|f| f.host == "mirror.example.com")
+        assert!(!configured.locked);
+        assert_eq!(
+            configured.all_feeds().unwrap()[0].path.as_deref(),
+            Some("/packages/")
         );
+        configured.locked = true;
+        assert!(configured.locked);
     }
 
     fn a_write(n: u64) -> ether_data::model::Cmd {

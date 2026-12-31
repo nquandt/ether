@@ -3,10 +3,9 @@ import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import type { Project } from '../../api/client';
 import { api, call } from '../../api/client';
-import { useAct, usePublicHosts } from '../../api/hooks';
 import { DEFAULTS, dockerOf, dockerProblem, formOf, formProblem, LIMITS, limitsOf, LIMITS_MAX, NUMBERS, numberProblem, settingsOf, type Form } from '../../lib/sandbox';
 import { useCtx } from '../../shell/me';
-import { ErrorLine, Field, QueryState } from '../../ui/bits';
+import { Field } from '../../ui/bits';
 import { Changed, useEdit } from '../../ui/changed';
 import { Card } from '../../ui/SettingsFrame';
 import { HelperMaximumCard } from './Helpers';
@@ -213,97 +212,7 @@ export function SandboxesPage() {
           )}
         </form>
       </Card>
-      <PublicSandboxHostsCard />
       <HelperMaximumCard />
     </>
-  );
-}
-
-/** The deployment's public package host allow-list, also its owner audit view. */
-function PublicSandboxHostsCard() {
-  const hosts = usePublicHosts();
-  const [host, setHost] = useState('');
-  const add = useAct(() => call(api.POST('/public-hosts', { body: { host: host.trim() } })));
-  const close = useAct((id: string) => call(api.DELETE('/public-hosts/{id}', { params: { path: { id } } })));
-  const configured = new Set((hosts.data?.configured_hosts ?? []).map((name) => name.toLowerCase()));
-  return (
-    <Card title="Public sandbox hosts">
-      <div className="form">
-        <p className="s-note">
-          Public hosts let runs read packages without a sign-in. They receive no credentials; only GET and HEAD are allowed. A host name is
-          resolved only to public addresses, never to the node's private network. Changes apply to the next run on every node, without a restart.
-        </p>
-        <QueryState q={hosts} what="the public hosts" />
-        {hosts.data?.locked && (
-          <p className="s-note">
-            This list is set by the deployment. The package hosts in the node or container settings stay read-only here.
-          </p>
-        )}
-        {!hosts.data?.locked && (
-          <form
-            className="acts"
-            onSubmit={(e) => {
-              e.preventDefault();
-              add.mutate(undefined, { onSuccess: () => setHost('') });
-            }}
-          >
-            <Field label="Host name" hint="One DNS name, such as packages.example.com. No scheme, port, path, wildcard or token.">
-              <input
-                className="inp"
-                autoComplete="off"
-                value={host}
-                onChange={(e) => setHost(e.target.value)}
-                placeholder="packages.example.com"
-              />
-            </Field>
-            <button className="f-btn pri" disabled={add.blocked || !host.trim()}>
-              Add host
-            </button>
-          </form>
-        )}
-        <ErrorLine error={add.error ?? close.error} />
-        {!!hosts.data?.hosts.length && (
-          <div>
-            <p className="s-note">Hosts the deployment opens for package reads:</p>
-            <ul className="s-note">
-              {hosts.data.hosts.map((name) => <li key={name}><code>{name}</code></li>)}
-            </ul>
-          </div>
-        )}
-        {hosts.data?.hosts.length === 0 && <p className="s-note">No public package hosts are open.</p>}
-        {!!hosts.data?.entries.length && (
-          <div>
-            <p className="s-note">Owner-managed hosts:</p>
-            {hosts.data.entries.map((entry) => (
-              <div className="acts" key={entry.id}>
-                <span><code>{entry.host}</code>{entry.active ? ' — open' : ' — closed'}</span>
-                {entry.active && !hosts.data!.locked && !configured.has(entry.host.toLowerCase()) && (
-                  <button
-                    className="f-btn danger"
-                    disabled={close.blocked}
-                    onClick={() => close.mutate(entry.id)}
-                  >
-                    Close
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-        {!!hosts.data?.changes.length && (
-          <details>
-            <summary>Change history ({hosts.data.changes.length})</summary>
-            <ul className="s-note">
-              {hosts.data.changes.map((change) => (
-                <li key={change.id}>
-                  {change.action === 'allowed' ? 'Opened' : 'Closed'} <code>{change.host}</code> by {change.changed_by_name} on{' '}
-                  {new Date(change.created).toLocaleString()}
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
-      </div>
-    </Card>
   );
 }

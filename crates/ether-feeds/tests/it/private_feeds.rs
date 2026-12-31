@@ -11,9 +11,12 @@ use ether_core::refusals::{is_refused, keep};
 use ether_data::model::DEPLOYMENT;
 use ether_data::types::{ActsAs, BackendKind, PrivateFeed, Project, PublicHostChange, Run};
 use ether_egress::testing::{FakeIdentity, PackagesWorld, private_packages_contract};
-use ether_egress::{Reader, closed};
+use ether_egress::{PublicHostDecision, Reader, closed};
 use ether_feeds::testing::{BASIC, FEED, FILES, FakeAzure, FakeCompany, PUBLIC, TOKEN, tgz};
-use ether_feeds::{CAP_PRIVATE_FEEDS, FORWARD, Found, PrivateFeeds, SandboxFeeds, routes};
+use ether_feeds::{
+    CAP_PRIVATE_FEEDS, CAP_PUBLIC_HOSTS, FORWARD, Found, PrivateFeeds, PublicFeedsConfig,
+    SandboxFeeds, routes,
+};
 use ether_git::ado_feeds::{PKGS, parse};
 use ether_http::{Runs, rule};
 use ether_testkit::{Client, Someone, TestCore, core, gate, person};
@@ -58,15 +61,35 @@ impl World {
     }
 
     async fn with_hosts(name: &str, locked: bool, configured: Vec<String>) -> World {
+        Self::with_policy(name, locked, "none", configured).await
+    }
+
+    async fn with_package_setting(name: &str, locked: bool, packages: &str) -> World {
+        Self::with_policy(name, locked, packages, vec![]).await
+    }
+
+    async fn with_policy(
+        name: &str,
+        locked: bool,
+        packages: &str,
+        configured: Vec<String>,
+    ) -> World {
         let core = core(name).await;
         let up = FakeCompany::start().await;
-        let feeds = PrivateFeeds::with_public_hosts(
-            core.clone(),
-            gate(&core),
-            up.resolve(),
+        let public_config = PublicFeedsConfig {
             locked,
-            configured,
-        );
+            packages: packages.into(),
+            feeds: configured
+                .into_iter()
+                .map(|host| ether_egress::settings::FeedHost {
+                    host,
+                    path: Some("/packages/".into()),
+                    upstream: Some("https://mirror.example.test".into()),
+                })
+                .collect(),
+        };
+        let feeds =
+            PrivateFeeds::with_public_hosts(core.clone(), gate(&core), up.resolve(), public_config);
         let router = routes().with_state(feeds.clone()).split_for_parts().0;
         let ana = person(&core, "Ana", true).await;
         let ben = person(&core, "Ben", false).await;
@@ -90,12 +113,22 @@ impl World {
     }
 
     async fn no_session(&self, token: &str) -> u16 {
+        self.no_session_request(
+            token,
+            "POST",
+            "/public-hosts",
+            r#"{"host":"packages.example.com"}"#,
+        )
+        .await
+    }
+
+    async fn no_session_request(&self, token: &str, method: &str, path: &str, body: &str) -> u16 {
         let req = Request::builder()
-            .method("POST")
-            .uri("/public-hosts")
+            .method(method)
+            .uri(path)
             .header("authorization", format!("Bearer {token}"))
             .header("content-type", "application/json")
-            .body(Body::from(r#"{"host":"packages.example.com"}"#))
+            .body(Body::from(body.to_string()))
             .unwrap();
         self.router
             .clone()
@@ -285,9 +318,15 @@ async fn only_an_owner_can_add_public_hosts_and_each_add_is_audit_data() {
         );
     }
     let before = w.ok("GET", "/public-hosts", Value::Null).await;
+    assert_eq!(before["locked"], false);
+    assert_eq!(before["package_setting"], "none");
+    assert_eq!(before["configured_feeds"], json!([]));
+    assert_eq!(before["hosts"], json!([]));
+    assert_eq!(before["entries"], json!([]));
+    assert_eq!(before["changes"], json!([]));
     assert_eq!(
-        before,
-        json!({"locked":false,"configured_hosts":[],"hosts":[],"entries":[],"changes":[]})
+        before["presets"].as_array().unwrap().len(),
+        ether_egress::settings::feeds::PRESETS.len()
     );
     for host in [
         "github.com",
@@ -341,13 +380,19 @@ async fn only_an_owner_can_add_public_hosts_and_each_add_is_audit_data() {
         "the immutable change row is the audit record"
     );
     assert_eq!(w.feeds.hosts(None).await.unwrap(), ["packages.example.com"]);
-    assert!(w.feeds.public_host("PACKAGES.EXAMPLE.COM.").await.unwrap());
+    assert!(matches!(
+        w.feeds.public_host("PACKAGES.EXAMPLE.COM.").await.unwrap(),
+        PublicHostDecision::Open(_)
+    ));
     let other_node = PrivateFeeds::with_public_hosts(
         w.core.clone(),
         gate(&w.core),
         w.up.resolve(),
-        false,
-        vec![],
+        PublicFeedsConfig {
+            locked: false,
+            packages: "none".into(),
+            feeds: vec![],
+        },
     );
     assert_eq!(
         other_node.hosts(None).await.unwrap(),
@@ -366,12 +411,15 @@ async fn only_an_owner_can_add_public_hosts_and_each_add_is_audit_data() {
         .0,
         204
     );
-    assert!(!w.feeds.public_host("packages.example.com").await.unwrap());
-    assert!(w.feeds.hosts(None).await.unwrap().is_empty());
     let list = w.ok("GET", "/public-hosts", Value::Null).await;
     assert!(list["entries"][0]["active"] == false);
     assert_eq!(list["changes"].as_array().unwrap().len(), 2);
     assert_eq!(list["changes"][0]["action"], "closed");
+    assert!(matches!(
+        w.feeds.public_host("packages.example.com").await.unwrap(),
+        PublicHostDecision::Closed
+    ));
+    assert!(w.feeds.hosts(None).await.unwrap().is_empty());
 
     // Reopening a closed host creates a new audit event, not a second row.
     w.ok(
@@ -463,11 +511,107 @@ async fn an_agents_live_run_token_cannot_manage_public_hosts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_live_run_token_cannot_manage_public_hosts() {
+async fn a_live_run_token_cannot_read_or_change_public_hosts() {
     let w = World::new("public-hosts-run-auth").await;
     active_run_token("run-token");
-    assert_eq!(w.no_session("run-token").await, 401);
+    for (method, path, body) in [
+        ("GET", "/public-hosts", ""),
+        (
+            "POST",
+            "/public-hosts",
+            r#"{"host":"packages.example.com"}"#,
+        ),
+        ("DELETE", "/public-hosts/not-a-host", ""),
+    ] {
+        assert_eq!(
+            w.no_session_request("run-token", method, path, body).await,
+            401,
+            "{method} {path}"
+        );
+    }
     ether_run_tokens::finish("run-token").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owners_change_preset_choices_live_and_locked_nodes_ignore_them() {
+    let w = World::with_package_setting("public-preset", false, "npm").await;
+    let before = w.ok("GET", "/public-hosts", Value::Null).await;
+    let npm = before["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|preset| preset["preset"] == "npm")
+        .unwrap();
+    assert_eq!(npm["default_enabled"], true);
+    assert_eq!(npm["enabled"], true);
+    assert_eq!(npm["source"], "default");
+    assert_eq!(
+        before["hosts"],
+        json!(["registry.npmjs.org", "registry.yarnpkg.com"])
+    );
+
+    let (status, _) = w
+        .send(
+            &w.ben,
+            "POST",
+            "/public-presets/npm",
+            json!({"enabled":false}),
+        )
+        .await;
+    assert_eq!(status, 403, "a member cannot change a preset");
+    w.ok("POST", "/public-presets/npm", json!({"enabled":false}))
+        .await;
+    assert!(matches!(
+        w.feeds.public_host("registry.npmjs.org").await.unwrap(),
+        PublicHostDecision::Closed
+    ));
+    assert!(w.feeds.hosts(None).await.unwrap().is_empty());
+
+    let locked = PrivateFeeds::with_public_hosts(
+        w.core.clone(),
+        gate(&w.core),
+        w.up.resolve(),
+        PublicFeedsConfig {
+            locked: true,
+            packages: "npm".into(),
+            feeds: vec![],
+        },
+    );
+    assert!(matches!(
+        locked.public_host("registry.npmjs.org").await.unwrap(),
+        PublicHostDecision::Configured
+    ));
+    assert!(
+        locked
+            .hosts(None)
+            .await
+            .unwrap()
+            .contains(&"registry.npmjs.org".to_string())
+    );
+
+    w.ok("POST", "/public-presets/npm", json!({"enabled":true}))
+        .await;
+    assert!(matches!(
+        w.feeds.public_host("registry.npmjs.org").await.unwrap(),
+        PublicHostDecision::Open(_)
+    ));
+    assert!(
+        w.feeds
+            .hosts(None)
+            .await
+            .unwrap()
+            .contains(&"registry.yarnpkg.com".to_string())
+    );
+    let after = w.ok("GET", "/public-hosts", Value::Null).await;
+    let npm = after["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|preset| preset["preset"] == "npm")
+        .unwrap();
+    assert_eq!(npm["enabled"], true);
+    assert_eq!(npm["source"], "page");
+    assert_eq!(after["preset_changes"].as_array().unwrap().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -481,8 +625,11 @@ async fn deployment_settings_lock_the_managed_public_host_list() {
     let list = w.ok("GET", "/public-hosts", Value::Null).await;
     assert_eq!(list["locked"], true);
     assert_eq!(
-        list["configured_hosts"],
-        json!(["feeds.example.com", "registry.example.com"])
+        list["configured_feeds"],
+        json!([
+            {"host":"feeds.example.com","path":"/packages/","upstream":"https://mirror.example.test"},
+            {"host":"registry.example.com","path":"/packages/","upstream":"https://mirror.example.test"}
+        ])
     );
     assert_eq!(
         list["hosts"],
@@ -498,8 +645,14 @@ async fn deployment_settings_lock_the_managed_public_host_list() {
         .await;
     assert_eq!(status, 403);
     assert!(body.to_string().contains("set by the deployment"), "{body}");
-    assert!(w.feeds.hosts(None).await.unwrap().is_empty());
-    assert!(!w.feeds.public_host("packages.example.com").await.unwrap());
+    assert_eq!(
+        w.feeds.hosts(None).await.unwrap(),
+        ["feeds.example.com", "registry.example.com"]
+    );
+    assert!(matches!(
+        w.feeds.public_host("packages.example.com").await.unwrap(),
+        PublicHostDecision::Configured
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -684,4 +837,16 @@ fn the_leader_changes_a_feed_and_each_node_checks_it() {
     }
     let check = rule(FORWARD, &Method::POST, "/private-feeds/pf_1/check");
     assert!(matches!(check.unwrap().runs, Runs::Here));
+    for (method, path) in [
+        (Method::GET, "/public-hosts"),
+        (Method::POST, "/public-hosts"),
+        (Method::DELETE, "/public-hosts/ph_1"),
+        (Method::POST, "/public-presets/npm"),
+    ] {
+        let runs = rule(FORWARD, &method, path).unwrap().runs;
+        assert!(
+            matches!(runs, Runs::Leader { cap: Some(c) } if c == CAP_PUBLIC_HOSTS),
+            "{method} {path}"
+        );
+    }
 }

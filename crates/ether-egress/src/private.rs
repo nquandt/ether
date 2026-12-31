@@ -5,6 +5,8 @@ use axum::extract::Request;
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
+use crate::settings::FeedHost;
+
 /// The run whose sandbox makes a call: its space and its ID. Its project says
 /// which feeds it reads.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -24,6 +26,17 @@ pub enum Found {
     None,
 }
 
+/// How the deployment-space public host settings affect a host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PublicHostDecision {
+    /// No owner setting applies; use this node's configured rules.
+    Configured,
+    /// An owner explicitly closed this host or its preset.
+    Closed,
+    /// An owner opened this host or its preset.
+    Open(FeedHost),
+}
+
 /// Which private feeds a run reads, and the reads of them.
 ///
 /// An implementation promises, and `testing::private_packages_contract`
@@ -40,10 +53,10 @@ pub trait PrivatePackages: Send + Sync {
     /// why the feeds are not known now.
     async fn find(&self, reader: Option<&Reader>, host: &str, path: &str) -> Result<Found, String>;
 
-    /// Whether an owner added this public host in Settings. It has no
-    /// credential and is not one of the node's configured feeds.
-    async fn public_host(&self, _host: &str) -> Result<bool, String> {
-        Ok(false)
+    /// Whether deployment-space public host choices override this node's
+    /// configured rules for `host`.
+    async fn public_host(&self, _host: &str) -> Result<PublicHostDecision, String> {
+        Ok(PublicHostDecision::Configured)
     }
 
     /// Whether the settings open this call to Azure Artifacts as it is, with no

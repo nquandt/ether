@@ -92,6 +92,7 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_ACA_NODE_URL` | none: the gateway's stable name as a sandbox reaches it: `https://<gateway app FQDN>` (or `http://<address>:<port>`) |
 /// | `ETHER_ROLES` | `control,gateway`: `control` (web and API), `gateway` (owns runs), or both |
 /// | `ETHER_EGRESS_FEEDS` | none: the package hosts that sandboxes may read: presets and hosts, comma-separated (see [`ether_egress::settings::feeds`]) |
+/// | `ETHER_EGRESS_LOCKED` | `true`: keep `ETHER_EGRESS_FEEDS` authoritative; set `false` to let owners change it in Settings |
 /// | `ETHER_EGRESS_ADO_FEEDS` | none: the private Azure Artifacts feeds that sandboxes may read as their run's identity: `<org>/<project>/<feed>`, `<org>/<feed>` or `<org>`, comma-separated (see [`ether_git::ado_feeds`]) |
 /// | `ETHER_EGRESS_GITHUB` | `on`: the public GitHub repositories that sandboxes may read: `on`, `off`, or owners and repositories, comma-separated (see [`ether_egress::settings::github`]) |
 /// | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key, else the Key Vault secret `ether-checkpoint-key`, else the key of another node; with none, secret files (`.env` and such) are not in the checkpoints. Base64 of 32 random bytes (see `ether_keys::checkpoint_key`) |
@@ -165,9 +166,19 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     cfg.web = get(env, "ETHER_WEB").map(PathBuf::from);
     cfg.aca = aca_from_env(env)?;
     cfg.egress.packages = "none".into();
+    cfg.egress.locked = match get(env, "ETHER_EGRESS_LOCKED") {
+        None => true,
+        Some(value) if matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes") => true,
+        Some(value) if matches!(value.to_ascii_lowercase().as_str(), "0" | "false" | "no") => false,
+        Some(value) => {
+            return Err(format!(
+                "ETHER_EGRESS_LOCKED is {value}: give true or false"
+            ));
+        }
+    };
     if let Some(f) = get(env, "ETHER_EGRESS_FEEDS") {
-        cfg.egress.feeds = ether_egress::settings::feeds::parse(&f)
-            .map_err(|e| format!("ETHER_EGRESS_FEEDS: {e}"))?;
+        ether_egress::settings::feeds::parse(&f).map_err(|e| format!("ETHER_EGRESS_FEEDS: {e}"))?;
+        cfg.egress.packages = f;
     }
     if let Some(f) = get(env, "ETHER_EGRESS_ADO_FEEDS") {
         cfg.egress.ado_feeds =
@@ -627,14 +638,36 @@ mod tests {
         };
         // An image upgrade opens no host: with no setting there is no feed.
         let c = config_from_env(&env_of(&[("ETHER_REFEREE", REFEREE)])).unwrap();
-        assert_eq!(c.egress, ether_egress::settings::EgressConfig::default());
+        let container_default = ether_egress::settings::EgressConfig {
+            locked: true,
+            ..Default::default()
+        };
+        assert_eq!(c.egress, container_default);
         assert!(with("none").unwrap().egress.feeds.is_empty());
+        assert!(with("none").unwrap().egress.locked);
+        let unlocked = config_from_env(&env_of(&[
+            ("ETHER_REFEREE", REFEREE),
+            ("ETHER_EGRESS_LOCKED", "false"),
+        ]))
+        .unwrap();
+        assert!(!unlocked.egress.locked);
+        let err = config_from_env(&env_of(&[
+            ("ETHER_REFEREE", REFEREE),
+            ("ETHER_EGRESS_LOCKED", "sometimes"),
+        ]))
+        .unwrap_err();
+        assert!(err.starts_with("ETHER_EGRESS_LOCKED"), "{err}");
 
         let c = with("node, npm, packages.example.com").unwrap();
-        let ruled = ether_egress::settings::ruled::ruled_hosts(&c.egress);
+        let package_hosts = c.egress.all_feeds().unwrap();
         for h in ["nodejs.org", "registry.npmjs.org", "packages.example.com"] {
-            assert!(ruled.iter().any(|r| r == h), "{h}: {ruled:?}");
+            assert!(
+                package_hosts.iter().any(|feed| feed.host == h),
+                "{h}: {package_hosts:?}"
+            );
         }
+        assert_eq!(c.egress.packages, "node, npm, packages.example.com");
+        assert!(c.egress.feeds.is_empty());
         assert!(c.egress.intercept);
         // The written config.json carries them.
         let back: NodeConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();

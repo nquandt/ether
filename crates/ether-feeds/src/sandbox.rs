@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::extract::Request;
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
-use ether_egress::{AdoIdentity, Feed, PrivatePackages, Reader};
+use ether_egress::{AdoIdentity, Feed, PrivatePackages, PublicHostDecision, Reader};
 use ether_git::ado_feeds::AdoFeed;
 use ether_git::hosts::GitHosts;
 
@@ -58,7 +58,7 @@ impl PrivatePackages for SandboxFeeds {
         })
     }
 
-    async fn public_host(&self, host: &str) -> Result<bool, String> {
+    async fn public_host(&self, host: &str) -> Result<PublicHostDecision, String> {
         self.connected
             .public_host(host)
             .await

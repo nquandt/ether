@@ -4013,6 +4013,64 @@
         }
       }
     },
+    "/public-presets/{preset}": {
+      "post": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "Changes whether one package preset is available to sandbox runs.",
+        "operationId": "set_public_preset",
+        "parameters": [
+          {
+            "name": "preset",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPublicPreset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicPreset"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/quick": {
       "get": {
         "tags": [
@@ -7883,6 +7941,30 @@
             "format": "int64",
             "description": "Goes up by one with each save from an edit form. Send it back as\n`version` in the PATCH: if the object changed since, the answer is\n409 `changed` with the current object.",
             "minimum": 0
+          }
+        }
+      },
+      "DeploymentFeed": {
+        "type": "object",
+        "description": "One deployment-defined feed, including any path and upstream.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "upstream": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -12716,8 +12798,11 @@
         "description": "The owner-managed public hosts and whether deployment settings lock them.",
         "required": [
           "locked",
-          "configured_hosts",
+          "package_setting",
+          "configured_feeds",
           "hosts",
+          "presets",
+          "preset_changes",
           "entries",
           "changes"
         ],
@@ -12729,12 +12814,12 @@
             },
             "description": "The immutable audit entries for every change."
           },
-          "configured_hosts": {
+          "configured_feeds": {
             "type": "array",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/DeploymentFeed"
             },
-            "description": "Hosts from immutable node or container settings."
+            "description": "Explicit feed rules from deployment or container settings."
           },
           "entries": {
             "type": "array",
@@ -12752,6 +12837,138 @@
           },
           "locked": {
             "type": "boolean"
+          },
+          "package_setting": {
+            "type": "string",
+            "description": "Package setting used as the starting value on this node."
+          },
+          "preset_changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicPresetChange"
+            },
+            "description": "The immutable audit entries for preset changes."
+          },
+          "presets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicPresetSetting"
+            },
+            "description": "Each known preset, its hosts, and the source of its current choice."
+          }
+        }
+      },
+      "PublicPreset": {
+        "type": "object",
+        "description": "The owner's current choice for one package preset.",
+        "required": [
+          "id",
+          "preset",
+          "enabled",
+          "changed_by",
+          "changed_by_name",
+          "updated"
+        ],
+        "properties": {
+          "changed_by": {
+            "type": "string"
+          },
+          "changed_by_name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "preset": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "PublicPresetChange": {
+        "type": "object",
+        "description": "One append-only audit record for an owner changing a package preset.",
+        "required": [
+          "id",
+          "preset",
+          "enabled",
+          "changed_by",
+          "changed_by_name",
+          "created"
+        ],
+        "properties": {
+          "changed_by": {
+            "type": "string"
+          },
+          "changed_by_name": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "preset": {
+            "type": "string"
+          }
+        }
+      },
+      "PublicPresetSetting": {
+        "type": "object",
+        "description": "A preset as its current value appears on Network access.",
+        "required": [
+          "preset",
+          "hosts",
+          "default_enabled",
+          "enabled",
+          "source"
+        ],
+        "properties": {
+          "changed_by_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default_enabled": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "preset": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "`default`, `page`, or `deployment`."
+          },
+          "updated": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -13577,6 +13794,18 @@
           "gateway",
           "web_and_gateway"
         ]
+      },
+      "SetPublicPreset": {
+        "type": "object",
+        "description": "Changes one preset in Settings.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
       },
       "SetupState": {
         "type": "object",

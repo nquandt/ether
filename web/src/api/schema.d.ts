@@ -1509,6 +1509,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/public-presets/{preset}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Changes whether one package preset is available to sandbox runs. */
+        post: operations["set_public_preset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/quick": {
         parameters: {
             query?: never;
@@ -2993,6 +3010,12 @@ export interface components {
              *     409 `changed` with the current object.
              */
             version?: number;
+        };
+        /** @description One deployment-defined feed, including any path and upstream. */
+        DeploymentFeed: {
+            host: string;
+            path?: string | null;
+            upstream?: string | null;
         };
         DeploymentPatch: {
             checklist_done?: boolean | null;
@@ -4923,13 +4946,51 @@ export interface components {
         PublicHostSettings: {
             /** @description The immutable audit entries for every change. */
             changes: components["schemas"]["PublicHostChange"][];
-            /** @description Hosts from immutable node or container settings. */
-            configured_hosts: string[];
+            /** @description Explicit feed rules from deployment or container settings. */
+            configured_feeds: components["schemas"]["DeploymentFeed"][];
             /** @description Owner-managed entries, including closed hosts. */
             entries: components["schemas"]["PublicHost"][];
             /** @description Effective hosts from the deployment and, if unlocked, Settings. */
             hosts: string[];
             locked: boolean;
+            /** @description Package setting used as the starting value on this node. */
+            package_setting: string;
+            /** @description The immutable audit entries for preset changes. */
+            preset_changes: components["schemas"]["PublicPresetChange"][];
+            /** @description Each known preset, its hosts, and the source of its current choice. */
+            presets: components["schemas"]["PublicPresetSetting"][];
+        };
+        /** @description The owner's current choice for one package preset. */
+        PublicPreset: {
+            changed_by: string;
+            changed_by_name: string;
+            enabled: boolean;
+            id: string;
+            preset: string;
+            /** Format: int64 */
+            updated: number;
+        };
+        /** @description One append-only audit record for an owner changing a package preset. */
+        PublicPresetChange: {
+            changed_by: string;
+            changed_by_name: string;
+            /** Format: int64 */
+            created: number;
+            enabled: boolean;
+            id: string;
+            preset: string;
+        };
+        /** @description A preset as its current value appears on Network access. */
+        PublicPresetSetting: {
+            changed_by_name?: string | null;
+            default_enabled: boolean;
+            enabled: boolean;
+            hosts: string[];
+            preset: string;
+            /** @description `default`, `page`, or `deployment`. */
+            source: string;
+            /** Format: int64 */
+            updated?: number | null;
         };
         /** @description What this device gets a notification for, besides what needs the person. */
         PushChange: {
@@ -5258,6 +5319,10 @@ export interface components {
          * @enum {string}
          */
         ServiceKind: "web" | "gateway" | "web_and_gateway";
+        /** @description Changes one preset in Settings. */
+        SetPublicPreset: {
+            enabled: boolean;
+        };
         SetupState: {
             checklist_done: boolean;
             /**
@@ -9048,6 +9113,47 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    set_public_preset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                preset: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetPublicPreset"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicPreset"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

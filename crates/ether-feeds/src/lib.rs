@@ -27,23 +27,25 @@ mod wire;
 
 pub use ado::AdoFeeds;
 pub use api::{
-    FeedCheck, FeedCheckResult, NewPrivateFeed, NewPublicHost, PrivateFeedPatch,
-    PublicHostSettings, routes,
+    DeploymentFeed, FeedCheck, FeedCheckResult, NewPrivateFeed, NewPublicHost, PrivateFeedPatch,
+    PublicHostSettings, PublicPresetSetting, SetPublicPreset, routes,
 };
-pub use private::{Found, Open, PrivateFeeds};
+pub use private::{Found, Open, PrivateFeeds, PublicFeedsConfig};
 pub use sandbox::SandboxFeeds;
 
 use ether_http::{Rule, Runs};
 
 /// The capability of a node that knows the routes of this crate.
 pub const CAP_PRIVATE_FEEDS: &str = "private-feeds/1";
+/// The capability of a node that knows public-host owner settings.
+pub const CAP_PUBLIC_HOSTS: &str = "public-hosts/1";
 
 /// Where the requests run.
 pub const FORWARD: &[Rule] = &[
     Rule {
-        paths: &["/public-hosts", "/public-hosts/*"],
+        paths: &["/public-hosts", "/public-hosts/*", "/public-presets/*"],
         runs: Runs::Leader {
-            cap: Some(CAP_PRIVATE_FEEDS),
+            cap: Some(CAP_PUBLIC_HOSTS),
         },
     },
     // This node calls the feed.

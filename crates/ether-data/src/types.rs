@@ -577,6 +577,30 @@ pub struct PublicHostChange {
 }
 obj!(PublicHostChange, "publichostchange", sort: created);
 
+/// The owner's current choice for one package preset.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct PublicPreset {
+    pub id: String,
+    pub preset: String,
+    pub enabled: bool,
+    pub changed_by: String,
+    pub changed_by_name: String,
+    pub updated: u64,
+}
+obj!(PublicPreset, "publicpreset", sort: updated);
+
+/// One append-only audit record for an owner changing a package preset.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct PublicPresetChange {
+    pub id: String,
+    pub preset: String,
+    pub enabled: bool,
+    pub changed_by: String,
+    pub changed_by_name: String,
+    pub created: u64,
+}
+obj!(PublicPresetChange, "publicpresetchange", sort: created);
+
 /// A person's sign-in to GitHub with the deployment's GitHub App. One per
 /// person, in the deployment space, so each node can show it. The device
 /// code is not here: it stays on the node that polls GitHub.

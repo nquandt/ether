@@ -45,8 +45,9 @@
 use crate::settings::ruled::{RuledKind, kind_of};
 use ether_git::hosts::{GITHUB, GITHUB_API};
 use ether_sandbox::names::{HOST_HEADER, KEY_HEADER};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+
+use crate::public::PublicOnly;
 
 use axum::body::Body;
 use axum::extract::Request;
@@ -564,19 +565,17 @@ impl NodeEgress {
             );
         }
         let reader = ether_run_tokens::run_of(&token).map(|(space, run)| Reader { space, run });
-        let kind = match kind_in(&call.host, &self.cfg) {
-            Some(kind) => Some(kind),
-            None => match self.packages.public_host(&call.host).await {
-                Ok(true) => Some(RuledKind::OwnerFeed),
-                Ok(false) => None,
-                Err(e) => {
-                    return crate::refuse(
-                        &call.host,
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        &format!("the public host settings are not known now: {e}"),
-                    );
-                }
-            },
+        let kind = match self.packages.public_host(&call.host).await {
+            Ok(crate::PublicHostDecision::Configured) => kind_in(&call.host, &self.cfg),
+            Ok(crate::PublicHostDecision::Closed) => None,
+            Ok(crate::PublicHostDecision::Open(feed)) => Some(RuledKind::OwnerFeed(feed)),
+            Err(e) => {
+                return crate::refuse(
+                    &call.host,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &format!("the public host settings are not known now: {e}"),
+                );
+            }
         };
         let private = match self
             .packages
@@ -594,7 +593,7 @@ impl NodeEgress {
         let package = matches!(&private, Found::Feed(_))
             || matches!(
                 &kind,
-                Some(RuledKind::Feed(_) | RuledKind::OwnerFeed | RuledKind::AdoFeed)
+                Some(RuledKind::Feed(_) | RuledKind::OwnerFeed(_) | RuledKind::AdoFeed)
             );
         if services.is_some() && !package {
             return refuse(
@@ -613,7 +612,10 @@ impl NodeEgress {
         if call.plain
             && !matches!(
                 (&private, &kind),
-                (Found::None, Some(RuledKind::Feed(_) | RuledKind::OwnerFeed))
+                (
+                    Found::None,
+                    Some(RuledKind::Feed(_) | RuledKind::OwnerFeed(_))
+                )
             )
         {
             return refuse(
@@ -676,7 +678,7 @@ impl NodeEgress {
                 return refuse(StatusCode::FORBIDDEN, "not a ruled host".into());
             }
             RuledKind::Feed(feed) => self.feed(&call.host, &feed, req).await,
-            RuledKind::OwnerFeed => self.owner_feed(&call.host, req).await,
+            RuledKind::OwnerFeed(feed) => self.owner_feed(&call.host, &feed, req).await,
             RuledKind::AdoFeed => self.ado_feed(&sandbox, &call.host, req).await,
             RuledKind::GithubGit | RuledKind::GithubApi | RuledKind::Ado => {
                 if git.is_empty() {
@@ -875,14 +877,16 @@ impl NodeEgress {
 
     /// A public host that an owner added in Settings. It has no credentials
     /// and DNS may lead only to public addresses.
-    async fn owner_feed(&self, host: &str, mut req: Request) -> Response {
+    async fn owner_feed(&self, host: &str, feed: &FeedHost, mut req: Request) -> Response {
+        if url_host_is_ip(host) {
+            return crate::refuse(
+                host,
+                StatusCode::FORBIDDEN,
+                "public package hosts must be DNS names, not IP addresses",
+            );
+        }
         strip_credentials(req.headers_mut());
-        let feed = FeedHost {
-            host: host.into(),
-            path: None,
-            upstream: None,
-        };
-        self.feed_with(&self.public_feeds, host, &feed, req).await
+        self.feed_with(&self.public_feeds, host, feed, req).await
     }
 
     async fn feed_with(
@@ -1057,56 +1061,16 @@ pub fn strip_credentials(h: &mut HeaderMap) {
     }
 }
 
-/// DNS for an owner-added public host. Filtering every answer prevents a
-/// name from making the node connect to a private or local address.
-struct PublicOnly;
-
-impl reqwest::dns::Resolve for PublicOnly {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        Box::pin(async move {
-            let addresses = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let public: Vec<SocketAddr> = addresses.filter(|a| is_public(a.ip())).collect();
-            if public.is_empty() {
-                return Err("its address is not public".into());
-            }
-            Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
+/// Whether an HTTPS URL parser treats `host` as an IP literal, including
+/// alternate IPv4 spellings that do not parse as `IpAddr` directly.
+fn url_host_is_ip(host: &str) -> bool {
+    reqwest::Url::parse(&format!("https://{host}"))
+        .ok()
+        .and_then(|url| {
+            url.host_str()
+                .map(|h| h.parse::<std::net::IpAddr>().is_ok())
         })
-    }
-}
-
-fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(a) => {
-            let [x, y, z, _] = a.octets();
-            !(a.is_private()
-                || a.is_loopback()
-                || a.is_link_local()
-                || a.is_multicast()
-                || x == 0
-                || x >= 240
-                || (x == 100 && (64..128).contains(&y))
-                || (x == 192 && (y == 0 && z == 0 || y == 0 && z == 2 || y == 88 && z == 99))
-                || (x == 198 && (y == 18 || y == 19 || y == 51 && z == 100))
-                || (x == 203 && y == 0 && z == 113)
-                || a == Ipv4Addr::new(168, 63, 129, 16))
-        }
-        IpAddr::V6(a) => {
-            let s = a.segments();
-            let v4 = |hi: u16, lo: u16| {
-                let ([a, b], [c, d]) = (hi.to_be_bytes(), lo.to_be_bytes());
-                is_public(Ipv4Addr::new(a, b, c, d).into())
-            };
-            match s {
-                [0, 0, 0, 0, 0, 0xffff, h, l] | [0x64, 0xff9b, 0, 0, 0, 0, h, l] => v4(h, l),
-                [0x2002, h, l, ..] => v4(h, l),
-                _ => {
-                    s[0] & 0xe000 == 0x2000
-                        && !(s[0] == 0x2001 && (s[1] < 0x200 || s[1] == 0x0db8))
-                        && s[0] & 0xfff0 != 0x3ff0
-                }
-            }
-        }
-    }
+        .unwrap_or(false)
 }
 
 #[async_trait::async_trait]
@@ -1206,6 +1170,7 @@ pub fn ca_env(pem: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::is_public_ip;
     use crate::settings::ruled::ruled_hosts;
     use axum::http::HeaderValue;
 
@@ -1423,6 +1388,14 @@ mod tests {
     }
 
     #[test]
+    fn url_parsing_rejects_alternate_numeric_ip_host_spellings() {
+        for host in ["127.0.0.0x1", "0x7f.0.0.0x1"] {
+            assert!(url_host_is_ip(host), "{host}");
+        }
+        assert!(!url_host_is_ip("packages.example.com"));
+    }
+
+    #[test]
     fn owner_added_hosts_are_read_only_public_feeds_without_credentials() {
         let req = Request::builder()
             .method(Method::GET)
@@ -1436,7 +1409,18 @@ mod tests {
             upstream: None,
         }));
         assert!(registry_token(&Found::None, &configured, &req).is_some());
-        assert!(registry_token(&Found::None, &Some(RuledKind::OwnerFeed), &req).is_none());
+        assert!(
+            registry_token(
+                &Found::None,
+                &Some(RuledKind::OwnerFeed(FeedHost {
+                    host: "registry.example.test".into(),
+                    path: None,
+                    upstream: None,
+                })),
+                &req
+            )
+            .is_none()
+        );
         assert!(registry_token(&Found::None, &Some(RuledKind::GithubGit), &req).is_none());
         assert!(feed_method_allowed(&Method::GET));
         assert!(feed_method_allowed(&Method::HEAD));
@@ -1465,7 +1449,7 @@ mod tests {
             "2001:db8::1",
             "3fff::1",
         ] {
-            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+            assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
         }
         for ip in [
             "1.1.1.1",
@@ -1473,7 +1457,7 @@ mod tests {
             "2606:4700:4700::1111",
             "2001:4860:4860::8888",
         ] {
-            assert!(is_public(ip.parse().unwrap()), "{ip}");
+            assert!(is_public_ip(ip.parse().unwrap()), "{ip}");
         }
     }
 
