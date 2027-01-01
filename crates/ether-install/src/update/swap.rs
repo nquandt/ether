@@ -184,6 +184,9 @@ pub enum Start {
 pub fn on_start(program: &Path, version: &str, exe: &str) -> io::Result<Start> {
     let path = program.join(MARKER);
     let Some(mut p) = read_json::<Pending>(&path)? else {
+        // No marker, or one that cannot be read: that one would block each
+        // later update.
+        remove_any(&path)?;
         return Ok(Start::Go);
     };
     if p.to != version {
@@ -448,6 +451,16 @@ mod tests {
         .unwrap();
         assert_eq!(on_start(&program, "1.0.0", EXE).unwrap(), Start::Go);
         assert!(!program.join(MARKER).exists());
+
+        apply(&program, &staged, EXE, "1.0.0", "2.0.0").unwrap();
+        assert_eq!(read(&program.join("ether.old.exe")), "v1");
+    }
+
+    #[test]
+    fn a_damaged_marker_does_not_block_the_next_update() {
+        let (_t, program, staged) = setup();
+        std::fs::write(program.join(MARKER), "").unwrap();
+        assert_eq!(on_start(&program, "1.0.0", EXE).unwrap(), Start::Go);
 
         apply(&program, &staged, EXE, "1.0.0", "2.0.0").unwrap();
         assert_eq!(read(&program.join("ether.old.exe")), "v1");
