@@ -53,7 +53,7 @@ pub async fn actor(
             starter.name, p.name
         )));
     }
-    let backends = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
+    let backends = app.spaces.every::<Backend>(DEPLOYMENT, None).await?;
     let pick_person_backend = |want: Option<String>, person: &str| {
         Backend::of_person(&backends, person, is_team, want.as_deref()).map_err(refused)
     };
@@ -196,10 +196,11 @@ pub async fn read_late(app: &Core, space: &str, run: &str) -> Res<Option<Run>> {
         kind: Message::KIND.into(),
         parent: Some(run.thread.clone()),
         after: Some(run.seen_message as i64),
+        after_id: None,
         limit: Some(50),
         desc: false,
     };
-    let said = app.spaces.list_q::<Message>(space, q).await?;
+    let said = app.spaces.every_q::<Message>(space, q).await?;
     let Some(m) = said.iter().find(|m| m.author == AuthorKind::Person) else {
         return Ok(None);
     };
@@ -217,14 +218,7 @@ const LATE: u64 = 60 * 60 * 1000;
 pub async fn late_tick(app: &Core, spaces: &[String]) -> Res<()> {
     let since = now_ms().saturating_sub(LATE);
     for space in spaces.iter().filter(|s| app.spaces.leads(s)) {
-        let q = Query::List {
-            kind: Run::KIND.into(),
-            parent: None,
-            after: None,
-            limit: Some(200),
-            desc: true,
-        };
-        for r in app.spaces.list_q::<Run>(space, q).await? {
+        for r in app.spaces.every::<Run>(space, None).await? {
             if r.state != RunState::Done || r.updated < since {
                 continue;
             }

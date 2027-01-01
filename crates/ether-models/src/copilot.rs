@@ -216,7 +216,7 @@ async fn store(m: &Models, person: &str, github_token: &str) -> Result<(String, 
     }
     let mine = core
         .spaces
-        .list::<Backend>(DEPLOYMENT, None)
+        .every::<Backend>(DEPLOYMENT, None)
         .await
         .map_err(|e| e.to_string())?
         .into_iter()

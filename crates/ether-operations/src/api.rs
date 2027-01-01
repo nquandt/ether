@@ -224,7 +224,7 @@ async fn updates(State(app): S, p: Me) -> R<Vec<crate::updates::NodeUpdate>> {
 async fn all_updates(app: &Core) -> R<Vec<crate::updates::NodeUpdate>> {
     Ok(Json(
         app.spaces
-            .list::<crate::updates::NodeUpdate>(DEPLOYMENT, None)
+            .every::<crate::updates::NodeUpdate>(DEPLOYMENT, None)
             .await?,
     ))
 }
@@ -269,7 +269,7 @@ async fn apply_update(
         Some(v) => v.trim().to_string(),
         None => app
             .spaces
-            .list::<crate::updates::NodeUpdate>(DEPLOYMENT, None)
+            .every::<crate::updates::NodeUpdate>(DEPLOYMENT, None)
             .await?
             .into_iter()
             .filter_map(|n| n.available)
@@ -354,7 +354,7 @@ pub async fn nodes_of(app: &Operations) -> Result<NodesView, Fail> {
     }];
     // What each other node says of itself (none from an older node).
     let reports: Vec<crate::updates::NodeUpdate> =
-        app.spaces.list(DEPLOYMENT, None).await.unwrap_or_default();
+        app.spaces.every(DEPLOYMENT, None).await.unwrap_or_default();
     let gateways = app.sandboxes.others();
     for (p, r) in mesh.ping_peers(ether_mesh::PEER_PING_LIMIT).await {
         let problem = r.err().map(|e| e.to_string());

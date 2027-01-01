@@ -86,7 +86,7 @@ pub async fn make_trigger(
     if b.task.trim().is_empty() || b.name.trim().is_empty() {
         return Err(bad("give the trigger a name and a task"));
     }
-    let agents = app.spaces.list::<Agent>(&t, None).await?;
+    let agents = app.spaces.every::<Agent>(&t, None).await?;
     if !assigned(&pr, &agents) {
         return Err(bad(format!(
             "the agent is not assigned to project {}: an owner adds the project on the agent's page",

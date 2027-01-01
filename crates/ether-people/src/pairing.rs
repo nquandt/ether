@@ -122,7 +122,7 @@ async fn pair_start(
     }
     // Requests that nobody will pick up any more go.
     let mut open = 0;
-    for p in app.spaces.list::<Pairing>(DEPLOYMENT, None).await? {
+    for p in app.spaces.every::<Pairing>(DEPLOYMENT, None).await? {
         if p.expires <= now || p.used {
             delete_pairing(&app, &p.id).await?;
         } else if p.state == PairState::Pending {
@@ -293,7 +293,7 @@ async fn pairings(State(app): S, p: Me) -> R<Vec<PairRequest>> {
     let now = app.now();
     let mut out: Vec<PairRequest> = app
         .spaces
-        .list::<Pairing>(DEPLOYMENT, None)
+        .every::<Pairing>(DEPLOYMENT, None)
         .await?
         .into_iter()
         .filter(|x| x.state == PairState::Pending && x.expires > now)

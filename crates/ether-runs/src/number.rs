@@ -54,6 +54,7 @@ pub async fn save_new_run(
                             kind: Run::KIND.into(),
                             parent: run.project.clone(),
                             after: None,
+                            after_id: None,
                             limit: Some(i64::MAX),
                             desc: true,
                         },

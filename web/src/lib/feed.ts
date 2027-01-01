@@ -255,6 +255,8 @@ export function setupLabel(rows: Row[], started: number): string {
 
 type FeedRun = Pick<Run, 'state' | 'started' | 'error' | 'start' | 'tries' | 'waits_on'>;
 
+type StepContext = { previousStepCreated?: number; setupLocation?: string };
+
 /** Another node goes on with the run: a line of its own (moved_text in runner.rs). */
 const MOVED = /continues this run|gave this run to|moved this run to/;
 
@@ -292,7 +294,14 @@ function filesShown(files: readonly ThreadFile[], shelf: Shelf, messages: readon
  * The feed of a thread. The steps keep their own order (they are numbered);
  * a message or a file goes before the first step that came after it.
  */
-export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null | undefined, files: readonly ThreadFile[] = [], shelf: Shelf = NO_CANVAS): FeedItem[] {
+export function feedOf(
+  messages: Message[],
+  steps: Step[],
+  run: FeedRun | null | undefined,
+  files: readonly ThreadFile[] = [],
+  shelf: Shelf = NO_CANVAS,
+  context: StepContext = {},
+): FeedItem[] {
   const out: FeedItem[] = [];
   const asked = answeredQuestions(steps, messages);
   const answers = new Set([...asked.keys()].map((id) => messages.find((m) => m.id === id)?.body.trim()));
@@ -339,14 +348,15 @@ export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null |
     settingUp = false;
     group = null;
     writer = null;
-    const where = steps.find((s) => s.seq === start.at && s.kind === 'setup')?.title ?? null;
+    const where =
+      context.setupLocation ?? steps.find((s) => s.seq === start.at && s.kind === 'setup')?.title ?? null;
     out.push({ type: 'start', key: `start-${start.at}`, start, where });
   };
   const startSays = new Set((start?.steps ?? []).filter((x) => x.state === 'failed').map((x) => x.title));
   // The box of the failed run says why each try ended.
   const boxed = new Set(run?.state === 'failed' ? [run.error, ...(run.tries ?? []).map((t) => t.error)] : []);
 
-  let before = run?.started ?? null;
+  let before = context.previousStepCreated ?? run?.started ?? null;
   let settingUp = true;
   steps.forEach((s, i) => {
     // A step of this very moment comes first: the server adds the step of a

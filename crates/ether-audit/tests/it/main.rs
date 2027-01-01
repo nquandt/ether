@@ -275,12 +275,12 @@ async fn old_records_are_deleted_and_a_working_run_keeps_its_own() {
     let sp = &w.core.spaces;
     let own_left = |v: usize| assert_eq!(v, 0);
     own_left(
-        sp.list::<GatewayCall>(&own, Some("own"))
+        sp.first::<GatewayCall>(&own, Some("own"))
             .await
             .unwrap()
             .len(),
     );
-    own_left(sp.list::<GitCall>(&own, Some("own")).await.unwrap().len());
+    own_left(sp.first::<GitCall>(&own, Some("own")).await.unwrap().len());
     // The runs and threads stay.
     assert!(sp.get::<Run>(TEAM, "old").await.unwrap().is_some());
     assert_eq!(prune(&w.core, 1002).await.unwrap(), 0);

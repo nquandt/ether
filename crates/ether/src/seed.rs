@@ -382,7 +382,8 @@ async fn children(app: &Core, space: &str, kind: &str, parent: &str) -> Result<V
                 kind: kind.into(),
                 parent: Some(parent.into()),
                 after: None,
-                limit: Some(100_000),
+                after_id: None,
+                limit: Some(i64::MAX),
                 desc: false,
             },
         )
@@ -420,7 +421,8 @@ pub async fn remove(State(app): State<Arc<App>>, p: Me) -> Result<Json<Removed>,
                 kind: "seedmark".into(),
                 parent: None,
                 after: None,
-                limit: Some(100_000),
+                after_id: None,
+                limit: Some(i64::MAX),
                 desc: false,
             },
         )
@@ -467,7 +469,7 @@ pub async fn remove(State(app): State<Arc<App>>, p: Me) -> Result<Json<Removed>,
         let t = d.team_space;
         for pr in app
             .spaces
-            .list::<Project>(&t, None)
+            .every::<Project>(&t, None)
             .await
             .map_err(space_err)?
         {

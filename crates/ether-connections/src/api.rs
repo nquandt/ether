@@ -73,7 +73,7 @@ pub struct NewGitConn {
 #[utoipa::path(get, path = "/git", tag = "git", responses((status = 200, body = Vec<GitConn>)))]
 async fn git_conns(State(conns): S, p: Me) -> R<Vec<GitConn>> {
     let creds = &conns.creds;
-    let all = creds.core.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
+    let all = creds.core.spaces.every::<GitConn>(DEPLOYMENT, None).await?;
     Ok(Json(
         all.into_iter()
             .filter(|g| visible_to(g.person.as_deref(), false, &p))
@@ -181,8 +181,8 @@ async fn keep_git(creds: &Credentials, conn: &mut GitConn, secret: &str) -> Resu
 /// of the same person on the same host. The caller keeps its ID, so the
 /// problem closes and nothing points to a dead connection.
 async fn replaced(core: &Core, new: &GitConn) -> Res<Option<String>> {
-    let faults = core.spaces.list::<Fault>(DEPLOYMENT, None).await?;
-    for c in core.spaces.list::<GitConn>(DEPLOYMENT, None).await? {
+    let faults = core.spaces.every::<Fault>(DEPLOYMENT, None).await?;
+    for c in core.spaces.every::<GitConn>(DEPLOYMENT, None).await? {
         let same = (c.host, c.auth, &c.login, &c.org, &c.person, &c.app_id)
             == (
                 new.host,

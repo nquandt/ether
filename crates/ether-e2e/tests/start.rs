@@ -327,7 +327,7 @@ async fn dies(w: &World, node: &Node, spec: &SandboxSpec, run: &str, epoch: u64)
 }
 
 async fn failed_item(node: &Node, thread: &str) -> Option<InboxItem> {
-    let all = node.app().spaces.list::<InboxItem>(SPACE, None).await;
+    let all = node.app().spaces.first::<InboxItem>(SPACE, None).await;
     all.unwrap()
         .into_iter()
         .find(|i| i.kind == InboxKind::Failed && i.thread.as_deref() == Some(thread))

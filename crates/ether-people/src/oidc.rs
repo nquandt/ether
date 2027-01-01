@@ -378,7 +378,7 @@ async fn drop_expired_logins(app: &Core) -> Result<(), SpaceError> {
     let now = now_ms();
     let cmds: Vec<_> = app
         .spaces
-        .list::<OidcLogin>(DEPLOYMENT, None)
+        .every::<OidcLogin>(DEPLOYMENT, None)
         .await?
         .into_iter()
         .filter(|l| l.expires <= now)
@@ -640,7 +640,7 @@ pub(crate) async fn link_subject(
 ) -> Result<(), SpaceError> {
     for old in app
         .spaces
-        .list::<OidcLink>(DEPLOYMENT, Some(person))
+        .every::<OidcLink>(DEPLOYMENT, Some(person))
         .await?
     {
         app.spaces

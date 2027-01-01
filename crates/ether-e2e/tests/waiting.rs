@@ -137,7 +137,7 @@ async fn a_waiting_sandbox_has_no_rights_until_the_message_is_sent() {
     assert_eq!(model_call(&mut ws, "m-early").await, 403);
     assert_eq!(git_call(&mut ws).await, 403);
     assert_eq!(put(&mut ws, b"early", false).await, Err("store".into()));
-    let all = a.app().spaces.list::<Run>(SPACE, None).await.unwrap();
+    let all = a.app().spaces.first::<Run>(SPACE, None).await.unwrap();
     assert!(all.is_empty(), "{all:#?}");
 
     // The message: the same sandbox, with the rights of its run.

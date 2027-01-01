@@ -372,7 +372,7 @@ fn load_or_create(path: &Path) -> io::Result<KeyPair> {
 /// Reads the published issuer keys into the issuer, and publishes this
 /// node's key when it is missing or changed.
 pub async fn sync(spaces: &Spaces, issuer: &Issuer) {
-    let Ok(keys) = spaces.list::<NodeKey>(DEPLOYMENT, None).await else {
+    let Ok(keys) = spaces.every::<NodeKey>(DEPLOYMENT, None).await else {
         return;
     };
     let own = issuer.own().clone();

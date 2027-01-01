@@ -784,7 +784,13 @@ function Conversation({
   // Their tool calls are lines of the messages, not steps of a run.
   const old = v.thread.imported != null || v.thread.local != null;
   const feed = useMemo(
-    () => (old ? importedFeed(v.messages, saved, longDay, shelf) : feedOf(v.messages, v.steps, v.run, saved, shelf)),
+    () =>
+      old
+        ? importedFeed(v.messages, saved, longDay, shelf)
+        : feedOf(v.messages, v.steps, v.run, saved, shelf, {
+            previousStepCreated: v.previous_step_created ?? undefined,
+            setupLocation: v.setup_location ?? undefined,
+          }),
     [old, v.messages, v.steps, v.run, saved, shelf],
   );
 
@@ -804,14 +810,24 @@ function Conversation({
     );
   };
 
+  const firstVisibleStep = feed.findIndex(
+    (i) => i.type === 'steps' || i.type === 'setup' || i.type === 'line',
+  );
   return (
     <div className="convo" style={{ padding: '32px 24px 20px' }}>
-      {feed.map((i) => (
-        // No box of its own: only the name of the item, for the place of the reader.
-        <div key={i.key} data-item={i.key} style={{ display: 'contents' }}>
-          {item(i)}
-        </div>
-      ))}
+      {feed.map((i, index) => {
+        const beforeFirstStep = v.older_steps > 0 && index === firstVisibleStep;
+        return (
+          // No box of its own: only the name of the item, for the place of the reader.
+          <div key={i.key} data-item={i.key} style={{ display: 'contents' }}>
+            {beforeFirstStep && <p className="sys-msg">{v.older_steps} older steps are not shown.</p>}
+            {item(i)}
+          </div>
+        );
+      })}
+      {v.older_steps > 0 && firstVisibleStep < 0 && (
+        <p className="sys-msg">{v.older_steps} older steps are not shown.</p>
+      )}
       <RefusedPublicHosts v={v} />
       <LocalQuestionBox key={v.thread.local?.question?.id} v={v} />
       <HelperList space={v.thread.space} helpers={v.helpers ?? []} />

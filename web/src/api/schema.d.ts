@@ -5627,11 +5627,22 @@ export interface components {
              */
             helpers: components["schemas"]["HelperInfo"][];
             messages: components["schemas"]["Message"][];
+            /** @description The number of earlier steps omitted from `steps`. */
+            older_steps: number;
             parent?: components["schemas"]["ParentThread"] | null;
+            /**
+             * Format: int64
+             * @description The time of the step immediately before the visible steps, for timing
+             *     the first visible step without its earlier history.
+             */
+            previous_step_created?: number | null;
             project?: components["schemas"]["Project"] | null;
             /** @description Public hosts refused by the node when this run failed. */
             refused_public_hosts?: components["schemas"]["RefusedPublicHost"][];
             run?: components["schemas"]["Run"] | null;
+            /** @description The sandbox location line, which may be older than the visible steps. */
+            setup_location?: string | null;
+            /** @description The newest 500 steps; older steps are counted in `older_steps`. */
             steps: components["schemas"]["Step"][];
             thread: components["schemas"]["Thread"];
             work_item?: components["schemas"]["WorkItem"] | null;

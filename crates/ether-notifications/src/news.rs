@@ -89,7 +89,7 @@ pub(crate) async fn look(
         // turn count.
         let from = said.iter().find(|m| m.author == AuthorKind::Person);
         let from = from.map_or(0, |m| m.created);
-        let cards = app.spaces.list::<ToolCard>(space, Some(&t.id)).await?;
+        let cards = app.spaces.every::<ToolCard>(space, Some(&t.id)).await?;
         if cards
             .iter()
             .any(|c| c.run == t.run && c.created >= from && asks_at_end(c, n))
@@ -163,7 +163,7 @@ async fn ended(
     }
     // One notification, not two: a card or an Inbox item of the run that was
     // open at the end, or came after it, tells the person already.
-    let cards = app.spaces.list::<ToolCard>(space, Some(&t.id)).await?;
+    let cards = app.spaces.every::<ToolCard>(space, Some(&t.id)).await?;
     if cards
         .iter()
         .any(|c| c.run.as_deref() == Some(id) && asks_at_end(c, n))
@@ -200,10 +200,11 @@ async fn wrote_since(app: &Core, space: &str, n: &Notice) -> Res<bool> {
         kind: "message".into(),
         parent: Some(n.thread.clone()),
         after: Some(n.at as i64),
+        after_id: None,
         limit: Some(50),
         desc: false,
     };
-    let list = app.spaces.list_q::<Message>(space, q).await?;
+    let list = app.spaces.every_q::<Message>(space, q).await?;
     Ok(list
         .iter()
         .any(|m| m.author == AuthorKind::Person && m.author_id == n.person))
@@ -214,10 +215,11 @@ async fn newest_messages(app: &Core, space: &str, thread: &str) -> Res<Vec<Messa
         kind: "message".into(),
         parent: Some(thread.into()),
         after: None,
+        after_id: None,
         limit: Some(20),
         desc: true,
     };
-    app.spaces.list_q(space, q).await
+    app.spaces.first_q(space, q).await
 }
 
 /// The first line of the agent's last message since a person wrote.

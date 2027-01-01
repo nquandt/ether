@@ -91,7 +91,7 @@ impl World {
     }
 
     pub async fn all<O: Obj>(&self) -> Vec<O> {
-        self.core.spaces.list::<O>(TEAM, None).await.unwrap()
+        self.core.spaces.first::<O>(TEAM, None).await.unwrap()
     }
 
     /// A thread with its run and its messages, as the API shows it.
@@ -103,7 +103,7 @@ impl World {
             Some(r) => spaces.get::<Run>(TEAM, r).await.unwrap(),
             None => None,
         };
-        let said = spaces.list::<Message>(TEAM, Some(thread)).await.unwrap();
+        let said = spaces.first::<Message>(TEAM, Some(thread)).await.unwrap();
         json!({"thread": t, "run": run, "messages": said})
     }
 

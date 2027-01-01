@@ -64,7 +64,7 @@ pub struct NewBackend {
 /// people's personal logins are not listed.
 #[utoipa::path(get, path = "/backends", tag = "models", responses((status = 200, body = Vec<Backend>)))]
 async fn backends(State(m): S, p: Me) -> R<Vec<Backend>> {
-    let all = m.core.spaces.list::<Backend>(DEPLOYMENT, None).await?;
+    let all = m.core.spaces.every::<Backend>(DEPLOYMENT, None).await?;
     Ok(Json(
         all.into_iter()
             .filter(|b| visible_to(b.person.as_deref(), b.kind.is_personal(), &p))
@@ -345,7 +345,7 @@ async fn copilot_sign_out(State(m): S, p: Me) -> Result<StatusCode, Fail> {
     let mine: Vec<Backend> = m
         .core
         .spaces
-        .list::<Backend>(DEPLOYMENT, None)
+        .every::<Backend>(DEPLOYMENT, None)
         .await?
         .into_iter()
         .filter(|b| {

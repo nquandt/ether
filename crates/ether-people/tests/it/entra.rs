@@ -188,7 +188,7 @@ async fn a_fresh_answer_does_not_renew_an_inactive_person() {
     done.unwrap();
     assert!(me(&mut tablet).await.is_none());
     assert_eq!(w.renewed(), 2);
-    let left = spaces.list::<Session>(DEPLOYMENT, Some(&ben_id)).await;
+    let left = spaces.first::<Session>(DEPLOYMENT, Some(&ben_id)).await;
     assert_eq!(left.unwrap().len(), 0);
     w.no_mistakes();
 }

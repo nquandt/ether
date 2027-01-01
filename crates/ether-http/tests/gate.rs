@@ -77,7 +77,11 @@ fn clock(core: &Core) -> Arc<AtomicU64> {
 
 /// `last_used` and `expires` of the only session.
 async fn session(core: &Core) -> Option<(u64, u64)> {
-    let all = core.spaces.list::<Session>(DEPLOYMENT, None).await.unwrap();
+    let all = core
+        .spaces
+        .every::<Session>(DEPLOYMENT, None)
+        .await
+        .unwrap();
     all.first().map(|s| (s.last_used, s.expires))
 }
 

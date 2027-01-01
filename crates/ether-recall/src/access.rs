@@ -218,7 +218,7 @@ impl Caller {
             if copy || pr.key.eq_ignore_ascii_case(prefix) {
                 let items = app
                     .spaces
-                    .list::<WorkItem>(&self.team, Some(&pr.id))
+                    .every::<WorkItem>(&self.team, Some(&pr.id))
                     .await?;
                 let fit = |i: &WorkItem| i.key.eq_ignore_ascii_case(name);
                 found.extend(items.into_iter().find(fit).map(|i| (i, pr)));

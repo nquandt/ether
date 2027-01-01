@@ -15,7 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::StatusCode;
-use ether_data::types::{Message, Run};
+use ether_data::model::Cmd;
+use ether_data::types::{AuthorKind, InboxItem, InboxKind, Message, Run};
 use ether_lease::{Cond, ObjectStore};
 use ether_testkit::Client;
 use serde_json::{Value, json};
@@ -156,11 +157,68 @@ async fn a_quick_chat_closes_24_h_after_its_last_message() {
     let v = c.w.ana.ok("POST", &format!("{path}/stop"), None).await;
     assert_eq!(v["run"]["state"], "stopped");
     let run = s(&v["run"]["id"]);
+    let mut commands: Vec<_> = (0..501)
+        .map(|n| {
+            ether_data::model::put_cmd(&Message {
+                id: format!("extra-message-{n:04}"),
+                thread: id.clone(),
+                author: AuthorKind::Person,
+                author_id: c.w.ana_id.clone(),
+                author_name: "Ana".into(),
+                body: format!("older chat message {n}"),
+                from: None,
+                client_id: None,
+                created: 50,
+                tools: Vec::new(),
+            })
+        })
+        .collect();
+    commands.extend((0..501).map(|n| {
+        ether_data::model::put_cmd(&InboxItem {
+            id: format!("quick-inbox-{n:04}"),
+            space: space.clone(),
+            kind: InboxKind::Question,
+            project: None,
+            thread: Some(id.clone()),
+            run: Some(run.clone()),
+            agent: None,
+            person: Some(c.w.ana_id.clone()),
+            title: format!("Question {n}"),
+            body: "Answer this".into(),
+            options: Vec::new(),
+            answer: None,
+            resolved: None,
+            snoozed_until: None,
+            created: 50,
+            effect: None,
+            about: None,
+            asker: None,
+            pushed: None,
+        })
+    }));
+    spaces
+        .write(
+            &space,
+            Cmd::Batch {
+                cmds: commands,
+                effects: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
     assert_eq!(c.sweep().await, std::slice::from_ref(&id));
     let (st, _) = c.w.ana.send("GET", &path, None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
-    let msgs = spaces.list::<Message>(&space, Some(&id)).await.unwrap();
+    let msgs = spaces.every::<Message>(&space, Some(&id)).await.unwrap();
     assert!(msgs.is_empty(), "{msgs:?}");
+    let inbox = spaces
+        .every::<InboxItem>(&space, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.thread.as_deref() == Some(&id))
+        .collect::<Vec<_>>();
+    assert!(inbox.is_empty(), "{inbox:?}");
     let run = spaces.get::<Run>(&space, &run).await.unwrap();
     assert!(run.is_none());
     assert!(bucket.list(&files).await.unwrap().is_empty());

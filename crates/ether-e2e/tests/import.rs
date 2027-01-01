@@ -263,7 +263,7 @@ async fn a_second_import_changes_only_what_is_new() {
         .collect();
     assert_eq!(versions, [1, 2]);
     let sp = &w.node.app().spaces;
-    let items = sp.list::<WorkItem>(&w.team, Some(&w.house));
+    let items = sp.first::<WorkItem>(&w.team, Some(&w.house));
     let items = items.await.unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].body, "Add it\n\nLabels: ui");

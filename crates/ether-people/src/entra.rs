@@ -222,7 +222,7 @@ async fn entra_link(
 ) -> Result<Option<OidcLink>, SpaceError> {
     Ok(app
         .spaces
-        .list::<OidcLink>(DEPLOYMENT, Some(person))
+        .every::<OidcLink>(DEPLOYMENT, Some(person))
         .await?
         .into_iter()
         .find(|l| l.issuer == entra.cfg.issuer))
@@ -254,7 +254,7 @@ async fn end_access(app: &Core, entra: &Entra, p: &Person, patch: Value) -> Resu
             },
         )
         .await?;
-    for s in app.spaces.list::<Session>(DEPLOYMENT, Some(&p.id)).await? {
+    for s in app.spaces.every::<Session>(DEPLOYMENT, Some(&p.id)).await? {
         app.spaces
             .write(
                 DEPLOYMENT,

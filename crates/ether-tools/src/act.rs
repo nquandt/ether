@@ -143,7 +143,7 @@ fn open(p: &Project) -> Out<&Project> {
 /// Who reads what goes into the project: a line for the card, and whether it
 /// is only `me`.
 async fn readers(app: &Core, p: &Project, me: Option<&Person>) -> Out<(CardLine, bool)> {
-    let people = app.spaces.list::<Person>(DEPLOYMENT, None).await?;
+    let people = app.spaces.every::<Person>(DEPLOYMENT, None).await?;
     let names: Vec<String> = people
         .iter()
         .filter(|x| !x.removed && p.readable_by(x))
@@ -231,7 +231,7 @@ pub async fn plan(app: &Core, c: &Caller, name: &str, args: &Value) -> Out<Plan>
             let agent = match asked {
                 None => None,
                 Some(a) => {
-                    let all = app.spaces.list::<Agent>(&c.team, None).await?;
+                    let all = app.spaces.every::<Agent>(&c.team, None).await?;
                     let fit = |x: &Agent| x.id == a || x.name.eq_ignore_ascii_case(a);
                     let found = all.into_iter().find(fit);
                     Some(found.ok_or_else(|| no("no such agent"))?)
@@ -439,7 +439,7 @@ pub async fn handover(
     brief: &str,
 ) -> Out<Plan> {
     let brief = long(brief, "the brief")?;
-    let agents = app.spaces.list::<Agent>(team, None).await?;
+    let agents = app.spaces.every::<Agent>(team, None).await?;
     let (agent, name) = agent_for(p, &agents, agent)?;
     let (who, _) = readers(app, p, None).await?;
     Ok(Plan {

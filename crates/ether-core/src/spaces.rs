@@ -1,7 +1,7 @@
 //! The spaces that this node serves. A space that this node leads has its
 //! store here; a request for another space goes over iroh to its leader.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1046,45 +1046,81 @@ impl Spaces {
             .map_err(|e| SpaceError::Unavailable(format!("bad {}: {e}", T::KIND)))
     }
 
-    pub async fn list<T: Obj>(&self, space: &str, parent: Option<&str>) -> Res<Vec<T>> {
-        self.list_q(space, model::list_q::<T>(parent)).await
+    /// The first objects only, up to the query's limit (500 by default).
+    /// Use [`Self::every`] when all matching objects are needed.
+    pub async fn first<T: Obj>(&self, space: &str, parent: Option<&str>) -> Res<Vec<T>> {
+        self.first_q(space, model::list_q::<T>(parent)).await
     }
 
-    /// Every object of a kind, page by page: one list gives at most 500.
+    /// Every object of a kind, page by page.
     pub async fn every<T: Obj>(&self, space: &str, parent: Option<&str>) -> Res<Vec<T>> {
-        const PAGE: usize = 500;
-        let mut out: Vec<T> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut after = None;
-        loop {
-            let q = Query::List {
-                kind: T::KIND.into(),
-                parent: parent.map(String::from),
+        self.every_q(space, model::list_q::<T>(parent)).await
+    }
+
+    /// Every object matching a list query, continuing from its `after` cursor.
+    pub async fn every_q<T: Obj>(&self, space: &str, mut q: Query) -> Res<Vec<T>> {
+        let (mut after, mut after_id, page_size) = match &mut q {
+            Query::List {
                 after,
-                limit: Some(PAGE as i64),
-                desc: false,
-            };
-            let page = self.query(space, q).await?;
-            let page = page.as_array().map(Vec::as_slice).unwrap_or_default();
-            let before = seen.len();
-            for x in page {
-                let Ok(x) = serde_json::from_value::<T>(x.clone()) else {
-                    continue;
-                };
-                // One back: objects of the same sort value can go on in the
-                // next page.
-                after = Some(x.sort() - 1);
-                if seen.insert(x.id().to_string()) {
-                    out.push(x);
+                after_id,
+                limit,
+                ..
+            } => (
+                *after,
+                after_id.clone(),
+                limit.unwrap_or(500).clamp(1, 500) as usize,
+            ),
+            _ => {
+                return Err(SpaceError::Unavailable(
+                    "every_q requires a list query".into(),
+                ));
+            }
+        };
+        let mut out: Vec<T> = Vec::new();
+        let mut seen = HashSet::new();
+        loop {
+            if let Query::List {
+                after: cursor,
+                after_id: cursor_id,
+                limit,
+                ..
+            } = &mut q
+            {
+                *cursor = after;
+                *cursor_id = after_id.clone();
+                *limit = Some(page_size as i64);
+            }
+            let value = self.query(space, q.clone()).await?;
+            let rows = value.as_array().map(Vec::as_slice).unwrap_or_default();
+            let page: Vec<T> = rows
+                .iter()
+                .map(|x| {
+                    serde_json::from_value(x.clone()).map_err(|e| {
+                        SpaceError::Unavailable(format!("bad {} in list: {e}", T::KIND))
+                    })
+                })
+                .collect::<Res<_>>()?;
+            for item in &page {
+                if !seen.insert(item.id().to_string()) {
+                    return Err(SpaceError::Unavailable(
+                        "a list page repeated an object while paging".into(),
+                    ));
                 }
             }
-            if page.len() < PAGE || seen.len() == before {
+            let short_page = rows.len() < page_size;
+            let Some(last) = page.last() else {
+                return Ok(out);
+            };
+            after = Some(last.sort());
+            after_id = Some(last.id().to_string());
+            out.extend(page);
+            if short_page {
                 return Ok(out);
             }
         }
     }
 
-    pub async fn list_q<T: DeserializeOwned>(&self, space: &str, q: Query) -> Res<Vec<T>> {
+    pub async fn first_q<T: DeserializeOwned>(&self, space: &str, q: Query) -> Res<Vec<T>> {
         let v = self.query(space, q).await?;
         let arr = v.as_array().cloned().unwrap_or_default();
         Ok(arr
@@ -1522,6 +1558,7 @@ pub fn describe(role: &Role) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_data::types::{AuthorKind, Message};
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::sync::mpsc;
 
@@ -1575,6 +1612,46 @@ mod tests {
         let referee = ether_lease::FolderStore::new(tmp.path().join("bucket")).unwrap();
         let dir = tmp.path().join("spaces");
         Spaces::new(Arc::new(mesh), Bucket::Folder(referee), dir)
+    }
+
+    #[tokio::test]
+    async fn every_pages_past_more_than_500_objects_with_equal_sort_values() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let spaces = on_a_node(&tmp).await;
+        spaces.set_role("s", Role::Leader { epoch: 1 }).await;
+        let (_stop, stopped) = watch::channel(false);
+        tokio::spawn(spaces.clone().ship_loop(Duration::ZERO, stopped));
+        let cmds = (0..1207)
+            .map(|n| {
+                ether_data::model::put_cmd(&Message {
+                    id: format!("message-{n:04}"),
+                    thread: "thread".into(),
+                    author: AuthorKind::Person,
+                    author_id: "person".into(),
+                    author_name: "Sam".into(),
+                    body: format!("message {n}"),
+                    from: None,
+                    client_id: None,
+                    created: 7,
+                    tools: Vec::new(),
+                })
+            })
+            .collect();
+        spaces
+            .write(
+                "s",
+                Cmd::Batch {
+                    cmds,
+                    effects: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let all = spaces.every::<Message>("s", Some("thread")).await.unwrap();
+        assert_eq!(all.len(), 1207);
+        assert_eq!(all.first().unwrap().id, "message-0000");
+        assert_eq!(all.last().unwrap().id, "message-1206");
     }
 
     /// A snapshot that uploads for as long as it likes: the writes, the

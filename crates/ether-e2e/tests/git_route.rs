@@ -253,7 +253,7 @@ fn open(node: &Node, token: &str, run: &str, route: GitRoute) {
 async fn audit(node: &Node, run: &str) -> Vec<GitCall> {
     node.app()
         .spaces
-        .list::<GitCall>("default", Some(run))
+        .first::<GitCall>("default", Some(run))
         .await
         .unwrap()
 }

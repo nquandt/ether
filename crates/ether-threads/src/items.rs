@@ -42,7 +42,7 @@ async fn work(State(app): S, p: Me, Q(f): Q<WorkFilter>) -> R<Vec<ListedItem>> {
     let ids = readable_ids(&app, &p).await?;
     let mut items = app
         .spaces
-        .list::<WorkItem>(&t, f.project.as_deref())
+        .every::<WorkItem>(&t, f.project.as_deref())
         .await?;
     items.retain(|i| ids.contains(&i.project));
     items.reverse();

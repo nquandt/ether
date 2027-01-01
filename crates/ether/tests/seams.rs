@@ -139,7 +139,7 @@ impl FilesWorld for Saves {
     fn stored(&self) -> BoxFuture<'_, usize> {
         Box::pin(async {
             let sp = &self.0.spaces;
-            let all = sp.list::<SavedFile>(TEAM, Some(&self.2.thread)).await;
+            let all = sp.first::<SavedFile>(TEAM, Some(&self.2.thread)).await;
             all.unwrap().len()
         })
     }
@@ -209,7 +209,7 @@ async fn the_tools_of_the_node_keep_their_promises() {
         runs.push((space.to_string(), id));
     }
     let done = async |(space, run): &(String, String)| {
-        let calls = core.spaces.list::<ToolCall>(space, Some(run)).await;
+        let calls = core.spaces.first::<ToolCall>(space, Some(run)).await;
         let calls = calls.unwrap();
         calls.iter().filter(|c| c.result == ToolResult::Ok).count()
     };

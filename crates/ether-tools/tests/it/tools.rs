@@ -2,8 +2,9 @@
 //! comes again, and the log.
 
 use axum::http::StatusCode;
+use ether_data::model::Cmd;
 use ether_data::tool_types::{CardState, ToolCall, ToolCard, ToolResult};
-use ether_data::types::{Agent, Person, Project, Run, Thread};
+use ether_data::types::{Agent, AuthorKind, Message, Person, Project, Run, Thread};
 use ether_testkit::core_grouped;
 use serde_json::{Value, json};
 
@@ -180,7 +181,7 @@ async fn an_agent_stays_in_its_project() {
 
     // The agent is stopped, or loses the project: the next call is refused.
     let sp = &w.core.spaces;
-    let mut agent = sp.list::<Agent>(&w.team, None).await.unwrap().remove(0);
+    let mut agent = sp.first::<Agent>(&w.team, None).await.unwrap().remove(0);
     agent.projects.retain(|p| *p != w.house);
     sp.put(&w.team, &agent).await.unwrap();
     let why = rook.refused("ether_work_list", json!({})).await;
@@ -529,7 +530,7 @@ async fn an_approval_that_stopped_half_way_ends_once() {
     let again = w.ana.ok("POST", &path, yes).await;
     assert_eq!(again["link"], c["link"]);
     assert_eq!(w.threads().await.len(), n);
-    let runs = sp.list::<Run>(&w.team, None).await.unwrap();
+    let runs = sp.first::<Run>(&w.team, None).await.unwrap();
     let thread = s(&c["link"]);
     let runs = runs.iter().filter(|r| thread.ends_with(&r.thread));
     assert_eq!(runs.count(), 1);
@@ -538,7 +539,7 @@ async fn an_approval_that_stopped_half_way_ends_once() {
     let hand = json!({"project": "House", "brief": "One more"});
     w.ana_run.ok("ether_handover", hand).await;
     let id = s(&w.ana.ok("GET", "/cards", None).await[0]["id"]);
-    let mut agent = sp.list::<Agent>(&w.team, None).await.unwrap().remove(0);
+    let mut agent = sp.first::<Agent>(&w.team, None).await.unwrap().remove(0);
     agent.stopped = true;
     sp.put(&w.team, &agent).await.unwrap();
     let yes = Some(json!({"approve": true}));
@@ -679,6 +680,39 @@ async fn a_quick_chat_proposes_and_the_person_acts() {
     assert_eq!(c["state"], "approved", "{c}");
     assert_eq!(w.threads().await.len(), n + 1);
 
+    // More than 500 messages: the handover must include the newest one.
+    let commands = (0..501)
+        .map(|n| {
+            ether_data::model::put_cmd(&Message {
+                id: format!("handover-message-{n:04}"),
+                thread: chat.thread.clone(),
+                author: AuthorKind::Person,
+                author_id: w.ana_id.clone(),
+                author_name: "Ana".into(),
+                body: if n == 500 {
+                    "newest handover finding".into()
+                } else {
+                    format!("Earlier finding {n}")
+                },
+                from: None,
+                client_id: None,
+                created: w.core.now() + n + 1,
+                tools: Vec::new(),
+            })
+        })
+        .collect();
+    w.core
+        .spaces
+        .write(
+            &w.ana_space,
+            Cmd::Batch {
+                cmds: commands,
+                effects: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+
     // The box: the chat itself is the text, and it needs the click too.
     let path = format!("/quick/{}/handover", chat.thread);
     let to = Some(json!({"project": w.house}));
@@ -686,6 +720,7 @@ async fn a_quick_chat_proposes_and_the_person_acts() {
     assert_eq!(c["title"], "Start a thread with Rook in House");
     let text = s(&c["lines"][2]["text"]);
     assert!(text.contains("**Ana:** Why does it leak?"), "{text}");
+    assert!(text.contains("newest handover finding"), "{text}");
     assert_eq!(w.ana.ok("POST", &path, to.clone()).await["id"], c["id"]);
     assert_eq!(w.threads().await.len(), n + 1);
     let (st, _) = w.ben.send("POST", &path, to).await;

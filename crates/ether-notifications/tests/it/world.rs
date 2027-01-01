@@ -97,7 +97,7 @@ impl World {
 
     /// The notices that wait in the team space.
     pub async fn waiting(&self) -> Vec<Notice> {
-        self.core.spaces.list(&self.team, None).await.unwrap()
+        self.core.spaces.first(&self.team, None).await.unwrap()
     }
 }
 

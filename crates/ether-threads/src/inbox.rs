@@ -11,7 +11,7 @@ use utoipa_axum::routes;
 
 use crate::{S, Threads};
 use ether_core::spaces::SpaceError;
-use ether_data::model::{Cmd, Query};
+use ether_data::model::Cmd;
 use ether_data::types::*;
 use ether_data::util::now_ms;
 use ether_http::projects::{in_inbox, may_read, team, writable_thread};
@@ -26,17 +26,10 @@ pub fn routes() -> OpenApiRouter<Arc<Threads>> {
 #[utoipa::path(get, path = "/inbox", tag = "inbox", responses((status = 200, body = Vec<InboxItem>)))]
 async fn inbox(State(app): S, p: Me) -> R<Vec<InboxItem>> {
     let t = team(&app).await?;
-    let projects = app.spaces.list::<Project>(&t, None).await?;
+    let projects = app.spaces.every::<Project>(&t, None).await?;
     let mut out = Vec::new();
     for space in app.spaces_of(&p).await? {
-        let q = Query::List {
-            kind: "inbox".into(),
-            parent: None,
-            after: None,
-            limit: Some(200),
-            desc: true,
-        };
-        match app.spaces.list_q::<InboxItem>(&space, q).await {
+        match app.spaces.every::<InboxItem>(&space, None).await {
             Ok(list) => out.extend(list),
             Err(SpaceError::Unavailable(_)) if space == p.space => {}
             Err(e) => return Err(e.into()),

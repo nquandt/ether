@@ -75,14 +75,7 @@ impl Runner {
             if full() && !leads && !self.idle_runs.any() {
                 continue;
             }
-            let q = Query::List {
-                kind: "run".into(),
-                parent: None,
-                after: None,
-                limit: Some(100),
-                desc: true,
-            };
-            let runs = match self.app.spaces.list_q::<Run>(&space, q).await {
+            let runs = match self.app.spaces.every::<Run>(&space, None).await {
                 Ok(r) => r,
                 Err(SpaceError::Unavailable(_)) => continue,
                 Err(e) => return Err(e),
@@ -92,7 +85,7 @@ impl Runner {
             let now = self.app.now();
             let mine = self.app.sandboxes.slots.board.mine();
             let others = self.app.sandboxes.slots.board.live(now);
-            for r in runs.into_iter().rev() {
+            for r in runs {
                 // A seeded run is for display only (see `ether::seed`).
                 if is_seed(&r.id) {
                     continue;

@@ -14,7 +14,7 @@ use crate::{Projects, S};
 use ether_api::setup::ApiError;
 use ether_core::Core;
 use ether_core::spaces::Res;
-use ether_data::model::{DEPLOYMENT, Obj, Query};
+use ether_data::model::DEPLOYMENT;
 use ether_data::types::*;
 use ether_data::util::{month_of, new_id, now_ms};
 use ether_http::projects::{readable_ids, team};
@@ -32,7 +32,7 @@ pub fn routes() -> OpenApiRouter<Arc<Projects>> {
 async fn agents(State(app): S, p: Me) -> R<Vec<ListedAgent>> {
     let t = team(&app).await?;
     let ids = readable_ids(&app, &p).await?;
-    let all = app.spaces.list::<Agent>(&t, None).await?;
+    let all = app.spaces.every::<Agent>(&t, None).await?;
     Ok(Json(of_agents(&app, &t, all, &ids).await?))
 }
 
@@ -193,7 +193,7 @@ async fn check_agent(State(app): S, p: Me, Path(id): Path<String>) -> R<AgentIdC
     }
     let mut orgs: Vec<String> = app
         .spaces
-        .list::<GitConn>(DEPLOYMENT, None)
+        .every::<GitConn>(DEPLOYMENT, None)
         .await?
         .into_iter()
         .filter(|c| c.host == GitHost::AzureDevops && c.auth == GitAuth::Entra)
@@ -250,25 +250,17 @@ async fn agent_runs(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<Run>>
         .ok_or_else(|| not_found("agent"))?;
     // Agent runs are runs of team projects; a run's parent is its project.
     let mut out = Vec::new();
-    for pr in app.spaces.list::<Project>(&t, None).await? {
+    for pr in app.spaces.every::<Project>(&t, None).await? {
         if !pr.readable_by(&p) {
             continue;
         }
-        let q = Query::List {
-            kind: "run".into(),
-            parent: Some(pr.id),
-            after: None,
-            limit: Some(200),
-            desc: true,
-        };
         out.extend(
             app.spaces
-                .list_q::<Run>(&t, q)
+                .every::<Run>(&t, Some(&pr.id))
                 .await?
                 .into_iter()
                 .filter(|r| matches!(&r.acts_as, ActsAs::Agent { agent } if *agent == id))
-                .filter(|r| r.helper.is_none())
-                .take(AGENT_RUNS),
+                .filter(|r| r.helper.is_none()),
         );
     }
     out.sort_by_key(|r| std::cmp::Reverse(r.started));
@@ -277,19 +269,6 @@ async fn agent_runs(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<Run>>
 }
 
 // ---- What an agent does now ----
-
-/// The most runs that a list reads of one project or space, newest first.
-const MAX_RUNS: i64 = 5000;
-
-fn newest(parent: Option<&str>, limit: i64) -> Query {
-    Query::List {
-        kind: Run::KIND.into(),
-        parent: parent.map(String::from),
-        after: None,
-        limit: Some(limit),
-        desc: true,
-    }
-}
 
 /// An agent as the lists show it.
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -326,10 +305,8 @@ pub async fn of_agents(
     agents: Vec<Agent>,
     readable: &HashSet<String>,
 ) -> Res<Vec<ListedAgent>> {
-    let runs = app
-        .spaces
-        .list_q::<Run>(team, newest(None, MAX_RUNS))
-        .await?;
+    let mut runs = app.spaces.every::<Run>(team, None).await?;
+    runs.sort_by_key(|r| std::cmp::Reverse(r.started));
     let month = month_of(now_ms());
     Ok(agents
         .into_iter()

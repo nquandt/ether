@@ -540,7 +540,7 @@ impl Keeper {
         self.group()?;
         let mut recs = app
             .spaces
-            .list::<KeptSandbox>(space, Some(thread))
+            .every::<KeptSandbox>(space, Some(thread))
             .await
             .ok()?;
         recs.sort_by_key(|r| std::cmp::Reverse(r.idle));
@@ -973,7 +973,7 @@ impl Keeper {
             return Ok(());
         };
         for space in ether_runs::spaces_of(app).await? {
-            let recs = match app.spaces.list::<KeptSandbox>(&space, None).await {
+            let recs = match app.spaces.every::<KeptSandbox>(&space, None).await {
                 Ok(r) => r,
                 Err(SpaceError::Unavailable(_)) => continue,
                 Err(e) => return Err(e),

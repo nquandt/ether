@@ -28,7 +28,7 @@ async fn app_client(creds: &Credentials, id: Option<&str>) -> Result<String, Str
     let conn = creds
         .core
         .spaces
-        .list::<GitConn>(DEPLOYMENT, None)
+        .every::<GitConn>(DEPLOYMENT, None)
         .await
         .map_err(|e| e.to_string())?
         .into_iter()

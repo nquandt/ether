@@ -14659,6 +14659,7 @@
           "archived",
           "messages",
           "steps",
+          "older_steps",
           "helpers"
         ],
         "properties": {
@@ -14679,6 +14680,11 @@
               "$ref": "#/components/schemas/Message"
             }
           },
+          "older_steps": {
+            "type": "integer",
+            "description": "The number of earlier steps omitted from `steps`.",
+            "minimum": 0
+          },
           "parent": {
             "oneOf": [
               {
@@ -14689,6 +14695,15 @@
                 "type": "null"
               }
             ]
+          },
+          "previous_step_created": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The time of the step immediately before the visible steps, for timing\nthe first visible step without its earlier history.",
+            "minimum": 0
           },
           "project": {
             "oneOf": [
@@ -14717,11 +14732,19 @@
               }
             ]
           },
+          "setup_location": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sandbox location line, which may be older than the visible steps."
+          },
           "steps": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Step"
-            }
+            },
+            "description": "The newest 500 steps; older steps are counted in `older_steps`."
           },
           "thread": {
             "$ref": "#/components/schemas/Thread"

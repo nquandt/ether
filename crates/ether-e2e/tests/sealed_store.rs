@@ -105,7 +105,7 @@ fn project(id: &str) -> Project {
 }
 
 async fn ids(n: &Node) -> Vec<String> {
-    let all = n.app().spaces.list::<Project>(SPACE, None).await.unwrap();
+    let all = n.app().spaces.every::<Project>(SPACE, None).await.unwrap();
     let mut ids: Vec<String> = all.into_iter().map(|p| p.id).collect();
     ids.sort();
     ids
@@ -218,7 +218,7 @@ async fn a_node_without_the_key_leads_nothing_until_it_has_it() {
 
     // Alone, with no key: no lead, a clear reason, and no write.
     let b = w.start("node-b", None, None).await;
-    let e = b.app().spaces.list::<Project>(SPACE, None).await;
+    let e = b.app().spaces.every::<Project>(SPACE, None).await;
     let e = e.unwrap_err().to_string();
     assert!(e.contains("the store is encrypted"), "{e}");
     let e = b.app().spaces.put(SPACE, &project("pr-x")).await;
@@ -236,7 +236,7 @@ async fn a_node_without_the_key_leads_nothing_until_it_has_it() {
     let a = w.start("node-a", Some(7), None).await;
     leads(&a).await;
     until("an answer through the leader", || async {
-        b.app().spaces.list::<Project>(SPACE, None).await.is_ok()
+        b.app().spaces.every::<Project>(SPACE, None).await.is_ok()
     })
     .await;
     until("the key of the other node", || async {

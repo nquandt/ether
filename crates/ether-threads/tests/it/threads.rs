@@ -83,21 +83,35 @@ async fn refused_hosts_come_from_node_records_and_only_an_owner_can_allow_them()
             &space,
             &Step {
                 id: format!("{run}-failed-command"),
-                run,
-                seq: 501,
+                run: run.clone(),
+                seq: 502,
                 kind: StepKind::Error,
                 title: "Command failed".into(),
                 detail: None,
                 command: Some("curl command-only.example.invalid".into()),
                 node: "node-1".into(),
-                created: 501,
+                created: 502,
             },
         )
         .await
         .unwrap();
+    w.core
+        .spaces
+        .patch::<Run>(
+            &space,
+            &run,
+            json!({"start": {"at": 1, "steps": [], "ready": null}}),
+        )
+        .await
+        .unwrap();
     let owner = w.ana.ok("GET", &path, None).await;
-    assert_eq!(owner["steps"].as_array().unwrap().len(), 500);
-    assert!(!owner["steps"].to_string().contains("failed-command"));
+    let steps = owner["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 500);
+    assert_eq!(owner["older_steps"], 1);
+    assert_eq!(steps[0]["seq"], 2);
+    assert_eq!(steps.last().unwrap()["id"], format!("{run}-failed-command"));
+    assert_eq!(owner["previous_step_created"], 1);
+    assert_eq!(owner["setup_location"], "Setup 1");
     assert_eq!(owner["refused_public_hosts"][0]["host"], host);
     let calls = w.refused_hosts.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1, "settings are requested once for the batch");

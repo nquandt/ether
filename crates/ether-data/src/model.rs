@@ -255,12 +255,15 @@ pub enum Query {
         kind: String,
         id: String,
     },
-    /// Objects of a kind, optionally of one parent, in sort order. With
-    /// `after`, only objects with a larger sort value. `desc` reverses.
+    /// Objects of a kind, optionally of one parent, in sort and ID order.
+    /// With `after`, only later sort values; `after_id` continues within that
+    /// value. `desc` reverses both comparisons.
     List {
         kind: String,
         parent: Option<String>,
         after: Option<i64>,
+        #[serde(default)]
+        after_id: Option<String>,
         limit: Option<i64>,
         #[serde(default)]
         desc: bool,
@@ -920,6 +923,7 @@ pub fn query(conn: &Connection, q: &Query, seq: u64) -> Result<Value, String> {
             kind,
             parent,
             after,
+            after_id,
             limit,
             desc,
         } => {
@@ -927,12 +931,15 @@ pub fn query(conn: &Connection, q: &Query, seq: u64) -> Result<Value, String> {
             let cmp = if *desc { "<" } else { ">" };
             let sql = format!(
                 "SELECT data FROM obj WHERE kind = ?1 AND (?2 IS NULL OR parent = ?2)
-                 AND (?3 IS NULL OR sort {cmp} ?3) ORDER BY sort {order}, id {order} LIMIT ?4"
+                 AND (?3 IS NULL OR sort {cmp} ?3 OR
+                      (?5 IS NOT NULL AND sort = ?3 AND id {cmp} ?5))
+                 ORDER BY sort {order}, id {order} LIMIT ?4"
             );
             let mut st = conn.prepare_cached(&sql)?;
-            let rows = st.query_map(params![kind, parent, after, limit.unwrap_or(500)], |r| {
-                r.get::<_, String>(0)
-            })?;
+            let rows = st.query_map(
+                params![kind, parent, after, limit.unwrap_or(500), after_id],
+                |r| r.get::<_, String>(0),
+            )?;
             let mut out = Vec::new();
             for raw in rows {
                 out.push(serde_json::from_str(&raw?).unwrap_or(Value::Null));
@@ -1024,6 +1031,7 @@ pub fn list_q<T: Obj>(parent: Option<&str>) -> Query {
         kind: T::KIND.into(),
         parent: parent.map(String::from),
         after: None,
+        after_id: None,
         limit: None,
         desc: false,
     }

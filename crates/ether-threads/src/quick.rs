@@ -23,7 +23,7 @@ use crate::{S, Threads};
 use ether_api::setup::ApiError;
 use ether_core::Core;
 use ether_core::spaces::{Res, SpaceError};
-use ether_data::model::{Cmd, DEPLOYMENT, Query};
+use ether_data::model::{Cmd, DEPLOYMENT};
 use ether_data::tool_types::{ToolCall, ToolCard};
 use ether_data::types::*;
 use ether_data::util::new_id;
@@ -57,7 +57,7 @@ pub fn clean_context(s: Option<&str>) -> Option<String> {
 pub async fn open_in(app: &Core, space: &str, now: u64) -> Res<Vec<Thread>> {
     let mut out: Vec<Thread> = app
         .spaces
-        .list::<Thread>(space, Some(QUICK_PARENT))
+        .every::<Thread>(space, Some(QUICK_PARENT))
         .await?
         .into_iter()
         .filter(|t| is_open(t, now))
@@ -80,7 +80,7 @@ fn busy(r: &Run) -> bool {
 /// Returns the IDs of the closed chats.
 pub async fn sweep(app: &Core, now: u64) -> Res<Vec<String>> {
     let mut closed = Vec::new();
-    let people = match app.spaces.list::<Person>(DEPLOYMENT, None).await {
+    let people = match app.spaces.every::<Person>(DEPLOYMENT, None).await {
         Ok(p) => p,
         Err(SpaceError::Unavailable(_)) => return Ok(closed),
         Err(e) => return Err(e),
@@ -92,7 +92,7 @@ pub async fn sweep(app: &Core, now: u64) -> Res<Vec<String>> {
         }
         let chats = app
             .spaces
-            .list::<Thread>(&space, Some(QUICK_PARENT))
+            .every::<Thread>(&space, Some(QUICK_PARENT))
             .await?;
         let mut runs: Option<Vec<Run>> = None;
         for t in chats.into_iter().filter(|t| is_expired(t, now)) {
@@ -100,7 +100,7 @@ pub async fn sweep(app: &Core, now: u64) -> Res<Vec<String>> {
             // space hold them.
             let all = match &runs {
                 Some(r) => r,
-                None => runs.insert(app.spaces.list_q::<Run>(&space, newest_runs()).await?),
+                None => runs.insert(app.spaces.every::<Run>(&space, None).await?),
             };
             let mine: Vec<&Run> = all.iter().filter(|r| r.thread == t.id).collect();
             if mine.iter().any(|r| busy(r)) {
@@ -111,16 +111,6 @@ pub async fn sweep(app: &Core, now: u64) -> Res<Vec<String>> {
         }
     }
     Ok(closed)
-}
-
-fn newest_runs() -> Query {
-    Query::List {
-        kind: "run".into(),
-        parent: None,
-        after: None,
-        limit: Some(1000),
-        desc: true,
-    }
 }
 
 async fn delete(app: &Core, space: &str, kind: &str, id: &str) -> Res<()> {
@@ -137,24 +127,24 @@ async fn delete(app: &Core, space: &str, kind: &str, id: &str) -> Res<()> {
 }
 
 async fn close(app: &Core, space: &str, t: &Thread, runs: &[&Run]) -> Res<()> {
-    for m in app.spaces.list::<Message>(space, Some(&t.id)).await? {
+    for m in app.spaces.every::<Message>(space, Some(&t.id)).await? {
         delete(app, space, "message", &m.id).await?;
     }
-    for c in app.spaces.list::<ToolCard>(space, Some(&t.id)).await? {
+    for c in app.spaces.every::<ToolCard>(space, Some(&t.id)).await? {
         delete(app, space, "toolcard", &c.id).await?;
     }
     for r in runs {
-        for c in app.spaces.list::<ToolCall>(space, Some(&r.id)).await? {
+        for c in app.spaces.every::<ToolCall>(space, Some(&r.id)).await? {
             delete(app, space, "toolcall", &c.id).await?;
         }
-        for s in app.spaces.list::<Step>(space, Some(&r.id)).await? {
+        for s in app.spaces.every::<Step>(space, Some(&r.id)).await? {
             delete(app, space, "step", &s.id).await?;
         }
         delete(app, space, "runstate", &r.id).await?;
         delete(app, space, "diff", &r.id).await?;
         delete(app, space, "run", &r.id).await?;
     }
-    for i in app.spaces.list::<InboxItem>(space, None).await? {
+    for i in app.spaces.every::<InboxItem>(space, None).await? {
         if i.thread.as_deref() == Some(t.id.as_str()) {
             delete(app, space, "inbox", &i.id).await?;
         }

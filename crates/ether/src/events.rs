@@ -120,7 +120,7 @@ pub(crate) async fn events(
                     if session_ended(&app, &session, &p.id).await {
                         return;
                     }
-                    if let Ok(list) = app.spaces.list::<Pairing>(DEPLOYMENT, None).await {
+                    if let Ok(list) = app.spaces.every::<Pairing>(DEPLOYMENT, None).await {
                         let now = app.now();
                         let ids: Vec<String> = list
                             .into_iter()

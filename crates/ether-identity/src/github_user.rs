@@ -106,7 +106,7 @@ async fn keep(creds: &Credentials, person: &str, t: Tokens) -> Result<(String, S
     let old = creds
         .core
         .spaces
-        .list::<GitConn>(DEPLOYMENT, None)
+        .every::<GitConn>(DEPLOYMENT, None)
         .await
         .map_err(said)?
         .into_iter()

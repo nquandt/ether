@@ -1262,10 +1262,11 @@ pub async fn wait_end(app: &Core, run: &Run) -> Res<Option<WaitEnd>> {
         kind: Message::KIND.into(),
         parent: Some(run.thread.clone()),
         after: Some(run.seen_message as i64),
+        after_id: None,
         limit: Some(50),
         desc: false,
     };
-    let mut said = app.spaces.list_q::<Message>(&run.space, q).await?;
+    let mut said = app.spaces.every_q::<Message>(&run.space, q).await?;
     said.retain(|m| m.author == AuthorKind::Person);
     let call = run.ui_request.as_deref().unwrap_or_default();
     if said.is_empty() && !ended(w, &all, call) {
@@ -1409,10 +1410,11 @@ pub async fn tick(app: &Helpers, spaces: &[String]) -> Res<()> {
             kind: Run::KIND.into(),
             parent: None,
             after: None,
+            after_id: None,
             limit: Some(500),
             desc: true,
         };
-        for r in app.spaces.list_q::<Run>(space, q).await? {
+        for r in app.spaces.every_q::<Run>(space, q).await? {
             if r.helper.is_none() || !r.state.active() {
                 continue;
             }

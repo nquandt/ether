@@ -135,7 +135,7 @@ async fn a_call_of_the_tool_saves_a_file_and_is_in_the_log() {
 
     // The record of the calls says who and when, not what is in the file.
     let sp = &w.node.app().spaces;
-    let calls = sp.list::<ToolCall>(&run.space, Some(&run.run)).await;
+    let calls = sp.first::<ToolCall>(&run.space, Some(&run.run)).await;
     let calls = calls.unwrap();
     assert_eq!(calls.len(), 4);
     let log = serde_json::to_string(&calls).unwrap();
@@ -186,7 +186,7 @@ async fn the_files_go_with_the_thread() {
     assert_eq!(closed, std::slice::from_ref(&run.thread));
     let keys = ether_lease::ObjectStore::list(&bucket, &at).await.unwrap();
     assert!(keys.is_empty(), "{keys:?}");
-    let left = sp.list::<SavedFile>(&run.space, Some(&run.thread)).await;
+    let left = sp.first::<SavedFile>(&run.space, Some(&run.thread)).await;
     assert!(left.unwrap().is_empty());
     for p in [run.list(), path] {
         let (st, _) = w.ana.send("GET", &p, None).await;

@@ -221,7 +221,7 @@ pub async fn tick_with(app: &Automation, now: u64, source: &dyn Source) -> Res<T
     // starts a run.
     let projects: Vec<Project> = app
         .spaces
-        .list::<Project>(&team, None)
+        .every::<Project>(&team, None)
         .await?
         .into_iter()
         .filter(|p| p.archived.is_none())
@@ -229,14 +229,14 @@ pub async fn tick_with(app: &Automation, now: u64, source: &dyn Source) -> Res<T
     // Seeded schedules and triggers are for display only.
     let schedules: Vec<Schedule> = app
         .spaces
-        .list::<Schedule>(&team, None)
+        .every::<Schedule>(&team, None)
         .await?
         .into_iter()
         .filter(|s| !is_seed(&s.id))
         .collect();
     let triggers: Vec<Trigger> = app
         .spaces
-        .list::<Trigger>(&team, None)
+        .every::<Trigger>(&team, None)
         .await?
         .into_iter()
         .filter(|t| !is_seed(&t.id))
@@ -299,7 +299,7 @@ pub async fn tick_with(app: &Automation, now: u64, source: &dyn Source) -> Res<T
             .await?;
     }
 
-    let agents = app.spaces.list::<Agent>(&team, None).await?;
+    let agents = app.spaces.every::<Agent>(&team, None).await?;
     for p in &projects {
         // The same rule as at the start of a run: an agent reads only for
         // the projects that an owner gave it.
@@ -310,7 +310,7 @@ pub async fn tick_with(app: &Automation, now: u64, source: &dyn Source) -> Res<T
         let Some(first) = mine.iter().map(|t| t.created).min() else {
             continue;
         };
-        let mut held = app.spaces.list::<OutsideItem>(&team, Some(&p.id)).await?;
+        let mut held = app.spaces.every::<OutsideItem>(&team, Some(&p.id)).await?;
         for r in &p.repos {
             let wm_id = watermark_id(&p.id, r.host, &r.name);
             let mut since = None;

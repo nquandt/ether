@@ -87,7 +87,7 @@ impl World {
 
     /// The notices that wait in a space.
     async fn waiting(&self, space: &str) -> Vec<Notice> {
-        self.node.app().spaces.list(space, None).await.unwrap()
+        self.node.app().spaces.first(space, None).await.unwrap()
     }
 }
 

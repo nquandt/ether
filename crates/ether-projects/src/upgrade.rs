@@ -25,7 +25,7 @@ pub async fn assign_agents(core: &Core) -> Res<()> {
         return Ok(());
     }
     let team = d.team_space.as_str();
-    for p in core.spaces.list::<Project>(team, None).await? {
+    for p in core.spaces.every::<Project>(team, None).await? {
         let ActsAs::Agent { agent } = &p.acts_as else {
             continue;
         };
