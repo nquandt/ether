@@ -459,7 +459,7 @@ async fn inside(group: &dyn SandboxGroup, sb: &SandboxRef, secret: &str) -> Stri
 /// The group is full: gives up the kept sandbox that is idle longest.
 async fn made_room(app: Option<&Arc<crate::RunSandboxes>>) -> bool {
     match app {
-        Some(a) => a.keeper.give_oldest(a).await,
+        Some(a) => a.keeper.give_oldest(a, "the sandbox group is full").await,
         None => false,
     }
 }

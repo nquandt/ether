@@ -285,6 +285,74 @@ async fn two_queued_runs_never_take_the_same_slot() {
     a.stop().await;
 }
 
+/// Four free slots, and memory for one sandbox (4 GB and the reserve).
+async fn room_for_one(w: &World, warm_ms: u64) -> Node {
+    w.group.fake.set_memory(6000);
+    let a = w
+        .start_with("node-a", Roles::BOTH, |c| {
+            c.slots = 4;
+            c.sandbox_warm_ms = warm_ms;
+            c.sandbox_keep_ms = 0;
+        })
+        .await;
+    probed(&a).await;
+    a
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_waits_for_memory_while_another_one_uses_it() {
+    let (w, mut creates) = world(4, true);
+    let a = room_for_one(&w, 0).await;
+    let p = post_run(&a, "run-mem-one").await;
+    let one = next_create(&mut creates).await;
+    let two = other_thread(&a, &p, "run-mem-two").await;
+    let (na, id) = (&a, two.run.as_str());
+    until("reason to wait", move || async move {
+        get_run(na, id)
+            .await
+            .is_some_and(|r| r.waiting.is_some_and(|w| w.contains("free memory")))
+    })
+    .await;
+    assert_eq!((taken(&a), w.group.fake.creates()), (1, 1));
+    let run = get_run(&a, &two.run).await.unwrap();
+    assert_eq!((run.state, run.lease_epoch), (RunState::Queued, 0));
+
+    let (_ws, _) = whole_turn(&a, &one, &p.run, S3).await;
+    has_the_slot(&a, &mut creates, &two).await;
+    a.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_sandbox_goes_for_the_memory_of_a_run_but_not_of_its_own_thread() {
+    let (w, mut creates) = world(4, true);
+    let a = room_for_one(&w, 15 * MIN).await;
+    let (p, one, _ws, _) = first_turn(&a, &mut creates, "run-mem-idle").await;
+    // The next message of the thread goes on in the sandbox that is there.
+    let p2 = follow_up(&a, &p, "Go on").await;
+    let (mut ws, _) = takes_next(&a, &one, &p.run, &p2.run).await;
+    ready(&mut ws, 4, &p2.run, None).await;
+    until_frame(&mut ws, "turn", &mut Vec::new()).await;
+    play(&mut ws, 5, S4).await;
+    idle(&a, &p2).await;
+    assert_eq!(w.group.fake.creates(), 1);
+
+    let other = other_thread(&a, &p, "run-mem-other").await;
+    let two = next_create(&mut creates).await;
+    assert_eq!(two.name, sandbox_name(DEP, &other.run, 1));
+    assert_eq!(w.group.fake.names(), [two.name.clone()]);
+    a.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_only_run_starts_whatever_the_memory_says() {
+    let (w, mut creates) = world(4, true);
+    let a = room_for_one(&w, 0).await;
+    w.group.fake.set_memory(10);
+    let p = post_run(&a, "run-mem-only").await;
+    has_the_slot(&a, &mut creates, &p).await;
+    a.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_people_who_type_at_the_same_moment_never_take_the_same_slot() {
     let (w, _creates) = world(4, true);

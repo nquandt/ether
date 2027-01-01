@@ -19,6 +19,7 @@ pub fn configured_capacity(cfg: &ether_config::config::NodeConfig) -> Option<Cap
         idle: 0,
         suspended: 0,
         image_missing: cfg.sandbox_image_missing,
+        memory_short: false,
         at: 0,
     })
 }

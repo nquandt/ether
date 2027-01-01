@@ -76,6 +76,12 @@ impl Runner {
             idle: now,
             version: 0,
         };
+        // A guess takes only memory that nobody needs.
+        if let Some(free) = group.free_memory().await
+            && !app.sandboxes.slots.fits(free, job.size.memory_mib)
+        {
+            return Ok(());
+        }
         let Some(place) = app.sandboxes.keeper.wait_for(&app.sandboxes, &rec) else {
             return Ok(());
         };
@@ -105,6 +111,7 @@ impl Runner {
             finished: Vec::new(),
             egress,
         };
+        app.sandboxes.slots.starts(&rec.id, job.size.memory_mib);
         tokio::spawn(create(app, spec, rec, place));
         Ok(())
     }
@@ -139,7 +146,9 @@ async fn create(
         let keepalive = Remote::prepare(&spec).await?;
         Ok::<_, String>((conn, keepalive))
     };
-    match made.await {
+    let made = made.await;
+    app.sandboxes.slots.started(&rec.id);
+    match made {
         Ok((conn, keepalive)) => {
             ether_data::log::log_line(&format!("[{}] waits for a first message", rec.id));
             place.fill(ether_run_sandboxes::kept::Held {

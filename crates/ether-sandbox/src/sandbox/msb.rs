@@ -271,6 +271,13 @@ impl SandboxGroup for MsbGroup {
         })
     }
 
+    async fn free_memory(&self) -> Option<u64> {
+        tokio::task::spawn_blocking(ether_os::memory::free_mib)
+            .await
+            .ok()
+            .flatten()
+    }
+
     async fn create(&self, spec: &SandboxSpec) -> Result<SandboxRef, GroupError> {
         let sb = SandboxRef {
             name: spec.name.clone(),

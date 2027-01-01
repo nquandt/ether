@@ -1202,6 +1202,8 @@ impl Job {
                 Harness::Local(Box::new(pi))
             }
         };
+        // Its memory is in use now: a next run sees that in what is free.
+        app.sandboxes.slots.started(&self.run.id);
         if !no_git.is_empty() && self.adopt.is_none() {
             let mut told = String::from(
                 "Ether could not clone these repositories, so their folders are not there:\n",
