@@ -58,7 +58,6 @@ export function ThreadPage() {
 function RefusedPublicHosts({ v }: { v: ThreadView }) {
   const rows = v.refused_public_hosts ?? [];
   const { shown, remaining } = refusedHostRows(rows);
-  const deploymentLocked = rows.length > 0 && rows.every((row) => row.locked);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -83,11 +82,7 @@ function RefusedPublicHosts({ v }: { v: ThreadView }) {
   };
   return (
     <section className="refused-host-block" aria-label="Public hosts refused by the node">
-      <p>{deploymentLocked
-        ? 'The settings of this deployment set these hosts.'
-        : rows.length === 1
-          ? 'The node refused this public host:'
-          : 'The node refused these public hosts:'}</p>
+      <p>{rows.length === 1 ? 'The node refused this public host:' : 'The node refused these public hosts:'}</p>
       {shown.map((row) => {
         const state = refusalPresentation(row);
         return <div className="refused-host-row" key={row.host}>
@@ -104,6 +99,7 @@ function RefusedPublicHosts({ v }: { v: ThreadView }) {
         </div>;
       })}
       {remaining > 0 && <p>and {remaining} more. <Link to="/settings/$page" params={{ page: 'network-access' }}>Open Network access</Link>.</p>}
+      {rows.some((row) => row.locked && !row.open) && <p>The settings of this deployment set the public hosts.</p>}
       {error && <p role="alert">Could not allow the host: {error}</p>}
     </section>
   );
