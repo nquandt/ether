@@ -1,6 +1,8 @@
 //! What the tests here share: Ana (the owner), Ben and Cy, the agent Rook, and
 //! the projects that a test makes.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -8,9 +10,28 @@ use ether_data::model::{DEFAULT_SPACE as TEAM, DEPLOYMENT};
 use ether_data::types::*;
 use ether_testkit::{Client, TestCore, core, gate, person};
 use ether_threads::testing::FakeTerminals;
-use ether_threads::{Threads, routes};
+use ether_threads::{RefusedHostStatus, RefusedHostStatusProvider, Threads, routes};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
+
+struct RefusedHosts;
+
+impl RefusedHostStatusProvider for RefusedHosts {
+    fn status<'a>(
+        &'a self,
+        _host: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<RefusedHostStatus, ether_http::Fail>> + Send + 'a>>
+    {
+        Box::pin(async {
+            Ok(RefusedHostStatus {
+                locked: false,
+                open: false,
+                can_allow: true,
+                preset: None,
+            })
+        })
+    }
+}
 
 pub struct World {
     pub core: TestCore,
@@ -54,6 +75,7 @@ pub async fn world_on(core: TestCore) -> World {
         core.clone(),
         gate(&core),
         terminals.clone(),
+        Arc::new(RefusedHosts),
         wake_runs.clone(),
         wake_outbox.clone(),
     );

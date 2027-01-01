@@ -19,8 +19,58 @@ use ether_data::model::{Obj, Query};
 use ether_data::types::*;
 use ether_data::util::{new_id, now_ms};
 use ether_http::projects::{in_readable, readable_ids};
-use ether_http::threads::{ThreadView, place_of, thread_view};
+use ether_http::threads::{RefusedPublicHost, ThreadView, place_of};
 use ether_http::{Fail, Me, R, bad, writable};
+
+async fn thread_view(
+    app: &Threads,
+    p: &ether_data::types::Person,
+    space: &str,
+    id: &str,
+) -> Result<ThreadView, Fail> {
+    let mut view = ether_http::threads::thread_view(app, p, space, id).await?;
+    let Some(run) = &view.run else {
+        return Ok(view);
+    };
+    let failed_setup = run.start.as_ref().is_some_and(|start| {
+        start
+            .steps
+            .iter()
+            .any(|step| step.state == ether_data::start_steps::StartState::Failed)
+    });
+    let failed_command = view
+        .steps
+        .iter()
+        .any(|step| step.kind == StepKind::Error && step.command.is_some());
+    if !failed_setup && !failed_command {
+        return Ok(view);
+    }
+    let records = app.spaces.list::<EgressCall>(space, Some(&run.id)).await?;
+    for record in records
+        .into_iter()
+        .filter(|r| r.result == "refused: public host")
+    {
+        if view.refused_public_hosts.len() >= 20 {
+            break;
+        }
+        if view
+            .refused_public_hosts
+            .iter()
+            .any(|row| row.host == record.host)
+        {
+            continue;
+        }
+        let status = app.refused_hosts.status(&record.host).await?;
+        view.refused_public_hosts.push(RefusedPublicHost {
+            host: record.host,
+            open: status.open,
+            locked: status.locked,
+            can_allow: p.owner && !status.open && status.can_allow,
+            preset: status.preset,
+        });
+    }
+    Ok(view)
+}
 
 pub fn routes() -> OpenApiRouter<Arc<Threads>> {
     OpenApiRouter::new()

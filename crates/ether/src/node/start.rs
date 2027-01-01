@@ -379,6 +379,7 @@ impl Node {
                     core.clone(),
                     gate.clone(),
                     Arc::new(crate::threads::Terminals(local_sessions.clone())),
+                    Arc::new(crate::threads::RefusedHosts(private_feeds.clone())),
                     wake_runs.clone(),
                     outbox.kick.clone(),
                 ),

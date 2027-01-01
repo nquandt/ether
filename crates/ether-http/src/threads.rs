@@ -53,6 +53,19 @@ pub struct ThreadView {
     /// For the thread of a helper: the thread that it works for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<ParentThread>,
+    /// Public hosts refused by the node when this run failed.
+    #[serde(default)]
+    pub refused_public_hosts: Vec<RefusedPublicHost>,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct RefusedPublicHost {
+    pub host: String,
+    pub open: bool,
+    pub locked: bool,
+    pub can_allow: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 pub async fn thread_view(
@@ -98,6 +111,7 @@ pub async fn thread_view(
         steps,
         project,
         work_item,
+        refused_public_hosts: Vec::new(),
     })
 }
 

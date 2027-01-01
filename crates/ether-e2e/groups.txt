@@ -31,7 +31,7 @@ owner          ether-sandbox ether-keys ether-checkpoints ether-runner-link ethe
 githost        ether-sandbox ether-git ether-identity ether-connections ether-models ether-model-hosts ether-testkit ether-outbox ether-egress ether-pr-watch ether-run ether-automation ether-people ether-projects ether-threads
 reconcile      ether-sandbox ether-git ether-identity ether-outbox ether-pr-watch ether-connections ether-models ether-people ether-projects ether-threads
 services       ether-sandbox ether-run-tokens ether-egress ether-runner-link ether-run-sandboxes ether-run
-egress         ether-sandbox ether-git ether-identity ether-run-tokens ether-egress ether-feeds ether-connections ether-files ether-import
+egress         ether-sandbox ether-git ether-identity ether-run-tokens ether-egress ether-feeds ether-connections ether-files ether-import ether-threads
 stop           ether-sandbox ether-git ether-run ether-connections ether-models ether-people ether-projects ether-threads
 
 # The Git route and the model gateway of a node, with a fake Git host and fake

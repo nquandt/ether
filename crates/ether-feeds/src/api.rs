@@ -256,7 +256,7 @@ pub struct NewPublicHost {
     pub host: String,
 }
 
-fn checked_public_host(host: &str) -> Result<String, String> {
+pub fn checked_public_host(host: &str) -> Result<String, String> {
     let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if h.starts_with("*.") {
         return Err("give one full host name, with no *".into());
@@ -272,6 +272,40 @@ fn checked_public_host(host: &str) -> Result<String, String> {
         return Err(format!("{h} already has its own egress rules"));
     }
     Ok(h)
+}
+
+/// The host checks shared by the owner route and thread Allow eligibility.
+pub async fn public_host_add_check(feeds: &PrivateFeeds, raw: &str) -> Result<String, Fail> {
+    let host = checked_public_host(raw).map_err(bad)?;
+    let private = feeds
+        .core
+        .spaces
+        .every::<PrivateFeed>(DEPLOYMENT, None)
+        .await?;
+    if private
+        .iter()
+        .any(|feed| feed.host.eq_ignore_ascii_case(&host))
+    {
+        return Err(bad(
+            "this host already has a private feed; close that feed before opening it publicly",
+        ));
+    }
+    if feeds.configured_public_host(&host) {
+        return Err(bad(
+            "this host is already in the deployment's package settings",
+        ));
+    }
+    if ether_egress::settings::feeds::PRESETS.iter().any(|preset| {
+        preset
+            .hosts
+            .iter()
+            .any(|(pattern, _)| ether_egress::settings::ruled::host_matches(pattern, &host))
+    }) {
+        return Err(bad(
+            "this host is part of a package preset; change that preset instead",
+        ));
+    }
+    Ok(host)
 }
 
 /// The public package hosts that new runs may read, and the changes that added them.
@@ -323,35 +357,7 @@ async fn add_public_host(State(feeds): S, p: Me, Json(body): Json<NewPublicHost>
     if feeds.public_hosts_locked() {
         return Err(forbidden("the public host list is set by the deployment"));
     }
-    let host = checked_public_host(&body.host).map_err(bad)?;
-    let private = feeds
-        .core
-        .spaces
-        .every::<PrivateFeed>(DEPLOYMENT, None)
-        .await?;
-    if private
-        .iter()
-        .any(|feed| feed.host.eq_ignore_ascii_case(&host))
-    {
-        return Err(bad(
-            "this host already has a private feed; close that feed before opening it publicly",
-        ));
-    }
-    if feeds.configured_public_host(&host) {
-        return Err(bad(
-            "this host is already in the deployment's package settings",
-        ));
-    }
-    if ether_egress::settings::feeds::PRESETS.iter().any(|preset| {
-        preset
-            .hosts
-            .iter()
-            .any(|(pattern, _)| ether_egress::settings::ruled::host_matches(pattern, &host))
-    }) {
-        return Err(bad(
-            "this host is part of a package preset; change that preset instead",
-        ));
-    }
+    let host = public_host_add_check(&feeds, &body.host).await?;
     let id = public_host_id(&host);
     let old = feeds.core.spaces.get::<PublicHost>(DEPLOYMENT, &id).await?;
     if let Some(old) = old.as_ref()

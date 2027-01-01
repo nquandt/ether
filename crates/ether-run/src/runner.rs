@@ -914,7 +914,16 @@ impl Job {
             .await
             .unwrap_or_default();
         let calls = earlier.last().map_or(0, |c| c.seq);
-        run_tokens::open_run(
+        let refused_public_hosts = app
+            .spaces
+            .every::<EgressCall>(&self.space, Some(&self.run.id))
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|call| call.result == "refused: public host")
+            .map(|call| call.host)
+            .collect::<Vec<_>>();
+        run_tokens::open_run_with_refused_public_hosts(
             &self.token,
             route,
             self.r.gateway_limits,
@@ -924,6 +933,7 @@ impl Job {
                 run: self.run.id.clone(),
                 calls,
             },
+            refused_public_hosts,
         );
         let meter = run_tokens::meter(&self.token);
         meter.start(

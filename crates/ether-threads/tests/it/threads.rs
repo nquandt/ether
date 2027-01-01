@@ -2,11 +2,88 @@
 
 use axum::http::StatusCode;
 use ether_data::model::DEFAULT_SPACE as TEAM;
-use ether_data::types::Run;
+use ether_data::types::{EgressCall, Run, Step, StepKind};
 use ether_testkit::{Client, core_grouped};
 use serde_json::{Value, json};
 
 use crate::world::*;
+
+#[tokio::test]
+async fn refused_hosts_come_from_node_records_and_only_an_owner_can_allow_them() {
+    let mut w = world("threads-refused-hosts").await;
+    let (path, created) = w.thread(None, "Install package").await;
+    let run = s(&created["run"]["id"]);
+    let space = s(&created["thread"]["space"]);
+    let host = "refused.example.com";
+    w.core
+        .spaces
+        .put(
+            &space,
+            &EgressCall {
+                id: format!("{run}-egress-1"),
+                run: run.clone(),
+                seq: 1,
+                host: host.into(),
+                port: 443,
+                mode: "ruled".into(),
+                result: "refused: public host".into(),
+                bytes_up: 0,
+                bytes_down: 0,
+                created: 1,
+            },
+        )
+        .await
+        .unwrap();
+    w.core
+        .spaces
+        .put(
+            &space,
+            &EgressCall {
+                id: format!("{run}-egress-2"),
+                run: run.clone(),
+                seq: 2,
+                host: "command-only.example.invalid".into(),
+                port: 443,
+                mode: "ruled".into(),
+                result: "refused: host".into(),
+                bytes_up: 0,
+                bytes_down: 0,
+                created: 2,
+            },
+        )
+        .await
+        .unwrap();
+    let before_failure = w.ana.ok("GET", &path, None).await;
+    assert_eq!(before_failure["refused_public_hosts"], json!([]));
+    w.core
+        .spaces
+        .put(
+            &space,
+            &Step {
+                id: format!("{run}-failed-command"),
+                run,
+                seq: 1,
+                kind: StepKind::Error,
+                title: "Command failed".into(),
+                detail: None,
+                command: Some("curl command-only.example.invalid".into()),
+                node: "node-1".into(),
+                created: 3,
+            },
+        )
+        .await
+        .unwrap();
+    let owner = w.ana.ok("GET", &path, None).await;
+    assert_eq!(owner["refused_public_hosts"][0]["host"], host);
+    assert_eq!(owner["refused_public_hosts"][0]["can_allow"], true);
+    assert!(
+        !owner["refused_public_hosts"]
+            .to_string()
+            .contains("command-only.example.invalid")
+    );
+    let member = w.ben.send("GET", &path, None).await;
+    assert_eq!(member.0, StatusCode::FORBIDDEN);
+}
 
 /// Ben is no member: the lists leave the project out, and each read or change
 /// of it is refused.

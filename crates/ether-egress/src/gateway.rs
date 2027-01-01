@@ -578,6 +578,12 @@ impl NodeEgress {
             }
         };
         let closed_on_page = matches!(&decision, crate::PublicHostDecision::Closed);
+        if closed_on_page {
+            return crate::private::refused_public_host(
+                &call.host,
+                "public host is closed in Settings, Network access",
+            );
+        }
         let kind = match decision {
             crate::PublicHostDecision::Configured => kind_in(&call.host, &self.cfg),
             crate::PublicHostDecision::Closed => None,
@@ -679,15 +685,7 @@ impl NodeEgress {
             (_, Some(k)) => k,
             (Found::Closed, None) => return crate::closed(&call.host),
             (Found::None, None) => {
-                let why = if closed_on_page {
-                    format!(
-                        "{0} is not a ruled host; it is closed in Settings, Network access",
-                        call.host
-                    )
-                } else {
-                    "not a ruled host".into()
-                };
-                return refuse(StatusCode::FORBIDDEN, why);
+                return crate::private::refused_public_host(&call.host, "not a ruled host");
             }
         };
         let own: Vec<String> = git
