@@ -1,6 +1,7 @@
 //! Which run this node takes, and when a waiting one gives its slot away.
 
 use super::*;
+use ether_data::model::Query;
 
 /// Whether a node may take run `r` at `now`: queued, or its node stopped
 /// (the lease ran out). A taken run stays queued until its first commit, so
@@ -75,7 +76,15 @@ impl Runner {
             if full() && !leads && !self.idle_runs.any() {
                 continue;
             }
-            let runs = match self.app.spaces.every::<Run>(&space, None).await {
+            let q = Query::List {
+                kind: "run".into(),
+                parent: None,
+                after: None,
+                after_id: None,
+                limit: Some(100),
+                desc: true,
+            };
+            let runs = match self.app.spaces.first_q::<Run>(&space, q).await {
                 Ok(r) => r,
                 Err(SpaceError::Unavailable(_)) => continue,
                 Err(e) => return Err(e),
@@ -85,7 +94,7 @@ impl Runner {
             let now = self.app.now();
             let mine = self.app.sandboxes.slots.board.mine();
             let others = self.app.sandboxes.slots.board.live(now);
-            for r in runs {
+            for r in runs.into_iter().rev() {
                 // A seeded run is for display only (see `ether::seed`).
                 if is_seed(&r.id) {
                     continue;

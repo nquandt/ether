@@ -2,11 +2,66 @@
 
 use axum::http::StatusCode;
 use ether_data::model::{Cmd, DEFAULT_SPACE as TEAM};
-use ether_data::types::{EgressCall, Run, Step, StepKind};
+use ether_data::types::{EgressCall, Run, Step, StepKind, ThreadState};
 use ether_testkit::{Client, core_grouped};
 use serde_json::{Value, json};
 
 use crate::world::*;
+
+#[tokio::test]
+async fn get_threads_keeps_the_newest_200_threads() {
+    let mut w = world("threads-keeps-newest-200").await;
+    let commands = (0..250)
+        .map(|n| {
+            let thread = ether_data::types::Thread {
+                id: format!("thread-{n:03}"),
+                space: w.ana_space.clone(),
+                project: None,
+                repos: Vec::new(),
+                title: format!("Thread {n}"),
+                created_by: w.ana_id.clone(),
+                worker: "Assistant".into(),
+                state: ThreadState::Idle,
+                run: None,
+                work_item: None,
+                prs: Vec::new(),
+                created: n + 1,
+                updated: n + 1,
+                source: None,
+                quick: false,
+                expires: None,
+                context: None,
+                agent: None,
+                imported: None,
+                local: None,
+                helper: None,
+            };
+            ether_data::model::put_cmd(&thread)
+        })
+        .collect();
+    w.core
+        .spaces
+        .write(
+            &w.ana_space,
+            Cmd::Batch {
+                cmds: commands,
+                effects: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let listed = w.ana.ok("GET", "/threads", None).await;
+    let ids: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|thread| thread["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 200);
+    assert!(ids.contains(&"thread-249"));
+    assert!(!ids.contains(&"thread-000"));
+}
 
 #[tokio::test]
 async fn refused_hosts_come_from_node_records_and_only_an_owner_can_allow_them() {

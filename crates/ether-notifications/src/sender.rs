@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use ether_api::local::LATE_MS;
 use ether_core::Core;
 use ether_core::spaces::{Res, SpaceError};
-use ether_data::model::{Cmd, DEPLOYMENT, Obj};
+use ether_data::model::{Cmd, DEPLOYMENT, Obj, Query};
 use ether_data::notice::{About, Notice};
 use ether_data::tool_types::{CardState, ToolCard};
 use ether_data::types::{Agent, InboxItem, InboxKind, Person, Project, PushTo, Session};
@@ -191,7 +191,19 @@ async fn readers(app: &Core, now: u64) -> Res<Vec<Reader>> {
 
 /// The items that the Inbox shows of a space.
 pub(crate) async fn newest(app: &Core, space: &str) -> Res<Vec<InboxItem>> {
-    app.spaces.every::<InboxItem>(space, None).await
+    app.spaces
+        .first_q(
+            space,
+            Query::List {
+                kind: InboxItem::KIND.into(),
+                parent: None,
+                after: None,
+                after_id: None,
+                limit: Some(200),
+                desc: true,
+            },
+        )
+        .await
 }
 
 /// Changes an object, if it is still there.

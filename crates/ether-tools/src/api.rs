@@ -171,8 +171,20 @@ async fn tool_calls(
     let run = app.spaces.get::<Run>(&space, &id).await?;
     let run = run.ok_or_else(|| not_found("run"))?;
     may_read(&app, &p, run.project.as_deref()).await?;
-    let mut calls = app.spaces.every::<ToolCall>(&space, Some(&id)).await?;
-    calls.reverse();
+    let mut calls = app
+        .spaces
+        .first_q::<ToolCall>(
+            &space,
+            ether_data::model::Query::List {
+                kind: "toolcall".into(),
+                parent: Some(id),
+                after: None,
+                after_id: None,
+                limit: Some(500),
+                desc: true,
+            },
+        )
+        .await?;
     // The answer of a write is for the run.
     calls.iter_mut().for_each(|c| c.answer = None);
     Ok(Json(calls))

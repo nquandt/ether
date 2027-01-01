@@ -86,6 +86,12 @@ export type FeedItem =
   /** A question or an answer that no message of the thread holds, or a line of Ether. */
   | { type: 'line'; key: string; text: string };
 
+/** The omitted-step notice goes after setup, before the first visible step. */
+export function olderStepsNoticeIndex(feed: readonly FeedItem[]): number {
+  const firstStep = feed.findIndex((item) => item.type === 'steps' || item.type === 'line');
+  return firstStep < 0 ? feed.length : firstStep;
+}
+
 const VERBS: [RegExp, Kind, string][] = [
   [/^(?:Wrote|Writing) (.*)$/s, 'edit', 'Write'],
   [/^(?:Edited|Editing) (.*)$/s, 'edit', 'Edit'],

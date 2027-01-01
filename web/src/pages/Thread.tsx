@@ -13,7 +13,7 @@ import { keptText } from '../lib/kept';
 import { clock, longDay, plural, since, useIsPhone } from '../lib/format';
 import { openCards, ownLinks } from '../lib/cards';
 import { localControl, localState, localText } from '../lib/local';
-import { feedOf, importedFeed, LEVELS, nextLevel, type FeedItem, type Level } from '../lib/feed';
+import { feedOf, importedFeed, LEVELS, nextLevel, olderStepsNoticeIndex, type FeedItem, type Level } from '../lib/feed';
 import { shownName, type Shelf } from '../lib/canvas';
 import { savedText } from '../lib/files';
 import { checksText, checksTone, outputsOf, outputsText, reviewText } from '../lib/outputs';
@@ -810,13 +810,11 @@ function Conversation({
     );
   };
 
-  const firstVisibleStep = feed.findIndex(
-    (i) => i.type === 'steps' || i.type === 'setup' || i.type === 'line',
-  );
+  const olderStepsAt = olderStepsNoticeIndex(feed);
   return (
     <div className="convo" style={{ padding: '32px 24px 20px' }}>
       {feed.map((i, index) => {
-        const beforeFirstStep = v.older_steps > 0 && index === firstVisibleStep;
+        const beforeFirstStep = v.older_steps > 0 && index === olderStepsAt;
         return (
           // No box of its own: only the name of the item, for the place of the reader.
           <div key={i.key} data-item={i.key} style={{ display: 'contents' }}>
@@ -825,7 +823,7 @@ function Conversation({
           </div>
         );
       })}
-      {v.older_steps > 0 && firstVisibleStep < 0 && (
+      {v.older_steps > 0 && olderStepsAt === feed.length && (
         <p className="sys-msg">{v.older_steps} older steps are not shown.</p>
       )}
       <RefusedPublicHosts v={v} />

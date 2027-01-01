@@ -11,7 +11,22 @@ use utoipa::ToSchema;
 
 use ether_core::facts::Core;
 use ether_core::spaces::{Res, SpaceError};
+use ether_data::model::{Obj, Query};
 use ether_data::types::*;
+
+/// The most runs that a list reads of one project or space, newest first.
+const MAX_RUNS: i64 = 5000;
+
+fn newest(parent: Option<&str>, limit: i64) -> Query {
+    Query::List {
+        kind: Run::KIND.into(),
+        parent: parent.map(String::from),
+        after: None,
+        after_id: None,
+        limit: Some(limit),
+        desc: true,
+    }
+}
 
 /// How far the newest run of a thread is.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, ToSchema)]
@@ -56,7 +71,7 @@ pub async fn of_threads(app: &Core, threads: &[Thread]) -> Res<HashMap<String, P
     let mut out = HashMap::new();
     let spaces: BTreeSet<&str> = threads.iter().map(|t| t.space.as_str()).collect();
     for space in spaces {
-        match app.spaces.every::<Run>(space, None).await {
+        match app.spaces.first_q::<Run>(space, newest(None, 500)).await {
             Ok(runs) => out.extend(runs.iter().map(|r| (r.id.clone(), Progress::of(r)))),
             // The space closed since its threads were read.
             Err(SpaceError::Unavailable(_)) => continue,
@@ -99,7 +114,11 @@ pub async fn of_items(app: &Core, team: &str, items: Vec<WorkItem>) -> Res<Vec<L
     // The runs of each thread, newest first.
     let mut runs: BTreeMap<String, Vec<Run>> = BTreeMap::new();
     for p in projects {
-        for r in app.spaces.every::<Run>(team, Some(p)).await? {
+        for r in app
+            .spaces
+            .first_q::<Run>(team, newest(Some(p), MAX_RUNS))
+            .await?
+        {
             runs.entry(r.thread.clone()).or_default().push(r);
         }
     }

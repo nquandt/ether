@@ -11,7 +11,7 @@ use utoipa_axum::routes;
 
 use crate::{S, Threads};
 use ether_core::spaces::SpaceError;
-use ether_data::model::Cmd;
+use ether_data::model::{Cmd, Obj, Query};
 use ether_data::types::*;
 use ether_data::util::now_ms;
 use ether_http::projects::{in_inbox, may_read, team, writable_thread};
@@ -29,7 +29,15 @@ async fn inbox(State(app): S, p: Me) -> R<Vec<InboxItem>> {
     let projects = app.spaces.every::<Project>(&t, None).await?;
     let mut out = Vec::new();
     for space in app.spaces_of(&p).await? {
-        match app.spaces.every::<InboxItem>(&space, None).await {
+        let q = Query::List {
+            kind: InboxItem::KIND.into(),
+            parent: None,
+            after: None,
+            after_id: None,
+            limit: Some(200),
+            desc: true,
+        };
+        match app.spaces.first_q::<InboxItem>(&space, q).await {
             Ok(list) => out.extend(list),
             Err(SpaceError::Unavailable(_)) if space == p.space => {}
             Err(e) => return Err(e.into()),

@@ -15,7 +15,7 @@ use crate::progress::{self, Progress};
 use crate::{S, Threads};
 use ether_api::setup::ApiError;
 use ether_core::spaces::SpaceError;
-use ether_data::model::Obj;
+use ether_data::model::{Obj, Query};
 use ether_data::types::*;
 use ether_data::util::{new_id, now_ms};
 use ether_http::projects::{in_readable, readable_ids};
@@ -124,7 +124,15 @@ async fn threads(State(app): S, p: Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThr
         {
             continue;
         }
-        match app.spaces.every::<Thread>(&space, None).await {
+        let q = Query::List {
+            kind: Thread::KIND.into(),
+            parent: None,
+            after: None,
+            after_id: None,
+            limit: Some(500),
+            desc: true,
+        };
+        match app.spaces.first_q::<Thread>(&space, q).await {
             Ok(list) => out.extend(list.into_iter().filter(|t| !t.unlisted()).take(200)),
             // A personal space can be paused while the team space is on.
             Err(SpaceError::Unavailable(_)) if space == p.space => {}

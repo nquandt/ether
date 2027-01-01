@@ -1,7 +1,7 @@
 //! The spaces that this node serves. A space that this node leads has its
 //! store here; a request for another space goes over iroh to its leader.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -195,6 +195,107 @@ pub fn is_personal(space: &str) -> bool {
 /// and makes it a peer if its certificate is good. True if it is a peer now.
 pub type Finder =
     Arc<dyn Fn(EndpointId) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+
+async fn collect_pages<T, F, Fut>(mut q: Query, mut fetch: F) -> Res<Vec<T>>
+where
+    T: Obj,
+    F: FnMut(Query) -> Fut,
+    Fut: std::future::Future<Output = Res<Value>>,
+{
+    let (mut after, mut after_id, page_size, desc) = match &mut q {
+        Query::List {
+            after,
+            after_id,
+            limit,
+            desc,
+            ..
+        } => (
+            *after,
+            after_id.clone(),
+            limit.unwrap_or(500).clamp(1, 500) as usize,
+            *desc,
+        ),
+        _ => {
+            return Err(SpaceError::Unavailable(
+                "every_q requires a list query".into(),
+            ));
+        }
+    };
+    let mut items = BTreeMap::<(i64, String), T>::new();
+    let mut positions = HashMap::<String, (i64, String)>::new();
+    loop {
+        if let Query::List {
+            after: cursor,
+            after_id: cursor_id,
+            limit,
+            ..
+        } = &mut q
+        {
+            *cursor = after;
+            *cursor_id = after_id.clone();
+            *limit = Some(page_size as i64);
+        }
+        let value = fetch(q.clone()).await?;
+        let rows = value.as_array().map(Vec::as_slice).unwrap_or_default();
+        let mut last_cursor = None;
+        for row in rows {
+            let Ok(item) = serde_json::from_value::<T>(row.clone()) else {
+                continue;
+            };
+            let key = (item.sort(), item.id().to_string());
+            last_cursor = Some(key.clone());
+            if let Some(old) = positions.insert(key.1.clone(), key.clone()) {
+                items.remove(&old);
+            }
+            items.insert(key, item);
+        }
+
+        let full_page = rows.len() >= page_size;
+        let Some((sort, id)) = last_cursor else {
+            if full_page {
+                return Err(SpaceError::Unavailable(format!(
+                    "a full {} list page did not advance its cursor",
+                    T::KIND
+                )));
+            }
+            break;
+        };
+        let moved = match after {
+            None => true,
+            Some(old_sort) if sort != old_sort => {
+                if desc {
+                    sort < old_sort
+                } else {
+                    sort > old_sort
+                }
+            }
+            Some(_) => match (desc, after_id.as_deref()) {
+                (true, Some(old_id)) => id.as_str() < old_id,
+                (false, Some(old_id)) => id.as_str() > old_id,
+                (_, None) => false,
+            },
+        };
+        if !moved {
+            if full_page {
+                return Err(SpaceError::Unavailable(format!(
+                    "a full {} list page did not advance its cursor",
+                    T::KIND
+                )));
+            }
+            break;
+        }
+        after = Some(sort);
+        after_id = Some(id);
+        if !full_page {
+            break;
+        }
+    }
+    let mut out: Vec<T> = items.into_values().collect();
+    if desc {
+        out.reverse();
+    }
+    Ok(out)
+}
 
 impl Spaces {
     pub fn new(mesh: Arc<Mesh>, bucket: Bucket, dir: PathBuf) -> Arc<Self> {
@@ -1058,66 +1159,8 @@ impl Spaces {
     }
 
     /// Every object matching a list query, continuing from its `after` cursor.
-    pub async fn every_q<T: Obj>(&self, space: &str, mut q: Query) -> Res<Vec<T>> {
-        let (mut after, mut after_id, page_size) = match &mut q {
-            Query::List {
-                after,
-                after_id,
-                limit,
-                ..
-            } => (
-                *after,
-                after_id.clone(),
-                limit.unwrap_or(500).clamp(1, 500) as usize,
-            ),
-            _ => {
-                return Err(SpaceError::Unavailable(
-                    "every_q requires a list query".into(),
-                ));
-            }
-        };
-        let mut out: Vec<T> = Vec::new();
-        let mut seen = HashSet::new();
-        loop {
-            if let Query::List {
-                after: cursor,
-                after_id: cursor_id,
-                limit,
-                ..
-            } = &mut q
-            {
-                *cursor = after;
-                *cursor_id = after_id.clone();
-                *limit = Some(page_size as i64);
-            }
-            let value = self.query(space, q.clone()).await?;
-            let rows = value.as_array().map(Vec::as_slice).unwrap_or_default();
-            let page: Vec<T> = rows
-                .iter()
-                .map(|x| {
-                    serde_json::from_value(x.clone()).map_err(|e| {
-                        SpaceError::Unavailable(format!("bad {} in list: {e}", T::KIND))
-                    })
-                })
-                .collect::<Res<_>>()?;
-            for item in &page {
-                if !seen.insert(item.id().to_string()) {
-                    return Err(SpaceError::Unavailable(
-                        "a list page repeated an object while paging".into(),
-                    ));
-                }
-            }
-            let short_page = rows.len() < page_size;
-            let Some(last) = page.last() else {
-                return Ok(out);
-            };
-            after = Some(last.sort());
-            after_id = Some(last.id().to_string());
-            out.extend(page);
-            if short_page {
-                return Ok(out);
-            }
-        }
+    pub async fn every_q<T: Obj>(&self, space: &str, q: Query) -> Res<Vec<T>> {
+        collect_pages(q, |q| self.query(space, q)).await
     }
 
     pub async fn first_q<T: DeserializeOwned>(&self, space: &str, q: Query) -> Res<Vec<T>> {
@@ -1658,6 +1701,126 @@ mod tests {
     /// reads and the ships of its space go on. The upload held the store
     /// before, so each write of a busy run failed after [`DURABLE_LIMIT`].
     /// No second upload starts meanwhile, and the snapshot counts at its end.
+    #[tokio::test]
+    async fn every_skips_one_unreadable_object_between_600_good_objects() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let spaces = on_a_node(&tmp).await;
+        spaces.set_role("s", Role::Leader { epoch: 1 }).await;
+        let (_stop, stopped) = watch::channel(false);
+        tokio::spawn(spaces.clone().ship_loop(Duration::ZERO, stopped));
+        let message = |n: usize| Message {
+            id: format!("message-{n:04}"),
+            thread: "thread".into(),
+            author: AuthorKind::Person,
+            author_id: "person".into(),
+            author_name: "Sam".into(),
+            body: format!("message {n}"),
+            from: None,
+            client_id: None,
+            created: n as u64,
+            tools: Vec::new(),
+        };
+        let mut cmds: Vec<_> = (0..600)
+            .map(|n| ether_data::model::put_cmd(&message(n)))
+            .collect();
+        let mut bad = serde_json::to_value(message(300)).unwrap();
+        bad.as_object_mut().unwrap().remove("author_name");
+        cmds.push(Cmd::Put {
+            kind: Message::KIND.into(),
+            id: "message-bad".into(),
+            parent: Some("thread".into()),
+            sort: 300,
+            data: bad,
+        });
+        spaces
+            .write(
+                "s",
+                Cmd::Batch {
+                    cmds,
+                    effects: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let all = spaces.every::<Message>("s", Some("thread")).await.unwrap();
+        assert_eq!(all.len(), 600);
+        assert_eq!(all.last().unwrap().id, "message-0599");
+    }
+
+    #[tokio::test]
+    async fn every_keeps_an_updated_duplicate_at_its_new_sort_position() {
+        fn message(id: String, created: u64) -> Message {
+            Message {
+                id,
+                thread: "thread".into(),
+                author: AuthorKind::Person,
+                author_id: "person".into(),
+                author_name: "Sam".into(),
+                body: "message".into(),
+                from: None,
+                client_id: None,
+                created,
+                tools: Vec::new(),
+            }
+        }
+        let page = |messages: Vec<Message>| {
+            serde_json::Value::Array(
+                messages
+                    .into_iter()
+                    .map(|message| serde_json::to_value(message).unwrap())
+                    .collect(),
+            )
+        };
+        let first = (0..500)
+            .map(|n| message(format!("message-{n:04}"), n))
+            .collect();
+        let mut second: Vec<_> = (500..999)
+            .map(|n| message(format!("message-{n:04}"), n))
+            .collect();
+        second.push(message("message-0000".into(), 999));
+        let third = vec![
+            message("message-0999".into(), 999),
+            message("message-1000".into(), 1000),
+        ];
+        let mut pages = std::collections::VecDeque::from([page(first), page(second), page(third)]);
+        let all =
+            collect_pages::<Message, _, _>(model::list_q::<Message>(Some("thread")), move |_| {
+                let page = pages.pop_front().expect("three pages");
+                async move { Ok(page) }
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(all.len(), 1001);
+        let moved = all.iter().position(|m| m.id == "message-0000").unwrap();
+        assert_eq!(all[moved].created, 999);
+        assert_eq!(all[moved - 1].id, "message-0998");
+        assert_eq!(all[moved + 1].id, "message-0999");
+    }
+
+    #[tokio::test]
+    async fn every_errors_when_a_full_page_cannot_advance_its_cursor() {
+        let mut calls = 0;
+        let result = collect_pages::<Message, _, _>(
+            Query::List {
+                kind: Message::KIND.into(),
+                parent: None,
+                after: None,
+                after_id: None,
+                limit: Some(500),
+                desc: false,
+            },
+            |_| {
+                calls += 1;
+                async { Ok(serde_json::Value::Array(vec![serde_json::Value::Null; 500])) }
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(SpaceError::Unavailable(_))));
+        assert_eq!(calls, 1, "the blocked cursor fails rather than looping");
+    }
+
     #[tokio::test]
     async fn writes_go_on_while_a_slow_snapshot_uploads() {
         let tmp = tempfile::TempDir::new().unwrap();

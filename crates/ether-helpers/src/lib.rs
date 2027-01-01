@@ -1414,7 +1414,7 @@ pub async fn tick(app: &Helpers, spaces: &[String]) -> Res<()> {
             limit: Some(500),
             desc: true,
         };
-        for r in app.spaces.every_q::<Run>(space, q).await? {
+        for r in app.spaces.first_q::<Run>(space, q).await? {
             if r.helper.is_none() || !r.state.active() {
                 continue;
             }

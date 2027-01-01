@@ -218,7 +218,15 @@ const LATE: u64 = 60 * 60 * 1000;
 pub async fn late_tick(app: &Core, spaces: &[String]) -> Res<()> {
     let since = now_ms().saturating_sub(LATE);
     for space in spaces.iter().filter(|s| app.spaces.leads(s)) {
-        for r in app.spaces.every::<Run>(space, None).await? {
+        let q = Query::List {
+            kind: Run::KIND.into(),
+            parent: None,
+            after: None,
+            after_id: None,
+            limit: Some(200),
+            desc: true,
+        };
+        for r in app.spaces.first_q::<Run>(space, q).await? {
             if r.state != RunState::Done || r.updated < since {
                 continue;
             }

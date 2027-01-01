@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ether_core::Core;
 use ether_core::spaces::Res;
-use ether_data::model::DEPLOYMENT;
+use ether_data::model::{DEPLOYMENT, Query};
 use ether_data::types::*;
 use ether_data::util::{is_seed, key_id, now_ms};
 use ether_git::hosts::Host;
@@ -46,7 +46,20 @@ impl PrWatch {
             if !app.spaces.leads(&space) {
                 continue;
             }
-            let threads = app.spaces.every::<Thread>(&space, None).await?;
+            let threads = app
+                .spaces
+                .first_q::<Thread>(
+                    &space,
+                    Query::List {
+                        kind: "thread".into(),
+                        parent: None,
+                        after: None,
+                        after_id: None,
+                        limit: Some(200),
+                        desc: true,
+                    },
+                )
+                .await?;
             // A helper has no PR.
             for t in threads.into_iter().filter(|t| t.helper.is_none()) {
                 let Some(run_id) = &t.run else { continue };

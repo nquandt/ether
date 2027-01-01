@@ -6,7 +6,7 @@ use crate::Tools;
 use crate::call::input;
 use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
-use ether_data::model::DEPLOYMENT;
+use ether_data::model::{DEPLOYMENT, Query};
 use ether_data::tool_types::*;
 use ether_data::types::*;
 use ether_data::util::iso_of;
@@ -225,14 +225,22 @@ fn thread(c: &Caller, t: &Thread) -> ThreadBrief {
 /// The newest threads that the run may see, of `only` or of all its projects
 /// and the person's own space. Quick chats are not in it.
 async fn threads(app: &Core, c: &Caller, only: Option<&Project>) -> Out<Vec<Thread>> {
-    let mut out = app.spaces.every::<Thread>(&c.team, None).await?;
+    let q = || Query::List {
+        kind: "thread".into(),
+        parent: None,
+        after: None,
+        after_id: None,
+        limit: Some(1000),
+        desc: true,
+    };
+    let mut out = app.spaces.first_q::<Thread>(&c.team, q()).await?;
     out.retain(|t| match (only, t.project.as_deref()) {
         (Some(p), Some(id)) => p.id == id,
         (None, Some(id)) => c.known(id).is_some(),
         (_, None) => false,
     });
     if let (None, Some(own)) = (only, &c.reach.own) {
-        match app.spaces.every::<Thread>(own, None).await {
+        match app.spaces.first_q::<Thread>(own, q()).await {
             Ok(mine) => out.extend(mine),
             Err(SpaceError::Unavailable(_)) => {}
             Err(e) => return Err(e.into()),

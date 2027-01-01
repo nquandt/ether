@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Message, Step, ThreadFile } from '../api/client';
-import { cutOutput, feedOf, groupOpen, importedFeed, hintOf, lasted, nextLevel, setupLabel, shownRows, stepsLabel, type FeedItem, type Group } from './feed';
+import { cutOutput, feedOf, groupOpen, importedFeed, hintOf, lasted, nextLevel, olderStepsNoticeIndex, setupLabel, shownRows, stepsLabel, type FeedItem, type Group } from './feed';
 
 let seq = 0;
 const step = (kind: Step['kind'], title: string, at: number, detail: string | null = null): Step => ({
@@ -78,6 +78,19 @@ describe('feedOf', () => {
       run(),
     );
     expect(f.flatMap((i) => (i.type === 'message' ? [i.named] : []))).toEqual([true, true, false, true, true]);
+  });
+
+  it('uses the preceding step and setup location supplied by the server', () => {
+    const f = feedOf(
+      [],
+      [step('model', 'Model call', 6000)],
+      { ...run(), start: { at: 0, ready: 5000, steps: [] } },
+      [],
+      undefined,
+      { previousStepCreated: 5000, setupLocation: 'Set up on the earlier node' },
+    );
+    expect(f[0]).toMatchObject({ type: 'start', where: 'Set up on the earlier node' });
+    expect(groups(f)[0]?.rows[0]?.took).toBe(1000);
   });
 
   it('keeps a failed step in view and counts it', () => {
@@ -185,6 +198,26 @@ describe('feedOf', () => {
   it('works with no run and with nothing', () => {
     expect(feedOf([], [], null)).toEqual([]);
     expect(short(feedOf([msg('person', 'Hi', 1)], [], undefined))).toEqual(['Hi']);
+  });
+});
+
+describe('older-step notice placement', () => {
+  it('places it after setup and before the first step', () => {
+    const feed = feedOf([], [step('setup', 'Set up', 2000), step('tool', 'Read a', 3000)], run());
+    expect(olderStepsNoticeIndex(feed)).toBe(1);
+    expect(feed[0]?.type).toBe('setup');
+    expect(feed[1]?.type).toBe('steps');
+  });
+
+  it('places it before the first step when there is no setup row', () => {
+    const feed = feedOf([], [step('tool', 'Read a', 3000)], run());
+    expect(olderStepsNoticeIndex(feed)).toBe(0);
+    expect(feed[0]?.type).toBe('steps');
+  });
+
+  it('places it at the end when there is no visible step', () => {
+    const feed = feedOf([], [step('setup', 'Set up', 2000)], run());
+    expect(olderStepsNoticeIndex(feed)).toBe(feed.length);
   });
 });
 
