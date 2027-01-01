@@ -202,6 +202,8 @@ struct Look {
 struct Item {
     id: String,
     space: String,
+    /// Empty: it waits for the first message of a new one.
+    thread: String,
     /// Who the kept thread belongs to; empty if its project started it.
     person: String,
     /// The run that left it still ends, and holds the slot of both.
@@ -382,6 +384,19 @@ impl Keeper {
         (n(At::Warm), n(At::Suspended))
     }
 
+    /// Whether a sandbox with its memory is here for the next run of
+    /// `thread`, or waits for the first message of `person`.
+    pub fn has_one_for(&self, space: &str, thread: &str, person: Option<&str>) -> bool {
+        self.items().iter().any(|i| {
+            i.space == space
+                && i.look().at == At::Warm
+                && match i.thread.is_empty() {
+                    true => person == Some(i.person.as_str()),
+                    false => i.thread == thread,
+                }
+        })
+    }
+
     /// The slots in use: by the runs, and by the warm sandboxes.
     fn used(&self, app: &RunSandboxes) -> usize {
         let _one = self.counting.lock().expect("lock");
@@ -407,6 +422,7 @@ impl Keeper {
             Arc::new(Item {
                 id: rec.id.clone(),
                 space: rec.space.clone(),
+                thread: rec.thread.clone(),
                 person: rec.person.clone(),
                 ending: AtomicBool::new(ending),
                 look: Mutex::new(Look {
@@ -944,9 +960,9 @@ impl Keeper {
         }
     }
 
-    /// The group is full: gives up a sandbox that waits for a message, or
-    /// the one that is idle longest. False if there is none.
-    pub async fn give_oldest(&self, app: &Core) -> bool {
+    /// The group or the memory is full: gives up a sandbox that waits for a
+    /// message, or the one that is idle longest. False if there is none.
+    pub async fn give_oldest(&self, app: &Core, why: &str) -> bool {
         loop {
             let Some(old) = self
                 .items()
@@ -956,7 +972,7 @@ impl Keeper {
             else {
                 return false;
             };
-            if self.give_up(app, &old, "the sandbox group is full").await {
+            if self.give_up(app, &old, why).await {
                 return true;
             }
             // A run took it: the next one. The store does not answer: none.

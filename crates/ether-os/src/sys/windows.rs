@@ -1,5 +1,5 @@
-//! Windows calls with no safe wrapper: a pipe for one user only, and the
-//! console.
+//! Windows calls with no safe wrapper: a pipe for one user only, the console,
+//! and the free memory.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
@@ -20,6 +20,7 @@ use windows_sys::Win32::System::Console::{
     CONSOLE_SCREEN_BUFFER_INFO, GetConsoleCP, GetConsoleMode, GetConsoleOutputCP,
     GetConsoleScreenBufferInfo, ReadConsoleW, SetConsoleCP, SetConsoleMode, SetConsoleOutputCP,
 };
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 /// Memory that Windows gave with `LocalAlloc`.
@@ -47,6 +48,16 @@ unsafe fn sid_text(sid: PSID) -> io::Result<String> {
         let len = (0..).take_while(|i| *s.add(*i) != 0).count();
         Ok(String::from_utf16_lossy(std::slice::from_raw_parts(s, len)))
     }
+}
+
+/// What is left of the commit limit, in bytes.
+pub fn free_commit() -> Option<u64> {
+    let mut m = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `m` lives for the call and says its own size.
+    (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some(m.ullAvailPageFile)
 }
 
 /// A process that this one starts does not get `h` by itself any more.

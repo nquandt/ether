@@ -164,6 +164,9 @@ impl SandboxGroup for Spy {
         self.may_panic("inspect");
         self.fake.inspect(sb).await
     }
+    async fn free_memory(&self) -> Option<u64> {
+        self.fake.free_memory().await
+    }
     async fn out_of_memory(&self, sb: &SandboxRef) -> bool {
         self.fake.out_of_memory(sb).await
     }

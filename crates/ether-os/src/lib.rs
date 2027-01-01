@@ -9,6 +9,7 @@
 pub mod console;
 pub mod files;
 pub mod folders;
+pub mod memory;
 pub mod process;
 pub mod service;
 pub mod socket;

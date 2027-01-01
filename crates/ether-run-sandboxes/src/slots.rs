@@ -3,12 +3,16 @@
 //! the sandboxes that stay between turns, the node record and the updater
 //! share this one state.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ether_sandbox::sandbox::Capacity;
 
 use crate::dispatch::{self, Board};
+
+/// What stays free for the computer itself when a sandbox starts, in MiB.
+const RESERVE_MIB: u64 = 1024;
 
 #[derive(Default)]
 pub struct Slots {
@@ -16,6 +20,10 @@ pub struct Slots {
     running: AtomicUsize,
     image_missing: AtomicBool,
     group_shared: AtomicBool,
+    /// The sandboxes that start now, and their memory in MiB: the computer
+    /// does not count it yet.
+    starting: Mutex<BTreeMap<String, u64>>,
+    memory_short: AtomicBool,
     /// The sandbox capacities of this node and the others, for dispatch.
     pub board: Board,
 }
@@ -65,6 +73,28 @@ impl Slots {
         self.image_missing.store(missing, Ordering::SeqCst);
     }
 
+    /// Whether a sandbox of `mib` fits into `free`, next to the ones that
+    /// start now.
+    pub fn fits(&self, free: u64, mib: u64) -> bool {
+        let starting: u64 = self.starting.lock().expect("lock").values().sum();
+        free >= starting + mib + RESERVE_MIB
+    }
+
+    /// The sandbox of run `id` starts, and takes `mib`.
+    pub fn starts(&self, id: &str, mib: u64) {
+        self.starting.lock().expect("lock").insert(id.into(), mib);
+    }
+
+    /// It is there, or did not start: what it takes is in the free memory.
+    pub fn started(&self, id: &str) {
+        self.starting.lock().expect("lock").remove(id);
+    }
+
+    /// A queued run waits for memory here.
+    pub fn set_memory_short(&self, short: bool) {
+        self.memory_short.store(short, Ordering::SeqCst);
+    }
+
     /// The node's sandbox group is shared (every gateway node reaches the
     /// same sandboxes, as on ACA): a sandbox outlives its gateway, so a run
     /// moves by reattach.
@@ -80,6 +110,7 @@ impl Slots {
     /// `mine`, the capacity of this node, with what is free of it now.
     pub fn now(&self, mut mine: Capacity) -> Capacity {
         mine.image_missing = self.image_missing();
+        mine.memory_short = self.memory_short.load(Ordering::SeqCst);
         mine.free = dispatch::free(&mine, self.running());
         mine
     }
@@ -94,6 +125,7 @@ pub struct Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
+        self.slots.started(&self.run);
         self.slots.running.fetch_sub(1, Ordering::SeqCst);
         if std::thread::panicking() {
             eprintln!(
@@ -126,5 +158,27 @@ mod tests {
         drop(one);
         assert_eq!((s.full(), s.running(), s.now(mine()).free), (false, 1, 1));
         assert!(Slots::new(0, false).full(), "no slots, no runs");
+    }
+
+    #[test]
+    fn a_sandbox_that_starts_counts_until_it_is_there() {
+        let s = Slots::new(2, false);
+        assert!(s.fits(5120, 4096) && !s.fits(5119, 4096), "the reserve");
+        let one = s.take("run-a");
+        s.starts("run-a", 4096);
+        assert!(!s.fits(9215, 4096) && s.fits(9216, 4096));
+        s.started("run-a");
+        assert!(s.fits(5120, 4096));
+        // A run that ends while its sandbox starts takes nothing either.
+        s.starts("run-a", 4096);
+        drop(one);
+        assert!(s.fits(5120, 4096));
+        // Other nodes do not wait for a node with no memory left.
+        s.set_memory_short(true);
+        let mine = s.now(Capacity {
+            slots: 2,
+            ..Default::default()
+        });
+        assert_eq!((mine.free, mine.memory_short), (0, true));
     }
 }

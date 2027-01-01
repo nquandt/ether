@@ -40,6 +40,7 @@ struct FakeState {
     destroys: u32,
     keepalives: u32,
     out_of_memory: bool,
+    memory: Option<u64>,
 }
 
 /// See the module documentation.
@@ -96,6 +97,11 @@ impl FakeGroup {
         self.idle = Some(idle);
         self.caps.needs_keepalive = true;
         self
+    }
+
+    /// The memory of the computer, in MiB: all sandboxes share it.
+    pub fn set_memory(&self, mib: u64) {
+        self.state.lock().expect("lock").memory = Some(mib);
     }
 
     /// Each sandbox that stops from now on ran out of memory.
@@ -205,6 +211,13 @@ impl conformance::Faults for FakeGroup {
 impl SandboxGroup for FakeGroup {
     async fn out_of_memory(&self, _sb: &SandboxRef) -> bool {
         self.state.lock().expect("lock").out_of_memory
+    }
+
+    /// What the test set, without the sandboxes that are there.
+    async fn free_memory(&self) -> Option<u64> {
+        let st = self.state.lock().expect("lock");
+        let used: u64 = st.boxes.values().map(|b| b.size.memory_mib).sum();
+        st.memory.map(|m| m.saturating_sub(used))
     }
 
     async fn probe(&self) -> Result<Capabilities, GroupError> {

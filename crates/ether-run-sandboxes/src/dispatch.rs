@@ -30,9 +30,9 @@ pub const OFFLINE_AFTER_MS: u64 = 30_000;
 pub const HOLD_MS: u64 = 5_000;
 
 /// The free slots of a node with `running` runs: none while it lacks its
-/// sandbox image.
+/// sandbox image, or while a run waits for memory there.
 pub fn free(cap: &Capacity, running: usize) -> u32 {
-    if cap.image_missing {
+    if cap.image_missing || cap.memory_short {
         return 0;
     }
     cap.slots.saturating_sub(running as u32)
@@ -124,6 +124,9 @@ pub fn reason(all: &[(String, Capacity)], needs: &Needs, company: bool) -> Optio
         return Some("Waiting for the sandbox image. Ether gets it now".to_string());
     }
     if fit.iter().all(|c| c.free == 0) {
+        if fit.iter().any(|c| c.memory_short) {
+            return Some("Waiting for free memory. Other sandboxes use it".to_string());
+        }
         return Some(match fit.len() {
             _ if company => "Waiting for a free sandbox".to_string(),
             1 => "Waiting for a free slot (1 node, busy)".to_string(),
@@ -196,6 +199,7 @@ mod tests {
             idle: 0,
             suspended: 0,
             image_missing: false,
+            memory_short: false,
             at,
         }
     }
@@ -332,6 +336,12 @@ mod tests {
         assert_eq!(
             reason(std::slice::from_ref(&a), &none, false).as_deref(),
             Some("Waiting for a free slot (1 node, busy)")
+        );
+        let mut c = a.clone();
+        c.1.memory_short = true;
+        assert_eq!(
+            reason(&[c, b.clone()], &none, false).as_deref(),
+            Some("Waiting for free memory. Other sandboxes use it")
         );
         // A company: no nodes in the words.
         assert_eq!(

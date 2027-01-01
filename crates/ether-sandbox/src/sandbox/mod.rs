@@ -325,6 +325,11 @@ pub trait SandboxGroup: Send + Sync {
     async fn out_of_memory(&self, _sb: &SandboxRef) -> bool {
         false
     }
+    /// The memory that a new sandbox can get now, in MiB. None: the group
+    /// has no such limit, or does not say it.
+    async fn free_memory(&self) -> Option<u64> {
+        None
+    }
     /// Suspend where the backend can (`Capabilities::suspend`).
     async fn stop(&self, _sb: &SandboxRef) -> Result<(), GroupError> {
         Err(GroupError::Unsupported("stop"))
@@ -506,6 +511,16 @@ impl SandboxGroup for LocalGroup {
         }
     }
 
+    async fn free_memory(&self) -> Option<u64> {
+        // The backends share one computer: the first that says it is right.
+        for (_, g) in &self.backends {
+            if let Some(m) = g.free_memory().await {
+                return Some(m);
+            }
+        }
+        None
+    }
+
     async fn stop(&self, sb: &SandboxRef) -> Result<(), GroupError> {
         let g = self.backend(sb.kind)?;
         let services = async {
@@ -586,6 +601,10 @@ pub struct Capacity {
     /// (never from an older node).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub image_missing: bool,
+    /// A run waits for memory here, so the node takes no other one (never
+    /// from an older node).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory_short: bool,
     /// When the node wrote it (ms since 1970). A record older than 30 s
     /// counts as offline.
     #[serde(default)]

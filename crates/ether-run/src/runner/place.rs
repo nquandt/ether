@@ -23,6 +23,14 @@ pub(super) fn park_due(since: tokio::time::Instant, window: Duration, asked: boo
     asked || since.elapsed() >= window
 }
 
+/// What a run takes of this node.
+pub(super) enum Takes {
+    /// The sandbox that it has already.
+    Adopts(ether_run_sandboxes::remote::Adopt),
+    /// Memory for a new one, in MiB. 0: one that is there, or not known.
+    Memory(u64),
+}
+
 impl Runner {
     /// Places runs on this node while it has free slots. At a stop, each run
     /// hands over: it saves its session and frees its lease, so another node
@@ -69,6 +77,7 @@ impl Runner {
             return Ok(());
         }
         let full = || self.app.sandboxes.slots.full();
+        let mut short = false;
         for space in self.spaces().await? {
             // A full node still reads the runs if it leads the space (the
             // queued reasons) or has an idle run to park for a queued one.
@@ -118,7 +127,8 @@ impl Runner {
                 // group, and the sandbox has its slot already.
                 let adopt = self.adoptable(&r).await;
                 if let Some(a) = adopt {
-                    self.take(jobs, stop, &space, r, now, Some(a)).await;
+                    self.take(jobs, stop, &space, r, now, Takes::Adopts(a))
+                        .await;
                     continue;
                 }
                 // The claim rule (see `ether_run_sandboxes::dispatch`). A node whose
@@ -157,14 +167,67 @@ impl Runner {
                     }
                     continue;
                 }
-                self.take(jobs, stop, &space, r, now, None).await;
+                let Some(mib) = self.memory_for(&space, &r).await else {
+                    // The run that has waited longest on a question parks,
+                    // and its sandbox goes.
+                    self.idle_runs.park_oldest();
+                    short = true;
+                    continue;
+                };
+                self.take(jobs, stop, &space, r, now, Takes::Memory(mib))
+                    .await;
             }
         }
+        self.app.sandboxes.slots.set_memory_short(short);
         Ok(())
     }
 
+    /// The memory that run `r` takes from this computer, in MiB, or none if
+    /// it is not there. The idle sandboxes go for it, the oldest first. With
+    /// no other sandbox of Ether here a run always starts: a wrong number
+    /// must not stop all work.
+    async fn memory_for(&self, space: &str, r: &Run) -> Option<u64> {
+        let Some(group) = &self.group else {
+            return Some(0);
+        };
+        let Some(mut free) = group.free_memory().await else {
+            return Some(0);
+        };
+        let s = &self.app.sandboxes;
+        let person = match &r.acts_as {
+            ActsAs::Owner { person } => Some(person.as_str()),
+            _ => None,
+        };
+        if s.keeper.has_one_for(space, &r.thread, person) {
+            return Some(0);
+        }
+        let d = self.app.deployment().await.ok().flatten();
+        let (limits, team) = d
+            .map(|d| (d.sandbox_limits, d.team_space))
+            .unwrap_or_default();
+        let project = match &r.project {
+            Some(p) => self.app.spaces.get::<Project>(&team, p).await.ok()?,
+            None => None,
+        };
+        let own = project.map(|p| p.sandbox).unwrap_or_default();
+        let mib = own.size(r.more_room.as_ref(), &limits).memory_mib;
+        loop {
+            if s.slots.fits(free, mib) || (s.slots.running() == 0 && s.keeper.count() == (0, 0)) {
+                return Some(mib);
+            }
+            if !s
+                .keeper
+                .give_oldest(&self.app, "a run needs its memory")
+                .await
+            {
+                return None;
+            }
+            free = group.free_memory().await?;
+        }
+    }
+
     /// Takes run `r` at the next epoch and runs it: in a new sandbox, or in
-    /// the sandbox `adopt` that is there.
+    /// one that is there.
     pub(super) async fn take(
         self: &Arc<Self>,
         jobs: &mut tokio::task::JoinSet<()>,
@@ -172,7 +235,7 @@ impl Runner {
         space: &str,
         r: Run,
         now: u64,
-        adopt: Option<ether_run_sandboxes::remote::Adopt>,
+        takes: Takes,
     ) {
         // A node that stops frees its runs for the others. The list that `r`
         // comes from can show that already: taken again here, the run would
@@ -191,6 +254,13 @@ impl Runner {
         };
         let epoch = epoch.as_u64().unwrap_or(0);
         let slot = self.app.sandboxes.slots.take(&r.id);
+        let adopt = match takes {
+            Takes::Adopts(a) => Some(a),
+            Takes::Memory(mib) => {
+                self.app.sandboxes.slots.starts(&r.id, mib);
+                None
+            }
+        };
         let me = self.clone();
         let space = space.to_string();
         let stop = stop.clone();
