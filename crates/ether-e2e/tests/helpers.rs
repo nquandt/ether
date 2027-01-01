@@ -223,7 +223,7 @@ async fn a_helper_reads_the_change_of_its_parent_and_reports() {
         )
         .await;
     assert!(st.is_client_error(), "{st} {r}");
-    assert!(r.to_string().contains("helps another one"), "{r}");
+    assert!(r.to_string().contains("works for another agent"), "{r}");
     // The node refuses the second level, whatever the tools say.
     let run = h["run"]["id"].as_str().unwrap();
     let app = w.node.app();
