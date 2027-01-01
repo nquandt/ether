@@ -535,7 +535,7 @@ body {
 .o .network-row-action {
   flex: 0 0 auto;
 }
-.o .network-project {
+.o .network-row-copy .network-project {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
