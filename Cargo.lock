@@ -2017,6 +2017,7 @@ dependencies = [
  "ether-data",
  "ether-sandbox",
  "ether-usage",
+ "idna",
  "tokio",
 ]
 

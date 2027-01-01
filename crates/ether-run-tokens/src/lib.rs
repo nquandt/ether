@@ -102,6 +102,8 @@ struct Entry {
     services: Option<(String, String)>,
     /// The egress connections of the run so far.
     egress_seq: u64,
+    /// Distinct public-host refusals retained for this run.
+    refused_public_hosts: HashSet<String>,
     /// The thinking blocks that the model's service refused (`old_thinking` of `ether-model-gateway`).
     refused: Refused,
     /// What the calls of the run wait for now.
@@ -171,7 +173,14 @@ static WRITERS: LazyLock<Mutex<HashMap<String, JoinHandle<()>>>> = LazyLock::new
 
 /// Opens a run token with the default limits and no audit (tests, tools).
 pub fn open(token: &str, route: Route) {
-    insert(token, route, GatewayLimits::default(), 0, None);
+    insert(
+        token,
+        route,
+        GatewayLimits::default(),
+        0,
+        HashSet::new(),
+        None,
+    );
 }
 
 /// The run of a token, for its audit records.
@@ -186,6 +195,18 @@ pub struct RunAudit {
 /// Opens the run token of a run: its limits, and an audit record of each
 /// call, written in the run's space (kind `gwcall`, parent the run).
 pub fn open_run(token: &str, route: Route, limits: GatewayLimits, audit: RunAudit) {
+    open_run_with_refused_public_hosts(token, route, limits, audit, Vec::new());
+}
+
+/// Opens a token while carrying the refused-host cap across earlier tokens
+/// of the same run.
+pub fn open_run_with_refused_public_hosts(
+    token: &str,
+    route: Route,
+    limits: GatewayLimits,
+    audit: RunAudit,
+    refused_public_hosts: Vec<String>,
+) {
     let (tx, mut rx) = mpsc::unbounded_channel::<Record>();
     let RunAudit {
         core,
@@ -219,7 +240,11 @@ pub fn open_run(token: &str, route: Route, limits: GatewayLimits, audit: RunAudi
         }
     });
     WRITERS.lock().expect("lock").insert(token.into(), writer);
-    insert(token, route, limits, calls, Some((tx, run)));
+    let mut retained = HashSet::new();
+    for host in refused_public_hosts {
+        let _ = refused_public_host(&host, &mut retained);
+    }
+    insert(token, route, limits, calls, retained, Some((tx, run)));
     if let Some(e) = ROUTES.lock().expect("lock").get_mut(token) {
         e.space = Some(run_space);
     }
@@ -230,6 +255,7 @@ fn insert(
     route: Route,
     limits: GatewayLimits,
     calls: u64,
+    refused_public_hosts: HashSet<String>,
     audit: Option<(mpsc::UnboundedSender<Record>, String)>,
 ) {
     let (audit, run) = match audit {
@@ -251,6 +277,7 @@ fn insert(
             egress: None,
             services: None,
             egress_seq: 0,
+            refused_public_hosts,
             refused: Default::default(),
             wait: Default::default(),
             meter: Default::default(),
@@ -356,6 +383,19 @@ pub fn run_of(token: &str) -> Option<(String, String)> {
     Some((e.space.clone()?, e.run.clone()?))
 }
 
+fn refused_public_host(host: &str, hosts: &mut HashSet<String>) -> Option<String> {
+    let host = idna::domain_to_ascii(host.trim_end_matches('.')).ok()?;
+    if host.is_empty() || host.len() > 253 {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    if !hosts.contains(&host) && hosts.len() >= 20 {
+        return None;
+    }
+    hosts.insert(host.clone());
+    Some(host)
+}
+
 /// Writes the audit record of one egress connection of `sandbox`, in the
 /// run that its live run token belongs to. False if no live token has it.
 pub fn audit_egress(sandbox: &str, rec: ether_sandbox::sandbox::egress::EgressRecord) -> bool {
@@ -371,6 +411,16 @@ pub fn audit_egress(sandbox: &str, rec: ether_sandbox::sandbox::egress::EgressRe
     let (Some(tx), Some(run)) = (e.audit.clone(), e.run.clone()) else {
         return true;
     };
+    let mut rec = rec;
+    if rec.result == "refused: public host" {
+        if let Some(host) = refused_public_host(&rec.host, &mut e.refused_public_hosts) {
+            rec.host = host;
+        } else {
+            // Keep every node audit record. Invalid names and names beyond the
+            // thread's distinct-host bound are not actionable in the UI.
+            rec.result = "refused: not allowed".into();
+        }
+    }
     e.egress_seq += 1;
     let created = ether_data::util::now_ms();
     // The time in the id: a later token of the run counts from 1 again.
@@ -736,6 +786,31 @@ mod tests {
     }
 
     #[test]
+    fn public_host_refusals_are_normalized_bounded_and_deduplicated() {
+        let mut hosts = HashSet::new();
+        assert_eq!(
+            refused_public_host("BÜCHER.example.", &mut hosts).as_deref(),
+            Some("xn--bcher-kva.example")
+        );
+        assert_eq!(
+            refused_public_host("xn--bcher-kva.example", &mut hosts).as_deref(),
+            Some("xn--bcher-kva.example")
+        );
+        for i in 0..19 {
+            assert!(refused_public_host(&format!("h{i}.example.com"), &mut hosts).is_some());
+        }
+        assert_eq!(hosts.len(), 20);
+        assert!(refused_public_host("another.example.com", &mut hosts).is_none());
+        assert!(
+            refused_public_host(
+                &format!("{}.example.com", "a".repeat(250)),
+                &mut HashSet::new()
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn the_debug_text_has_no_secret() {
         let route = Route {
             kind: BackendKind::Openai,
@@ -839,6 +914,7 @@ mod tests {
                 max_request_bytes: 10,
             },
             0,
+            HashSet::new(),
             None,
         );
         assert_eq!(admit(token, Caller::Http).ok().unwrap().seq, 1);
@@ -870,6 +946,7 @@ mod tests {
             },
             GatewayLimits::default(),
             0,
+            HashSet::new(),
             None,
         );
         bind_conn(token, 11);
@@ -898,6 +975,7 @@ mod tests {
             },
             GatewayLimits::default(),
             0,
+            HashSet::new(),
             None,
         );
         let route = GitRoute {

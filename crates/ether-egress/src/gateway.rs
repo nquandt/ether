@@ -603,6 +603,12 @@ impl NodeEgress {
                 return crate::refuse(&call.host, StatusCode::SERVICE_UNAVAILABLE, &why);
             }
         };
+        if closed_on_page && matches!(private, Found::None) && kind.is_none() {
+            return crate::private::refused_public_host(
+                &call.host,
+                "public host is closed in Settings, Network access",
+            );
+        }
         let package = matches!(&private, Found::Feed(_))
             || matches!(
                 &kind,
@@ -679,15 +685,7 @@ impl NodeEgress {
             (_, Some(k)) => k,
             (Found::Closed, None) => return crate::closed(&call.host),
             (Found::None, None) => {
-                let why = if closed_on_page {
-                    format!(
-                        "{0} is not a ruled host; it is closed in Settings, Network access",
-                        call.host
-                    )
-                } else {
-                    "not a ruled host".into()
-                };
-                return refuse(StatusCode::FORBIDDEN, why);
+                return crate::private::refused_public_host(&call.host, "not a ruled host");
             }
         };
         let own: Vec<String> = git

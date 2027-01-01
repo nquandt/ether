@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link, useCanGoBack, useLocation, useNavigate, useParams, useRouter, useSearch } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, ThreadFile, ThreadView } from '../api/client';
 import { api, call, errorText } from '../api/client';
@@ -35,6 +36,7 @@ import { HelperFailed, HelperFoot, HelperList, HelperQuestion, ParentLink } from
 import { panelContent, PlanBar, ThreadPanel } from './ThreadPanel';
 import { pushedText } from '../lib/branch';
 import { failureText } from '../lib/failure';
+import { refusalPresentation, refusedHostRows } from '../lib/refusedHosts';
 import { hostName } from '../lib/host';
 import { isStarting } from '../lib/start';
 import { useTyping } from '../lib/typing';
@@ -50,6 +52,56 @@ export function ThreadPage() {
     <OpensFiles.Provider value={open.opens}>
       <OneThread key={`${space}/${id}`} space={space} id={id} open={open} />
     </OpensFiles.Provider>
+  );
+}
+
+function RefusedPublicHosts({ v }: { v: ThreadView }) {
+  const rows = v.refused_public_hosts ?? [];
+  const { shown, remaining } = refusedHostRows(rows);
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const query = useQueryClient();
+  if (!rows.length) return null;
+  const allow = async (row: (typeof rows)[number]) => {
+    setBusy(true);
+    setError(null);
+    try {
+      if (row.preset) {
+        await call(api.POST('/public-presets/{preset}', { params: { path: { preset: row.preset } }, body: { enabled: true } }));
+      } else {
+        await call(api.POST('/public-hosts', { body: { host: row.host } }));
+      }
+      setConfirm(null);
+      await query.invalidateQueries({ queryKey: ['thread', v.thread.space, v.thread.id] });
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="refused-host-block" aria-label="Public hosts refused by the node">
+      <p>{rows.length === 1 ? 'The node refused this public host:' : 'The node refused these public hosts:'}</p>
+      {shown.map((row) => {
+        const state = refusalPresentation(row);
+        return <div className="refused-host-row" key={row.host}>
+          <code className="refused-host-name">{row.host}</code>
+          {state === 'open' ? <span>Open. The next message in this thread can reach it.</span> : state === 'locked' ? null : state === 'allow' ? (
+            confirm === row.host ? (
+              <div className="refused-host-confirm">
+                <span>{row.preset ? `Sandboxes of all projects can read from ${row.host} and the other hosts of ${row.preset}. Allow?` : `Sandboxes of all projects can read from ${row.host}. Allow?`}</span>
+                <button className="f-btn pri" disabled={busy} onClick={() => void allow(row)}>{busy ? 'Allowing…' : 'Allow'}</button>
+                <button className="f-btn" disabled={busy} onClick={() => setConfirm(null)}>Cancel</button>
+              </div>
+            ) : <button className="f-btn" onClick={() => setConfirm(row.host)}>Allow</button>
+          ) : <span>An owner can allow this in Settings, Network access.</span>}
+        </div>;
+      })}
+      {remaining > 0 && <p>and {remaining} more. <Link to="/settings/$page" params={{ page: 'network-access' }}>Open Network access</Link>.</p>}
+      {rows.some((row) => row.locked && !row.open) && <p>The settings of this deployment set the public hosts.</p>}
+      {error && <p role="alert">Could not allow the host: {error}</p>}
+    </section>
   );
 }
 
@@ -760,6 +812,7 @@ function Conversation({
           {item(i)}
         </div>
       ))}
+      <RefusedPublicHosts v={v} />
       <LocalQuestionBox key={v.thread.local?.question?.id} v={v} />
       <HelperList space={v.thread.space} helpers={v.helpers ?? []} />
       {run && (

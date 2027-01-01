@@ -9,13 +9,15 @@ use axum::body::Body;
 use axum::http::{Method, Request, response::Parts};
 use ether_core::refusals::{is_refused, keep};
 use ether_data::model::DEPLOYMENT;
-use ether_data::types::{ActsAs, BackendKind, PrivateFeed, Project, PublicHostChange, Run};
+use ether_data::types::{
+    ActsAs, BackendKind, FeedAuth, PrivateFeed, Project, PublicHostChange, Run,
+};
 use ether_egress::testing::{FakeIdentity, PackagesWorld, private_packages_contract};
 use ether_egress::{PublicHostDecision, Reader, closed};
 use ether_feeds::testing::{BASIC, FEED, FILES, FakeAzure, FakeCompany, PUBLIC, TOKEN, tgz};
 use ether_feeds::{
     CAP_PRIVATE_FEEDS, CAP_PUBLIC_HOSTS, FORWARD, Found, PrivateFeeds, PublicFeedsConfig,
-    SandboxFeeds, routes,
+    SandboxFeeds, refused_public_host_statuses, routes,
 };
 use ether_git::ado_feeds::{PKGS, parse};
 use ether_http::{Runs, rule};
@@ -537,6 +539,46 @@ async fn a_private_feed_takes_priority_over_an_enabled_preset() {
             .unwrap(),
         Found::Feed(_)
     ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_host_statuses_hide_hosts_no_owner_can_allow() {
+    let w = World::with_package_setting("refused-host-eligibility", false, "none").await;
+    let feed = PrivateFeed {
+        id: "private-eligibility".into(),
+        name: "Private packages".into(),
+        host: "private.example.test".into(),
+        path: None,
+        auth: FeedAuth::None,
+        user: None,
+        ca: None,
+        everywhere: true,
+        projects: vec![],
+        created: 1,
+    };
+    w.core.spaces.put(DEPLOYMENT, &feed).await.unwrap();
+    let hosts = [
+        "github.com",
+        "private.example.test",
+        "packages.example.test",
+        "registry.npmjs.org",
+    ]
+    .map(str::to_string);
+    let statuses = refused_public_host_statuses(&w.feeds, &hosts)
+        .await
+        .unwrap();
+    assert_eq!(statuses.len(), hosts.len());
+    assert!(!statuses[0].eligible, "Git hosts cannot be added here");
+    assert!(
+        !statuses[1].eligible,
+        "private feeds cannot be opened publicly"
+    );
+    assert!(statuses[2].eligible, "a normal owner-added host is allowed");
+    assert!(
+        statuses[3].eligible,
+        "a preset can be enabled through its route"
+    );
+    assert_eq!(statuses[3].preset.as_deref(), Some("npm"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

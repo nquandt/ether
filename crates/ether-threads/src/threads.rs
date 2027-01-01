@@ -19,8 +19,76 @@ use ether_data::model::{Obj, Query};
 use ether_data::types::*;
 use ether_data::util::{new_id, now_ms};
 use ether_http::projects::{in_readable, readable_ids};
-use ether_http::threads::{ThreadView, place_of, thread_view};
+use ether_http::threads::{RefusedPublicHost, ThreadView, place_of};
 use ether_http::{Fail, Me, R, bad, writable};
+
+async fn thread_view(
+    app: &Threads,
+    p: &ether_data::types::Person,
+    space: &str,
+    id: &str,
+) -> Result<ThreadView, Fail> {
+    let mut view = ether_http::threads::thread_view(app, p, space, id).await?;
+    let Some(run) = &view.run else {
+        return Ok(view);
+    };
+    let failed_setup = run.start.as_ref().is_some_and(|start| {
+        start
+            .steps
+            .iter()
+            .any(|step| step.state == ether_data::start_steps::StartState::Failed)
+    });
+    let failed_command = if failed_setup {
+        false
+    } else {
+        app.spaces
+            .every::<Step>(space, Some(&run.id))
+            .await?
+            .iter()
+            .any(|step| step.kind == StepKind::Error && step.command.is_some())
+    };
+    if !failed_setup && !failed_command {
+        return Ok(view);
+    }
+    let records = app.spaces.every::<EgressCall>(space, Some(&run.id)).await?;
+    let mut hosts = Vec::new();
+    for record in records
+        .into_iter()
+        .filter(|record| record.result == "refused: public host")
+    {
+        if hosts.len() == 20 {
+            break;
+        }
+        if !hosts.contains(&record.host) {
+            hosts.push(record.host);
+        }
+    }
+    if hosts.is_empty() {
+        return Ok(view);
+    }
+    let statuses = match app.refused_hosts.status(&hosts).await {
+        Ok(statuses) => statuses,
+        Err(error) => {
+            ether_data::log::log_line(&format!(
+                "thread refused-host settings were not available: {error:?}"
+            ));
+            return Ok(view);
+        }
+    };
+    for (host, status) in hosts.into_iter().zip(statuses) {
+        if !status.eligible {
+            continue;
+        }
+        view.refused_public_hosts.push(RefusedPublicHost {
+            host,
+            open: status.open,
+            locked: status.locked,
+            can_allow: p.owner && !status.open && !status.locked && status.can_allow,
+            preset: status.preset,
+        });
+    }
+    Ok(view)
+}
 
 pub fn routes() -> OpenApiRouter<Arc<Threads>> {
     OpenApiRouter::new()

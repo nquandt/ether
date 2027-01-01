@@ -274,6 +274,12 @@ pub fn host_matches(pattern: &str, host: &str) -> bool {
     }
 }
 
+/// Internal response metadata: the node gateway refused a public host by
+/// its public-host rules. It is consumed by the local proxy and never sent to
+/// the sandbox.
+#[derive(Clone, Copy, Debug)]
+pub struct PublicHostRefused;
+
 /// One sandbox connection through the proxy, for the audit: the target, how
 /// it went (`pass`: a tunnel, not decrypted; `ruled`: TLS terminated and
 /// handed to the gateway; `http`: a plain HTTP request; `refused`) and the
@@ -522,6 +528,45 @@ async fn refuse(mut c: TcpStream, code: u16, reason: &str) {
 }
 
 /// `host:port` (with `[v6]:port`), with `default` as the port if none.
+fn public_host_candidate(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    if host.len() > 253
+        || !host.contains('.')
+        || host.parse::<std::net::IpAddr>().is_ok()
+        || ["localhost", "local", "internal"].iter().any(|suffix| {
+            host.eq_ignore_ascii_case(suffix)
+                || host.to_ascii_lowercase().ends_with(&format!(".{suffix}"))
+        })
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && label
+                .as_bytes()
+                .last()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn refused_route_result(host: &str, port: u16, scheme: Scheme) -> &'static str {
+    if matches!((scheme, port), (Scheme::Https, 443) | (Scheme::Http, 80))
+        && public_host_candidate(host)
+    {
+        "refused: public host"
+    } else {
+        "refused: not allowed"
+    }
+}
+
 fn split_authority(a: &str, default: u16) -> Option<(String, u16)> {
     let a = a.trim();
     if a.is_empty() {
@@ -650,7 +695,7 @@ async fn handle(
         }
         if !policy.allows(&host, port, Scheme::Https) {
             refuse(c, 403, "this route is not allowed").await;
-            rec.result = "refused: not allowed".into();
+            rec.result = refused_route_result(&host, port, Scheme::Https).into();
             return Some(rec);
         }
         let Ok(mut up) = TcpStream::connect((host.as_str(), port)).await else {
@@ -732,7 +777,7 @@ async fn handle(
             return Some(rec);
         }
         refuse(c, 403, "this route is not allowed").await;
-        rec.result = "refused: not allowed".into();
+        rec.result = refused_route_result(&host, port, Scheme::Http).into();
         return Some(rec);
     }
     let set = policy.headers_for(&host, port, Scheme::Http);
@@ -849,21 +894,31 @@ async fn plain(
         written: written.clone(),
     });
     let io = tokio::io::join(std::io::Cursor::new(buf).chain(r), w);
+    let seen_refusal = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = seen_refusal.clone();
     let svc = hyper::service::service_fn(move |req: axum::http::Request<hyper::body::Incoming>| {
-        let (hooks, call) = (hooks.clone(), call.clone());
+        let (hooks, call, seen) = (hooks.clone(), call.clone(), seen.clone());
         async move {
             let req = req.map(axum::body::Body::new);
-            Ok::<_, std::convert::Infallible>(hooks.serve(call, req).await)
+            let response = hooks.serve(call, req).await;
+            if response.extensions().get::<PublicHostRefused>().is_some() {
+                seen.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok::<_, std::convert::Infallible>(response)
         }
     });
     let res = hyper::server::conn::http1::Builder::new()
         .keep_alive(false)
         .serve_connection(hyper_util::rt::TokioIo::new(io), svc)
         .await;
-    let result = match res {
-        Ok(()) => "ok".into(),
-        Err(e) if e.is_shutdown() => "ok".into(),
-        Err(e) => format!("cut: {e}"),
+    let result = if seen_refusal.load(std::sync::atomic::Ordering::Relaxed) {
+        "refused: public host".into()
+    } else {
+        match res {
+            Ok(()) => "ok".into(),
+            Err(e) if e.is_shutdown() => "ok".into(),
+            Err(e) => format!("cut: {e}"),
+        }
     };
     (
         result,
@@ -958,14 +1013,17 @@ async fn intercept(
         }
     };
     let served = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let misdirected = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let svc = {
         let served = served.clone();
+        let refused = refused.clone();
         let misdirected = misdirected.clone();
         hyper::service::service_fn(move |req: axum::http::Request<hyper::body::Incoming>| {
             let hooks = hooks.clone();
             let call = call.clone();
             let served = served.clone();
+            let refused = refused.clone();
             let misdirected = misdirected.clone();
             async move {
                 if !host_is(&req, &call.host) {
@@ -978,7 +1036,11 @@ async fn intercept(
                 }
                 served.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let req = req.map(axum::body::Body::new);
-                Ok(hooks.serve(call, req).await)
+                let response = hooks.serve(call, req).await;
+                if response.extensions().get::<PublicHostRefused>().is_some() {
+                    refused.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(response)
             }
         })
     };
@@ -988,12 +1050,16 @@ async fn intercept(
     let (u, d) = counts();
     let n = served.load(std::sync::atomic::Ordering::Relaxed);
     let m = misdirected.load(std::sync::atomic::Ordering::Relaxed);
-    let mut result = match res {
-        Ok(()) => format!("ok: {n} requests"),
-        // Every answer was written and the client went away before the
-        // close (Git over OpenSSL or Schannel sends no close_notify).
-        Err(e) if e.is_shutdown() => format!("ok: {n} requests"),
-        Err(e) => format!("cut: {e} after {n} requests"),
+    let mut result = if refused.load(std::sync::atomic::Ordering::Relaxed) {
+        "refused: public host".into()
+    } else {
+        match res {
+            Ok(()) => format!("ok: {n} requests"),
+            // Every answer was written and the client went away before the
+            // close (Git over OpenSSL or Schannel sends no close_notify).
+            Err(e) if e.is_shutdown() => format!("ok: {n} requests"),
+            Err(e) => format!("cut: {e} after {n} requests"),
+        }
     };
     if m > 0 {
         result = format!("{result}; refused {m}: Host is not the SNI");
@@ -1144,6 +1210,49 @@ mod tests {
         };
         assert!(open.allows("example.invalid", 80, Scheme::Http));
         assert!(!EgressPolicy::deny_all().allows("127.0.0.1", 80, Scheme::Http));
+    }
+
+    #[test]
+    fn only_dns_names_are_marked_as_public_host_route_refusals() {
+        assert_eq!(
+            refused_route_result("packages.example.com", 443, Scheme::Https),
+            "refused: public host"
+        );
+        assert_eq!(
+            refused_route_result("packages.example.com", 80, Scheme::Http),
+            "refused: public host"
+        );
+        assert_eq!(
+            refused_route_result("example.com", 22, Scheme::Https),
+            "refused: not allowed",
+            "allowing a host cannot help an SSH refusal"
+        );
+        assert_eq!(
+            refused_route_result("example.com", 80, Scheme::Https),
+            "refused: not allowed",
+            "CONNECT only names a public-host refusal on 443"
+        );
+        assert_eq!(
+            refused_route_result("example.com", 443, Scheme::Http),
+            "refused: not allowed",
+            "plain HTTP only names a public-host refusal on 80"
+        );
+        assert_eq!(
+            refused_route_result("localhost", 443, Scheme::Https),
+            "refused: not allowed"
+        );
+        assert_eq!(
+            refused_route_result("node.local", 443, Scheme::Https),
+            "refused: not allowed"
+        );
+        assert_eq!(
+            refused_route_result("10.0.0.1", 443, Scheme::Https),
+            "refused: not allowed"
+        );
+        assert_eq!(
+            refused_route_result("bad..example.com", 443, Scheme::Https),
+            "refused: not allowed"
+        );
     }
 
     #[test]

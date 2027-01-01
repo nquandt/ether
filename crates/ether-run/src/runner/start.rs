@@ -211,18 +211,15 @@ impl Job {
             }
         };
         // First, as on ACA the first rule that matches wins.
-        let mut ruled = self
-            .r
-            .app
-            .private_feeds
-            .hosts(self.run.project.as_deref())
-            .await
-            .map_err(|e| format!("the private feeds: {e}"))?;
-        for h in ether_egress::settings::ruled::ruled_hosts(cfg) {
-            if !ruled.contains(&h) {
-                ruled.push(h);
-            }
-        }
+        let ruled = super::egress_hosts(
+            self.r
+                .app
+                .private_feeds
+                .hosts(self.run.project.as_deref())
+                .await
+                .map_err(|e| format!("the private feeds: {e}"))?,
+            cfg,
+        );
         Ok(Some(ether_run_sandboxes::remote::SandboxEgress {
             ruled,
             bypass: cfg.bypass.clone(),

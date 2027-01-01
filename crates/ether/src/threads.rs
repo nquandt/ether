@@ -1,15 +1,44 @@
 //! What `ether-threads` needs from the local sessions.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use ether_api::local::Order;
 use ether_data::types::LocalSession;
 use ether_http::Fail;
 use ether_local_sessions::LocalSessions;
-use ether_threads::Terminal;
+use ether_threads::{RefusedHostStatus, RefusedHostStatusProvider, Terminal};
 
 /// The [`ether_threads::Terminals`] of a node.
 pub struct Terminals(pub Arc<LocalSessions>);
+
+/// The refused-host settings lookup for a thread, composed with the feed feature.
+pub struct RefusedHosts(pub Arc<ether_feeds::PrivateFeeds>);
+
+impl RefusedHostStatusProvider for RefusedHosts {
+    fn status<'a>(
+        &'a self,
+        hosts: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RefusedHostStatus>, Fail>> + Send + 'a>> {
+        Box::pin(async move {
+            ether_feeds::refused_public_host_statuses(&self.0, hosts)
+                .await
+                .map(|statuses| {
+                    statuses
+                        .into_iter()
+                        .map(|status| RefusedHostStatus {
+                            locked: status.locked,
+                            open: status.open,
+                            eligible: status.eligible,
+                            can_allow: status.eligible && !status.open && !status.locked,
+                            preset: status.preset,
+                        })
+                        .collect()
+                })
+        })
+    }
+}
 
 struct One<'a>(ether_local_sessions::Terminal<'a>);
 

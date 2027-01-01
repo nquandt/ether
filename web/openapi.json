@@ -13073,6 +13073,35 @@
           }
         }
       },
+      "RefusedPublicHost": {
+        "type": "object",
+        "required": [
+          "host",
+          "open",
+          "locked",
+          "can_allow"
+        ],
+        "properties": {
+          "can_allow": {
+            "type": "boolean"
+          },
+          "host": {
+            "type": "string"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "preset": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "RemovalPlan": {
         "type": "object",
         "description": "What a removal does, for the dialog before it. Only counts: the names of\na person's accounts are their own.",
@@ -14670,6 +14699,13 @@
                 "type": "null"
               }
             ]
+          },
+          "refused_public_hosts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefusedPublicHost"
+            },
+            "description": "Public hosts refused by the node when this run failed."
           },
           "run": {
             "oneOf": [

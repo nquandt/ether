@@ -28,7 +28,8 @@ mod wire;
 pub use ado::AdoFeeds;
 pub use api::{
     DeploymentFeed, FeedCheck, FeedCheckResult, NewPrivateFeed, NewPublicHost, PrivateFeedPatch,
-    PublicHostSettings, PublicPresetSetting, SetPublicPreset, routes,
+    PublicHostSettings, PublicPresetSetting, RefusedPublicHostStatus, SetPublicPreset,
+    public_host_add_check, refused_public_host_statuses, routes,
 };
 pub use private::{Found, Open, PrivateFeeds, PublicFeedsConfig};
 pub use sandbox::SandboxFeeds;

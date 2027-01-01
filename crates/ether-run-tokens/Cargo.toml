@@ -12,6 +12,7 @@ ether-core = { path = "../ether-core" }
 ether-data = { path = "../ether-data" }
 ether-sandbox = { path = "../ether-sandbox" }
 ether-usage = { path = "../ether-usage" }
+idna = "1.1"
 tokio = { workspace = true, features = ["rt", "sync"] }
 
 [lints]

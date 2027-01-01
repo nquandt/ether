@@ -148,9 +148,43 @@ pub fn closed(host: &str) -> Response {
     )
 }
 
+/// A public-host refusal marker for the node proxy audit. The marker is never
+/// serialized to the sandbox.
+pub fn refused_public_host(host: &str, why: &str) -> Response {
+    let mut response = refuse(host, StatusCode::FORBIDDEN, why);
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.len() <= 253
+        && !host.starts_with("*.")
+        && ether_git::hosts::check_feed_host(&host).is_ok()
+    {
+        response
+            .extensions_mut()
+            .insert(ether_sandbox::sandbox::egress::PublicHostRefused);
+    }
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_route_valid_public_hosts_get_the_internal_marker() {
+        let valid = refused_public_host("Packages.Example.com.", "closed");
+        assert!(
+            valid
+                .extensions()
+                .get::<ether_sandbox::sandbox::egress::PublicHostRefused>()
+                .is_some()
+        );
+        let invalid = refused_public_host("bad..example.com", "closed");
+        assert!(
+            invalid
+                .extensions()
+                .get::<ether_sandbox::sandbox::egress::PublicHostRefused>()
+                .is_none()
+        );
+    }
 
     #[test]
     fn a_refusal_is_text_that_the_clients_print() {

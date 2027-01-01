@@ -16,6 +16,8 @@ mod search;
 pub mod testing;
 mod threads;
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -46,11 +48,31 @@ pub trait Terminal: Send + Sync {
     fn send(&self, order: Order);
 }
 
+/// The information a thread needs to display a refused host safely.
+#[derive(Clone, Debug)]
+pub struct RefusedHostStatus {
+    pub locked: bool,
+    pub open: bool,
+    /// At least one of the existing settings routes can allow this host.
+    pub eligible: bool,
+    pub can_allow: bool,
+    pub preset: Option<String>,
+}
+
+/// Settings lookup kept in the application composition layer, not a feature dependency.
+pub trait RefusedHostStatusProvider: Send + Sync {
+    fn status<'a>(
+        &'a self,
+        hosts: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RefusedHostStatus>, Fail>> + Send + 'a>>;
+}
+
 /// The state of the routes.
 pub struct Threads {
     core: Arc<Core>,
     gate: Arc<Gate>,
     terminals: Arc<dyn Terminals>,
+    refused_hosts: Arc<dyn RefusedHostStatusProvider>,
     wake_runs: Arc<Notify>,
     wake_outbox: Arc<Notify>,
 }
@@ -64,6 +86,7 @@ impl Threads {
         core: Arc<Core>,
         gate: Arc<Gate>,
         terminals: Arc<dyn Terminals>,
+        refused_hosts: Arc<dyn RefusedHostStatusProvider>,
         wake_runs: Arc<Notify>,
         wake_outbox: Arc<Notify>,
     ) -> Arc<Threads> {
@@ -71,6 +94,7 @@ impl Threads {
             core,
             gate,
             terminals,
+            refused_hosts,
             wake_runs,
             wake_outbox,
         })

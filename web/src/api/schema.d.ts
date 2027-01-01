@@ -5031,6 +5031,13 @@ export interface components {
              */
             since: number;
         };
+        RefusedPublicHost: {
+            can_allow: boolean;
+            host: string;
+            locked: boolean;
+            open: boolean;
+            preset?: string | null;
+        };
         /**
          * @description What a removal does, for the dialog before it. Only counts: the names of
          *     a person's accounts are their own.
@@ -5622,6 +5629,8 @@ export interface components {
             messages: components["schemas"]["Message"][];
             parent?: components["schemas"]["ParentThread"] | null;
             project?: components["schemas"]["Project"] | null;
+            /** @description Public hosts refused by the node when this run failed. */
+            refused_public_hosts?: components["schemas"]["RefusedPublicHost"][];
             run?: components["schemas"]["Run"] | null;
             steps: components["schemas"]["Step"][];
             thread: components["schemas"]["Thread"];

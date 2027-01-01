@@ -900,6 +900,23 @@ body {
   font-weight: 600;
   background: var(--code);
 }
+.o .refused-host-block {
+  margin: 8px 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.o .refused-host-block > p { margin: 0 0 8px; }
+.o .refused-host-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 5px 0; }
+.o .refused-host-name { overflow-wrap: anywhere; color: var(--foreground); }
+.o .refused-host-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.o .refused-host-confirm > span { overflow-wrap: anywhere; }
+@media (max-width: 420px) {
+  .o .refused-host-confirm { align-items: flex-start; }
+}
+
 .o .sys-msg {
   color: var(--muted-foreground);
   font-size: 14px;

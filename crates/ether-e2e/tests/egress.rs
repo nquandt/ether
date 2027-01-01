@@ -36,6 +36,7 @@ use ether_data::parts::GatewayLimits;
 use ether_data::parts::GitLimits;
 use ether_data::types::{
     BackendKind, EgressCall, FeedAuth, GitCall, GitHost, PrivateFeed, PublicHost, PublicPreset,
+    Step,
 };
 use ether_egress::AdoIdentity;
 use ether_egress::settings::github::PublicGithub;
@@ -817,6 +818,414 @@ fn owner_host_gateway(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let owner = ether_testkit::person(&node.app().core, "Ana", true).await;
+    let api = format!("http://{}/api/v1", node.http());
+    let http = reqwest::Client::new();
+    let backend = http.post(format!("{api}/backends"))
+        .header("cookie", &owner.cookie)
+        .json(&serde_json::json!({"name":"Echo","kind":"echo","models":["echo"],"default_model":"echo"}))
+        .send().await.unwrap();
+    assert_eq!(backend.status(), StatusCode::OK);
+    let created = http
+        .post(format!("{api}/threads"))
+        .header("cookie", &owner.cookie)
+        .json(&serde_json::json!({"text":"Install package"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: serde_json::Value = created.json().await.unwrap();
+    let run = created["run"]["id"].as_str().unwrap();
+    let space = created["thread"]["space"].as_str().unwrap();
+    let thread = created["thread"]["id"].as_str().unwrap();
+    let path = format!("/s/{space}/threads/{thread}");
+    let (token, sandbox, host) = (
+        "egress-refusal-proxy-token",
+        "sb-egress-refusal-proxy",
+        "refused.example.com",
+    );
+    node.app()
+        .spaces
+        .put(
+            "deployment",
+            &PublicHost {
+                id: format!("ph_{}", &ether_data::util::sha256_hex(host)[..24]),
+                host: host.into(),
+                active: false,
+                added_by: owner.id.clone(),
+                added_by_name: "Ana".into(),
+                created: T0,
+            },
+        )
+        .await
+        .unwrap();
+    let policy_cfg = EgressConfig::local();
+    let make_egress_policy = |ruled| ether_run_sandboxes::remote::SandboxEgress {
+        ruled,
+        bypass: policy_cfg.bypass.clone(),
+        github: policy_cfg.github.to_string(),
+        key: Secret::new("fingerprint-key"),
+        trust: ether_run_sandboxes::remote::Trust::Pem("test certificate".into()),
+        rewrite_to: None,
+    };
+    let before_hosts = node.app().private_feeds.hosts(None).await.unwrap();
+    assert!(!before_hosts.iter().any(|rule| rule == host));
+    let before_policy =
+        make_egress_policy(ether_run::runner::egress_hosts(before_hosts, &policy_cfg));
+    assert!(!before_policy.ruled.iter().any(|rule| rule == host));
+    let before_fingerprint = ether_run::runner::egress_policy_fingerprint(&before_policy);
+    run_tokens::open_run(
+        token,
+        GwRoute {
+            kind: BackendKind::Echo,
+            upstream: String::new(),
+            secret: None,
+            provider: None,
+            backend: "be-test".into(),
+            person: None,
+            azure: None,
+            recall: None,
+        },
+        GatewayLimits::default(),
+        RunAudit {
+            core: node.app().core.clone(),
+            space: space.into(),
+            run: run.into(),
+            calls: 0,
+        },
+    );
+    let key = egress_gw::new_key();
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
+    let gateway = ether::egress::gateway(node.app(), "dep-1", EgressConfig::local());
+    let proxy = EgressProxy::new();
+    assert!(proxy.set_hooks(gateway));
+    let policy = EgressPolicy::deny_all().with_ruled(vec![host.into()], vec![], Secret::new(key));
+    let addr = proxy
+        .open(sandbox, policy, [127, 0, 0, 1].into())
+        .await
+        .unwrap();
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(format!("http://{addr}")).unwrap())
+        .build()
+        .unwrap();
+    let refused = client
+        .get(format!("http://{host}/package.tgz"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let unruled = client
+        .get("http://unruled.example.com/package.tgz")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unruled.status(), StatusCode::FORBIDDEN);
+
+    for i in 0..20 {
+        run_tokens::audit_egress(
+            sandbox,
+            EgressRecord {
+                sandbox: sandbox.into(),
+                host: format!("extra-{i}.example.com"),
+                port: 443,
+                mode: "ruled",
+                result: "refused: public host".into(),
+                bytes_up: 0,
+                bytes_down: 0,
+            },
+        );
+    }
+    run_tokens::audit_egress(
+        sandbox,
+        EgressRecord {
+            sandbox: sandbox.into(),
+            host: "bad..example.com".into(),
+            port: 443,
+            mode: "ruled",
+            result: "refused: public host".into(),
+            bytes_up: 0,
+            bytes_down: 0,
+        },
+    );
+    node.app()
+        .core
+        .spaces
+        .put(
+            space,
+            &Step {
+                id: format!("{run}-failed-command"),
+                run: run.into(),
+                seq: 1,
+                kind: ether_data::types::StepKind::Error,
+                title: "Command failed".into(),
+                detail: None,
+                command: Some("curl command-only.example.invalid".into()),
+                node: "node-1".into(),
+                created: 1,
+            },
+        )
+        .await
+        .unwrap();
+    let view = http
+        .get(format!("{api}{path}"))
+        .header("cookie", &owner.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(view.status(), StatusCode::OK);
+    let view: serde_json::Value = view.json().await.unwrap();
+    let rows = view["refused_public_hosts"].as_array().unwrap();
+    assert_eq!(rows.len(), 20);
+    assert!(
+        rows.iter()
+            .any(|row| row["host"] == host && row["can_allow"] == true)
+    );
+    assert!(
+        rows.iter()
+            .any(|row| { row["host"] == "unruled.example.com" && row["can_allow"] == true }),
+        "an unruled public host refused by the real proxy is actionable"
+    );
+    assert!(
+        !view["refused_public_hosts"]
+            .to_string()
+            .contains("command-only.example.invalid")
+    );
+    assert!(
+        !view["refused_public_hosts"]
+            .to_string()
+            .contains("extra-19.example.com"),
+        "the 21st distinct refusal is audited but not offered"
+    );
+
+    let allowed = http
+        .post(format!("{api}/public-hosts"))
+        .header("cookie", &owner.cookie)
+        .json(&serde_json::json!({"host": host}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(allowed.status(), StatusCode::OK);
+    assert!(matches!(
+        node.app().private_feeds.public_host(host).await.unwrap(),
+        PublicHostDecision::Open(_)
+    ));
+    let after_hosts = node.app().private_feeds.hosts(None).await.unwrap();
+    assert!(after_hosts.iter().any(|h| h == host));
+    let next_policy = make_egress_policy(ether_run::runner::egress_hosts(after_hosts, &policy_cfg));
+    assert!(next_policy.ruled.iter().any(|rule| rule == host));
+    let next_fingerprint = ether_run::runner::egress_policy_fingerprint(&next_policy);
+    assert_ne!(before_fingerprint, next_fingerprint);
+    let view = http
+        .get(format!("{api}{path}"))
+        .header("cookie", &owner.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    let row = view["refused_public_hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["host"] == host)
+        .unwrap();
+    assert_eq!(row["open"], true);
+    assert_eq!(row["can_allow"], false);
+    run_tokens::finish(token).await;
+    let audit = node
+        .app()
+        .spaces
+        .every::<EgressCall>(space, Some(run))
+        .await
+        .unwrap();
+    assert!(audit.iter().any(|record| {
+        record.host == "extra-19.example.com" && record.result == "refused: not allowed"
+    }));
+    assert!(audit.iter().any(|record| {
+        record.host == "bad..example.com" && record.result == "refused: not allowed"
+    }));
+
+    // The next message starts a new run in the same thread; its sandbox reads
+    // the now-live public-host settings when it builds its egress fingerprint.
+    node.app()
+        .core
+        .spaces
+        .patch::<ether_data::types::Run>(space, run, serde_json::json!({"state": "done"}))
+        .await
+        .unwrap();
+    let next = http
+        .post(format!("{api}{path}/messages"))
+        .header("cookie", &owner.cookie)
+        .json(&serde_json::json!({"text": "Try again"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(next.status(), StatusCode::OK);
+    let next: serde_json::Value = next.json().await.unwrap();
+    assert_eq!(next["thread"]["id"], thread);
+    assert_ne!(next["run"]["id"], run);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_records_unruled_public_hosts_by_scheme_and_port() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let owner = ether_testkit::person(&node.app().core, "Ana", true).await;
+    let api = format!("http://{}/api/v1", node.http());
+    let http = reqwest::Client::new();
+    let backend = http
+        .post(format!("{api}/backends"))
+        .header("cookie", &owner.cookie)
+        .json(&serde_json::json!({
+            "name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(backend.status(), StatusCode::OK);
+    let created = http
+        .post(format!("{api}/threads"))
+        .header("cookie", &owner.cookie)
+        .json(&serde_json::json!({"text": "Install package"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: serde_json::Value = created.json().await.unwrap();
+    let run = created["run"]["id"].as_str().unwrap();
+    let space = created["thread"]["space"].as_str().unwrap();
+    let thread = created["thread"]["id"].as_str().unwrap();
+    let (token, sandbox) = ("egress-unruled-host-token", "sb-egress-unruled-host");
+    run_tokens::open_run(
+        token,
+        GwRoute {
+            kind: BackendKind::Echo,
+            upstream: String::new(),
+            secret: None,
+            provider: None,
+            backend: "be-test".into(),
+            person: None,
+            azure: None,
+            recall: None,
+        },
+        GatewayLimits::default(),
+        RunAudit {
+            core: node.app().core.clone(),
+            space: space.into(),
+            run: run.into(),
+            calls: 0,
+        },
+    );
+    let key = egress_gw::new_key();
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
+    let gateway = ether::egress::gateway(node.app(), "dep-1", EgressConfig::local());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let proxy = EgressProxy::new();
+    assert!(proxy.set_hooks(Arc::new(Tap { inner: gateway, tx })));
+    let addr = proxy
+        .open(sandbox, EgressPolicy::deny_all(), [127, 0, 0, 1].into())
+        .await
+        .unwrap();
+
+    let (status, conn) = connect(addr, "unruled.example.com:443").await;
+    assert!(status.contains(" 403 "), "{status}");
+    drop(conn);
+    let connect_record = next_rec(&mut rx, |record| {
+        record.host == "unruled.example.com" && record.port == 443
+    })
+    .await;
+    assert_eq!(connect_record.mode, "pass");
+    assert_eq!(connect_record.result, "refused: public host");
+
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(format!("http://{addr}")).unwrap())
+        .build()
+        .unwrap();
+    let refused = client
+        .get("http://plain-no-rule.example.net/package.tgz")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let plain_record = next_rec(&mut rx, |record| {
+        record.host == "plain-no-rule.example.net" && record.port == 80
+    })
+    .await;
+    assert_eq!(plain_record.mode, "http");
+
+    let (status, conn) = connect(addr, "example.com:22").await;
+    assert!(status.contains(" 403 "), "{status}");
+    drop(conn);
+    let port_22_record = next_rec(&mut rx, |record| {
+        record.host == "example.com" && record.port == 22
+    })
+    .await;
+    assert_eq!(port_22_record.result, "refused: not allowed");
+
+    node.app()
+        .core
+        .spaces
+        .put(
+            space,
+            &Step {
+                id: format!("{run}-failed-command"),
+                run: run.into(),
+                seq: 1,
+                kind: ether_data::types::StepKind::Error,
+                title: "Command failed".into(),
+                detail: None,
+                command: Some("install".into()),
+                node: "node-1".into(),
+                created: 1,
+            },
+        )
+        .await
+        .unwrap();
+    run_tokens::finish(token).await;
+    let audit = node
+        .app()
+        .spaces
+        .every::<EgressCall>(space, Some(run))
+        .await
+        .unwrap();
+    assert!(audit.iter().any(|record| {
+        record.host == "unruled.example.com"
+            && record.port == 443
+            && record.result == "refused: public host"
+    }));
+    assert!(audit.iter().any(|record| {
+        record.host == "plain-no-rule.example.net"
+            && record.port == 80
+            && record.result == "refused: public host"
+    }));
+    assert!(audit.iter().any(|record| {
+        record.host == "example.com" && record.port == 22 && record.result == "refused: not allowed"
+    }));
+    let view = http
+        .get(format!("{api}/s/{space}/threads/{thread}"))
+        .header("cookie", &owner.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(view.status(), StatusCode::OK);
+    let view: serde_json::Value = view.json().await.unwrap();
+    let rows = view["refused_public_hosts"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| { row["host"] == "unruled.example.com" && row["can_allow"] == true })
+    );
+    assert!(
+        rows.iter()
+            .any(|row| { row["host"] == "plain-no-rule.example.net" && row["can_allow"] == true })
+    );
+    assert!(!rows.iter().any(|row| row["host"] == "example.com"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn preset_registry_keeps_its_bearer_but_owner_added_host_does_not() {
     let tmp = TempDir::new().unwrap();
     let node = start_with_policy(&tmp, GitHosts::default(), Some("none")).await;
@@ -1046,6 +1455,78 @@ async fn a_private_feed_outside_its_path_falls_back_to_public_preset() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_private_feed_still_serves_when_its_public_host_is_closed() {
+    let company = FakeCompany::start().await;
+    let tmp = TempDir::new().unwrap();
+    let node = start_with_options(&tmp, GitHosts::default(), Some("none"), company.resolve()).await;
+    let feed = PrivateFeed {
+        id: "private-feed-closed-public-host".into(),
+        name: "Private company packages".into(),
+        host: FEED.into(),
+        path: None,
+        auth: FeedAuth::Bearer,
+        user: None,
+        ca: Some(company.ca.clone()),
+        everywhere: true,
+        projects: vec![],
+        created: T0,
+    };
+    node.app()
+        .set_secret(&feed.id, ether_feeds::testing::TOKEN)
+        .await
+        .unwrap();
+    node.app().spaces.put("deployment", &feed).await.unwrap();
+    let closed = PublicHost {
+        id: format!("ph_{}", &ether_data::util::sha256_hex(FEED)[..24]),
+        host: FEED.into(),
+        active: false,
+        added_by: "owner".into(),
+        added_by_name: "Owner".into(),
+        created: T0,
+    };
+    node.app().spaces.put("deployment", &closed).await.unwrap();
+    assert!(matches!(
+        node.app().private_feeds.public_host(FEED).await.unwrap(),
+        PublicHostDecision::Closed
+    ));
+
+    let (token, run, sandbox) = (
+        "egress-closed-private-feed-token",
+        "run-closed-private-feed",
+        "sb-closed-private-feed",
+    );
+    let none = Upstream {
+        base: "http://127.0.0.1:9".into(),
+        root: tmp.path().into(),
+        calls: Calls::default(),
+    };
+    open_run(&node, token, run, &none);
+    let key = egress_gw::new_key();
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
+    let gateway = ether::egress::gateway(node.app(), "dep-1", EgressConfig::local());
+    let response = gateway
+        .serve_ruled(
+            RuledCall {
+                sandbox: sandbox.into(),
+                key: Some(Secret::new(key)),
+                host: FEED.into(),
+                plain: false,
+            },
+            Request::builder()
+                .method("GET")
+                .uri("/npm/@acme/ui")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(company.take().iter().any(|(request, auth)| request
+        == &format!("GET {FEED} /npm/@acme/ui")
+        && auth.contains(ether_feeds::testing::TOKEN)));
+    run_tokens::finish(token).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_closed_page_host_is_not_public_for_a_private_feed_redirect() {
     let company = FakeCompany::start().await;
     let mut resolve = company.resolve();
@@ -1238,7 +1719,10 @@ async fn public_host_goes_through_the_gateway_and_closes_and_filters_dns() {
         .await
         .unwrap();
     let closed_text = String::from_utf8_lossy(&closed_text);
-    assert!(closed_text.contains("not a ruled host"), "{closed_text}");
+    assert!(
+        closed_text.contains("public host is closed"),
+        "{closed_text}"
+    );
     assert!(
         closed_text.contains("closed in Settings, Network access"),
         "{closed_text}"
