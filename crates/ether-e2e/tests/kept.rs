@@ -254,6 +254,15 @@ async fn suspended(node: &Node, n: usize) {
 }
 
 fn world(max: u32, shared: bool) -> (World, mpsc::UnboundedReceiver<SandboxSpec>) {
+    world_that(max, shared, true)
+}
+
+/// As [`world`], with a group that can suspend or not.
+fn world_that(
+    max: u32,
+    shared: bool,
+    suspend: bool,
+) -> (World, mpsc::UnboundedReceiver<SandboxSpec>) {
     let kind = SandboxKind::Host;
     let caps = Capabilities {
         kinds: vec![kind],
@@ -261,7 +270,7 @@ fn world(max: u32, shared: bool) -> (World, mpsc::UnboundedReceiver<SandboxSpec>
         max_sandboxes: max,
         shared,
         needs_keepalive: false,
-        suspend: true,
+        suspend,
         snapshot: false,
         exec: true,
         set_egress: true,
@@ -642,6 +651,32 @@ async fn with_no_suspended_window_a_sandbox_ends_with_the_warm_one() {
     clock.pass(15 * MIN);
     gone(&w, &a, &spec.name, &p.thread).await;
     assert!(!w.group.called(&format!("stop {}", spec.name)));
+    a.stop().await;
+}
+
+/// Microsandbox: a paused sandbox keeps its memory, so none is suspended.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_that_cannot_suspend_deletes_an_idle_sandbox() {
+    let (w, mut creates) = world_that(4, true, false);
+    let a = w.start_with("node-a", Roles::BOTH, |c| c.slots = 1).await;
+    let clock = Clock::on(&a);
+    let (p, old, _ws, k) = first_turn(&a, &mut creates, "run-full").await;
+    assert_eq!(k.until, k.warm_until, "only the warm window");
+
+    // A run needs the slot: the idle one is gone before the new one starts.
+    let p2 = other_thread(&a, &p, "run-next").await;
+    let spec = next_create(&mut creates).await;
+    assert!(!w.group.fake.names().contains(&old.name));
+    assert_eq!(records(&a, &p.thread).await.len(), 0);
+
+    // With no run, it goes at the end of the warm window.
+    let (_ws2, _) = whole_turn(&a, &spec, &p2.run, S3).await;
+    idle(&a, &p2).await;
+    clock.pass(15 * MIN);
+    gone(&w, &a, &spec.name, &p2.thread).await;
+    for s in [&old, &spec] {
+        assert!(!w.group.called(&format!("stop {}", s.name)));
+    }
     a.stop().await;
 }
 

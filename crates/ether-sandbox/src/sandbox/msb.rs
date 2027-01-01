@@ -9,7 +9,13 @@
 //! Checked by hand with msb 0.8.7 on Windows: labels on `run` and
 //! `ls --label`, `inspect --format json` (labels, cpus, memory, status), and
 //! the egress rule (the allowed host port answered; another host port and a
-//! public address did not). Not checked: `pause` and `resume`.
+//! public address did not).
+//!
+//! **No suspend:** `msb pause` stops the processes, but the sandbox keeps all
+//! its memory (measured on Windows). A few paused ones fill a computer, and
+//! then the sandbox of a run stops. So an idle sandbox is deleted here, and
+//! its thread goes on from the checkpoint. A snapshot that is saved before the
+//! sandbox is deleted can take this place later (issue #363).
 //!
 //! **Limits of processes and open files:** msb 0.8.7 takes `--rlimit` and does
 //! not apply it. The memory of the VM limits the processes, and
@@ -256,7 +262,7 @@ impl SandboxGroup for MsbGroup {
             max_sandboxes: self.slots,
             shared: false,
             needs_keepalive: false,
-            suspend: true,
+            suspend: false,
             snapshot: false,
             exec: true,
             set_egress: true,
@@ -358,14 +364,6 @@ impl SandboxGroup for MsbGroup {
         self.read(&sb.name).await
     }
 
-    async fn stop(&self, sb: &SandboxRef) -> Result<(), GroupError> {
-        self.msb(&["pause", &sb.name]).await.map(|_| ())
-    }
-
-    async fn resume(&self, sb: &SandboxRef) -> Result<(), GroupError> {
-        self.msb(&["resume", &sb.name]).await.map(|_| ())
-    }
-
     async fn exec(&self, sb: &SandboxRef, argv: &[&str]) -> Result<ExecOutput, GroupError> {
         let mut args = vec!["exec", sb.name.as_str(), "--"];
         args.extend(argv);
@@ -417,6 +415,18 @@ mod tests {
             "{EGRESS_ENV}=http://host.microsandbox.internal:47001"
         )));
         assert!(s.ends_with("ghcr.io/x/y:1 -- sleep 9"), "{s}");
+    }
+
+    #[tokio::test]
+    async fn an_idle_sandbox_is_never_paused() {
+        let g = MsbGroup::new(None, Vec::new(), EgressProxy::new(), 1);
+        let sb = SandboxRef {
+            name: "x".into(),
+            kind: SandboxKind::Microsandbox,
+        };
+        for r in [g.stop(&sb).await, g.resume(&sb).await] {
+            assert!(matches!(r, Err(GroupError::Unsupported(_))), "{r:?}");
+        }
     }
 
     #[test]
