@@ -50,14 +50,16 @@ test("no egress layer: nothing changes", () => {
 test("the CA goes into a bundle with the system roots, and the tools use the proxy", () => {
   const d = mkdtempSync(join(tmpdir(), "eg-"));
   const roots = join(d, "roots.pem");
-  writeFileSync(roots, PEM);
+  // A bad root of the image is left out of the store of Java.
+  const bad = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+  writeFileSync(roots, bad + PEM);
   const env = egressEnv(
     { ETHER_EGRESS_CA: Buffer.from(PEM).toString("base64"), ETHER_EGRESS_PROXY: "http://127.0.0.1:9", JAVA_TOOL_OPTIONS: "-Xmx64m" },
     d,
     [join(d, "missing.pem"), roots],
   );
   for (const k of BUNDLE_VARS) assert.equal(env[k], join(d, "egress-bundle.pem"), k);
-  assert.equal(readFileSync(join(d, "egress-bundle.pem"), "utf8"), `${PEM}${PEM}`);
+  assert.equal(readFileSync(join(d, "egress-bundle.pem"), "utf8"), `${bad}${PEM}${PEM}`);
   assert.equal(readFileSync(env.NODE_EXTRA_CA_CERTS, "utf8"), PEM);
   assert.equal(env.NODE_USE_SYSTEM_CA, "1");
   assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:9");
@@ -66,7 +68,7 @@ test("the CA goes into a bundle with the system roots, and the tools use the pro
   assert.match(env.JAVA_TOOL_OPTIONS, /-Dhttp\.proxyPort=9/);
   assert.match(env.JAVA_TOOL_OPTIONS, /-Dhttps\.proxyHost=127\.0\.0\.1/);
   assert.match(env.JAVA_TOOL_OPTIONS, /-Dhttps\.proxyPort=9/);
-  assert.match(env.JAVA_TOOL_OPTIONS, /-Dhttp\.nonProxyHosts=127\.0\.0\.1\|localhost\|\*\.localhost\|\*\.ether\.test\|::1/);
+  assert.match(env.JAVA_TOOL_OPTIONS, /-Dhttp\.nonProxyHosts=127\.0\.0\.1\|localhost\|\*\.localhost\|\*\.ether\.test\|\[::1\]/);
   assert.match(env.JAVA_TOOL_OPTIONS, /-Daether\.connector\.http\.useSystemProperties=true/);
   assert.match(env.JAVA_TOOL_OPTIONS, /^-Xmx64m /);
   assert.match(env.JAVA_TOOL_OPTIONS, /-Djavax\.net\.ssl\.trustStoreType=JKS/);

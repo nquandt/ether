@@ -44,7 +44,8 @@ export const BUNDLE_VARS = [
 ];
 
 const LOOPBACK = "127.0.0.1,localhost,.localhost,.ether.test,::1";
-const JAVA_NON_PROXY_HOSTS = "127.0.0.1|localhost|*.localhost|*.ether.test|::1";
+// Java compares the host as it is in the URL, so IPv6 has its brackets.
+const JAVA_NON_PROXY_HOSTS = "127.0.0.1|localhost|*.localhost|*.ether.test|[::1]";
 const JKS_MAGIC = 0xfeedfeed;
 // The store holds public certificates only; this password is for JKS integrity.
 const JKS_PASSWORD = "changeit";
@@ -84,7 +85,7 @@ export function egressEnv(
   const bundle = join(state, "egress-bundle.pem");
   writeFileSync(bundle, `${roots}${roots.endsWith("\n") || !roots ? "" : "\n"}${ca}`);
   const trustStore = join(state, "egress-truststore.jks");
-  writeFileSync(trustStore, jksTrustStore(`${roots}${roots.endsWith("\n") || !roots ? "" : "\n"}${ca}`));
+  writeFileSync(trustStore, jksTrustStore(roots, ca));
   for (const k of BUNDLE_VARS) out[k] = bundle;
   out.NODE_EXTRA_CA_CERTS = caFile;
   out.NODE_USE_SYSTEM_CA = "1";
@@ -122,18 +123,21 @@ export function egressEnv(
 }
 
 /** Write JKS v2 trusted-certificate entries and its SHA-1 integrity digest. */
-function jksTrustStore(pem: string): Buffer {
-  const certificates = pem.match(/-----BEGIN CERTIFICATE-----[^]*?-----END CERTIFICATE-----/g) ?? [];
-  if (!certificates.length) throw new Error("the egress CA bundle has no PEM certificates");
+function jksTrustStore(roots: string, ca: string): Buffer {
+  const pems = (s: string) => s.match(/-----BEGIN CERTIFICATE-----[^]*?-----END CERTIFICATE-----/g) ?? [];
+  const own = pems(ca);
+  const certificates = [...own, ...pems(roots)];
 
   const entries: Buffer[] = [];
   const seen = new Set<string>();
-  for (const certificate of certificates) {
+  for (const [i, certificate] of certificates.entries()) {
     let der: Buffer;
     try {
       der = Buffer.from(new X509Certificate(certificate).raw);
     } catch {
-      throw new Error("the egress CA bundle contains an invalid PEM certificate");
+      // One bad root of the image must not stop the sandbox.
+      if (i >= own.length) continue;
+      throw new Error("ETHER_EGRESS_CA is not a PEM certificate");
     }
     const fingerprint = createHash("sha256").update(der).digest("hex");
     if (seen.has(fingerprint)) continue;
@@ -179,8 +183,9 @@ function javaUtf(value: string): Buffer {
   return Buffer.concat([length, encoded]);
 }
 
+/** The JVM takes quotes in the variable, but no escapes. */
 function javaProperty(key: string, value: string): string {
-  return `-D${key}="${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+  return `-D${key}="${value}"`;
 }
 
 /**
