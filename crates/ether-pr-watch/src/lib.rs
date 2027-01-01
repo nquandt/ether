@@ -2,7 +2,7 @@
 //! and shows their state, checks and reviews. A failed check or a new comment
 //! starts a run that fixes it ([`PrWatch::tick`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use ether_core::Core;
@@ -115,7 +115,7 @@ impl PrWatch {
     }
 
     /// Resolves old Review items from the PR state already saved with their
-    /// run. New items have a marker, so the scan runs once per space here and
+    /// thread or run. New items have a marker, so the scan runs once per space here and
     /// only once per item across restarts.
     async fn backfill_review_items(&self, space: &str) -> Result<(), String> {
         if !self.backfilled.lock().unwrap().insert(space.to_string()) {
@@ -127,53 +127,32 @@ impl PrWatch {
                 .every::<InboxItem>(space, None)
                 .await
                 .map_err(|e| e.to_string())?;
-            let mut runs = HashMap::<String, Option<Run>>::new();
-            let mut threads = HashMap::<String, Option<Thread>>::new();
             for item in items
                 .into_iter()
                 .filter(|i| i.kind == InboxKind::Review && i.resolved_by_pr.is_none())
             {
+                let its = |pr: &&PrRef| review_pr_inbox_id(space, &pr.url) == item.id;
+                // The thread first: after a follow-up, the run that opened
+                // the PR keeps the state from before it. The thread has only
+                // the newest PR of a repository, so the run has the others.
                 let mut pr = None;
-                if let Some(run_id) = &item.run {
-                    if !runs.contains_key(run_id) {
-                        let run = self
-                            .spaces
-                            .get::<Run>(space, run_id)
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        runs.insert(run_id.clone(), run);
-                    }
-                    pr = runs
-                        .get(run_id)
-                        .and_then(|run| run.as_ref())
-                        .and_then(|run| {
-                            run.repos
-                                .iter()
-                                .filter_map(|r| r.pr.as_ref())
-                                .find(|pr| review_pr_inbox_id(space, &pr.url) == item.id)
-                                .cloned()
-                        });
+                if let Some(id) = &item.thread {
+                    let t = self.spaces.get::<Thread>(space, id).await;
+                    let t = t.map_err(|e| e.to_string())?;
+                    pr = t.and_then(|t| t.prs.iter().find(its).cloned());
                 }
                 if pr.is_none()
-                    && let Some(thread_id) = &item.thread
+                    && let Some(id) = &item.run
                 {
-                    if !threads.contains_key(thread_id) {
-                        let thread = self
-                            .spaces
-                            .get::<Thread>(space, thread_id)
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        threads.insert(thread_id.clone(), thread);
-                    }
-                    pr = threads
-                        .get(thread_id)
-                        .and_then(|t| t.as_ref())
-                        .and_then(|t| {
-                            t.prs
-                                .iter()
-                                .find(|pr| review_pr_inbox_id(space, &pr.url) == item.id)
-                                .cloned()
-                        });
+                    let run = self.spaces.get::<Run>(space, id).await;
+                    let run = run.map_err(|e| e.to_string())?;
+                    pr = run.and_then(|r| {
+                        r.repos
+                            .iter()
+                            .filter_map(|r| r.pr.as_ref())
+                            .find(its)
+                            .cloned()
+                    });
                 }
                 let Some(pr) = pr else { continue };
                 let terminal = matches!(pr.state.as_str(), "merged" | "closed");

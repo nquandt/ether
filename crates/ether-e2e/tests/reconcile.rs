@@ -485,6 +485,39 @@ async fn a_person_resolved_review_item_stays_resolved_while_the_pr_is_open() {
 }
 
 #[tokio::test]
+async fn an_old_item_closes_also_when_a_later_run_saw_the_merge() {
+    let mut w = World::start().await;
+    let first = w.run().await;
+    let mut pr = first.repos[0].pr.clone().unwrap();
+    let item = w.review_item(&pr).await;
+    let old = json!({"resolved_by_pr": null});
+    w.node
+        .app()
+        .spaces
+        .patch::<InboxItem>(&w.space, &item.id, old)
+        .await
+        .unwrap();
+    // The follow-up is the run of the thread now: the first one still says
+    // that the PR is open.
+    let next = w.follow_up().await;
+    assert_ne!(next.id, first.id);
+    pr.state = "merged".into();
+    pr.branch_deleted = true;
+    let mut done = one_repo(GitHost::Github, "team/app", json!({"pr": pr.clone()}));
+    done["state"] = json!("done");
+    w.patch("run", &next.id, done).await;
+    w.patch("thread", &w.thread, json!({"prs": {"set": [pr]}}))
+        .await;
+
+    // No need to ask the Git host: it says "open" here.
+    w.check().await;
+    let item = w.inbox_item(&item).await;
+    assert_eq!(item.resolved_by_pr, Some(true));
+    assert!(item.resolved.is_some());
+    w.node.stop().await;
+}
+
+#[tokio::test]
 async fn a_legacy_finished_pr_item_is_backfilled_without_reading_the_pr_again() {
     let w = World::start().await;
     let pr = w.run().await.repos[0].pr.clone().unwrap();
