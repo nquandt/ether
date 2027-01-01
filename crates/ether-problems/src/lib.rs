@@ -387,6 +387,7 @@ fn item_of(p: &Problem, rec: &OpenProblem, person: &str, id: &str) -> InboxItem 
         }),
         asker: None,
         pushed: None,
+        resolved_by_pr: None,
     }
 }
 

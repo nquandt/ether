@@ -32,6 +32,11 @@ pub fn key_id(prefix: &str, parts: &[&str]) -> String {
     format!("{prefix}_k{}", &sha256_hex(&parts.join("\u{1f}"))[..20])
 }
 
+/// The stable Inbox item ID for reviewing one pull request in one space.
+pub fn review_pr_inbox_id(space: &str, url: &str) -> String {
+    key_id("ib", &[space, "review", url])
+}
+
 pub fn sha256_hex(s: &str) -> String {
     let d = Sha256::digest(s.as_bytes());
     d.iter().map(|x| format!("{x:02x}")).collect()
@@ -279,6 +284,26 @@ mod tests {
         assert!(is_seed("seed-run-1"));
         assert!(!is_seed("run_0123"));
         assert!(!is_seed("th_sseed-1"));
+    }
+
+    #[test]
+    fn review_inbox_id_is_scoped_to_space_and_pull_request_url() {
+        let id = review_pr_inbox_id("default", "https://example.test/o/r/pull/42");
+        assert_eq!(
+            id,
+            key_id(
+                "ib",
+                &["default", "review", "https://example.test/o/r/pull/42"]
+            )
+        );
+        assert_ne!(
+            id,
+            review_pr_inbox_id("personal", "https://example.test/o/r/pull/42")
+        );
+        assert_ne!(
+            id,
+            review_pr_inbox_id("default", "https://example.test/o/r/pull/43")
+        );
     }
 
     #[test]

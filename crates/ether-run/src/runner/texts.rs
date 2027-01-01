@@ -155,6 +155,7 @@ pub(super) fn budget_item(a: &Agent, run: &Run, month: &str) -> InboxItem {
         about: None,
         asker: None,
         pushed: None,
+        resolved_by_pr: None,
         id: key_id(
             "ib",
             &[&a.id, "budget", "80", month, &a.budget_cents.to_string()],

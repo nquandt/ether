@@ -2,13 +2,14 @@
 //! and shows their state, checks and reviews. A failed check or a new comment
 //! starts a run that fixes it ([`PrWatch::tick`]).
 
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use ether_core::Core;
 use ether_core::spaces::Res;
 use ether_data::model::{DEPLOYMENT, Query};
 use ether_data::types::*;
-use ether_data::util::{is_seed, key_id, now_ms};
+use ether_data::util::{is_seed, key_id, now_ms, review_pr_inbox_id};
 use ether_git::hosts::Host;
 use ether_identity::Credentials;
 use ether_runs::{spaces_of, start_fix};
@@ -22,6 +23,10 @@ pub struct PrWatch {
     core: Arc<Core>,
     /// Who acts on a Git host, and with which credential.
     credentials: Arc<Credentials>,
+    /// Spaces whose Review items have been checked in this process. Each
+    /// item carries a durable marker, so after a restart the scan skips items
+    /// that were already handled.
+    backfilled: Mutex<HashSet<String>>,
 }
 
 impl std::ops::Deref for PrWatch {
@@ -33,7 +38,11 @@ impl std::ops::Deref for PrWatch {
 
 impl PrWatch {
     pub fn new(core: Arc<Core>, credentials: Arc<Credentials>) -> Arc<PrWatch> {
-        Arc::new(PrWatch { core, credentials })
+        Arc::new(PrWatch {
+            core,
+            credentials,
+            backfilled: Mutex::new(HashSet::new()),
+        })
     }
 
     /// The PR loop: on the leader of a space, watch the PRs of finished
@@ -45,6 +54,9 @@ impl PrWatch {
         for space in spaces_of(app).await? {
             if !app.spaces.leads(&space) {
                 continue;
+            }
+            if let Err(e) = self.backfill_review_items(&space).await {
+                eprintln!("PR loop Inbox backfill: {e}");
             }
             let threads = app
                 .spaces
@@ -98,7 +110,124 @@ impl PrWatch {
         else {
             return Ok(());
         };
+        self.backfill_review_items(space).await?;
         self.watch_prs(space, &t, &run).await
+    }
+
+    /// Resolves old Review items from the PR state already saved with their
+    /// run. New items have a marker, so the scan runs once per space here and
+    /// only once per item across restarts.
+    async fn backfill_review_items(&self, space: &str) -> Result<(), String> {
+        if !self.backfilled.lock().unwrap().insert(space.to_string()) {
+            return Ok(());
+        }
+        let result = async {
+            let items = self
+                .spaces
+                .every::<InboxItem>(space, None)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut runs = HashMap::<String, Option<Run>>::new();
+            let mut threads = HashMap::<String, Option<Thread>>::new();
+            for item in items
+                .into_iter()
+                .filter(|i| i.kind == InboxKind::Review && i.resolved_by_pr.is_none())
+            {
+                let mut pr = None;
+                if let Some(run_id) = &item.run {
+                    if !runs.contains_key(run_id) {
+                        let run = self
+                            .spaces
+                            .get::<Run>(space, run_id)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        runs.insert(run_id.clone(), run);
+                    }
+                    pr = runs
+                        .get(run_id)
+                        .and_then(|run| run.as_ref())
+                        .and_then(|run| {
+                            run.repos
+                                .iter()
+                                .filter_map(|r| r.pr.as_ref())
+                                .find(|pr| review_pr_inbox_id(space, &pr.url) == item.id)
+                                .cloned()
+                        });
+                }
+                if pr.is_none()
+                    && let Some(thread_id) = &item.thread
+                {
+                    if !threads.contains_key(thread_id) {
+                        let thread = self
+                            .spaces
+                            .get::<Thread>(space, thread_id)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        threads.insert(thread_id.clone(), thread);
+                    }
+                    pr = threads
+                        .get(thread_id)
+                        .and_then(|t| t.as_ref())
+                        .and_then(|t| {
+                            t.prs
+                                .iter()
+                                .find(|pr| review_pr_inbox_id(space, &pr.url) == item.id)
+                                .cloned()
+                        });
+                }
+                let Some(pr) = pr else { continue };
+                let terminal = matches!(pr.state.as_str(), "merged" | "closed");
+                let resolved_by_pr = terminal && item.resolved.is_none();
+                let mut patch = json!({"resolved_by_pr": resolved_by_pr});
+                if resolved_by_pr {
+                    patch["resolved"] = json!(now_ms());
+                }
+                self.spaces
+                    .patch::<InboxItem>(space, &item.id, patch)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        .await;
+        if result.is_err() {
+            self.backfilled.lock().unwrap().remove(space);
+        }
+        result
+    }
+
+    /// Keeps the Review item in step with this PR, without overriding a
+    /// resolution a person made while the PR was open.
+    async fn sync_review_item(&self, space: &str, pr: &PrRef) -> Result<(), String> {
+        let id = review_pr_inbox_id(space, &pr.url);
+        let Some(item) = self
+            .spaces
+            .get::<InboxItem>(space, &id)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(());
+        };
+        let terminal = matches!(pr.state.as_str(), "merged" | "closed");
+        let mut patch = serde_json::Map::new();
+        if terminal && item.resolved.is_none() {
+            patch.insert("resolved".into(), json!(now_ms()));
+            patch.insert("resolved_by_pr".into(), json!(true));
+        } else if !terminal && item.resolved_by_pr == Some(true) {
+            if item.resolved.is_some() {
+                patch.insert("resolved".into(), Value::Null);
+            }
+            patch.insert("resolved_by_pr".into(), json!(false));
+        } else if item.resolved_by_pr.is_none() {
+            patch.insert("resolved_by_pr".into(), json!(false));
+        }
+        if !patch.is_empty() {
+            self.spaces
+                .patch::<InboxItem>(space, &id, Value::Object(patch))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// Reads the PR of each repository of `run`, and starts one fix run for
@@ -286,6 +415,7 @@ impl PrWatch {
                 .or_else(|| ether_data::util::ms_of_iso(at))
                 .or_else(|| Some(now_ms()));
         }
+        self.sync_review_item(space, &next).await?;
         let fresh = judged.fresh;
         next.review_comments = judged.count;
         next.outside_comments = judged.outside;

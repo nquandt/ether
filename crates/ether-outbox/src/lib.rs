@@ -36,7 +36,7 @@ use ether_data::types::{
     ActsAs, Checks, GitHost, InboxItem, InboxKind, ItemState, PrRef, RunRepo, StepKind, one_pr,
     one_repo, upgrade,
 };
-use ether_data::util::key_id;
+use ether_data::util::{key_id, review_pr_inbox_id};
 use ether_git::hosts::Host;
 use ether_identity::Credentials;
 use tokio::sync::Notify;
@@ -815,7 +815,7 @@ async fn opened<I: SpaceIo>(
         let prs: Vec<PrRef> = stored("thread", thread, "prs")?;
         effects.extend(links(io, p, &prs, &pr, now).await?);
         let item = InboxItem {
-            id: key_id("ib", &[io.space(), "review", &url]),
+            id: review_pr_inbox_id(io.space(), &url),
             space: io.space().into(),
             kind: InboxKind::Review,
             project: p.project.clone(),
@@ -840,6 +840,7 @@ async fn opened<I: SpaceIo>(
             about: None,
             asker: None,
             pushed: None,
+            resolved_by_pr: Some(false),
         };
         cmds.push(ensure(&item));
     }
@@ -1007,6 +1008,7 @@ pub async fn fail<I: SpaceIo>(io: &I, e: &Effect, err: &str, now: u64) -> Result
         about: None,
         asker: None,
         pushed: None,
+        resolved_by_pr: None,
     };
     io.write(Cmd::Batch {
         cmds: vec![

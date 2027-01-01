@@ -194,6 +194,7 @@ async fn a_quick_chat_closes_24_h_after_its_last_message() {
             about: None,
             asker: None,
             pushed: None,
+            resolved_by_pr: None,
         })
     }));
     spaces

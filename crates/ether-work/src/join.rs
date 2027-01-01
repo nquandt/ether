@@ -42,6 +42,7 @@ pub fn join_item(id: String, space: &str, project: &str, now: u64) -> InboxItem 
         about: None,
         asker: None,
         pushed: None,
+        resolved_by_pr: None,
     }
 }
 
