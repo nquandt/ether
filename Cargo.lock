@@ -1601,6 +1601,7 @@ dependencies = [
  "ether-release",
  "ether-sandbox",
  "ether-supervisor",
+ "ether-testkit",
  "ether-trust",
  "futures-util",
  "getrandom 0.3.4",

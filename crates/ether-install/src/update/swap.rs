@@ -95,6 +95,15 @@ fn read_json<T: for<'a> Deserialize<'a>>(p: &Path) -> io::Result<Option<T>> {
 /// Puts the staged version in place and writes the marker. On an error the
 /// program folder is as it was.
 pub fn apply(program: &Path, staged: &Path, exe: &str, from: &str, to: &str) -> io::Result<()> {
+    match std::fs::symlink_metadata(program.join(MARKER)) {
+        Ok(_) => {
+            return Err(io::Error::other(
+                "an update is already in flight (pending-update.json)",
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
     let cur = program.join(exe);
     let old = program.join(with_suffix(exe, "old"));
     let web = program.join("web");
@@ -272,6 +281,29 @@ mod tests {
         (tmp, program, staged)
     }
 
+    fn snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        fn visit(
+            root: &Path,
+            dir: &Path,
+            files: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>,
+        ) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(root, &path, files);
+                } else {
+                    files.insert(
+                        path.strip_prefix(root).unwrap().into(),
+                        std::fs::read(path).unwrap(),
+                    );
+                }
+            }
+        }
+        let mut files = std::collections::BTreeMap::new();
+        visit(root, root, &mut files);
+        files
+    }
+
     #[test]
     fn suffixes_keep_the_exe_extension() {
         assert_eq!(with_suffix("ether.exe", "old"), "ether.old.exe");
@@ -352,6 +384,73 @@ mod tests {
         // Someone put version 1 back by hand.
         assert_eq!(on_start(&program, "1.0.0", EXE).unwrap(), Start::Go);
         assert!(!program.join(MARKER).exists());
+    }
+
+    #[test]
+    fn applying_while_an_update_is_in_flight_preserves_every_file() {
+        let (_t, program, staged) = setup();
+        apply(&program, &staged, EXE, "1.0.0", "2.0.0").unwrap();
+        let before = snapshot(&program);
+
+        let error = apply(&program, &staged, EXE, "2.0.0", "3.0.0").unwrap_err();
+
+        assert!(error.to_string().contains("update is already in flight"));
+        assert_eq!(snapshot(&program), before);
+        assert_eq!(read(&program.join("ether.old.exe")), "v1");
+        assert_eq!(read(&program.join(EXE)), "v2");
+    }
+
+    #[test]
+    fn a_finished_update_allows_the_next_update() {
+        let (_t, program, staged) = setup();
+        apply(&program, &staged, EXE, "1.0.0", "2.0.0").unwrap();
+        assert_eq!(on_start(&program, "2.0.0", EXE).unwrap(), Start::Go);
+        on_healthy(&program, "2.0.0", EXE).unwrap();
+
+        let next = program.join("staged/3.0.0");
+        std::fs::create_dir_all(next.join("web/dist")).unwrap();
+        std::fs::write(next.join(EXE), "v3").unwrap();
+        std::fs::write(next.join("web/dist/index.html"), "web3").unwrap();
+        apply(&program, &next, EXE, "2.0.0", "3.0.0").unwrap();
+        assert_eq!(read(&program.join("ether.old.exe")), "v2");
+    }
+
+    #[test]
+    fn a_rolled_back_update_allows_the_next_update() {
+        let (_t, program, staged) = setup();
+        apply(&program, &staged, EXE, "1.0.0", "2.0.0").unwrap();
+        on_start(&program, "2.0.0", EXE).unwrap();
+        on_start(&program, "2.0.0", EXE).unwrap();
+        assert!(matches!(
+            on_start(&program, "2.0.0", EXE).unwrap(),
+            Start::RolledBack(_)
+        ));
+
+        let next = program.join("staged/3.0.0");
+        std::fs::create_dir_all(next.join("web/dist")).unwrap();
+        std::fs::write(next.join(EXE), "v3").unwrap();
+        std::fs::write(next.join("web/dist/index.html"), "web3").unwrap();
+        apply(&program, &next, EXE, "1.0.0", "3.0.0").unwrap();
+        assert_eq!(read(&program.join("ether.old.exe")), "v1");
+    }
+
+    #[test]
+    fn clearing_a_stale_marker_allows_the_next_update() {
+        let (_t, program, staged) = setup();
+        write_json(
+            &program.join(MARKER),
+            &Pending {
+                from: "0.9.0".into(),
+                to: "0.9.1".into(),
+                attempts: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(on_start(&program, "1.0.0", EXE).unwrap(), Start::Go);
+        assert!(!program.join(MARKER).exists());
+
+        apply(&program, &staged, EXE, "1.0.0", "2.0.0").unwrap();
+        assert_eq!(read(&program.join("ether.old.exe")), "v1");
     }
 
     #[test]
