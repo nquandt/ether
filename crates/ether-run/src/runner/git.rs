@@ -191,6 +191,15 @@ pub(super) async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// Where the work folder left the base branch: the newest commit that both
+/// have. A run's change is counted from it, so what others merged into the
+/// base since then is no change of the run. None if they have none in common.
+pub(super) async fn left_base(dir: &Path, base: &str) -> Option<String> {
+    let base = format!("refs/remotes/origin/{base}");
+    let sha = git(dir, &["merge-base", &base, "HEAD"]).await.ok()?;
+    Some(sha.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 impl Job {
     /// The Git side of each repository of the run, with its base and the run
     /// branch: the same name in each. The ones that Ether cannot reach, with
@@ -285,10 +294,13 @@ impl Job {
         if pushed {
             git(&dir, &["reset", "-q", "--hard", "FETCH_HEAD"]).await?;
         }
-        let mut base_sha = git(&dir, &["rev-parse", &format!("origin/{base}")])
-            .await?
-            .trim()
-            .to_string();
+        let mut base_sha = match left_base(&dir, &base).await {
+            Some(sha) => sha,
+            None => git(&dir, &["rev-parse", &format!("origin/{base}")])
+                .await?
+                .trim()
+                .to_string(),
+        };
         let key = g.repo.key();
         let diff = self.diff.iter().find(|e| diff_key(e) == key);
         // Kept changes are in no branch: they go on from the commit where
@@ -324,5 +336,37 @@ impl Job {
             git(&dir, &["apply", "--index", "--whitespace=nowarn", &p]).await?;
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod left_base_tests {
+    use super::*;
+
+    /// What others merged into the base moves nothing; a merge of the base does.
+    #[tokio::test]
+    async fn the_change_is_counted_from_where_the_branch_left_the_base() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let d = tmp.path();
+        let g = async |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+            git(d, &[&who, args].concat()).await.unwrap()
+        };
+        let main = async || g(&["update-ref", "refs/remotes/origin/main", "main"]).await;
+        g(&["init", "-q", "-b", "main"]).await;
+        g(&["commit", "-q", "--allow-empty", "-m", "first"]).await;
+        main().await;
+        let first = g(&["rev-parse", "HEAD"]).await.trim().to_string();
+        g(&["checkout", "-q", "-b", "ether/x"]).await;
+        g(&["commit", "-q", "--allow-empty", "-m", "of the run"]).await;
+        g(&["checkout", "-q", "main"]).await;
+        g(&["commit", "-q", "--allow-empty", "-m", "of others"]).await;
+        main().await;
+        let newest = g(&["rev-parse", "HEAD"]).await.trim().to_string();
+        g(&["checkout", "-q", "ether/x"]).await;
+        assert_eq!(left_base(d, "main").await, Some(first));
+        g(&["merge", "-q", "--no-edit", "origin/main"]).await;
+        assert_eq!(left_base(d, "main").await, Some(newest));
+        assert_eq!(left_base(d, "missing").await, None);
     }
 }

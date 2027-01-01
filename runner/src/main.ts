@@ -59,7 +59,7 @@ import { IMAGE_MISE, INSTALL_HINT, installAll, miseEnv } from "./tools.ts";
 import { take } from "./take.ts";
 import { DOCKER_ENV, DOCKER_NOTE, DockerDoor } from "./docker.ts";
 import { authority, Router } from "./router.ts";
-import { change, checkpoint, head, pool, prepare, ship, withSession } from "./workspace.ts";
+import { change, checkpoint, head, leftBase, pool, prepare, ship, withSession } from "./workspace.ts";
 import type { Step } from "./setup.ts";
 import type { Change, Points } from "./workspace.ts";
 
@@ -285,7 +285,11 @@ export async function run(s: Settings): Promise<number> {
     const done = new Set(pi?.ended);
     // A repository whose folder the agent removed keeps its last checkpoint.
     const there = repos.filter((r) => !r.folder || existsSync(join(r.dir, ".git")));
-    const made = await pool(AT_ONCE, there, (r, i) => change(r.dir, join(s.state, `ckpt-index-${i}`), r.points));
+    const made = await pool(AT_ONCE, there, async (r, i) => {
+      // The agent can have merged the base into its branch.
+      if (r.git) r.points.base = (await leftBase(r.dir, r.git.base)) ?? r.points.base;
+      return change(r.dir, join(s.state, `ckpt-index-${i}`), r.points);
+    });
     // What a subagent changed itself. The folders take turns: they share one index file.
     const own = new Map<string, string>();
     for (const [i, { folder }] of there.entries()) {

@@ -132,14 +132,14 @@ impl Job {
     /// The working tree of the stdio path against the base and against the
     /// start, with new files.
     pub(super) async fn diff(&self, ws: &Path) -> Result<CheckpointRepo, String> {
-        let folder = self
-            .run
-            .repos
-            .first()
-            .map(|r| r.folder.clone())
-            .ok_or("no repository")?;
+        let repo = self.run.repos.first().ok_or("no repository")?;
+        let folder = repo.folder.clone();
         let ws = &ws.join(&folder);
-        let base = std::fs::read_to_string(self.work.join("base")).map_err(|e| e.to_string())?;
+        // The agent can have merged the base into its branch.
+        let base = match left_base(ws, repo.base.as_deref().unwrap_or_default()).await {
+            Some(sha) => sha,
+            None => std::fs::read_to_string(self.work.join("base")).map_err(|e| e.to_string())?,
+        };
         let base = base.trim();
         let start = std::fs::read_to_string(self.work.join("start")).map_err(|e| e.to_string())?;
         let start = start.trim();

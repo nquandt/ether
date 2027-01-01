@@ -131,7 +131,7 @@ async function fetchBase(work: string, spec: string): Promise<GitOut> {
 /**
  * Clones the run's repository into `work` (an empty or missing folder) and
  * checks out the run branch: the pushed one if the remote has it, else a
- * new one from the base. Returns the base's commit.
+ * new one from the base. Returns the commit where the branch left the base.
  */
 async function cloneRun(work: string, g: GitBlock, url: string): Promise<string> {
   mkdirSync(work, { recursive: true });
@@ -144,7 +144,18 @@ async function cloneRun(work: string, g: GitBlock, url: string): Promise<string>
   return checkoutRun(work, g);
 }
 
-/** Fetches the base and checks out the run branch: the pushed one, else the base. Returns the base's commit. */
+/**
+ * Where the work folder left the base branch: the newest commit that both
+ * have. A run's change is counted from it, so what others merged into the
+ * base since then is no change of the run. It moves when the agent merges
+ * the base into its branch. null if they have no commit in common.
+ */
+export async function leftBase(work: string, base: string): Promise<string | null> {
+  const r = await git(work, ["merge-base", `refs/remotes/origin/${base}`, "HEAD"]);
+  return (r.code === 0 && r.out.trim()) || null;
+}
+
+/** Fetches the base and checks out the run branch: the pushed one, else the base. Returns the commit where the branch left the base. */
 async function checkoutRun(work: string, g: GitBlock): Promise<string> {
   const fail = (what: string, r: GitOut): Error => new Error(`${what} failed: ${r.err.trim()}`);
   let r = await fetchBase(work, `+refs/heads/${g.base}:refs/remotes/origin/${g.base}`);
@@ -169,7 +180,7 @@ async function checkoutRun(work: string, g: GitBlock): Promise<string> {
   }
   if (r.code !== 0) throw fail("git checkout", r);
   writeFileSync(`${work}/.git/${LEASE_FILE}`, pushed);
-  return base;
+  return (await leftBase(work, g.base)) ?? base;
 }
 
 /** What Git leaves in .git while a merge, a rebase or the like is under way. */
