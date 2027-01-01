@@ -1381,8 +1381,12 @@ async fn the_terminal_works_with_pi() {
         .await;
     assert_eq!(v["helpers"][0]["state"], "queued", "{v:#}");
     tui.write("CALL ether_subagent_wait {}").await;
-    // The tool is on the screen while it runs.
-    tui.see("ether_subagent_wait\n").await;
+    // The tool is on the screen while it runs. Text that names it can end a
+    // line with its name, so look for a line with the name only.
+    tui.shows("the wait", |s| {
+        s.lines().any(|l| l.trim() == "ether_subagent_wait")
+    })
+    .await;
     tui.write("Never mind").await;
     w.ben
         .thread("the end of the wait", |v| last(v, "I read: Never mind"))

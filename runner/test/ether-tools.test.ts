@@ -20,12 +20,15 @@ const file: string = "../assets/ether-tools.ts";
 const { default: extension } = await import(file);
 
 type Out = { content: { text: string }[] };
-type Tool = { name: string; execute: (id: string, params: unknown, signal?: AbortSignal) => Promise<Out> };
+type Tool = { name: string; execute: (id: string, params: unknown, signal?: AbortSignal, onUpdate?: unknown, ctx?: unknown) => Promise<Out> };
 
 test("a wait in a terminal ends with a stop or a message", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ether-tools-"));
   let came = () => {};
   let left = () => {};
+  // What Pi says of messages that the agent did not get yet.
+  let pending = false;
+  const ctx = { hasPendingMessages: () => pending };
   const server = createServer((req, res) => {
     // A wait never ends by itself; the others answer.
     if (!req.url!.endsWith("ether_helper_wait") && !req.url!.endsWith("ether_subagent_wait")) return void res.end(JSON.stringify({ text: "ok" }));
@@ -52,7 +55,7 @@ test("a wait in a terminal ends with a stop or a message", async () => {
     const wait = async (name: string, signal?: AbortSignal) => {
       const here = new Promise<void>((r) => (came = r));
       const gone = new Promise<void>((r) => (left = r));
-      const end = all.get(name)!.execute("c1", {}, signal);
+      const end = all.get(name)!.execute("c1", {}, signal, undefined, ctx);
       await here;
       return { end, gone };
     };
@@ -68,6 +71,30 @@ test("a wait in a terminal ends with a stop or a message", async () => {
     on.get("input")!({ text: "b", streamingBehavior: "steer" });
     assert.match((await two.end).content[0].text, /The person wrote a message/);
     await two.gone;
+
+    // The agent did not get "b" yet: the next wait ends at once.
+    pending = true;
+    const at_once = await all.get("ether_subagent_wait")!.execute("c3", {}, undefined, undefined, ctx);
+    assert.match(at_once.content[0].text, /The person wrote a message/);
+    // The person took it back: the wait goes on until a new one comes.
+    pending = false;
+    const back = await wait("ether_subagent_wait");
+    on.get("input")!({ text: "c", streamingBehavior: "steer" });
+    await back.end;
+    await back.gone;
+    // The agent has both now. A follow-up, which comes after its work, ends no wait.
+    pending = true;
+    for (let i = 0; i < 2; i++) on.get("message_start")!({ message: { role: "user" } });
+    const three = await wait("ether_subagent_wait");
+    on.get("input")!({ text: "d", streamingBehavior: "steer" });
+    await three.end;
+    await three.gone;
+    // Nothing stays from a turn that ended.
+    on.get("agent_end")!({});
+    const four = await wait("ether_subagent_wait");
+    on.get("input")!({ text: "e", streamingBehavior: "steer" });
+    await four.end;
+    await four.gone;
 
     // The other tools go as before, also after a stop.
     const other = all.get("ether_recall_search")!.execute("c2", {}, stop.signal);

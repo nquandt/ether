@@ -23,10 +23,21 @@ export default function (pi) {
   const cfg: { url: string; saved?: string; tools: EtherTool[] } = JSON.parse(readFileSync(file, "utf8"));
   // A wait for helpers in a terminal lasts for minutes. A message of the
   // person ends it: the agent sees the message now, and the helpers go on.
+  // `unread`: messages that the agent did not get yet. One can come just before
+  // the wait starts: that wait ends at once.
   const waits = new Set<AbortController>();
+  let unread = 0;
   if (cfg.saved) {
     pi.on("input", (e) => {
-      if (e.streamingBehavior === "steer") for (const w of waits) w.abort();
+      if (e.streamingBehavior !== "steer") return;
+      unread++;
+      for (const w of waits) w.abort();
+    });
+    pi.on("message_start", (e) => {
+      if (e.message.role === "user" && unread > 0) unread--;
+    });
+    pi.on("agent_end", () => {
+      unread = 0;
     });
   }
   for (const t of cfg.tools) {
@@ -36,7 +47,7 @@ export default function (pi) {
       description: t.description,
       promptSnippet: t.description.split(". ")[0],
       parameters: Type.Unsafe(t.parameters),
-      async execute(id, params, signal) {
+      async execute(id, params, signal, _onUpdate, ctx) {
         // In a sandbox the runner puts the bytes of the file in the call. A
         // terminal has no runner: `saved` is the same code (src/saved.ts).
         let args = params;
@@ -58,7 +69,11 @@ export default function (pi) {
         if (cfg.saved && (t.name.startsWith("ether_subagent_") || t.name.startsWith("ether_helper_"))) {
           // `signal`: the person stopped the agent.
           const wrote = new AbortController();
-          if (t.name === "ether_subagent_wait" || t.name === "ether_helper_wait") waits.add(wrote);
+          if (t.name === "ether_subagent_wait" || t.name === "ether_helper_wait") {
+            waits.add(wrote);
+            // The person can also take a message back: then Pi has none.
+            if (unread > 0 && ctx.hasPendingMessages()) wrote.abort();
+          }
           try {
             out = await call(AbortSignal.any([wrote.signal, ...(signal ? [signal] : [])]));
           } catch (e) {

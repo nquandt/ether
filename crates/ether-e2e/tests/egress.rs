@@ -948,6 +948,24 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
         .await
         .unwrap();
     assert_eq!(unruled.status(), StatusCode::FORBIDDEN);
+    // The proxy records a refusal after its answer. Both must be in before the
+    // others, because the list has room for 20 hosts.
+    let recorded = async |n: usize| {
+        let begun = std::time::Instant::now();
+        loop {
+            let spaces = &node.app().core.spaces;
+            let all = spaces.every::<EgressCall>(space, Some(run)).await.unwrap();
+            if all.len() == n {
+                return;
+            }
+            assert!(
+                begun.elapsed() < std::time::Duration::from_secs(40),
+                "{all:#?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    recorded(2).await;
 
     for i in 0..20 {
         run_tokens::audit_egress(
@@ -975,6 +993,7 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
             bytes_down: 0,
         },
     );
+    recorded(23).await;
     node.app()
         .core
         .spaces
