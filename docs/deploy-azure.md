@@ -556,8 +556,17 @@ A run can build a project only if its sandbox can read the toolchain and the pac
 | `rust` | the Rust toolchain | `sh.rustup.rs`, `static.rust-lang.org`, `mise-versions.jdx.dev` |
 | `go` | the Go toolchain and modules | `dl.google.com/go/`, `proxy.golang.org`, `sum.golang.org`, `storage.googleapis.com/proxy-golang-org-prod/`, `mise-versions.jdx.dev` |
 | `dotnet` | the .NET SDK (add `nuget` for packages) | `dot.net`, `builds.dotnet.microsoft.com`, `mise-versions.jdx.dev` |
-| `pypi` | pip packages (Python is in the image) | `pypi.org`, `files.pythonhosted.org` |
+| `pypi` | pip packages (Python is in the image) and uv | `pypi.org`, `files.pythonhosted.org`, `astral.sh`, `releases.astral.sh` |
 | `node` | another Node version (add `npm` for packages) | `nodejs.org`, `mise-versions.jdx.dev` |
+| `java` | JDKs, Maven Central, Maven and Gradle | `mise-java.jdx.dev`, `download.java.net`, `repo.maven.apache.org`, `repo1.maven.org`, `archive.apache.org/dist/maven/`, `services.gradle.org`, `plugins.gradle.org`, `plugins-artifacts.gradle.org`, `mise-versions.jdx.dev` |
+| `ruby` | gems and the source of Ruby | `rubygems.org`, `index.rubygems.org`, `cache.ruby-lang.org`, `mise-versions.jdx.dev` |
+| `php` | Composer (its packages are on public GitHub) | `repo.packagist.org`, `packagist.org`, `getcomposer.org` |
+| `deno` | Deno, its modules, and JSR | `dl.deno.land`, `deno.land`, `jsr.io`, `npm.jsr.io`, `mise-versions.jdx.dev` |
+| `playwright` | the browsers of Playwright | `cdn.playwright.dev`, `playwright.download.prss.microsoft.com` |
+| `terraform` | Terraform, OpenTofu and their providers | `registry.terraform.io`, `releases.hashicorp.com`, `registry.opentofu.org`, `mise-versions.jdx.dev` |
+| `kubernetes` | kubectl and Helm | `dl.k8s.io`, `get.helm.sh`, `mise-versions.jdx.dev` |
+| `microsoft` | the Linux packages of Microsoft, and Bicep | `packages.microsoft.com`, `downloads.bicep.azure.com` |
+| `docs` | official documentation | `doc.rust-lang.org`, `docs.rs`, `go.dev`, `pkg.go.dev`, `docs.python.org`, `developer.mozilla.org`, `learn.microsoft.com`, `www.typescriptlang.org`, `react.dev`, `vite.dev`, `docs.npmjs.com`, `docs.docker.com`, `docs.github.com`, `kubernetes.io`, `developer.hashicorp.com`, `www.postgresql.org`, `www.sqlite.org` |
 | `apt` | system packages with `apt-get install` (Debian and Ubuntu) | `deb.debian.org`, `archive.ubuntu.com`, `security.ubuntu.com`, `ports.ubuntu.com` |
 | `alpine` | Alpine packages with `apk add` | `dl-cdn.alpinelinux.org` |
 | `docker` | images from Docker Hub | `registry-1.docker.io`, `auth.docker.io`, `production.cloudfront.docker.com`, `production.cloudflare.docker.com`, `docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com`, `docker-images-prod.s3.dualstack.us-east-1.amazonaws.com` |
@@ -571,7 +580,7 @@ A run can build a project only if its sandbox can read the toolchain and the pac
 
 An entry with a dot is a host name: `npm,rust,crates,packages.example.com`.
 
-**The default.** The server image has none, so an upgrade of the image never opens a host. The template has all presets, in plain sight in the parameter file, so that a first run can build a normal project. Decide before you deploy:
+**The default.** The server image has none, so an upgrade of the image never opens a host. The template has the presets for the most common projects and the container registries, in plain sight in the parameter file, so that a first run can build a normal project. Add others from the table when a project needs them. Decide before you deploy:
 
 - **Feeds widen egress.** Read only does not mean that nothing leaves: a `GET` to a public host carries data out in its URL. An agent that was tricked by text in a repository, or a dependency's install script, can use it. The Go proxy is the widest: it fetches a module from any host that the path names.
 - Remove the presets that your projects do not use. Set `''` if no run may reach a public host.
@@ -579,7 +588,7 @@ An entry with a dot is a host name: `npm,rust,crates,packages.example.com`.
 
 The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`, `pip`, `cargo`, `go`, `dotnet`); the same feeds apply. `apt-get install` needs root. The sandbox image names no user, so its processes are root in microsandbox; on Azure this is not checked.
 
-**What does not work through the presets:** a .NET channel such as `LTS` (it needs `aka.ms`; pin the SDK in `global.json`); `npm audit` (a `POST`; `npm install` works without it); packages that download a binary from their own host at install. Private Azure Artifacts feeds have their own setting (below); other private feeds do not work.
+**What does not work through the presets:** a .NET channel such as `LTS` (it needs `aka.ms`; pin the SDK in `global.json`); `npm audit` (a `POST`; `npm install` works without it); packages that download a binary from their own host at install; Maven and Gradle behind the proxy (Java does not read the proxy and CA variables of the sandbox); the packages of Android; the builds of Chrome for Testing that newer versions of Playwright use. Private Azure Artifacts feeds have their own setting (below); other private feeds do not work.
 
 **Verified:** the runner's step and a small project with one public package in Rust, Go, .NET and Node, and tools that the agent installs itself (`mise use -g`, `npm -g`, `cargo install`, `go install`, `dotnet tool install -g`, `pip`, `apt-get`), through a node's egress gateway with only the presets, in a container of the sandbox image, in the [sandbox image workflow](../.github/workflows/sandbox-image.yml). **Not verified on Azure yet:** the same through the platform's Rewrite rules, and whether a sandbox's disk has room for a large toolchain.
 

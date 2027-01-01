@@ -322,13 +322,20 @@ impl PrivateFeeds {
         Ok(self.public_choices().await?.presets.clone())
     }
 
-    fn preset_states(&self, saved: &[PublicPreset]) -> Vec<PublicPresetState> {
+    fn preset_states(&self, choices: &PublicChoices) -> Vec<PublicPresetState> {
+        let saved = &choices.presets;
         let defaults = feeds::selected_presets(&self.public_config.packages).unwrap_or_default();
         feeds::PRESETS
             .iter()
             .map(|preset| {
                 let choice = saved.iter().find(|row| row.preset == preset.name);
-                let default_enabled = defaults.contains(&preset.name);
+                // A new preset can have a host that an owner closed earlier, or
+                // opened for some projects only. An update does not open it.
+                let limited = choices.hosts.iter().any(|row| {
+                    !row.active && preset.hosts.iter().any(|(h, _)| host_matches(h, &row.host))
+                });
+                let default_enabled =
+                    defaults.contains(&preset.name) && (self.public_config.locked || !limited);
                 let enabled = if self.public_config.locked {
                     default_enabled
                 } else {
@@ -376,7 +383,7 @@ impl PrivateFeeds {
     /// Current preset choices, calculated from the node defaults and saved owner changes.
     pub async fn public_preset_states(&self) -> Res<Vec<PublicPresetState>> {
         let choices = self.public_choices().await?;
-        Ok(self.preset_states(&choices.presets))
+        Ok(self.preset_states(&choices))
     }
 
     /// Every immutable public-host change, newest first.
@@ -409,7 +416,7 @@ impl PrivateFeeds {
     /// Package feeds that the deployment and current preset choices allow.
     pub async fn effective_public_feeds(&self, project: Option<&str>) -> Res<Vec<FeedHost>> {
         let choices = self.public_choices().await?;
-        let states = self.preset_states(&choices.presets);
+        let states = self.preset_states(&choices);
         let enabled = states
             .iter()
             .filter(|state| {
@@ -477,7 +484,7 @@ impl PrivateFeeds {
         } else {
             None
         };
-        let states = self.preset_states(&choices.presets);
+        let states = self.preset_states(&choices);
         let matching: Vec<&str> = feeds::PRESETS
             .iter()
             .filter(|preset| {
@@ -488,45 +495,40 @@ impl PrivateFeeds {
             })
             .map(|preset| preset.name)
             .collect();
-        if !matching.is_empty() {
-            let feed = states
-                .iter()
-                .filter(|state| {
-                    matching.contains(&state.preset.as_str())
-                        && (state.enabled
-                            || project
-                                .as_ref()
-                                .is_some_and(|id| state.projects.contains(id)))
-                })
-                .find_map(|state| {
-                    feeds::parse(&state.preset)
-                        .ok()?
-                        .into_iter()
-                        .find(|feed| host_matches(&feed.host, host))
-                });
-            return Ok(feed.map_or(PublicHostDecision::Closed, PublicHostDecision::Preset));
-        }
         let normalized = host.trim_end_matches('.');
-        Ok(
-            match choices
-                .hosts
-                .iter()
-                .find(|row| row.host.eq_ignore_ascii_case(normalized))
-            {
-                Some(row)
-                    if row.active
-                        || project.as_ref().is_some_and(|id| row.projects.contains(id)) =>
-                {
-                    PublicHostDecision::Open(FeedHost {
-                        host: row.host.clone(),
-                        path: None,
-                        upstream: None,
-                    })
-                }
-                Some(_) => PublicHostDecision::Closed,
-                None => PublicHostDecision::Configured,
-            },
-        )
+        let row = choices
+            .hosts
+            .iter()
+            .find(|row| row.host.eq_ignore_ascii_case(normalized));
+        let open = row.filter(|row| {
+            row.active || project.as_ref().is_some_and(|id| row.projects.contains(id))
+        });
+        let preset = states
+            .iter()
+            .filter(|state| {
+                matching.contains(&state.preset.as_str())
+                    && (state.enabled
+                        || project
+                            .as_ref()
+                            .is_some_and(|id| state.projects.contains(id)))
+            })
+            .find_map(|state| {
+                feeds::parse(&state.preset)
+                    .ok()?
+                    .into_iter()
+                    .find(|feed| host_matches(&feed.host, host))
+            });
+        Ok(match (preset, open) {
+            (Some(feed), _) => PublicHostDecision::Preset(feed),
+            // Also a host that an owner opened before a preset had it.
+            (None, Some(row)) => PublicHostDecision::Open(FeedHost {
+                host: row.host.clone(),
+                path: None,
+                upstream: None,
+            }),
+            (None, None) if row.is_some() || !matching.is_empty() => PublicHostDecision::Closed,
+            (None, None) => PublicHostDecision::Configured,
+        })
     }
 
     /// The hosts of the feeds and public hosts that a run may read.
