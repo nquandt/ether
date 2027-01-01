@@ -339,7 +339,7 @@ async fn an_idle_sandbox_goes_for_the_memory_of_a_run_but_not_of_its_own_thread(
     let other = other_thread(&a, &p, "run-mem-other").await;
     let two = next_create(&mut creates).await;
     assert_eq!(two.name, sandbox_name(DEP, &other.run, 1));
-    assert_eq!(w.group.fake.names(), [two.name.clone()]);
+    assert_eq!(w.group.fake.names(), std::slice::from_ref(&two.name));
     a.stop().await;
 }
 
