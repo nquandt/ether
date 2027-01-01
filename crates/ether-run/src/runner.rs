@@ -44,6 +44,26 @@ mod start;
 mod texts;
 mod waiting;
 
+/// The hosts this run's sandbox sends through the egress gateway, before the
+/// node's built-in rules are added.
+pub fn egress_hosts(
+    mut hosts: Vec<String>,
+    cfg: &ether_egress::settings::EgressConfig,
+) -> Vec<String> {
+    for host in ether_egress::settings::ruled::ruled_hosts(cfg) {
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
+
+/// The egress-policy part of the sandbox fingerprint. The per-run key is
+/// intentionally excluded, just as it is from the full fingerprint.
+pub fn egress_policy_fingerprint(egress: &ether_run_sandboxes::remote::SandboxEgress) -> String {
+    ether_run_sandboxes::kept::print(&start::print_egress(egress))
+}
+
 use end::*;
 use git::*;
 use place::*;

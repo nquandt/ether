@@ -557,8 +557,8 @@ fn public_host_candidate(host: &str) -> bool {
     })
 }
 
-fn refused_route_result(host: &str) -> &'static str {
-    if public_host_candidate(host) {
+fn refused_route_result(host: &str, port: u16) -> &'static str {
+    if port == 443 && public_host_candidate(host) {
         "refused: public host"
     } else {
         "refused: not allowed"
@@ -693,7 +693,7 @@ async fn handle(
         }
         if !policy.allows(&host, port, Scheme::Https) {
             refuse(c, 403, "this route is not allowed").await;
-            rec.result = refused_route_result(&host).into();
+            rec.result = refused_route_result(&host, port).into();
             return Some(rec);
         }
         let Ok(mut up) = TcpStream::connect((host.as_str(), port)).await else {
@@ -775,7 +775,7 @@ async fn handle(
             return Some(rec);
         }
         refuse(c, 403, "this route is not allowed").await;
-        rec.result = refused_route_result(&host).into();
+        rec.result = refused_route_result(&host, port).into();
         return Some(rec);
     }
     let set = policy.headers_for(&host, port, Scheme::Http);
@@ -1213,14 +1213,28 @@ mod tests {
     #[test]
     fn only_dns_names_are_marked_as_public_host_route_refusals() {
         assert_eq!(
-            refused_route_result("packages.example.com"),
+            refused_route_result("packages.example.com", 443),
             "refused: public host"
         );
-        assert_eq!(refused_route_result("localhost"), "refused: not allowed");
-        assert_eq!(refused_route_result("node.local"), "refused: not allowed");
-        assert_eq!(refused_route_result("10.0.0.1"), "refused: not allowed");
         assert_eq!(
-            refused_route_result("bad..example.com"),
+            refused_route_result("example.com", 22),
+            "refused: not allowed",
+            "allowing a host cannot help an SSH refusal"
+        );
+        assert_eq!(
+            refused_route_result("localhost", 443),
+            "refused: not allowed"
+        );
+        assert_eq!(
+            refused_route_result("node.local", 443),
+            "refused: not allowed"
+        );
+        assert_eq!(
+            refused_route_result("10.0.0.1", 443),
+            "refused: not allowed"
+        );
+        assert_eq!(
+            refused_route_result("bad..example.com", 443),
             "refused: not allowed"
         );
     }

@@ -578,12 +578,6 @@ impl NodeEgress {
             }
         };
         let closed_on_page = matches!(&decision, crate::PublicHostDecision::Closed);
-        if closed_on_page {
-            return crate::private::refused_public_host(
-                &call.host,
-                "public host is closed in Settings, Network access",
-            );
-        }
         let kind = match decision {
             crate::PublicHostDecision::Configured => kind_in(&call.host, &self.cfg),
             crate::PublicHostDecision::Closed => None,
@@ -609,6 +603,12 @@ impl NodeEgress {
                 return crate::refuse(&call.host, StatusCode::SERVICE_UNAVAILABLE, &why);
             }
         };
+        if closed_on_page && matches!(private, Found::None) && kind.is_none() {
+            return crate::private::refused_public_host(
+                &call.host,
+                "public host is closed in Settings, Network access",
+            );
+        }
         let package = matches!(&private, Found::Feed(_))
             || matches!(
                 &kind,

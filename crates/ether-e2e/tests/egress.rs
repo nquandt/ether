@@ -847,6 +847,36 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
         "sb-egress-refusal-proxy",
         "refused.example.com",
     );
+    node.app()
+        .spaces
+        .put(
+            "deployment",
+            &PublicHost {
+                id: format!("ph_{}", &ether_data::util::sha256_hex(host)[..24]),
+                host: host.into(),
+                active: false,
+                added_by: owner.id.clone(),
+                added_by_name: "Ana".into(),
+                created: T0,
+            },
+        )
+        .await
+        .unwrap();
+    let policy_cfg = EgressConfig::local();
+    let make_egress_policy = |ruled| ether_run_sandboxes::remote::SandboxEgress {
+        ruled,
+        bypass: policy_cfg.bypass.clone(),
+        github: policy_cfg.github.to_string(),
+        key: Secret::new("fingerprint-key"),
+        trust: ether_run_sandboxes::remote::Trust::Pem("test certificate".into()),
+        rewrite_to: None,
+    };
+    let before_hosts = node.app().private_feeds.hosts(None).await.unwrap();
+    assert!(!before_hosts.iter().any(|rule| rule == host));
+    let before_policy =
+        make_egress_policy(ether_run::runner::egress_hosts(before_hosts, &policy_cfg));
+    assert!(!before_policy.ruled.iter().any(|rule| rule == host));
+    let before_fingerprint = ether_run::runner::egress_policy_fingerprint(&before_policy);
     run_tokens::open_run(
         token,
         GwRoute {
@@ -869,9 +899,7 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
     );
     let key = egress_gw::new_key();
     assert!(run_tokens::bind_egress(token, &key, sandbox));
-    let (upstream, _) = fake_feed().await;
-    let opened = Arc::new(AtomicBool::new(false));
-    let gateway = owner_host_gateway(&node, host, Some(upstream), opened.clone());
+    let gateway = ether::egress::gateway(node.app(), "dep-1", EgressConfig::local());
     let proxy = EgressProxy::new();
     assert!(proxy.set_hooks(gateway));
     let policy = EgressPolicy::deny_all().with_ruled(vec![host.into()], vec![], Secret::new(key));
@@ -910,6 +938,18 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
             },
         );
     }
+    run_tokens::audit_egress(
+        sandbox,
+        EgressRecord {
+            sandbox: sandbox.into(),
+            host: "bad..example.com".into(),
+            port: 443,
+            mode: "ruled",
+            result: "refused: public host".into(),
+            bytes_up: 0,
+            bytes_down: 0,
+        },
+    );
     node.app()
         .core
         .spaces
@@ -943,11 +983,16 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
         rows.iter()
             .any(|row| row["host"] == host && row["can_allow"] == true)
     );
-    assert!(rows.iter().any(|row| row["host"] == "unruled.example.com"));
     assert!(
         !view["refused_public_hosts"]
             .to_string()
             .contains("command-only.example.invalid")
+    );
+    assert!(
+        !view["refused_public_hosts"]
+            .to_string()
+            .contains("extra-19.example.com"),
+        "the 21st distinct refusal is audited but not offered"
     );
 
     let allowed = http
@@ -962,22 +1007,12 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
         node.app().private_feeds.public_host(host).await.unwrap(),
         PublicHostDecision::Open(_)
     ));
-    assert!(
-        node.app()
-            .private_feeds
-            .hosts(None)
-            .await
-            .unwrap()
-            .iter()
-            .any(|h| h == host)
-    );
-    opened.store(true, Ordering::SeqCst);
-    let next_request = client
-        .get(format!("http://{host}/package.tgz"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(next_request.status(), StatusCode::OK);
+    let after_hosts = node.app().private_feeds.hosts(None).await.unwrap();
+    assert!(after_hosts.iter().any(|h| h == host));
+    let next_policy = make_egress_policy(ether_run::runner::egress_hosts(after_hosts, &policy_cfg));
+    assert!(next_policy.ruled.iter().any(|rule| rule == host));
+    let next_fingerprint = ether_run::runner::egress_policy_fingerprint(&next_policy);
+    assert_ne!(before_fingerprint, next_fingerprint);
     let view = http
         .get(format!("{api}{path}"))
         .header("cookie", &owner.cookie)
@@ -996,6 +1031,18 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
     assert_eq!(row["open"], true);
     assert_eq!(row["can_allow"], false);
     run_tokens::finish(token).await;
+    let audit = node
+        .app()
+        .spaces
+        .every::<EgressCall>(space, Some(run))
+        .await
+        .unwrap();
+    assert!(audit.iter().any(|record| {
+        record.host == "extra-19.example.com" && record.result == "refused: not allowed"
+    }));
+    assert!(audit.iter().any(|record| {
+        record.host == "bad..example.com" && record.result == "refused: not allowed"
+    }));
 
     // The next message starts a new run in the same thread; its sandbox reads
     // the now-live public-host settings when it builds its egress fingerprint.
@@ -1244,6 +1291,78 @@ async fn a_private_feed_outside_its_path_falls_back_to_public_preset() {
     let response = make_gateway(private).serve_ruled(ruled(), call()).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(calls.lock().unwrap().len(), 1);
+    run_tokens::finish(token).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_feed_still_serves_when_its_public_host_is_closed() {
+    let company = FakeCompany::start().await;
+    let tmp = TempDir::new().unwrap();
+    let node = start_with_options(&tmp, GitHosts::default(), Some("none"), company.resolve()).await;
+    let feed = PrivateFeed {
+        id: "private-feed-closed-public-host".into(),
+        name: "Private company packages".into(),
+        host: FEED.into(),
+        path: None,
+        auth: FeedAuth::Bearer,
+        user: None,
+        ca: Some(company.ca.clone()),
+        everywhere: true,
+        projects: vec![],
+        created: T0,
+    };
+    node.app()
+        .set_secret(&feed.id, ether_feeds::testing::TOKEN)
+        .await
+        .unwrap();
+    node.app().spaces.put("deployment", &feed).await.unwrap();
+    let closed = PublicHost {
+        id: format!("ph_{}", &ether_data::util::sha256_hex(FEED)[..24]),
+        host: FEED.into(),
+        active: false,
+        added_by: "owner".into(),
+        added_by_name: "Owner".into(),
+        created: T0,
+    };
+    node.app().spaces.put("deployment", &closed).await.unwrap();
+    assert!(matches!(
+        node.app().private_feeds.public_host(FEED).await.unwrap(),
+        PublicHostDecision::Closed
+    ));
+
+    let (token, run, sandbox) = (
+        "egress-closed-private-feed-token",
+        "run-closed-private-feed",
+        "sb-closed-private-feed",
+    );
+    let none = Upstream {
+        base: "http://127.0.0.1:9".into(),
+        root: tmp.path().into(),
+        calls: Calls::default(),
+    };
+    open_run(&node, token, run, &none);
+    let key = egress_gw::new_key();
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
+    let gateway = ether::egress::gateway(node.app(), "dep-1", EgressConfig::local());
+    let response = gateway
+        .serve_ruled(
+            RuledCall {
+                sandbox: sandbox.into(),
+                key: Some(Secret::new(key)),
+                host: FEED.into(),
+                plain: false,
+            },
+            Request::builder()
+                .method("GET")
+                .uri("/npm/@acme/ui")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(company.take().iter().any(|(request, auth)| request
+        == &format!("GET {FEED} /npm/@acme/ui")
+        && auth.contains(ether_feeds::testing::TOKEN)));
     run_tokens::finish(token).await;
 }
 

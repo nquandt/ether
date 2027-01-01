@@ -1,7 +1,7 @@
 //! Who sees a thread, which agent works in it, and the numbers of its runs.
 
 use axum::http::StatusCode;
-use ether_data::model::DEFAULT_SPACE as TEAM;
+use ether_data::model::{Cmd, DEFAULT_SPACE as TEAM};
 use ether_data::types::{EgressCall, Run, Step, StepKind};
 use ether_testkit::{Client, core_grouped};
 use serde_json::{Value, json};
@@ -15,6 +15,111 @@ async fn refused_hosts_come_from_node_records_and_only_an_owner_can_allow_them()
     let run = s(&created["run"]["id"]);
     let space = s(&created["thread"]["space"]);
     let host = "refused.example.com";
+    let mut commands = Vec::new();
+    for seq in 1..=500 {
+        let record = EgressCall {
+            id: format!("{run}-egress-{seq}"),
+            run: run.clone(),
+            seq,
+            host: if seq == 1 {
+                "command-only.example.invalid".into()
+            } else {
+                format!("noise-{seq}.example.com")
+            },
+            port: 443,
+            mode: "ruled".into(),
+            result: if seq == 1 {
+                "refused: host".into()
+            } else {
+                "ok".into()
+            },
+            bytes_up: 0,
+            bytes_down: 0,
+            created: seq,
+        };
+        commands.push(ether_data::model::put_cmd(&record));
+        let step = Step {
+            id: format!("{run}-step-{seq}"),
+            run: run.clone(),
+            seq,
+            kind: StepKind::Setup,
+            title: format!("Setup {seq}"),
+            detail: None,
+            command: None,
+            node: "node-1".into(),
+            created: seq,
+        };
+        commands.push(ether_data::model::put_cmd(&step));
+    }
+    let last = EgressCall {
+        id: format!("{run}-egress-501"),
+        run: run.clone(),
+        seq: 501,
+        host: host.into(),
+        port: 443,
+        mode: "ruled".into(),
+        result: "refused: public host".into(),
+        bytes_up: 0,
+        bytes_down: 0,
+        created: 501,
+    };
+    commands.push(ether_data::model::put_cmd(&last));
+    w.core
+        .spaces
+        .write(
+            &space,
+            Cmd::Batch {
+                cmds: commands,
+                effects: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    let before_failure = w.ana.ok("GET", &path, None).await;
+    assert_eq!(before_failure["refused_public_hosts"], json!([]));
+    w.core
+        .spaces
+        .put(
+            &space,
+            &Step {
+                id: format!("{run}-failed-command"),
+                run,
+                seq: 501,
+                kind: StepKind::Error,
+                title: "Command failed".into(),
+                detail: None,
+                command: Some("curl command-only.example.invalid".into()),
+                node: "node-1".into(),
+                created: 501,
+            },
+        )
+        .await
+        .unwrap();
+    let owner = w.ana.ok("GET", &path, None).await;
+    assert_eq!(owner["steps"].as_array().unwrap().len(), 500);
+    assert!(!owner["steps"].to_string().contains("failed-command"));
+    assert_eq!(owner["refused_public_hosts"][0]["host"], host);
+    let calls = w.refused_hosts.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "settings are requested once for the batch");
+    assert_eq!(calls[0], [host]);
+    assert_eq!(owner["refused_public_hosts"][0]["can_allow"], true);
+    assert!(
+        !owner["refused_public_hosts"]
+            .to_string()
+            .contains("command-only.example.invalid")
+    );
+    let member = w.ben.send("GET", &path, None).await;
+    assert_eq!(member.0, StatusCode::FORBIDDEN);
+}
+
+/// Ben is no member: the lists leave the project out, and each read or change
+/// of it is refused.
+#[tokio::test]
+async fn settings_failure_does_not_fail_a_thread_read() {
+    let mut w = world("threads-refused-host-settings-failure").await;
+    let (path, created) = w.thread(None, "Install package").await;
+    let run = s(&created["run"]["id"]);
+    let space = s(&created["thread"]["space"]);
     w.core
         .spaces
         .put(
@@ -23,7 +128,7 @@ async fn refused_hosts_come_from_node_records_and_only_an_owner_can_allow_them()
                 id: format!("{run}-egress-1"),
                 run: run.clone(),
                 seq: 1,
-                host: host.into(),
+                host: "refused.example.com".into(),
                 port: 443,
                 mode: "ruled".into(),
                 result: "refused: public host".into(),
@@ -38,23 +143,105 @@ async fn refused_hosts_come_from_node_records_and_only_an_owner_can_allow_them()
         .spaces
         .put(
             &space,
-            &EgressCall {
-                id: format!("{run}-egress-2"),
-                run: run.clone(),
-                seq: 2,
-                host: "command-only.example.invalid".into(),
-                port: 443,
-                mode: "ruled".into(),
-                result: "refused: host".into(),
-                bytes_up: 0,
-                bytes_down: 0,
-                created: 2,
+            &Step {
+                id: format!("{run}-failed-command"),
+                run,
+                seq: 1,
+                kind: StepKind::Error,
+                title: "Command failed".into(),
+                detail: None,
+                command: Some("npm install".into()),
+                node: "node-1".into(),
+                created: 1,
             },
         )
         .await
         .unwrap();
-    let before_failure = w.ana.ok("GET", &path, None).await;
-    assert_eq!(before_failure["refused_public_hosts"], json!([]));
+    w.refused_hosts
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let view = w.ana.send("GET", &path, None).await;
+    assert_eq!(view.0, StatusCode::OK);
+    assert_eq!(view.1["refused_public_hosts"], json!([]));
+}
+
+#[tokio::test]
+async fn hosts_that_no_owner_can_allow_are_not_shown() {
+    let mut w = world("threads-refused-host-ineligible").await;
+    let (path, created) = w.thread(None, "Install package").await;
+    let run = s(&created["run"]["id"]);
+    let space = s(&created["thread"]["space"]);
+    let hosts = ["github.com", "private.example.com"];
+    let mut commands = Vec::new();
+    for (seq, host) in hosts.iter().enumerate() {
+        let record = EgressCall {
+            id: format!("{run}-egress-{seq}"),
+            run: run.clone(),
+            seq: seq as u64 + 1,
+            host: (*host).into(),
+            port: 443,
+            mode: "ruled".into(),
+            result: "refused: public host".into(),
+            bytes_up: 0,
+            bytes_down: 0,
+            created: seq as u64 + 1,
+        };
+        commands.push(ether_data::model::put_cmd(&record));
+    }
+    let failed = Step {
+        id: format!("{run}-failed-command"),
+        run,
+        seq: 1,
+        kind: StepKind::Error,
+        title: "Command failed".into(),
+        detail: None,
+        command: Some("install".into()),
+        node: "node-1".into(),
+        created: 1,
+    };
+    commands.push(ether_data::model::put_cmd(&failed));
+    w.core
+        .spaces
+        .write(
+            &space,
+            Cmd::Batch {
+                cmds: commands,
+                effects: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    *w.refused_hosts.ineligible.lock().unwrap() = hosts.iter().map(|host| (*host).into()).collect();
+    let view = w.ana.ok("GET", &path, None).await;
+    assert_eq!(view["refused_public_hosts"], json!([]));
+}
+
+#[tokio::test]
+async fn a_reader_who_is_not_an_owner_sees_no_allow_action() {
+    let mut w = world("threads-refused-host-reader").await;
+    let project = w.project("Network", &[&w.ben_id]).await;
+    let (path, created) = w.thread(Some(&project), "Install package").await;
+    let run = s(&created["run"]["id"]);
+    let space = s(&created["thread"]["space"]);
+    w.core
+        .spaces
+        .put(
+            &space,
+            &EgressCall {
+                id: format!("{run}-egress-1"),
+                run: run.clone(),
+                seq: 1,
+                host: "refused.example.com".into(),
+                port: 443,
+                mode: "ruled".into(),
+                result: "refused: public host".into(),
+                bytes_up: 0,
+                bytes_down: 0,
+                created: 1,
+            },
+        )
+        .await
+        .unwrap();
     w.core
         .spaces
         .put(
@@ -66,27 +253,21 @@ async fn refused_hosts_come_from_node_records_and_only_an_owner_can_allow_them()
                 kind: StepKind::Error,
                 title: "Command failed".into(),
                 detail: None,
-                command: Some("curl command-only.example.invalid".into()),
+                command: Some("npm install".into()),
                 node: "node-1".into(),
-                created: 3,
+                created: 1,
             },
         )
         .await
         .unwrap();
-    let owner = w.ana.ok("GET", &path, None).await;
-    assert_eq!(owner["refused_public_hosts"][0]["host"], host);
-    assert_eq!(owner["refused_public_hosts"][0]["can_allow"], true);
-    assert!(
-        !owner["refused_public_hosts"]
-            .to_string()
-            .contains("command-only.example.invalid")
+    let member = w.ben.ok("GET", &path, None).await;
+    assert_eq!(
+        member["refused_public_hosts"][0]["host"],
+        "refused.example.com"
     );
-    let member = w.ben.send("GET", &path, None).await;
-    assert_eq!(member.0, StatusCode::FORBIDDEN);
+    assert_eq!(member["refused_public_hosts"][0]["can_allow"], false);
 }
 
-/// Ben is no member: the lists leave the project out, and each read or change
-/// of it is refused.
 #[tokio::test]
 async fn a_thread_is_only_for_those_who_may_read_its_project() {
     let mut w = world("threads-access").await;

@@ -53,6 +53,8 @@ pub trait Terminal: Send + Sync {
 pub struct RefusedHostStatus {
     pub locked: bool,
     pub open: bool,
+    /// At least one of the existing settings routes can allow this host.
+    pub eligible: bool,
     pub can_allow: bool,
     pub preset: Option<String>,
 }
@@ -61,8 +63,8 @@ pub struct RefusedHostStatus {
 pub trait RefusedHostStatusProvider: Send + Sync {
     fn status<'a>(
         &'a self,
-        host: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<RefusedHostStatus, Fail>> + Send + 'a>>;
+        hosts: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RefusedHostStatus>, Fail>> + Send + 'a>>;
 }
 
 /// The state of the routes.

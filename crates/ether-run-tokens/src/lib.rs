@@ -396,6 +396,11 @@ fn refused_public_host(host: &str, hosts: &mut HashSet<String>) -> Option<String
     Some(host)
 }
 
+fn refusal_uses_ruled_port(mode: &str, port: u16) -> bool {
+    // Plain HTTP is handed to the gateway only when this host is ruled on 443.
+    matches!((mode, port), ("ruled", 443) | ("http", 80))
+}
+
 /// Writes the audit record of one egress connection of `sandbox`, in the
 /// run that its live run token belongs to. False if no live token has it.
 pub fn audit_egress(sandbox: &str, rec: ether_sandbox::sandbox::egress::EgressRecord) -> bool {
@@ -413,10 +418,15 @@ pub fn audit_egress(sandbox: &str, rec: ether_sandbox::sandbox::egress::EgressRe
     };
     let mut rec = rec;
     if rec.result == "refused: public host" {
-        let Some(host) = refused_public_host(&rec.host, &mut e.refused_public_hosts) else {
-            return true;
-        };
-        rec.host = host;
+        if !refusal_uses_ruled_port(rec.mode, rec.port) {
+            rec.result = "refused: not allowed".into();
+        } else if let Some(host) = refused_public_host(&rec.host, &mut e.refused_public_hosts) {
+            rec.host = host;
+        } else {
+            // Keep every node audit record. Invalid names and names beyond the
+            // thread's distinct-host bound are not actionable in the UI.
+            rec.result = "refused: not allowed".into();
+        }
     }
     e.egress_seq += 1;
     let created = ether_data::util::now_ms();
@@ -805,6 +815,14 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn only_ruled_ports_can_become_public_host_refusals() {
+        assert!(refusal_uses_ruled_port("ruled", 443));
+        assert!(refusal_uses_ruled_port("http", 80));
+        assert!(!refusal_uses_ruled_port("ruled", 22));
+        assert!(!refusal_uses_ruled_port("pass", 443));
     }
 
     #[test]

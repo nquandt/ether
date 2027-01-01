@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::http::StatusCode;
 use ether_data::model::{DEFAULT_SPACE as TEAM, DEPLOYMENT};
@@ -14,21 +15,38 @@ use ether_threads::{RefusedHostStatus, RefusedHostStatusProvider, Threads, route
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-struct RefusedHosts;
+#[derive(Default)]
+pub struct RefusedHosts {
+    pub calls: std::sync::Mutex<Vec<Vec<String>>>,
+    pub ineligible: std::sync::Mutex<Vec<String>>,
+    pub fail: AtomicBool,
+}
 
 impl RefusedHostStatusProvider for RefusedHosts {
     fn status<'a>(
         &'a self,
-        _host: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<RefusedHostStatus, ether_http::Fail>> + Send + 'a>>
+        hosts: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RefusedHostStatus>, ether_http::Fail>> + Send + 'a>>
     {
-        Box::pin(async {
-            Ok(RefusedHostStatus {
-                locked: false,
-                open: false,
-                can_allow: true,
-                preset: None,
-            })
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(hosts.to_vec());
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(ether_http::bad("settings are unavailable"));
+            }
+            let ineligible = self.ineligible.lock().unwrap();
+            Ok(hosts
+                .iter()
+                .map(|host| {
+                    let eligible = !ineligible.contains(host);
+                    RefusedHostStatus {
+                        locked: false,
+                        open: false,
+                        eligible,
+                        can_allow: eligible,
+                        preset: None,
+                    }
+                })
+                .collect())
         })
     }
 }
@@ -36,6 +54,7 @@ impl RefusedHostStatusProvider for RefusedHosts {
 pub struct World {
     pub core: TestCore,
     pub terminals: Arc<FakeTerminals>,
+    pub refused_hosts: Arc<RefusedHosts>,
     pub wake_runs: Arc<Notify>,
     pub wake_outbox: Arc<Notify>,
     pub ana: Client,
@@ -70,12 +89,13 @@ pub async fn world_on(core: TestCore) -> World {
     .unwrap();
     core.spaces.put(DEPLOYMENT, &model).await.unwrap();
     let terminals = Arc::new(FakeTerminals::default());
+    let refused_hosts = Arc::new(RefusedHosts::default());
     let (wake_runs, wake_outbox) = (Arc::<Notify>::default(), Arc::<Notify>::default());
     let state = Threads::new(
         core.clone(),
         gate(&core),
         terminals.clone(),
-        Arc::new(RefusedHosts),
+        refused_hosts.clone(),
         wake_runs.clone(),
         wake_outbox.clone(),
     );
@@ -90,6 +110,7 @@ pub async fn world_on(core: TestCore) -> World {
         rook: "ag-rook".into(),
         core,
         terminals,
+        refused_hosts,
         wake_runs,
         wake_outbox,
     };

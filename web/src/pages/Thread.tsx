@@ -62,7 +62,6 @@ function RefusedPublicHosts({ v }: { v: ThreadView }) {
   const [error, setError] = useState<string | null>(null);
   const query = useQueryClient();
   if (!rows.length) return null;
-  const shown = rows.slice(0, 5);
   const allow = async (row: (typeof rows)[number]) => {
     setBusy(true);
     setError(null);
@@ -83,7 +82,7 @@ function RefusedPublicHosts({ v }: { v: ThreadView }) {
   return (
     <section className="refused-host-block" aria-label="Public hosts refused by the node">
       <p>The node refused these public hosts:</p>
-      {shown.map((row) => {
+      {rows.map((row) => {
         const state = refusalPresentation(row);
         return <div className="refused-host-row" key={row.host}>
           <code className="refused-host-name">{row.host}</code>
@@ -95,10 +94,10 @@ function RefusedPublicHosts({ v }: { v: ThreadView }) {
                 <button className="f-btn" disabled={busy} onClick={() => setConfirm(null)}>Cancel</button>
               </div>
             ) : <button className="f-btn" onClick={() => setConfirm(row.host)}>Allow</button>
-          ) : <span>An owner can check this in Network access.</span>}
+          ) : <span>An owner can allow this in Settings, Network access.</span>}
         </div>;
       })}
-      {rows.length > shown.length && <p>and {rows.length - shown.length} more. <Link to="/settings/$page" params={{ page: 'network-access' }}>Open Network access</Link>.</p>}
+      {rows.length > 0 && <p><Link to="/settings/$page" params={{ page: 'network-access' }}>Open Network access</Link>.</p>}
       {rows.some((row) => row.open) && <p>The next message in this thread can reach the open hosts.</p>}
       {error && <p role="alert">Could not allow the host: {error}</p>}
     </section>

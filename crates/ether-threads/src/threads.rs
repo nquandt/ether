@@ -38,34 +38,52 @@ async fn thread_view(
             .iter()
             .any(|step| step.state == ether_data::start_steps::StartState::Failed)
     });
-    let failed_command = view
-        .steps
-        .iter()
-        .any(|step| step.kind == StepKind::Error && step.command.is_some());
+    let failed_command = if failed_setup {
+        false
+    } else {
+        app.spaces
+            .every::<Step>(space, Some(&run.id))
+            .await?
+            .iter()
+            .any(|step| step.kind == StepKind::Error && step.command.is_some())
+    };
     if !failed_setup && !failed_command {
         return Ok(view);
     }
-    let records = app.spaces.list::<EgressCall>(space, Some(&run.id)).await?;
+    let records = app.spaces.every::<EgressCall>(space, Some(&run.id)).await?;
+    let mut hosts = Vec::new();
     for record in records
         .into_iter()
-        .filter(|r| r.result == "refused: public host")
+        .filter(|record| record.result == "refused: public host")
     {
-        if view.refused_public_hosts.len() >= 20 {
+        if hosts.len() == 20 {
             break;
         }
-        if view
-            .refused_public_hosts
-            .iter()
-            .any(|row| row.host == record.host)
-        {
+        if !hosts.contains(&record.host) {
+            hosts.push(record.host);
+        }
+    }
+    if hosts.is_empty() {
+        return Ok(view);
+    }
+    let statuses = match app.refused_hosts.status(&hosts).await {
+        Ok(statuses) => statuses,
+        Err(error) => {
+            ether_data::log::log_line(&format!(
+                "thread refused-host settings were not available: {error:?}"
+            ));
+            return Ok(view);
+        }
+    };
+    for (host, status) in hosts.into_iter().zip(statuses) {
+        if !status.eligible {
             continue;
         }
-        let status = app.refused_hosts.status(&record.host).await?;
         view.refused_public_hosts.push(RefusedPublicHost {
-            host: record.host,
+            host,
             open: status.open,
             locked: status.locked,
-            can_allow: p.owner && !status.open && status.can_allow,
+            can_allow: p.owner && !status.open && !status.locked && status.can_allow,
             preset: status.preset,
         });
     }

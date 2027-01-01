@@ -19,39 +19,23 @@ pub struct RefusedHosts(pub Arc<ether_feeds::PrivateFeeds>);
 impl RefusedHostStatusProvider for RefusedHosts {
     fn status<'a>(
         &'a self,
-        host: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<RefusedHostStatus, Fail>> + Send + 'a>> {
+        hosts: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RefusedHostStatus>, Fail>> + Send + 'a>> {
         Box::pin(async move {
-            let feeds = &self.0;
-            let locked = feeds.public_hosts_locked();
-            let decision = feeds.public_host(host).await?;
-            let open = feeds
-                .public_host_names()
-                .await?
-                .iter()
-                .any(|pattern| ether_egress::settings::ruled::host_matches(pattern, host));
-            let preset = ether_egress::settings::feeds::PRESETS
-                .iter()
-                .find(|preset| {
-                    preset.hosts.iter().any(|(pattern, _)| {
-                        ether_egress::settings::ruled::host_matches(pattern, host)
-                    })
+            ether_feeds::refused_public_host_statuses(&self.0, hosts)
+                .await
+                .map(|statuses| {
+                    statuses
+                        .into_iter()
+                        .map(|status| RefusedHostStatus {
+                            locked: status.locked,
+                            open: status.open,
+                            eligible: status.eligible,
+                            can_allow: status.eligible && !status.open && !status.locked,
+                            preset: status.preset,
+                        })
+                        .collect()
                 })
-                .map(|preset| preset.name.to_string());
-            let can_allow = if preset.is_some() {
-                !locked && matches!(decision, ether_egress::PublicHostDecision::Closed)
-            } else {
-                !locked
-                    && ether_feeds::public_host_add_check(feeds, host)
-                        .await
-                        .is_ok()
-            };
-            Ok(RefusedHostStatus {
-                locked,
-                open,
-                can_allow,
-                preset,
-            })
         })
     }
 }
