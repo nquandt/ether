@@ -1697,10 +1697,6 @@ mod tests {
         assert_eq!(all.last().unwrap().id, "message-1206");
     }
 
-    /// A snapshot that uploads for as long as it likes: the writes, the
-    /// reads and the ships of its space go on. The upload held the store
-    /// before, so each write of a busy run failed after [`DURABLE_LIMIT`].
-    /// No second upload starts meanwhile, and the snapshot counts at its end.
     #[tokio::test]
     async fn every_skips_one_unreadable_object_between_600_good_objects() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1821,6 +1817,10 @@ mod tests {
         assert_eq!(calls, 1, "the blocked cursor fails rather than looping");
     }
 
+    /// A snapshot that uploads for as long as it likes: the writes, the
+    /// reads and the ships of its space go on. The upload held the store
+    /// before, so each write of a busy run failed after [`DURABLE_LIMIT`].
+    /// No second upload starts meanwhile, and the snapshot counts at its end.
     #[tokio::test]
     async fn writes_go_on_while_a_slow_snapshot_uploads() {
         let tmp = tempfile::TempDir::new().unwrap();
