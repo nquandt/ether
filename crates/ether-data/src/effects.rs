@@ -68,6 +68,12 @@ pub struct UpdatePr {
     pub run: String,
     pub title: String,
     pub text: String,
+    /// When the agent made this choice ([`PrDescription::updated`]). It makes
+    /// the key: one choice is one effect, also when later runs send it again.
+    ///
+    /// [`PrDescription::updated`]: crate::types::PrDescription::updated
+    #[serde(default)]
+    pub chosen: u64,
 }
 
 /// The footer that Ether adds; agent text never controls it.
@@ -75,9 +81,13 @@ pub fn pr_footer(worker: &str, run: &str) -> String {
     format!("Opened by {worker} in Ether (run `{run}`).")
 }
 
-/// The PR text before the hidden outbox marker.
+/// The whole PR text, with the footer of a run and the hidden outbox marker.
 pub fn pr_body(text: &str, worker: &str, run: &str, marker_key: &str) -> String {
-    let footer = pr_footer(worker, run);
+    pr_body_with(text, &pr_footer(worker, run), marker_key)
+}
+
+/// The whole PR text with a footer that is there already.
+pub fn pr_body_with(text: &str, footer: &str, marker_key: &str) -> String {
     let body = if text.is_empty() {
         format!("---\n{footer}")
     } else {
@@ -122,14 +132,15 @@ pub fn open_pr(p: &OpenPr, space: &str, now: u64) -> NewEffect {
     }
 }
 
-/// The effect that updates a PR. Different values have different keys and
-/// targets, so a leader that does not know this effect cannot block others.
+/// The effect that updates a PR. Each choice of the agent has its own key and
+/// target, so a leader that does not know this effect cannot block others.
 pub fn update_pr(p: &UpdatePr, space: &str, now: u64) -> NewEffect {
-    let title = p.title.as_str();
-    let text = p.text.as_str();
+    let (number, chosen) = (p.number.to_string(), p.chosen.to_string());
     let key = key_id(
         "fx",
-        &[space, UPDATE_PR, &p.repo, &p.branch, &p.run, title, text],
+        &[
+            space, UPDATE_PR, &p.thread, &p.repo, &p.branch, &number, &chosen,
+        ],
     );
     NewEffect {
         key: key.clone(),

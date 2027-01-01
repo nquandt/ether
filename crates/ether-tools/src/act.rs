@@ -144,6 +144,18 @@ fn pr_title(s: &str, host: GitHost) -> Out<String> {
     Ok(title)
 }
 
+/// Refuses a whole PR text that the host does not take. GitHub takes much more
+/// than [`MAX_TEXT`].
+fn fits_host(body: &str, host: GitHost) -> Out<()> {
+    let chars = body.chars().count();
+    if host == GitHost::AzureDevops && chars > ADO_DESCRIPTION_LIMIT {
+        return Err(no(format!(
+            "the pull request text is too long: with Ether's footer and marker it has {chars} characters; Azure DevOps accepts at most {ADO_DESCRIPTION_LIMIT}"
+        )));
+    }
+    Ok(())
+}
+
 fn host_name(host: GitHost) -> &'static str {
     match host {
         GitHost::Github => "github",
@@ -321,16 +333,17 @@ pub async fn plan(app: &Core, c: &Caller, name: &str, args: &Value) -> Out<Plan>
                     "the pull request description is too long: at most {MAX_TEXT} characters"
                 )));
             }
-            let rendered =
-                ether_data::effects::pr_body(&text, &c.run.worker, &c.run.id, &marker_key);
-            let chars = rendered.chars().count();
-            if chars > ADO_DESCRIPTION_LIMIT {
-                return Err(no(format!(
-                    "the pull request text is too long: Ether's footer and marker make it {chars} characters; Azure DevOps accepts at most {ADO_DESCRIPTION_LIMIT}"
-                )));
-            }
             let id = effects::pr_description_id(&c.run.thread, repo.host, &repo.name);
             let old = app.spaces.get::<PrDescription>(&c.run.space, &id).await?;
+            // An open PR keeps the footer that it has.
+            let footer = old
+                .as_ref()
+                .and_then(|d| d.footer.clone())
+                .unwrap_or_else(|| effects::pr_footer(&c.run.worker, &c.run.id));
+            fits_host(
+                &effects::pr_body_with(&text, &footer, &marker_key),
+                repo.host,
+            )?;
             let description = PrDescription {
                 id,
                 thread: c.run.thread.clone(),
@@ -743,6 +756,7 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
                     run: run.clone(),
                     title: description.title.clone(),
                     text: description.text.clone(),
+                    chosen: description.updated,
                 };
                 outside.push(effects::update_pr(&p, space, now));
             }
@@ -1159,6 +1173,14 @@ mod tests {
         assert!(pr_title("two\nlines", GitHost::Github).is_err());
         assert!(pr_title(&"x".repeat(PR_TITLE_MAX + 1), GitHost::Github).is_err());
         assert!(pr_title(&"x".repeat(ADO_TITLE_LIMIT + 1), GitHost::AzureDevops).is_err());
+    }
+
+    #[test]
+    fn only_azure_devops_has_the_small_limit_for_the_pr_text() {
+        let long = "x".repeat(ADO_DESCRIPTION_LIMIT + 1);
+        assert!(fits_host(&long, GitHost::Github).is_ok());
+        assert!(fits_host(&long, GitHost::AzureDevops).is_err());
+        assert!(fits_host(&long[1..], GitHost::AzureDevops).is_ok());
     }
 
     #[test]

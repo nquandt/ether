@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use ether_core::Core;
 use ether_core::spaces::Res;
 use ether_data::effects::{
-    AddComment, COMMENT, CommentOn, OPEN_PR, OpenPr, UPDATE_PR, UpdatePr, comment,
+    AddComment, COMMENT, CommentOn, OPEN_PR, OpenPr, UPDATE_PR, UpdatePr, comment, pr_body_with,
     pr_description_id, source_comment,
 };
 use ether_data::model::{Cmd, NewEffect, Query};
@@ -488,7 +488,7 @@ async fn perform_update<I: SpaceIo>(io: &I, host: &Host, e: &Effect) -> Result<V
         .or_else(|| legacy_footer(&current_body, &thread.title, &mark));
     let desired_body = footer
         .as_deref()
-        .map(|f| format_pr_text(&p.text, f, &mark_key));
+        .map(|f| pr_body_with(&p.text, f, &mark_key));
     let title_baseline = description
         .as_ref()
         .and_then(|d| d.written_title.as_deref())
@@ -503,7 +503,7 @@ async fn perform_update<I: SpaceIo>(io: &I, host: &Host, e: &Effect) -> Result<V
             .as_ref()
             .and_then(|d| d.written_text.as_deref())
             .is_none()
-            && legacy_body(&current_body, &thread.title, &mark));
+            && legacy_footer(&current_body, &thread.title, &mark).is_some());
     let body_already = desired_body
         .as_deref()
         .is_some_and(|body| same_text(&current_body, body));
@@ -560,38 +560,20 @@ fn same_text(a: &str, b: &str) -> bool {
     normalize(a) == normalize(b)
 }
 
-fn format_pr_text(text: &str, footer: &str, marker_key: &str) -> String {
-    let content = if text.is_empty() {
-        format!("---\n{footer}")
-    } else {
-        format!("{text}\n\n---\n{footer}")
-    };
-    with_marker(&content, marker_key)
-}
-
+/// The footer of a PR text that Ether made with no text of an agent: the title
+/// of the thread, then the footer and the marker. `None` is any other text.
 fn legacy_footer(body: &str, title: &str, mark: &str) -> Option<String> {
-    if !legacy_body(body, title, mark) {
-        return None;
-    }
-    let body = body
-        .trim_end()
-        .strip_suffix(mark)
-        .unwrap_or(body.trim_end());
-    let suffix = body.strip_prefix(&format!("{title}\n\n---\n"))?;
-    Some(suffix.to_string())
-}
-
-fn legacy_body(body: &str, title: &str, mark: &str) -> bool {
-    let body = body
-        .trim_end()
-        .strip_suffix(mark)
-        .unwrap_or(body.trim_end());
-    let Some(suffix) = body.strip_prefix(&format!("{title}\n\n---\n")) else {
-        return false;
-    };
-    suffix.starts_with("Opened by ")
-        && suffix.contains(" in Ether (run `")
-        && suffix.ends_with("`).")
+    let body = body.replace("\r\n", "\n");
+    let body = body.trim_end();
+    let body = body.strip_suffix(mark).unwrap_or(body).trim_end();
+    let footer = body
+        .strip_prefix(title.trim_end())?
+        .strip_prefix("\n\n---\n")?;
+    (!footer.contains('\n')
+        && footer.starts_with("Opened by ")
+        && footer.contains(" in Ether (run `")
+        && footer.ends_with("`)."))
+    .then(|| footer.to_string())
 }
 
 /// Records the result of an effect, and what follows from it, in one write.

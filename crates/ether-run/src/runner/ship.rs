@@ -632,6 +632,7 @@ impl Job {
                             run: self.run.id.clone(),
                             title: description.title.clone(),
                             text: description.text.clone(),
+                            chosen: description.updated,
                         };
                         effects.push(ether_data::effects::update_pr(&p, &space, now));
                     }

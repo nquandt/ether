@@ -679,14 +679,17 @@ fn update_effect(
             run: "run_1".into(),
             title: title.into(),
             text: text.into(),
+            chosen: T,
         },
         SPACE,
         T,
     )
 }
 
+/// One choice is one effect, also when a later run sends it again. The same
+/// words chosen again (A, then B, then A) are a new choice.
 #[test]
-fn an_update_choice_can_be_used_again_on_a_later_run() {
+fn each_choice_of_a_pr_text_is_one_effect() {
     let first = update_effect(
         GitHost::Github,
         "team/app",
@@ -697,9 +700,76 @@ fn an_update_choice_can_be_used_again_on_a_later_run() {
     );
     let mut next: UpdatePr = serde_json::from_value(first.payload.clone()).unwrap();
     next.run = "run_2".into();
+    assert_eq!(first.key, effects::update_pr(&next, SPACE, T).key);
+    next.chosen = T + 1;
     let later = effects::update_pr(&next, SPACE, T);
     assert_ne!(first.key, later.key);
     assert_ne!(first.target, later.target);
+}
+
+/// A PR that Ether opened with no text of an agent (also one from before the
+/// tool): the text is Ether's, so the agent's text takes its place. The host
+/// may change the line ends. A line that a person added makes it theirs.
+#[tokio::test(start_paused = true)]
+async fn the_first_text_of_an_agent_replaces_only_the_text_that_ether_made() {
+    let made = outbox::with_marker(
+        "Notes\n\n---\nOpened by Agent in Ether (run `run_1`).",
+        "marker-id",
+    );
+    let crlf = made.replace('\n', "\r\n");
+    let person = made.replace("---", "See the plan.\n\n---");
+    for (body, ours) in [(&made, true), (&crlf, true), (&person, false)] {
+        let tmp = TempDir::new().unwrap();
+        let gh: GhS = Arc::default();
+        let fake = Fake::Github(serve(fake_github(gh.clone())).await);
+        let l = Leader::open(&MemStore::new(), 1, tmp.path()).await;
+        seed(&l);
+        seed_pr_description(
+            &l,
+            SeedPrDescription {
+                host: GitHost::Github,
+                repo: "team/app",
+                branch: "ether/notes-abc123",
+                number: 1,
+                old_body: body,
+                title: "Chosen title",
+                text: "Chosen text",
+                marker_key: "marker-id",
+            },
+        );
+        // Nothing is remembered of what Ether wrote.
+        l.write(Cmd::Patch {
+            kind: "prdescription".into(),
+            id: effects::pr_description_id("th_1", GitHost::Github, "team/app"),
+            patch: json!({"written_title": null, "written_text": null, "footer": null}),
+        });
+        l.write(Cmd::Patch {
+            kind: "thread".into(),
+            id: "th_1".into(),
+            patch: json!({"title": "Notes"}),
+        });
+        {
+            let mut g = gh.lock().unwrap();
+            g.pulls.push((1, "ether/notes-abc123".into(), body.clone()));
+            g.repos.push("team/app".into());
+        }
+        let fx = update_effect(
+            GitHost::Github,
+            "team/app",
+            "ether/notes-abc123",
+            1,
+            "Chosen title",
+            "Chosen text",
+        );
+        enqueue(&l, vec![fx]).await;
+        assert_eq!(outbox::drain(&l, &fake, T, "node-1").await.unwrap().done, 1);
+        let g = gh.lock().unwrap();
+        assert_eq!(g.titles[&1], "Chosen title");
+        let want = effects::pr_body("Chosen text", "Agent", "run_1", "marker-id");
+        assert_eq!(&g.pulls[0].2, if ours { &want } else { body });
+        let kept = step_titles(&l).iter().any(|t| t.starts_with("Kept the PR"));
+        assert_eq!(kept, !ours, "the thread says what stayed");
+    }
 }
 
 fn open_pr(host: GitHost, repo: &str, source: Option<SourceRef>) -> NewEffect {
