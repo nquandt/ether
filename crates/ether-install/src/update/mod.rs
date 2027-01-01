@@ -548,15 +548,15 @@ impl Updater {
 
     /// Asks the source now, on this node, and reports.
     pub async fn check_now(&self, core: &Core, now: u64) -> NodeUpdate {
-        {
-            let mut l = self.local.lock().await;
-            l.next_check = 0;
-        }
-        self.tick(core, now).await
+        self.tick_inner(core, now, true).await
     }
 
     /// One turn: check if due, decide, stage, apply. Returns the state.
     pub async fn tick(&self, core: &Core, now: u64) -> NodeUpdate {
+        self.tick_inner(core, now, false).await
+    }
+
+    async fn tick_inner(&self, core: &Core, now: u64, check_now: bool) -> NodeUpdate {
         let mut l = self.local.lock().await;
         let mut report = NodeUpdate {
             id: core.node_id.clone(),
@@ -571,6 +571,19 @@ impl Updater {
             cert_expires: Some(core.spaces.mesh().cert().expires * 1000),
             ..NodeUpdate::default()
         };
+        // The update is already in place. Keep its published report and do not
+        // start another turn while the process is waiting to exit.
+        if let Some(version) = self.restarting() {
+            let mut restarting = l.reported.clone().unwrap_or(report);
+            restarting.available = Some(version.clone());
+            restarting.state = UpdateState::Applying;
+            restarting.detail = Some(format!("restarting into {version}"));
+            restarting.error = None;
+            return restarting;
+        }
+        if check_now {
+            l.next_check = 0;
+        }
         // The settings are in the deployment space. Without its leader, as in
         // the first seconds of a start, there is nothing to check yet: this is
         // no failed update, so it is not kept and not shown.
@@ -935,6 +948,7 @@ mod tests {
     use super::*;
     use ether_operations::updates::{UpdateSource, Window, parse_policy, parse_source};
     use ether_release::{Artifact, TARGETS};
+    use ether_testkit::core as test_core;
 
     #[test]
     fn a_new_ask_has_the_id_that_the_node_reads() {
@@ -1237,6 +1251,155 @@ mod tests {
         assert_eq!(restart_settings(Supervisor::Scm, Some(true)), None);
         assert_eq!(restart_settings(Supervisor::Scm, None), None);
         assert_eq!(restart_settings(Supervisor::Systemd, Some(false)), None);
+    }
+
+    fn staged_fixture(program: &std::path::Path, version: &str, exe: &str) -> PathBuf {
+        let staged = stage::staged_root(program).join(version);
+        std::fs::create_dir_all(staged.join("web/dist")).unwrap();
+        std::fs::write(staged.join(exe), format!("program {version}")).unwrap();
+        std::fs::write(staged.join("web/dist/index.html"), format!("web {version}")).unwrap();
+        std::fs::write(staged.join(stage::READY), version).unwrap();
+        staged
+    }
+
+    fn offer(version: &str) -> Offer {
+        Offer {
+            manifest: manifest(version),
+            base: String::new(),
+            raw: Vec::new(),
+            sig: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn two_ticks_after_apply_keep_the_restart_report_drain_and_lease() {
+        let core = test_core("update-restart-repeat").await;
+        let temp = tempfile::tempdir().unwrap();
+        let program = temp.path().join("program");
+        std::fs::create_dir_all(program.join("web/dist")).unwrap();
+        std::fs::write(program.join(exe_name()), "version before update").unwrap();
+        std::fs::write(program.join("web/dist/index.html"), "old web").unwrap();
+        let staged = staged_fixture(&program, "999.0.0", exe_name());
+        let updater = Updater::new(
+            Some(program.clone()),
+            Supervisor::Systemd,
+            None,
+            0,
+            ServiceKind::Web,
+            Box::new(|| 0),
+        );
+        core.spaces
+            .put(
+                DEPLOYMENT,
+                &settings(
+                    UpdatePolicy::Pinned {
+                        version: "999.0.0".into(),
+                    },
+                    Channel::Stable,
+                ),
+            )
+            .await
+            .unwrap();
+        updater.local.lock().await.offer = Some(offer("999.0.0"));
+
+        let first = updater.tick(&core, 1).await;
+        assert_eq!(first.state, UpdateState::Applying);
+        assert_eq!(first.detail.as_deref(), Some("restarting into 999.0.0"));
+        assert!(updater.draining());
+        assert_eq!(
+            std::fs::read(program.join(swap::with_suffix(exe_name(), "old"))).unwrap(),
+            b"version before update"
+        );
+
+        let second = updater.tick(&core, 2).await;
+        assert_eq!(second, first);
+        assert!(updater.draining());
+        assert_eq!(
+            std::fs::read(program.join(swap::with_suffix(exe_name(), "old"))).unwrap(),
+            b"version before update"
+        );
+        assert_eq!(
+            std::fs::read(program.join(exe_name())).unwrap(),
+            b"program 999.0.0"
+        );
+        assert!(program.join(swap::MARKER).exists());
+        assert!(!staged.join(exe_name()).exists());
+        assert_eq!(
+            core.spaces
+                .get::<NodeUpdate>(DEPLOYMENT, &core.node_id)
+                .await
+                .unwrap(),
+            Some(first)
+        );
+        assert!(matches!(
+            core.spaces
+                .write(
+                    DEPLOYMENT,
+                    Cmd::Lease {
+                        id: LEASE_ID.into(),
+                        node: "another-node".into(),
+                        now: 2,
+                        ttl: 1_000,
+                    },
+                )
+                .await,
+            Err(SpaceError::Refused(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn check_now_under_ether_supervisor_does_not_resume_a_restart() {
+        let core = test_core("update-restart-check-now").await;
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = settings(
+            UpdatePolicy::Pinned {
+                version: "999.0.0".into(),
+            },
+            Channel::Stable,
+        );
+        config.source = UpdateSource::Mirror {
+            url: temp.path().join("absent-mirror").display().to_string(),
+        };
+        core.spaces.put(DEPLOYMENT, &config).await.unwrap();
+        let updater = Updater::new(
+            None,
+            Supervisor::Ether,
+            None,
+            0,
+            ServiceKind::Web,
+            Box::new(|| 0),
+        );
+        updater.local.lock().await.offer = Some(offer("999.0.0"));
+        updater.draining.store(true, Ordering::SeqCst);
+        updater.request_restart("999.0.0");
+        let report = NodeUpdate {
+            id: core.node_id.clone(),
+            name: core.node_name.clone(),
+            version: core.version.into(),
+            available: Some("999.0.0".into()),
+            state: UpdateState::Applying,
+            detail: Some("restarting into 999.0.0".into()),
+            ..NodeUpdate::default()
+        };
+        updater.local.lock().await.reported = Some(report.clone());
+        core.spaces.put(DEPLOYMENT, &report).await.unwrap();
+        let next_check = updater.local.lock().await.next_check;
+
+        assert_eq!(updater.tick(&core, 1).await, report);
+        assert_eq!(updater.check_now(&core, 2).await, report);
+        let local = updater.local.lock().await;
+        assert_eq!(local.next_check, next_check);
+        assert_eq!(local.offer.as_ref().unwrap().manifest.version, "999.0.0");
+        assert_eq!(local.last_error, None);
+        drop(local);
+        assert!(updater.draining());
+        assert_eq!(
+            core.spaces
+                .get::<NodeUpdate>(DEPLOYMENT, &core.node_id)
+                .await
+                .unwrap(),
+            Some(report)
+        );
     }
 
     #[test]

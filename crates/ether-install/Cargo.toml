@@ -30,6 +30,7 @@ tokio = { workspace = true, features = ["process", "fs"] }
 
 [dev-dependencies]
 axum = "0.8"
+ether-testkit = { path = "../ether-testkit" }
 ether-bucket = { path = "../ether-bucket" }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
