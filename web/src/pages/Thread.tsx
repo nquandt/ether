@@ -36,7 +36,7 @@ import { HelperFailed, HelperFoot, HelperList, HelperQuestion, ParentLink } from
 import { panelContent, PlanBar, ThreadPanel } from './ThreadPanel';
 import { pushedText } from '../lib/branch';
 import { failureText } from '../lib/failure';
-import { refusalPresentation } from '../lib/refusedHosts';
+import { refusalPresentation, refusedHostRows } from '../lib/refusedHosts';
 import { hostName } from '../lib/host';
 import { isStarting } from '../lib/start';
 import { useTyping } from '../lib/typing';
@@ -57,6 +57,8 @@ export function ThreadPage() {
 
 function RefusedPublicHosts({ v }: { v: ThreadView }) {
   const rows = v.refused_public_hosts ?? [];
+  const { shown, remaining } = refusedHostRows(rows);
+  const deploymentLocked = rows.length > 0 && rows.every((row) => row.locked);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,15 +83,19 @@ function RefusedPublicHosts({ v }: { v: ThreadView }) {
   };
   return (
     <section className="refused-host-block" aria-label="Public hosts refused by the node">
-      <p>The node refused these public hosts:</p>
-      {rows.map((row) => {
+      <p>{deploymentLocked
+        ? 'The settings of this deployment set these hosts.'
+        : rows.length === 1
+          ? 'The node refused this public host:'
+          : 'The node refused these public hosts:'}</p>
+      {shown.map((row) => {
         const state = refusalPresentation(row);
         return <div className="refused-host-row" key={row.host}>
           <code className="refused-host-name">{row.host}</code>
-          {state === 'open' ? <span>Open for new messages.</span> : state === 'locked' ? <span>The deployment manages public hosts. Ask a deployment admin to change them.</span> : state === 'allow' ? (
+          {state === 'open' ? <span>Open. The next message in this thread can reach it.</span> : state === 'locked' ? null : state === 'allow' ? (
             confirm === row.host ? (
               <div className="refused-host-confirm">
-                <span>{row.preset ? `Turn on ${row.preset} for all projects?` : `Sandboxes of all projects can read from ${row.host}. Allow?`}</span>
+                <span>{row.preset ? `Sandboxes of all projects can read from ${row.host} and the other hosts of ${row.preset}. Allow?` : `Sandboxes of all projects can read from ${row.host}. Allow?`}</span>
                 <button className="f-btn pri" disabled={busy} onClick={() => void allow(row)}>{busy ? 'Allowing…' : 'Allow'}</button>
                 <button className="f-btn" disabled={busy} onClick={() => setConfirm(null)}>Cancel</button>
               </div>
@@ -97,8 +103,7 @@ function RefusedPublicHosts({ v }: { v: ThreadView }) {
           ) : <span>An owner can allow this in Settings, Network access.</span>}
         </div>;
       })}
-      {rows.length > 0 && <p><Link to="/settings/$page" params={{ page: 'network-access' }}>Open Network access</Link>.</p>}
-      {rows.some((row) => row.open) && <p>The next message in this thread can reach the open hosts.</p>}
+      {remaining > 0 && <p>and {remaining} more. <Link to="/settings/$page" params={{ page: 'network-access' }}>Open Network access</Link>.</p>}
       {error && <p role="alert">Could not allow the host: {error}</p>}
     </section>
   );

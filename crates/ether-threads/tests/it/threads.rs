@@ -112,8 +112,6 @@ async fn refused_hosts_come_from_node_records_and_only_an_owner_can_allow_them()
     assert_eq!(member.0, StatusCode::FORBIDDEN);
 }
 
-/// Ben is no member: the lists leave the project out, and each read or change
-/// of it is refused.
 #[tokio::test]
 async fn settings_failure_does_not_fail_a_thread_read() {
     let mut w = world("threads-refused-host-settings-failure").await;
@@ -268,6 +266,8 @@ async fn a_reader_who_is_not_an_owner_sees_no_allow_action() {
     assert_eq!(member["refused_public_hosts"][0]["can_allow"], false);
 }
 
+/// Ben is no member: the lists leave the project out, and each read or change
+/// of it is refused.
 #[tokio::test]
 async fn a_thread_is_only_for_those_who_may_read_its_project() {
     let mut w = world("threads-access").await;

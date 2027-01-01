@@ -905,7 +905,7 @@ body {
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .o .refused-host-block > p { margin: 0 0 8px; }

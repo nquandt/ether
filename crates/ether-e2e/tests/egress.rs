@@ -984,6 +984,11 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
             .any(|row| row["host"] == host && row["can_allow"] == true)
     );
     assert!(
+        rows.iter()
+            .any(|row| { row["host"] == "unruled.example.com" && row["can_allow"] == true }),
+        "an unruled public host refused by the real proxy is actionable"
+    );
+    assert!(
         !view["refused_public_hosts"]
             .to_string()
             .contains("command-only.example.invalid")
@@ -1063,6 +1068,161 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
     let next: serde_json::Value = next.json().await.unwrap();
     assert_eq!(next["thread"]["id"], thread);
     assert_ne!(next["run"]["id"], run);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_records_unruled_public_hosts_by_scheme_and_port() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let owner = ether_testkit::person(&node.app().core, "Ana", true).await;
+    let api = format!("http://{}/api/v1", node.http());
+    let http = reqwest::Client::new();
+    let backend = http
+        .post(format!("{api}/backends"))
+        .header("cookie", &owner.cookie)
+        .json(&serde_json::json!({
+            "name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(backend.status(), StatusCode::OK);
+    let created = http
+        .post(format!("{api}/threads"))
+        .header("cookie", &owner.cookie)
+        .json(&serde_json::json!({"text": "Install package"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: serde_json::Value = created.json().await.unwrap();
+    let run = created["run"]["id"].as_str().unwrap();
+    let space = created["thread"]["space"].as_str().unwrap();
+    let thread = created["thread"]["id"].as_str().unwrap();
+    let (token, sandbox) = ("egress-unruled-host-token", "sb-egress-unruled-host");
+    run_tokens::open_run(
+        token,
+        GwRoute {
+            kind: BackendKind::Echo,
+            upstream: String::new(),
+            secret: None,
+            provider: None,
+            backend: "be-test".into(),
+            person: None,
+            azure: None,
+            recall: None,
+        },
+        GatewayLimits::default(),
+        RunAudit {
+            core: node.app().core.clone(),
+            space: space.into(),
+            run: run.into(),
+            calls: 0,
+        },
+    );
+    let key = egress_gw::new_key();
+    assert!(run_tokens::bind_egress(token, &key, sandbox));
+    let gateway = ether::egress::gateway(node.app(), "dep-1", EgressConfig::local());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let proxy = EgressProxy::new();
+    assert!(proxy.set_hooks(Arc::new(Tap { inner: gateway, tx })));
+    let addr = proxy
+        .open(sandbox, EgressPolicy::deny_all(), [127, 0, 0, 1].into())
+        .await
+        .unwrap();
+
+    let (status, conn) = connect(addr, "unruled.example.com:443").await;
+    assert!(status.contains(" 403 "), "{status}");
+    drop(conn);
+    let connect_record = next_rec(&mut rx, |record| {
+        record.host == "unruled.example.com" && record.port == 443
+    })
+    .await;
+    assert_eq!(connect_record.mode, "pass");
+    assert_eq!(connect_record.result, "refused: public host");
+
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(format!("http://{addr}")).unwrap())
+        .build()
+        .unwrap();
+    let refused = client
+        .get("http://plain-no-rule.example.net/package.tgz")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let plain_record = next_rec(&mut rx, |record| {
+        record.host == "plain-no-rule.example.net" && record.port == 80
+    })
+    .await;
+    assert_eq!(plain_record.mode, "http");
+
+    let (status, conn) = connect(addr, "example.com:22").await;
+    assert!(status.contains(" 403 "), "{status}");
+    drop(conn);
+    let port_22_record = next_rec(&mut rx, |record| {
+        record.host == "example.com" && record.port == 22
+    })
+    .await;
+    assert_eq!(port_22_record.result, "refused: not allowed");
+
+    node.app()
+        .core
+        .spaces
+        .put(
+            space,
+            &Step {
+                id: format!("{run}-failed-command"),
+                run: run.into(),
+                seq: 1,
+                kind: ether_data::types::StepKind::Error,
+                title: "Command failed".into(),
+                detail: None,
+                command: Some("install".into()),
+                node: "node-1".into(),
+                created: 1,
+            },
+        )
+        .await
+        .unwrap();
+    run_tokens::finish(token).await;
+    let audit = node
+        .app()
+        .spaces
+        .every::<EgressCall>(space, Some(run))
+        .await
+        .unwrap();
+    assert!(audit.iter().any(|record| {
+        record.host == "unruled.example.com"
+            && record.port == 443
+            && record.result == "refused: public host"
+    }));
+    assert!(audit.iter().any(|record| {
+        record.host == "plain-no-rule.example.net"
+            && record.port == 80
+            && record.result == "refused: public host"
+    }));
+    assert!(audit.iter().any(|record| {
+        record.host == "example.com" && record.port == 22 && record.result == "refused: not allowed"
+    }));
+    let view = http
+        .get(format!("{api}/s/{space}/threads/{thread}"))
+        .header("cookie", &owner.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(view.status(), StatusCode::OK);
+    let view: serde_json::Value = view.json().await.unwrap();
+    let rows = view["refused_public_hosts"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| { row["host"] == "unruled.example.com" && row["can_allow"] == true })
+    );
+    assert!(
+        rows.iter()
+            .any(|row| { row["host"] == "plain-no-rule.example.net" && row["can_allow"] == true })
+    );
+    assert!(!rows.iter().any(|row| row["host"] == "example.com"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
