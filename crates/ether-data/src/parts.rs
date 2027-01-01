@@ -166,9 +166,15 @@ pub const ARCHIVED: &str =
 
 /// Why a person cannot write to a helper.
 pub const FOR_ITS_PARENT: &str =
-    "this agent helps another one: write in the thread of the agent that started it";
+    "this subagent works for another agent: write in the thread of the agent that started it";
 
-pub const WAIT: &str = "ether_helper_wait";
+pub const WAIT: &str = "ether_subagent_wait";
+
+pub const LEGACY_WAIT: &str = "ether_helper_wait";
+
+pub fn subagents_on() -> bool {
+    true
+}
 
 /// The limits of one run on the model gateway. A run over a limit gets an
 /// error with the reason, which its run log shows.

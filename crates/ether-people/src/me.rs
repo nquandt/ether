@@ -72,8 +72,8 @@ pub struct MePatch {
     pub email: Option<String>,
     /// Hide (or show again) the nudge to add cloud storage.
     pub storage_nudge_dismissed: Option<bool>,
-    /// The Assistant may start helpers: second agents, each with one task
-    /// and its own sandbox.
+    /// The Assistant may start subagents: second agents, each with one task
+    /// and its own sandbox. The stored/API field name remains `helpers`.
     pub helpers: Option<bool>,
     /// The theme of the web client: `system`, `light` or `dark`.
     pub theme: Option<Theme>,

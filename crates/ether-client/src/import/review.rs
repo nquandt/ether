@@ -107,7 +107,7 @@ fn report(b: &Bundle, findings: &[Finding]) -> String {
     line(String::new());
     let (main, sub): (Vec<_>, Vec<_>) = b.threads.iter().partition(|t| t.head.parent.is_none());
     line(format!(
-        "Threads ({}, and {} of helpers):",
+        "Threads ({}, and {} of subagents):",
         main.len(),
         sub.len()
     ));
@@ -188,7 +188,7 @@ fn page(b: &Bundle, findings: &[Finding]) -> String {
     h.push_str("<h2>Threads</h2>");
     for t in &b.threads {
         let helper = if t.head.parent.is_some() {
-            "Helper: "
+            "Subagent: "
         } else {
             ""
         };

@@ -379,6 +379,25 @@ async fn the_set_up_has_the_helpers_only_for_who_wants_them() {
     }
 }
 
+/// A terminal from before the tools were named `ether_subagent_*` knows only
+/// the older names.
+#[tokio::test]
+async fn an_older_terminal_gets_the_names_that_it_knows() {
+    use ether_api::helpers;
+    let w = World::new("local-set-up-names").await;
+    w.helpers.on.store(true, Ordering::Relaxed);
+    let at = format!("/s/{}/local?helpers=true", w.ben.space);
+    let mut ben = w.client(&w.ben);
+    for (more, start, other) in [
+        ("", helpers::LEGACY_START, "ether_subagent_"),
+        ("&subagents=true", helpers::START, "ether_helper_"),
+    ] {
+        let v = ben.ok("GET", &format!("{at}{more}"), None).await;
+        let all = format!("{}{}", v["tools"], v["rules"]);
+        assert!(all.contains(start) && !all.contains(other), "{all}");
+    }
+}
+
 /// Entra says that a person left, and their session is still there.
 #[tokio::test]
 async fn a_person_with_no_access_starts_nothing() {

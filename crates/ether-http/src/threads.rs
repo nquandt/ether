@@ -64,7 +64,7 @@ pub struct ThreadView {
     /// The agents that help the one of this thread, in the order of their
     /// start.
     pub helpers: Vec<HelperInfo>,
-    /// For the thread of a helper: the thread that it works for.
+    /// For the thread of a subagent: the thread that it works for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<ParentThread>,
     /// Public hosts refused by the node when this run failed.

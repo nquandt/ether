@@ -936,7 +936,7 @@ Issue #123. Docker (gone since 2026-12-26) and microsandbox run `ether-runner` b
 Issue #155, built as [import.md](import.md) says. What we decided on the way:
 
 - **An imported thread is read-only.** It has no run, no sandbox and no agent of Ether. To go on, a person starts a new thread; the button writes the title of the old one into the message, and the agent finds the old thread with its tools.
-- **The thread of a helper is in no list.** A long session has many of them. The tool line of the parent links to it, and search finds it.
+- **The thread of a subagent is in no list.** A long session has many of them. The tool line of the parent links to it, and search finds it.
 - **Apply needs a review of the same content.** The scan knows only the shapes of known secrets. A person must look, so a bundle that changed after the review is refused.
 - **Tool outputs and pictures of tools stay out by default.** They hold most of the bytes and most of the secrets. The line shows the size of what is not there.
 - **Notes become messages of one thread.** Ether has no notes yet (V2), and a message is what search and the agents read.
@@ -1006,7 +1006,7 @@ Built ([news.rs](../crates/ether-notifications/src/news.rs)). Two more notificat
 
 **"Tell me when an agent finishes"** is a switch for each device, in Settings, My devices. It is off by default, also on a device that already has notifications. A new address of the device keeps it.
 
-- **Only for a turn that this person started with their own message,** in a thread of their own or of a project. A schedule, a trigger, a helper, a fix run for a PR and a card that starts a thread send nothing. In a thread where two people write, the end of a turn goes to the one whose message started it.
+- **Only for a turn that this person started with their own message,** in a thread of their own or of a project. A schedule, a trigger, a subagent, a fix run for a PR and a card that starts a thread send nothing. In a thread where two people write, the end of a turn goes to the one whose message started it.
 - **One notification, not two.** Nothing goes out when the turn left a question, a card, a failed run or a review item, because that sends a notification itself. When Ether still opens the PR, the end waits for it: normally the review item takes its place. A turn that the person stopped sends nothing.
 - **Only while it is news.** After 10 seconds it goes out, but not when the person wrote again or a new run started.
 - **The text** is the title of the thread and the first line of the agent's last message, with no Markdown signs. It is not in the number on the app icon, because nothing waits for the person.
@@ -1028,40 +1028,40 @@ Issue #267. An agent can start a command that does not end, for example a develo
 - **Silence is the sign.** After 10 minutes with no output, the thread shows the command, the time of its last output and a Stop button. The person gets one notification for each command.
 - **Ether does not stop the command.** A long build or test can also be silent. Only the person knows which one it is.
 - **The notification needs no switch.** The agent waits for the person, as with a question. It goes to the person whose message started the run, else to the person of the thread. A run that a project itself started tells nobody, but its thread shows the command.
-- **For a helper, its parent hears of it, not the person (issue #308).** The parent can act: it stops the helper, or waits again. So `ether_helper_wait` ends with the command. Each command ends one wait, else the next wait would end at once. The thread of the helper shows the box. The person hears of it only when the main agent itself waits for a command.
+- **For a subagent, its parent hears of it, not the person (issue #308).** The parent can act: it stops the subagent, or waits again. So `ether_subagent_wait` ends with the command. Each command ends one wait, else the next wait would end at once. The thread of the subagent shows the box. The person hears of it only when the main agent itself waits for a command.
 - **Not found:** a command that never ends and prints all the time. A local session has no such notice, because the person sees the terminal.
 
-### Helpers (owner, 2026-12-25)
+### Subagents (owner, 2026-12-25; naming and default updated 2027-01-01)
 
 Design: [design/helpers.md](design/helpers.md).
 
-- **One level of helpers, each in a new sandbox,** not subagents in the process or the sandbox of the parent. The node refuses a second level.
-- **A person can find a helper, but it is not one of their threads.** It is a line in the parent's thread and in the search, not in the lists, the Inbox or the board.
-- **A project turns helpers on.** The default is off, also for a project that exists. A person turns them on for their own space. The deployment sets the most.
-- **A helper asks its parent,** and only the parent pushes.
-- First the helpers that read and report; then the ones that change code; then helpers from `ether chat`.
+- **A subagent is one level deep, in a new sandbox,** not a process or worktree beside its parent. The node refuses a second level.
+- **A person can find a subagent, but it is not one of their threads.** It is a line in the parent's thread and in search, not in the lists, Inbox or board.
+- **Subagents are on by default** for new projects and a person's own space. A stored setting is preserved, including an explicit off. The deployment sets the maximum; 0 disables them everywhere.
+- **A subagent asks its parent,** and only the parent pushes.
+- First the subagents that read and report; then the ones that change code; then subagents from `ether chat`.
 
 Decided in the build of step 1 (2026-12-25):
 
 - **The thread of a parent that waits stays `running`.** Only the run is `needs_input`, with `waits_on`. So no list and no notification says that it needs a person.
-- **A helper that works takes no message.** The parent waits first. It keeps the order of the messages clear, and a new task for a helper at work is a new helper.
-- **More work for a finished helper goes on with its own files,** not with the newest files of the parent. For those, the parent starts a new helper.
-- **Only runs through the runner have helpers.** The tools must last over a stop of the node, and the older stdio path has no durable tool calls.
+- **A subagent that works takes no message.** The parent waits first. It keeps the order of the messages clear, and a new task for a subagent at work is a new subagent.
+- **More work for a finished subagent goes on with its own files,** not with the newest files of the parent. For those, the parent starts a new subagent.
+- **Only runs through the runner have subagents.** The tools must last over a stop of the node, and the older stdio path has no durable tool calls.
 - **A local commit that has a secret file is not copied.** The other changes of that commit are there as changes that are not committed.
-- **A run that already has helpers keeps the tools** when the setting goes off, so that it can still hear and stop them. It starts no new one.
+- **A run that already has subagents keeps the tools** when the setting goes off, so that it can still hear and stop them. It starts no new one.
 
-Decided in the build of step 2 (2026-12-26), helpers that change code:
+Decided in the build of step 2 (2026-12-26), subagents that change code:
 
 - **The parent takes a change with a tool; nothing comes by itself.** The answer of the wait names the changed files, and the agent decides.
 - **A take is all or nothing.** If one file does not fit, no file of the parent changes. There are no conflict marks.
-- **The change comes as uncommitted work,** without the commits of the helper. The parent makes the commits of its PR.
-- **The work of a helper is also a local branch of its parent** (owner, 2026-12-26, issue #274). The merge stays with Ether, and a helper still pushes nothing: a push would need a branch on the Git host for each helper, with its rights, checks and cleanup. The local branch gives the agent the Git tools for a conflict. A semantic merge driver (`weave`) is a later option, only if conflicts between helpers are frequent.
-- **When Ether cannot tell what the helper itself changed, it refuses the take.** A wrong guess could remove work of the parent.
-- **The change stays as long as the thread of the helper,** in the step files, not on a branch.
+- **The change comes as uncommitted work,** without the commits of the subagent. The parent makes the commits of its PR.
+- **The work of a subagent is also a local branch of its parent** (owner, 2026-12-26, issue #274). The merge stays with Ether, and a subagent still pushes nothing: a push would need a branch on the Git host for each subagent, with its rights, checks and cleanup. The local branch gives the agent the Git tools for a conflict. A semantic merge driver (`weave`) is a later option, only if conflicts between subagents are frequent.
+- **When Ether cannot tell what the subagent itself changed, it refuses the take.** A wrong guess could remove work of the parent.
+- **The change stays as long as the thread of the subagent,** in the step files, not on a branch.
 
-Helpers from `ether chat` (owner, 2026-12-26):
+Subagents from `ether chat` (owner, 2026-12-26):
 
-- **A helper of a local session is a separate worker in a sandbox.** It gets the task text and, if named, a clone of a repository that the person connected. It gets no files, no uncommitted changes, no tools, no sign-ins and no network of the computer.
+- **A subagent of a local session is a separate worker in a sandbox.** It gets the task text and, if named, a clone of a repository that the person connected. It gets no files, no uncommitted changes, no tools, no sign-ins and no network of the computer.
 - **It gives back a report and a change; nothing changes on the computer by itself.** The local agent applies the change with its normal tools, so the normal questions apply.
 - **Not built:** subagents in the process of the terminal, a mode with a sandbox on the computer, and a fork of the conversation.
 
@@ -1069,9 +1069,10 @@ Decided in the build of step 3 (2026-12-26):
 
 - **A wait ends after 2 minutes** with "still works", and the agent calls again. The run of a session is always `done`, so it cannot wait in `needs_input`, and a request that stays open for an hour breaks on the way.
 - **The change comes as a patch file outside the project,** in the folder of this start of `ether chat`. It is the whole change since the start commit, also at a second take.
-- **One repository for each helper,** the default branch or a branch that is pushed.
-- **Only the end of the session stops its helpers.** A terminal with no connection does not: then the work of a long helper would be lost with each sleep of the computer.
-- **A start asks no question in the terminal,** as each other Ether tool. The person permitted helpers with the setting.
+- **One repository for each subagent,** the default branch or a branch that is pushed.
+- **Only the end of the session stops its subagents.** A terminal with no connection does not: then the work of a long subagent would be lost with each sleep of the computer.
+- **A start asks no question in the terminal,** as each other Ether tool. The person permits subagents with the setting.
+- **Tool names are `ether_subagent_*`;** the node also accepts the prior `ether_helper_*` names for in-flight calls and older runners, and it offers them by those names to an `ether chat` of an earlier version, which does not know the new ones. Stored and API fields retain their helper names so nodes of two versions can share a store.
 
 ### Voice to text (2026-12-26)
 
@@ -1128,8 +1129,8 @@ The crate `ether` became several crates. Before this, 95 of its modules were in 
 - **`ether-git` knows no node and no space.** Who acts, and with which connection, is in `ether-identity`.
 - **`ether-core` has the spaces and no feature.** It has no HTTP, no Git host and no sandbox. A feature crate reads and writes the data through it. It also keeps which credentials a service refused, because the models, the feeds, the Git connections and the Inbox all need it. Where a node gets its keys is in `ether-keys`.
 - **`ether-keys` is where a node gets the keys of the deployment, and nothing else.** One key seals saved secret files, and one encrypts the stores in the bucket. It has the settings order, the record in the referee and the question to another node over the mesh. It has no route and no use of a key: what seals with it is in `ether-core` and in `ether-checkpoints`. The type of the setting is in `ether-core`, because `ether-config` needs it too.
-- **`ether-checkpoints` is the saved files of a run between two steps.** It stores the pieces that a runner sends, seals the secret ones for their thread and owner, and deletes what no step names any more. It also copies a change from a run to its helper and back. It gives a piece only for the scope that the node made for the run, never for one that a runner names. The run, its connection and the helpers all call it, so it is below them.
-- **`ether-helpers` is the agents that an agent starts.** It has their tools and rules, how many can work at the same time, the wait of the parent, the take of a change, and the stop of a helper with no parent at work. It is an adapter and no slice, because the run answers a call of these tools and a local session does too. A helper is a normal run, so the crate starts it through `ether-runs` and never calls the job that does a run. It has no route and no loop: the node calls its `tick`.
+- **`ether-checkpoints` is the saved files of a run between two steps.** It stores the pieces that a runner sends, seals the secret ones for their thread and owner, and deletes what no step names any more. It also copies a change from a run to its subagent and back. It gives a piece only for the scope that the node made for the run, never for one that a runner names. The run, its connection and the subagents all call it, so it is below them.
+- **`ether-helpers` is the agents that an agent starts.** It has their tools and rules, how many can work at the same time, the wait of the parent, the take of a change, and the stop of a subagent with no parent at work. It is an adapter and no slice, because the run answers a call of these tools and a local session does too. A subagent is a normal run, so the crate starts it through `ether-runs` and never calls the job that does a run. It has no route and no loop: the node calls its `tick`.
 - **`ether-runner-link` is the connection to the runner in a sandbox.** It has the token of a runner, the check of each connection, the order and the replay of the events, and the refusal of an old one. A run registers what it expects and gets a handle; the crate does not know what the run does with an event. A model call, a Git call and a saved file go to `ether-model-gateway`, `ether-egress` and `ether-checkpoints`, always with the run token and the scope of the run, never with what the runner names. `ether` has the route, because it binds the listener of the sandboxes.
 - **`ether-run-sandboxes` has the sandboxes of the runs.** It has the slots of a node, the rule which node takes a run, a run through the runner (`Remote`), the sandboxes that stay between turns, the services VM, and the probe, the sweep and the image of the group. These call each other both ways, so they are one crate. The count of the slots is one type (`Slots`): the placement takes one, the end of a run gives it back, and the node record and the updater only read it. The crate does not know what a run does, and no run is started here: `ether` says if the node waits to update.
 - **`ether-cluster` is how the nodes of a deployment work together.** It has the record of each node, the lease of each space, and the handover from an old copy of a container to the new one. All three are objects in the referee, and nodes of two versions read them during an update, so a test has their form. The crate knows no feature. `ether` says when a node joins or leaves a lease, and moves the store: the move also changes the settings.
@@ -1149,7 +1150,7 @@ The crate `ether` became several crates. Before this, 95 of its modules were in 
 - **`ether-model-gateway` is the one way of a run to its model.** It decides which calls pass, adds the credential, waits while a service limits its calls, and writes the audit record. It is an adapter and no slice, because the run and a local session both call it. It has no listener: `ether` binds the one of the sandboxes. The Ether tools of a run come to it as a trait (`RunTools`), with the run of the token, never one that the call names.
 - **`ether-egress` is the way out of a sandbox.** It has the egress gateway, the Git route, the reads of public GitHub, and the CA whose certificates the egress proxy shows for a host with a rule. They are one crate, because the gateway passes a Git call on to the Git route with the credential of the same run. The settings are there too: the public package hosts, the public GitHub repositories, and what each host with a rule is. `ether-config` takes the types from there, so the settings file keeps its form. The private feeds are a trait there: `ether-feeds` implements it, and one check of its promises runs for it and for the fake. The listener stays in `ether`, and the connections of the runner are in `ether-runner-link`.
 - **`ether-usage` counts the tokens and the cost in the answer of a model service.** It is an adapter and no slice, because each feature that makes model calls counts them: the gateway for a run, and a local session. It gets the prices as a function, so it does not know the list of models.
-- **`ether-recall` is what a person or a run may read.** It has the search over the spaces, a thread as text, and who a run is when it calls a tool. The search page, the tools, the helpers and the gateway all ask it, so it is below the slices: one rule, and no way around it. It only reads.
+- **`ether-recall` is what a person or a run may read.** It has the search over the spaces, a thread as text, and who a run is when it calls a tool. The search page, the tools, the subagents and the gateway all ask it, so it is below the slices: one rule, and no way around it. It only reads.
 - **`ether-work` is the writes in a project that a route and a tool share.** It makes a project, a work item, a schedule and a trigger, and it archives a project. The routes and the tools are in different features, and a tool must have no way around a check of the route: so both call one function, below them. It returns the answer of a route (`Fail`), so it cannot be in `ether-core`. A write that only one feature does stays in that feature.
 - **`ether-notifications` is the notifications on a phone or computer.** It has the routes, what goes out, to whom and when, and the messages to the push services. The notice (the end of a turn, a question, a command with no output) is in `ether-data`: a run and a local session write it, and this crate reads it. So they share an object, and call no code of each other.
 - **`ether-identity` finds the credential, and `ether-connections` is how a person connects one.** Many features need the credential of somebody for a Git host or a cloud: the runs, the Git route, the package feeds, the triggers. A slice cannot depend on a slice, so this part is an adapter: it reads and renews credentials, and has no route. The slice has the routes: a token, the sign-in to GitHub, the GitHub App and Azure DevOps. No feature needs the slice.
@@ -1163,7 +1164,7 @@ The crate `ether` became several crates. Before this, 95 of its modules were in 
 - **`ether-projects` is the projects and the agents.** It has their lists and settings, what an agent works on now, and the directory where a person asks to join. What a tool can do too (a new project, its archive) is in `ether-work`. The end of a request to join is there as well (`join`), because three features end one: a member answers it in the Inbox, adds the person in the settings, or the person is removed. They are plain writes in the store, so there is no trait.
 - **`ether-outbox` is what Ether does outside for a space.** It has the loop that opens the pull requests and sends the comments, one time each, and what a failure leaves in the Inbox. Who asks for an effect only writes it in the store (`effects` of `ether-data`), so no feature needs the crate and it has no trait of another feature. A retry from the Inbox is a write and a wake-up.
 - **`ether-threads` is what people do with the work.** It has the threads with their messages and runs, the quick chats, the work items, the Inbox and the search. They are one crate, because an answer in the Inbox and the start of a work item write in a thread. It never calls the projects or the runner: a run that starts is a queued run in the store. It asks one thing of another feature, in a trait: the terminal of a local session (`Terminals`). The terminal is found before the message is stored, so a message that nobody can take is refused and not kept; and it gets the message after that, so it shows nothing that the thread does not have.
-- **`ether-local-sessions` is the node's side of `ether chat`.** It has the thread of a session, the orders from the web app, the token of its calls, and the computers where a session can start. The computer's side stays in `ether-client`; `ether-api` has what they say to each other. The model gateway and the helpers are below it (`ether-model-gateway`, `ether-helpers`), and each one comes to the crate as a trait that `ether` implements. The rule for the model of a personal chat is on `Backend` in `ether-data`, because a run needs it too.
+- **`ether-local-sessions` is the node's side of `ether chat`.** It has the thread of a session, the orders from the web app, the token of its calls, and the computers where a session can start. The computer's side stays in `ether-client`; `ether-api` has what they say to each other. The model gateway and the subagents are below it (`ether-model-gateway`, `ether-helpers`), and each one comes to the crate as a trait that `ether` implements. The rule for the model of a personal chat is on `Backend` in `ether-data`, because a run needs it too.
 - **`ether-problems` makes the Inbox items of what a person must correct.** It has no routes: the Inbox shows its items as any other. It reads the refused credentials from `ether-core` and the data of each feature from the spaces, so it asks no other feature. The certificates that end come to it as a function.
 - **`ether-operations` is what an owner sees and does about the deployment.** It has the nodes, their certificates, the storage, the settings of the updates and the system view. They are one crate, because one screen shows them together and each one reads the others: the system view shows the store, the certificates and the versions, and a renewed certificate also brings the key of the issuer. What works on a computer stays outside: the installer and the update are in `ether-install`, and the move of the store is in `ether`, because it stops the leases of the node.
 - **`ether-pr-watch` is the watch over the PRs after a run.** It reads the PRs of the finished runs again, shows how they are, and starts the run that fixes a failed check or answers a review. It is not in `ether-outbox`: the outbox writes to a Git host and tries again, this one only reads, and the two changed for different reasons. It has no route; the loop of the node gives it its turns.

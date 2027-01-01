@@ -13,7 +13,7 @@ import { withAnswer, withCwd } from "./session.ts";
 
 export const HARNESS = "pi";
 /** The tools whose end may change files: a checkpoint goes first. */
-const CHANGES_FILES = new Set(["write", "edit", "bash", "ether_helper_take"]);
+const CHANGES_FILES = new Set(["write", "edit", "bash", "ether_subagent_take", "ether_helper_take"]);
 
 /** A command with no output for this long is quiet: it can be one that never ends. */
 export const QUIET_MS = 10 * 60_000;
@@ -307,7 +307,7 @@ export class Pi {
         const args = (v.args ?? null) as Json;
         this.args.set(id, args);
         emit({ type: "tool_start", id, name: String(v.toolName ?? "tool"), args });
-        // The other tools end by themselves, or wait for a person or a helper.
+        // The other tools end by themselves, or wait for a person or a subagent.
         if (v.toolName === "bash") this.watch(id);
         return;
       }

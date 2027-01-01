@@ -54,15 +54,27 @@ pub fn title(name: &str, args: &Value, done: bool) -> Option<String> {
                 name.chars().take(60).collect(),
             )
         }
-        crate::helpers::START => ("Starting a helper", "Started a helper", of("title")),
-        crate::helpers::WAIT => ("Waiting for a helper", "Waited for a helper", String::new()),
-        crate::helpers::MESSAGE => ("Writing to a helper", "Wrote to a helper", String::new()),
-        crate::helpers::TAKE => (
-            "Taking the change of a helper",
-            "Took the change of a helper",
+        crate::helpers::START | crate::helpers::LEGACY_START => {
+            ("Starting a subagent", "Started a subagent", of("title"))
+        }
+        crate::helpers::WAIT | crate::helpers::LEGACY_WAIT => (
+            "Waiting for a subagent",
+            "Waited for a subagent",
             String::new(),
         ),
-        crate::helpers::STOP => ("Stopping a helper", "Stopped a helper", String::new()),
+        crate::helpers::MESSAGE | crate::helpers::LEGACY_MESSAGE => (
+            "Writing to a subagent",
+            "Wrote to a subagent",
+            String::new(),
+        ),
+        crate::helpers::TAKE | crate::helpers::LEGACY_TAKE => (
+            "Taking the change of a subagent",
+            "Took the change of a subagent",
+            String::new(),
+        ),
+        crate::helpers::STOP | crate::helpers::LEGACY_STOP => {
+            ("Stopping a subagent", "Stopped a subagent", String::new())
+        }
         "ether_project_list" => (
             "Looking at the projects",
             "Looked at the projects",

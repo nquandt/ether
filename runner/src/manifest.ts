@@ -42,7 +42,7 @@ export interface Repo {
   files: Entry[];
   patch: Blob | null;
   /**
-   * Of a helper: the patch against `start` that it started with, the change
+   * Of a subagent: the patch against `start` that it started with, the change
    * of its parent (null: none). Not there when it is not known.
    */
   given?: Blob | null;

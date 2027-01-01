@@ -1367,22 +1367,26 @@ async fn the_terminal_works_with_pi() {
         })
         .await;
 
-    // A helper starts with no question. No node takes it here, so the wait
+    // A subagent starts with no question. No node takes it here, so the wait
     // for it ends with the message of the person, which the agent reads.
-    let start = r#"CALL ether_helper_start {"title":"One","task":"Look"}"#;
+    let start = r#"CALL ether_subagent_start {"title":"One","task":"Look"}"#;
     let text = json!({"text": start});
     w.ben.ok("POST", &format!("{thread}/messages"), text).await;
     let v = w
         .ben
-        .thread("the helper", |v| {
+        .thread("the subagent", |v| {
             let said = bodies(v).last().unwrap().1;
-            said.starts_with("I read: The helper") && v["thread"]["local"]["working"] == false
+            said.starts_with("I read: The subagent") && v["thread"]["local"]["working"] == false
         })
         .await;
     assert_eq!(v["helpers"][0]["state"], "queued", "{v:#}");
-    tui.write("CALL ether_helper_wait {}").await;
-    // The tool is on the screen while it runs.
-    tui.see("ether_helper_wait\n").await;
+    tui.write("CALL ether_subagent_wait {}").await;
+    // The tool is on the screen while it runs. Text that names it can end a
+    // line with its name, so look for a line with the name only.
+    tui.shows("the wait", |s| {
+        s.lines().any(|l| l.trim() == "ether_subagent_wait")
+    })
+    .await;
     tui.write("Never mind").await;
     w.ben
         .thread("the end of the wait", |v| last(v, "I read: Never mind"))

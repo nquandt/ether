@@ -757,7 +757,7 @@ fn title_of(name: &str, input: &Value) -> (String, Option<String>) {
         "WebSearch" => format!("Searched the web: {}", first(s("query"), 120)),
         "WebFetch" => format!("Opened {}", first(s("url"), 200)),
         "Agent" | "Task" => format!(
-            "Started a helper: {}",
+            "Started a subagent: {}",
             first(&any(&["description", "prompt"]), 120)
         ),
         _ => {

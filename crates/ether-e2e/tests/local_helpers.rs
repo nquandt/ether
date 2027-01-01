@@ -126,11 +126,16 @@ impl World {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn helpers_are_off_until_the_person_turns_them_on() {
+async fn stored_off_stays_off_and_new_person_settings_allow_subagents() {
     let mut w = world().await;
+    // A person's new setting is on; saving off remains a deliberate choice.
+    let fresh = with_files(&w.ben, w.tmp.path()).await;
+    assert_eq!(names(&fresh), [START, WAIT, MESSAGE, TAKE, STOP]);
+    assert!(fresh.chat.setup.rules.contains("to a subagent"));
+    turn(&mut w.ben, false).await;
     let off = with_files(&w.ben, w.tmp.path()).await;
     assert_eq!(names(&off), [""; 0]);
-    assert!(!off.chat.setup.rules.contains("helper"));
+    assert!(!off.chat.setup.rules.contains("subagent"));
     // The node refuses, whatever tools the terminal has.
     off.event(json!({"type": "session", "id": "s-1"})).await;
     off.says("user", "Hello").await;
@@ -141,11 +146,16 @@ async fn helpers_are_off_until_the_person_turns_them_on() {
     turn(&mut w.ben, true).await;
     let on = with_files(&w.ben, w.tmp.path()).await;
     assert_eq!(names(&on), [START, WAIT, MESSAGE, TAKE, STOP]);
-    assert!(on.chat.setup.rules.contains("You can give a part"));
+    assert!(
+        on.chat
+            .setup
+            .rules
+            .contains("You can give a part of your work to a subagent")
+    );
     // A terminal of an earlier version does not ask for them.
     let old = Terminal::on(&w.ben, "test-box", &Options::default(), None).await;
     assert_eq!(names(&old), [""; 0]);
-    assert!(!old.chat.setup.rules.contains("helper"));
+    assert!(!old.chat.setup.rules.contains("subagent"));
 
     // The deployment has the last word, also for a terminal that has the tools.
     w.ana
@@ -217,7 +227,7 @@ async fn a_helper_starts_with_a_repository_that_the_person_can_use() {
 
     // The three that work are in the page of the session, and in no list.
     let said = bad(&t, START, with(tools)).await;
-    assert!(said.contains("3 helpers work already"), "{said}");
+    assert!(said.contains("3 subagents work already"), "{said}");
     let v = w.ben.thread("the helpers", |_| true).await;
     assert_eq!(v["helpers"].as_array().unwrap().len(), 3, "{v:#}");
     assert_eq!(w.ben.threads().await.len(), 1);
@@ -232,7 +242,7 @@ async fn a_helper_of_a_session_starts_no_helper() {
     let (_, run) = w.helper(&start(&t, json!({})).await).await;
     assert_eq!(
         helpers::limit(w.node.app(), &run).await.unwrap(),
-        Err("a helper cannot start a helper".to_string())
+        Err("a subagent cannot start another subagent".to_string())
     );
     let id = w.run().await.thread;
     let path = format!("/s/{}/local/{id}/call/1/ether/{START}", w.ben.space);
@@ -258,7 +268,10 @@ async fn a_helper_is_only_for_the_thread_that_started_it() {
     };
     for name in [WAIT, MESSAGE, TAKE, STOP] {
         let said = bad(&other, name, args(name)).await;
-        assert!(said.contains("this thread has no helper"), "{name}: {said}");
+        assert!(
+            said.contains("this thread has no subagent"),
+            "{name}: {said}"
+        );
     }
     assert_eq!(w.state(&one).await, RunState::Queued);
     // The thread that started it can.
@@ -273,7 +286,7 @@ async fn a_wait_ends_with_a_report_a_question_or_its_time() {
     let mut w = world().await;
     let t = session(&mut w).await;
     let said = bad(&t, WAIT, json!({})).await;
-    assert!(said.contains("no helper works"), "{said}");
+    assert!(said.contains("no subagent works"), "{said}");
     let (one, two) = (start(&t, json!({})).await, start(&t, json!({})).await);
 
     // The time of the wait is over at once here.
@@ -287,7 +300,7 @@ async fn a_wait_ends_with_a_report_a_question_or_its_time() {
     };
     let said = now(json!({})).await;
     assert!(said.contains("still works."), "{said}");
-    assert!(said.contains("Call ether_helper_wait again"), "{said}");
+    assert!(said.contains("Call ether_subagent_wait again"), "{said}");
 
     // The node hears of the end while the call is open, or before it.
     let wait = async {
@@ -307,7 +320,7 @@ async fn a_wait_ends_with_a_report_a_question_or_its_time() {
     let answer = w.helper(&two).await.1.answer;
     assert_eq!(answer.as_deref(), Some("The first"));
     let said = now(json!({"helpers": [one, two], "all": true})).await;
-    assert!(said.contains("Call ether_helper_wait again"), "{said}");
+    assert!(said.contains("Call ether_subagent_wait again"), "{said}");
 
     // The questions of helpers are not for the person.
     let inbox = w.ben.ok("GET", "/inbox", Value::Null).await;
@@ -345,17 +358,17 @@ async fn a_wait_with_no_names_tells_each_end_once() {
     for _ in 0..2 {
         let said = now("c-first").await;
         assert!(said.contains("It is blue."), "{said}");
-        assert!(!said.contains("Call ether_helper_wait again"), "{said}");
+        assert!(!said.contains("Call ether_subagent_wait again"), "{said}");
     }
     let said = now("c-second").await;
     assert!(!said.contains("It is blue."), "{said}");
-    assert!(said.contains("Call ether_helper_wait again"), "{said}");
+    assert!(said.contains("Call ether_subagent_wait again"), "{said}");
 
     // More work for the first one: its next end is new.
     good(&t, MESSAGE, json!({"helper": one, "message": "And now?"})).await;
     w.set(&one, json!({"state": RunState::Done})).await;
     let said = now("c-third").await;
-    assert!(!said.contains("Call ether_helper_wait again"), "{said}");
+    assert!(!said.contains("Call ether_subagent_wait again"), "{said}");
     w.node.stop().await;
 }
 
@@ -374,7 +387,7 @@ async fn a_command_with_no_output_ends_one_wait() {
             r.map_err(|e| format!("{e:?}")).unwrap()
         }
     };
-    let again = "Call ether_helper_wait again";
+    let again = "Call ether_subagent_wait again";
     let since = ether_data::util::now_ms() - 600_000;
     let hangs = |call: &str| {
         let quiet = json!({"call": call, "command": "npm run dev", "since": since});
@@ -436,7 +449,8 @@ async fn between(base: &str, mut lines: Vec<Line>) -> (String, mpsc::UnboundedRe
         async move {
             let (parts, body) = req.into_parts();
             let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-            let tool = parts.uri.path().contains("/ether/ether_helper_");
+            let tool = parts.uri.path().contains("/ether/ether_helper_")
+                || parts.uri.path().contains("/ether/ether_subagent_");
             let line = tool.then(|| lines.lock().unwrap().pop().expect("a line"));
             if tool {
                 let id = parts.headers["x-ether-call"].to_str().unwrap();
@@ -605,7 +619,7 @@ async fn a_take_waits_for_the_end_and_can_be_empty() {
     let said = good(&t, TAKE, json!({"helper": one})).await;
     assert!(said.contains("changed no file"), "{said}");
     let said = bad(&t, TAKE, json!({"helper": "th_other"})).await;
-    assert!(said.contains("no helper th_other"), "{said}");
+    assert!(said.contains("no subagent th_other"), "{said}");
     let two = start(&t, json!({})).await;
     good(&t, STOP, json!({"helper": two})).await;
     assert_eq!(w.state(&two).await, RunState::Stopped);

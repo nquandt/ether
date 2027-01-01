@@ -103,6 +103,21 @@ pub struct Tools {
     pub rules: String,
 }
 
+impl Tools {
+    /// The subagent tools for a terminal from before they were named so. It
+    /// sends a call of a name that it does not know without the ID that the
+    /// call needs.
+    fn with_old_names(mut self) -> Tools {
+        let old = |s: &str| s.replace("ether_subagent_", "ether_helper_");
+        for t in &mut self.list {
+            t.name = old(&t.name);
+            t.description = old(&t.description);
+        }
+        self.rules = old(&self.rules);
+        self
+    }
+}
+
 /// The limits of the calls of a session.
 #[derive(Clone, Copy)]
 pub struct Limits {
@@ -218,11 +233,11 @@ pub struct Used {
 /// Each implementation keeps these promises. `testing::helpers_contract` checks
 /// them, for the fake and for the one of `ether`.
 pub trait Helpers: Send + Sync {
-    /// The helper tools for a session that acts as `acts_as`. None: its person
-    /// has helpers off, or the deployment permits none.
+    /// The subagent tools for a session that acts as `acts_as`. None: its person
+    /// has subagents off, or the deployment permits none.
     fn offer<'a>(&'a self, acts_as: &'a ActsAs) -> BoxFuture<'a, Res<Option<Tools>>>;
 
-    /// Waits until a helper of `run` finished or asks. After `most` it says that
+    /// Waits until a subagent of `run` finished or asks. After `most` it says that
     /// they still work. `call` is the ID of the call, so that it can come again.
     fn wait<'a>(
         &'a self,
@@ -232,7 +247,7 @@ pub trait Helpers: Send + Sync {
         most: Duration,
     ) -> BoxFuture<'a, Result<String, Fail>>;
 
-    /// Each other helper tool. The same `call` again does nothing twice. A take
+    /// Each other subagent tool. The same `call` again does nothing twice. A take
     /// gives an [`ether_api::helpers::LocalTake`] as JSON.
     fn call<'a>(
         &'a self,
@@ -242,7 +257,7 @@ pub trait Helpers: Send + Sync {
         args: &'a Value,
     ) -> BoxFuture<'a, Result<String, Fail>>;
 
-    /// The person closed the session of `run`: its helpers that still work stop.
+    /// The person closed the session of `run`: its subagents that still work stop.
     /// A second time changes nothing.
     fn ended<'a>(&'a self, run: &'a Run) -> BoxFuture<'a, Res<()>>;
 }

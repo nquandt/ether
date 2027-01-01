@@ -5,8 +5,8 @@ const h = (over: object = {}) => ({ state: 'running', started: 1_000_000, ended:
 
 describe('waitsText', () => {
   it('says how many helpers a run waits for', () => {
-    expect(waitsText({ state: 'needs_input', waits_on: { helpers: ['a', 'b'] } })).toBe('Waits for 2 helpers');
-    expect(waitsText({ state: 'needs_input', waits_on: { helpers: ['a'] } })).toBe('Waits for a helper');
+    expect(waitsText({ state: 'needs_input', waits_on: { helpers: ['a', 'b'] } })).toBe('Waits for 2 subagents');
+    expect(waitsText({ state: 'needs_input', waits_on: { helpers: ['a'] } })).toBe('Waits for a subagent');
   });
 
   it('says nothing for a question and for a run that works', () => {
@@ -37,7 +37,7 @@ describe('helperLine', () => {
 describe('helpersSpend', () => {
   it('says what all helpers of a thread cost', () => {
     expect(helpersSpend([])).toBeNull();
-    expect(helpersSpend([h(), h({ spent_cents: 8 })])).toBe('and $0.20 for 2 helpers of this thread');
+    expect(helpersSpend([h(), h({ spent_cents: 8 })])).toBe('and $0.20 for 2 subagents of this thread');
   });
 });
 

@@ -80,9 +80,9 @@ pub struct ProjectPatch {
     /// Inside the deployment's `sandbox_limits`. The owner or the person who
     /// made the project.
     pub sandbox: Option<ether_data::sandbox_settings::ProjectSandbox>,
-    /// Whether the project's agents may start helpers, and how many can work
+    /// Whether the project's agents may start subagents, and how many can work
     /// at the same time for one thread (1 to 3). The owner or the person who
-    /// made the project.
+    /// made the project. The stored/API field name remains `helpers`.
     pub helpers: Option<ProjectHelpers>,
     /// What the project is for: at most 300 characters.
     pub description: Option<String>,
@@ -160,11 +160,11 @@ async fn patch_project(
     if let Some(h) = b.helpers {
         if !admin_of(&p, &pr) {
             return Err(forbidden(
-                "only the owner or the person who made the project changes its helpers",
+                "only the owner or the person who made the project changes its subagent settings",
             ));
         }
         if !(1..=ether_data::parts::MOST).contains(&h.at_once) {
-            return Err(bad("1, 2 or 3 helpers can work at the same time"));
+            return Err(bad("1, 2 or 3 subagents can work at the same time"));
         }
         pr.helpers = h;
     }

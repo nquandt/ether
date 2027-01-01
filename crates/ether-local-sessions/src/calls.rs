@@ -2,7 +2,7 @@
 //!
 //! - A model call goes to the [`Gateway`](crate::Gateway) on the leader of the
 //!   space, with a token that never leaves this process.
-//! - A call of a helper tool is answered here. A helper is its own run in a
+//! - A call of a subagent tool is answered here. A subagent is its own run in a
 //!   sandbox, with nothing of the computer. It works until it is done or the
 //!   person closes the session.
 
@@ -29,7 +29,7 @@ use ether_http::{Fail, Me, bad, not_found};
 use crate::sessions::{actor, is_team, mine};
 use crate::{BEAT, Calls, LocalSessions, MAX_BODY, S, label, stream};
 
-/// How long a wait for helpers stays open, before the agent hears that they
+/// How long a wait for subagents stays open, before the agent hears that they
 /// still work.
 const WAIT: Duration = Duration::from_secs(120);
 /// A model token that nobody used for this long goes: its terminal stopped
@@ -267,7 +267,7 @@ async fn call(
     stream(rx)
 }
 
-/// One call of a helper tool, answered as each other call. It changes nothing
+/// One call of a subagent tool, answered as each other call. It changes nothing
 /// on the computer: a take gives a [`ether_api::helpers::LocalTake`].
 async fn helper_call(
     app: Arc<LocalSessions>,
@@ -276,13 +276,15 @@ async fn helper_call(
     name: String,
     req: Request,
 ) -> Result<Response, Fail> {
+    let name = ether_api::helpers::canonical(&name)
+        .expect("helper_call only receives a recognized subagent tool");
     let id = req.headers().get(CALL).and_then(|v| v.to_str().ok());
-    let call = label(id.ok_or_else(|| bad("a call of a helper tool has an ID"))?);
+    let call = label(id.ok_or_else(|| bad("a call of a subagent tool has an ID"))?);
     let run = app.run_of(&thread.space, &thread).await?;
     // A late call must not start work for a session that ended.
     if !local.open
         && matches!(
-            name.as_str(),
+            name,
             ether_api::helpers::START | ether_api::helpers::MESSAGE
         )
     {
@@ -296,7 +298,7 @@ async fn helper_call(
     tokio::spawn(async move {
         let work = async {
             if name != ether_api::helpers::WAIT {
-                return Some(app.helpers.call(&run, &call, &name, &args).await);
+                return Some(app.helpers.call(&run, &call, name, &args).await);
             }
             let mut stopped = app.core.stopped.clone();
             tokio::select! {

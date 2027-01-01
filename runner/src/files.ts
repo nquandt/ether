@@ -82,11 +82,11 @@ interface Tree {
   /** With no repository in it, every file is saved. */
   repo: boolean;
   tracker: GitTracker | null;
-  /** Of a helper: what it started with; null when it is not known. */
+  /** Of a subagent: what it started with; null when it is not known. */
   given: Given | null;
 }
 
-/** The change that a helper started with, and the tree with it. */
+/** The change that a subagent started with, and the tree with it. */
 interface Given {
   blob: Blob | null;
   tree: string;
@@ -248,7 +248,7 @@ export class StepFiles {
   }
 
   /**
-   * What a helper started with in this repository. Null when that is not
+   * What a subagent started with in this repository. Null when that is not
    * sure: its own change is then not known, and nobody takes it.
    */
   private async begun(t: Tree): Promise<Given | null> {
@@ -267,7 +267,7 @@ export class StepFiles {
     return { blob: r?.given ?? null, tree: await treeOf(dir, this.index(), points.start, patch) };
   }
 
-  /** Of a helper: the numstat of what it changed itself in the repository of `folder`. Undefined when that is not known. */
+  /** Of a subagent: the numstat of what it changed itself in the repository of `folder`. Undefined when that is not known. */
   async own(folder: string, c: Change): Promise<string | undefined> {
     const t = this.trees.find((x) => x.place.folder === folder);
     if (!t?.given || t.points.start === null) return undefined;

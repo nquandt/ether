@@ -2658,7 +2658,7 @@ export interface components {
             started: number;
             state: components["schemas"]["RunState"];
             thread: string;
-            /** @description While it waits for helpers: how many (see [`crate::helpers`]). */
+            /** @description While it waits for subagents: how many (see [`crate::helpers`]). */
             waits_for?: number | null;
         };
         ApiError: {
@@ -3037,7 +3037,7 @@ export interface components {
             created: number;
             /**
              * Format: int32
-             * @description The most helpers that one thread may have at work at the same time;
+             * @description The most subagents that one thread may have at work at the same time;
              *     0: no agent starts one.
              */
             helpers_max?: number;
@@ -3072,7 +3072,7 @@ export interface components {
             checklist_done?: boolean | null;
             /**
              * Format: int32
-             * @description The most helpers that may work at the same time for one thread, 0 to
+             * @description The most subagents that may work at the same time for one thread, 0 to
              *     3. With 0, no agent starts one, also in projects that allow them.
              */
             helpers_max?: number | null;
@@ -3526,7 +3526,10 @@ export interface components {
             /** @description Where the person enters the code. */
             verification_uri: string;
         };
-        /** @description A helper, as the thread of its parent shows it. */
+        /**
+         * @description A subagent, as the thread of its parent shows it. The API type name stays
+         *     unchanged for compatibility.
+         */
         HelperInfo: {
             /** @description What it does now, or why it failed. */
             activity?: string | null;
@@ -3550,12 +3553,12 @@ export interface components {
             state?: components["schemas"]["RunState"] | null;
             title: string;
         };
-        /** @description For whom a helper works. */
+        /** @description For whom a subagent works. The API type name stays unchanged for compatibility. */
         HelperOf: {
             /** @description The thread of the agent that started it. */
             parent: string;
             /**
-             * @description The run there that it works for now. The helper stops when this run
+             * @description The run there that it works for now. The subagent stops when this run
              *     ends.
              */
             parent_run: string;
@@ -3565,11 +3568,11 @@ export interface components {
              */
             spent_before?: number;
         };
-        /** @description A wait of a run for its helpers. */
+        /** @description A wait of a run for its subagents. The API type and field names stay unchanged for compatibility. */
         HelperWait: {
             /** @description Until all of them finished, not only one. */
             all?: boolean;
-            /** @description The threads of the helpers. */
+            /** @description The threads of the subagents. */
             helpers: string[];
         };
         Hit: {
@@ -4003,8 +4006,8 @@ export interface components {
             /** @description An empty string removes the email. */
             email?: string | null;
             /**
-             * @description The Assistant may start helpers: second agents, each with one task
-             *     and its own sandbox.
+             * @description The Assistant may start subagents: second agents, each with one task
+             *     and its own sandbox. The stored/API field name remains `helpers`.
              */
             helpers?: boolean | null;
             name?: string | null;
@@ -4600,8 +4603,8 @@ export interface components {
             created: number;
             email?: string | null;
             /**
-             * @description The Assistant may start helpers in the person's own space (see
-             *     `ether::helpers`).
+             * @description Whether the Assistant may start subagents in the person's own space.
+             *     This stored/API field keeps its historical name for compatibility.
              */
             helpers?: boolean;
             id: string;
@@ -4805,7 +4808,7 @@ export interface components {
             /** @description What it is for, in a line or two, for the directory of the projects. */
             description?: string;
             git?: components["schemas"]["ProjectGit"] | null;
-            /** @description Whether its agents may start helpers, and how many. */
+            /** @description Whether its agents may start subagents, and how many. */
             helpers?: components["schemas"]["ProjectHelpers"];
             /**
              * @description Only its members, and the owners of the deployment, find it in the
@@ -4860,7 +4863,10 @@ export interface components {
              */
             protected?: string[];
         };
-        /** @description The setting of a project for helpers (see `ether::helpers`). */
+        /**
+         * @description The setting of a project for subagents. The stored/API field names keep
+         *     their historical helper spelling for compatibility.
+         */
         ProjectHelpers: {
             /**
              * Format: int32
@@ -4869,7 +4875,7 @@ export interface components {
              */
             at_once?: number;
             /**
-             * @description An agent may start helpers: second agents, each with one task and its
+             * @description An agent may start subagents: second agents, each with one task and its
              *     own sandbox.
              */
             on?: boolean;
@@ -5196,7 +5202,7 @@ export interface components {
              */
             fix_runs?: number;
             /**
-             * @description The run of a helper: the thread that it works for. It pushes nothing
+             * @description The run of a subagent: the thread that it works for. It pushes nothing
              *     and tells nobody but its parent (see `ether::helpers`).
              */
             helper?: string | null;
@@ -9736,10 +9742,15 @@ export interface operations {
                 /** @description A model of it; else its default one. */
                 model?: string | null;
                 /**
-                 * @description The terminal can serve the helper tools. It gets them if the person has
-                 *     helpers on.
+                 * @description The terminal can serve the subagent tools. It gets them if the person has
+                 *     subagents on.
                  */
                 helpers?: boolean;
+                /**
+                 * @description The terminal knows these tools by their names of today. Without it they
+                 *     come with their older names, `ether_helper_*`.
+                 */
+                subagents?: boolean;
             };
             header?: never;
             path: {

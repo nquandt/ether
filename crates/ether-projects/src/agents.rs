@@ -315,7 +315,7 @@ pub struct AgentWork {
     pub run_number: Option<u64>,
     pub state: RunState,
     pub started: u64,
-    /// While it waits for helpers: how many (see [`crate::helpers`]).
+    /// While it waits for subagents: how many (see [`crate::helpers`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits_for: Option<usize>,
 }

@@ -12,7 +12,7 @@ At each step the runner builds a **manifest**: a small JSON document that names 
 | `repos[].start`, `base` | the commits that the change is against |
 | `repos[].files` | the repository's ignored and secret files: path from its folder, mode, size and pieces; or the target of a symlink |
 | `repos[].patch` | the change against the start commit, as bytes (the same as the checkpoint's `diff_start`) |
-| `repos[].given` | only of a helper: the patch that it started with, the change of its parent; `null` if there was none. Not there if it is not known. The parent needs it to take the change ([helpers.md](helpers.md#take-the-change-of-a-helper)) |
+| `repos[].given` | only of a subagent: the patch that it started with, the change of its parent; `null` if there was none. Not there if it is not known. The parent needs it to take the change ([helpers.md](helpers.md#take-the-change-of-a-subagent)) |
 | `repos[].git`, `git_lost` | HEAD, its branch, the local branches, the staged state, and a Git pack with the commits that the start and the base do not have; none if there is nothing beyond the start. Or why it is not there |
 | `files` | the files outside of every repository: the keep folder, and in a work folder with no repository every file |
 | `clones` | folder, URL (without user name, password and query) and commit of other repositories in the work folder, that the agent cloned or made. Their content is not saved |

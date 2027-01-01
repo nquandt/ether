@@ -58,7 +58,7 @@ pub struct Hit {
     pub id: String,
     pub thread: Option<String>,
     pub thread_title: Option<String>,
-    /// The thread is a helper's: the thread that it worked for.
+    /// The thread is a subagent's: the thread that it worked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<ether_data::types::ParentThread>,
     pub project: Option<String>,
@@ -333,7 +333,7 @@ pub fn as_text(r: &SearchResult) -> String {
         };
         let of = h.parent.as_ref().map(|p| {
             let title = &p.title;
-            format!(" (a helper of thread \"{title}\", {})", p.id)
+            format!(" (a subagent of thread \"{title}\", {})", p.id)
         });
         s.push_str(&format!(
             "{}. [{}] {} · {} · thread \"{}\"{}\n   space={} thread={}{}\n   {}\n",

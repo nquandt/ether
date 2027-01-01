@@ -420,14 +420,14 @@ impl Helpers for FakeHelpers {
     fn offer<'a>(&'a self, _: &'a ActsAs) -> BoxFuture<'a, Res<Option<Tools>>> {
         let tool = |name: &str| Tool {
             name: name.into(),
-            description: "A fake".into(),
+            description: format!("A fake, as {}", helpers::WAIT),
             parameters: json!({}),
             route: None,
         };
         let on = self.on.load(Ordering::Relaxed);
         let tools = on.then(|| Tools {
             list: [helpers::START, helpers::WAIT].map(tool).into(),
-            rules: "\nThe rules of the fake helpers.\n".into(),
+            rules: format!("\nThe rules of the fake helpers: {}.\n", helpers::START),
         });
         Box::pin(std::future::ready(Ok(tools)))
     }
@@ -491,17 +491,20 @@ impl Helpers for FakeHelpers {
 }
 
 /// Checks what [`Helpers`] promises. `run` is the one of an open local session
-/// that has no helper, `turn_on` lets its person have helpers, and `working`
-/// counts the helpers of the session that work.
+/// that has no subagent, `set_on` changes its person's setting, and `working`
+/// counts the subagents of the session that work.
 pub async fn helpers_contract(
     helpers: &dyn Helpers,
     run: &Run,
-    turn_on: impl AsyncFnOnce(),
+    mut set_on: impl AsyncFnMut(bool),
     working: impl AsyncFn() -> usize,
 ) {
     let offer = async || helpers.offer(&run.acts_as).await.expect("an answer");
+    let default = offer().await.expect("default subagent tools");
+    assert!(!default.list.is_empty() && !default.rules.is_empty());
+    set_on(false).await;
     assert!(offer().await.is_none());
-    turn_on().await;
+    set_on(true).await;
     let tools = offer().await.expect("the tools");
     assert!(!tools.list.is_empty() && !tools.rules.is_empty());
     for t in &tools.list {

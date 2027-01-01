@@ -352,7 +352,7 @@ impl Job {
     /// does (see [`ether_helpers::tick`]).
     pub(super) async fn stop_helpers(&self) {
         if let Err(e) = parent_ended(self.app(), &self.app().wake_runs, &self.run).await {
-            eprintln!("[{}] its helpers still work: {e}", self.run.id);
+            eprintln!("[{}] its subagents still work: {e}", self.run.id);
         }
     }
 

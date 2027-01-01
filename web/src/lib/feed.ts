@@ -170,7 +170,7 @@ function sizeText(n: number): string | null {
 /** The tool lines of an imported message, as one group. */
 function importedGroup(m: Message): Group {
   const rows = (m.tools ?? []).map((t, n): Row => {
-    const kind = toolOf(t.title) ?? { kind: 'tool' as const, tool: t.thread ? 'Helper' : 'Tool', text: t.title, code: false };
+    const kind = toolOf(t.title) ?? { kind: 'tool' as const, tool: t.thread ? 'Subagent' : 'Tool', text: t.title, code: false };
     return {
       id: `${m.id}-${n}`,
       ...kind,
@@ -230,14 +230,15 @@ export function stepsLabel(rows: Row[]): string {
   const of = (k: Kind) => rows.filter((r) => r.kind === k);
   const names = (k: Kind) => new Set(of(k).map((r) => r.text)).size;
   const tools = of('tool');
-  const helpers = tools.filter((r) => r.text.startsWith('Started a helper')).length;
-  const others = tools.length - helpers;
+  // Keep old stored step text countable after the terminology change.
+  const subagents = tools.filter((r) => r.text.startsWith('Started a subagent') || r.text.startsWith('Started a helper')).length;
+  const others = tools.length - subagents;
   const parts = [
     names('edit') > 0 && `changed ${plural(names('edit'), 'file')}`,
     of('shell').length > 0 && `ran ${plural(of('shell').length, 'command')}`,
     names('read') > 0 && `read ${plural(names('read'), 'file')}`,
     of('search').length > 0 && `searched ${of('search').length === 1 ? 'once' : `${of('search').length} times`}`,
-    helpers > 0 && `started ${plural(helpers, 'helper')}`,
+    subagents > 0 && `started ${plural(subagents, 'subagent')}`,
     others > 0 && `used ${plural(others, 'other tool')}`,
     of('setup').length > 0 && plural(of('setup').length, 'setup step'),
     of('push').length > 0 && `pushed ${of('push').length === 1 ? 'the branch' : plural(of('push').length, 'branch', 'branches')}`,

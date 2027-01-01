@@ -55,6 +55,6 @@ async fn the_helpers_of_the_node_keep_their_promises() {
         n
     };
     let runs = w.runs();
-    let on = async || helpers::turn(&mut w.ben, true).await;
-    helpers_contract(&runs, &run, on, working).await;
+    let set_on = async |on| helpers::turn(&mut w.ben, on).await;
+    helpers_contract(&runs, &run, set_on, working).await;
 }
