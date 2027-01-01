@@ -21,7 +21,7 @@ project() {
   case "$out" in *"$2"*) ;; *) echo "$1: no \"$2\" in the output"; exit 1 ;; esac
 }
 
-mkdir -p "$root"/{rust/src,go,dotnet,node,agent,plain,blocked,public/src,python}
+mkdir -p "$root"/{rust/src,go,dotnet,node,java,agent,plain,blocked,public/src,python}
 
 cat > "$root/rust/rust-toolchain.toml" <<'X'
 [toolchain]
@@ -72,6 +72,10 @@ project dotnet 'hello from dotnet [1]' 'export DOTNET_CLI_TELEMETRY_OPTOUT=1; do
 # The install of Node must not change the Node of the runner and of Pi.
 project node 'hello from node v20.18.1 true' 'npm install --no-fund && node main.js'
 
+# The JDK only: Maven and Gradle do not read the proxy and CA variables.
+echo 'java openjdk-21.0.2' > "$root/java/.tool-versions"
+project java 'openjdk 21.0.2' 'java --version'
+
 # What the agent installs itself, with nothing declared: each program must be
 # on PATH for the next command, and the repository must not change.
 project agent 'repository unchanged' '
@@ -93,6 +97,22 @@ if [ -n "${ETHER_EGRESS_PROXY:-}" ]; then
   project plain 'write: 405' 'curl -fsS -o /dev/null https://pypi.org/simple/six/ &&
     curl -fsSI -o /dev/null https://files.pythonhosted.org/packages/source/s/six/six-1.16.0.tar.gz &&
     curl -sS -o /dev/null -w "write: %{http_code}\n" -X PUT -d x https://registry.npmjs.org/x'
+
+  # One read for the other presets. curl stops at the first refusal.
+  project plain 'presets: read' 'for u in \
+      https://repo.maven.apache.org/maven2/junit/junit/4.13.2/junit-4.13.2.pom \
+      https://archive.apache.org/dist/maven/maven-3/3.9.9/binaries/apache-maven-3.9.9-bin.tar.gz.sha512 \
+      https://rubygems.org/gems/rake-13.2.1.gem \
+      https://repo.packagist.org/packages.json \
+      https://jsr.io/@std/path/meta.json \
+      https://releases.astral.sh/installers/uv/latest/uv-installer.sh \
+      https://registry.terraform.io/.well-known/terraform.json \
+      https://dl.k8s.io/release/stable.txt \
+      https://packages.microsoft.com/debian/12/prod/dists/bookworm/InRelease \
+      https://docs.rs/itoa/latest/itoa/; do
+      curl -fsS -o /dev/null "$u" || { echo "no read: $u"; exit 1; }
+    done; curl -fsSIL -o /dev/null https://cdn.playwright.dev/dbazure/download/playwright/builds/chromium/1140/chromium-linux.zip &&
+    echo "presets: read"'
 
   # Public GitHub, with no token here: repositories that are not the run's
   # own. Python and trunk are GitHub release files (mise checks the signature
@@ -129,7 +149,7 @@ X
 
   # A tool from a host that no preset has: the step says so.
   echo "== blocked"
-  echo 'java openjdk-21.0.2' > "$root/blocked/.tool-versions"
+  echo 'zig 0.13.0' > "$root/blocked/.tool-versions"
   if out=$("$node" "$here/step.ts" "$root/blocked" true 2>&1); then
     echo "$out"
     echo "blocked: the install passed"

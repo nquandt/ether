@@ -78,15 +78,128 @@ pub const PRESETS: &[Preset] = &[
             MISE_VERSIONS,
         ],
     },
-    // The index and the files (for pip; the image has Python).
+    // The index and the files (for pip; the image has Python), and uv with
+    // the Pythons that it installs.
     Preset {
         name: "pypi",
-        hosts: &[("pypi.org", None), ("files.pythonhosted.org", None)],
+        hosts: &[
+            ("pypi.org", None),
+            ("files.pythonhosted.org", None),
+            ("astral.sh", None),
+            ("releases.astral.sh", None),
+        ],
     },
     // The Node.js releases and headers (node-gyp).
     Preset {
         name: "node",
         hosts: &[("nodejs.org", None), MISE_VERSIONS],
+    },
+    // The JDKs of mise, Maven Central under both of its names, Maven itself,
+    // and the Gradle wrapper (its download goes on to public GitHub) with its
+    // plugins. Google's Maven repository is not here: it redirects to
+    // `dl.google.com`, which `go` limits to another path.
+    Preset {
+        name: "java",
+        hosts: &[
+            ("mise-java.jdx.dev", None),
+            ("download.java.net", None),
+            ("repo.maven.apache.org", None),
+            ("repo1.maven.org", None),
+            ("archive.apache.org", Some("/dist/maven/")),
+            ("services.gradle.org", None),
+            ("plugins.gradle.org", None),
+            ("plugins-artifacts.gradle.org", None),
+            MISE_VERSIONS,
+        ],
+    },
+    // The gems with their index, and the source of Ruby.
+    Preset {
+        name: "ruby",
+        hosts: &[
+            ("rubygems.org", None),
+            ("index.rubygems.org", None),
+            ("cache.ruby-lang.org", None),
+            MISE_VERSIONS,
+        ],
+    },
+    // Composer and its index. The packages are archives on public GitHub.
+    Preset {
+        name: "php",
+        hosts: &[
+            ("repo.packagist.org", None),
+            ("packagist.org", None),
+            ("getcomposer.org", None),
+        ],
+    },
+    // Deno, its modules, and JSR with its npm form.
+    Preset {
+        name: "deno",
+        hosts: &[
+            ("dl.deno.land", None),
+            ("deno.land", None),
+            ("jsr.io", None),
+            ("npm.jsr.io", None),
+            MISE_VERSIONS,
+        ],
+    },
+    // The browsers of Playwright. Its builds of Chrome for Testing are not
+    // here: they redirect to `storage.googleapis.com`, which `go` limits to
+    // another path.
+    Preset {
+        name: "playwright",
+        hosts: &[
+            ("cdn.playwright.dev", None),
+            ("playwright.download.prss.microsoft.com", None),
+        ],
+    },
+    // Terraform and OpenTofu: the registries, and the releases with the
+    // providers of HashiCorp. Other providers are on public GitHub.
+    Preset {
+        name: "terraform",
+        hosts: &[
+            ("registry.terraform.io", None),
+            ("releases.hashicorp.com", None),
+            ("registry.opentofu.org", None),
+            MISE_VERSIONS,
+        ],
+    },
+    // kubectl and the other programs of Kubernetes, and Helm.
+    Preset {
+        name: "kubernetes",
+        hosts: &[("dl.k8s.io", None), ("get.helm.sh", None), MISE_VERSIONS],
+    },
+    // The Linux packages of Microsoft (PowerShell, the Azure CLI, the ODBC
+    // drivers), and Bicep.
+    Preset {
+        name: "microsoft",
+        hosts: &[
+            ("packages.microsoft.com", None),
+            ("downloads.bicep.azure.com", None),
+        ],
+    },
+    // The official documentation that an agent reads most. Only sites of the
+    // projects themselves. The one of Node.js is in `node`.
+    Preset {
+        name: "docs",
+        hosts: &[
+            ("doc.rust-lang.org", None),
+            ("docs.rs", None),
+            ("go.dev", None),
+            ("pkg.go.dev", None),
+            ("docs.python.org", None),
+            ("developer.mozilla.org", None),
+            ("learn.microsoft.com", None),
+            ("www.typescriptlang.org", None),
+            ("react.dev", None),
+            ("vite.dev", None),
+            ("docs.npmjs.com", None),
+            ("docs.docker.com", None),
+            ("docs.github.com", None),
+            ("kubernetes.io", None),
+            ("developer.hashicorp.com", None),
+            ("www.postgresql.org", None),
+            ("www.sqlite.org", None),
+        ],
     },
     // Debian's mirror, for `apt-get install` in the sandbox image (the main
     // archive and the security updates), and Ubuntu's, for image builds.
@@ -286,6 +399,19 @@ mod tests {
             for (h, path) in p.hosts {
                 check_feed_host(h).unwrap();
                 assert!(path.is_none_or(|p| p.starts_with('/') && p.ends_with('/')));
+            }
+        }
+    }
+
+    /// A host has one path in the settings: the first preset would win, and
+    /// the other one would not work.
+    #[test]
+    fn presets_that_share_a_host_agree_on_its_path() {
+        let mut seen = std::collections::HashMap::new();
+        for p in PRESETS {
+            for (h, path) in p.hosts {
+                let first = *seen.entry(h).or_insert(path);
+                assert_eq!(first, path, "{h} in {}", p.name);
             }
         }
     }

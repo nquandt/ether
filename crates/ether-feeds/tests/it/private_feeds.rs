@@ -901,6 +901,46 @@ async fn each_project_of_a_public_host_opens_and_closes_alone() {
     assert_eq!(same["active"], true, "it stays open for all projects");
 }
 
+/// An update can bring a preset with a host that an owner chose earlier.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_preset_keeps_what_an_owner_chose_for_its_hosts() {
+    let row = |host: &str, active: bool| ether_data::types::PublicHost {
+        id: format!("ph_{host}"),
+        host: host.into(),
+        active,
+        projects: vec![],
+        added_by: "ana".into(),
+        added_by_name: "Ana".into(),
+        created: 1,
+    };
+    let maven = "repo.maven.apache.org";
+    let w = World::with_package_setting("new-preset-closed-host", false, "all").await;
+    let closed = row(maven, false);
+    w.core.spaces.put(DEPLOYMENT, &closed).await.unwrap();
+    assert_eq!(
+        w.feeds.public_host(maven, None).await.unwrap(),
+        PublicHostDecision::Closed
+    );
+    let hosts = w.feeds.hosts(None).await.unwrap();
+    assert!(!hosts.iter().any(|h| h == maven));
+    assert!(hosts.iter().any(|h| h == "rubygems.org"));
+    w.ok("POST", "/public-presets/java", json!({"enabled":true}))
+        .await;
+    assert!(matches!(
+        w.feeds.public_host(maven, None).await.unwrap(),
+        PublicHostDecision::Preset(_)
+    ));
+
+    let w = World::with_package_setting("new-preset-open-host", false, "none").await;
+    let open = row("rubygems.org", true);
+    w.core.spaces.put(DEPLOYMENT, &open).await.unwrap();
+    assert!(matches!(
+        w.feeds.public_host("rubygems.org", None).await.unwrap(),
+        PublicHostDecision::Open(_)
+    ));
+    assert_eq!(w.feeds.hosts(None).await.unwrap(), ["rubygems.org"]);
+}
+
 /// A preset that is on by default has no record. A record for one project would
 /// close it for all the others.
 #[tokio::test(flavor = "multi_thread")]

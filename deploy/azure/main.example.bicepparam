@@ -46,8 +46,9 @@ param deploySandboxGroup = false
 param sandboxImage = ''
 param sandboxSlots = 4
 // The public package hosts that run sandboxes may read, so that a run can
-// install a toolchain and packages. Every preset is here: remove what your
-// projects do not need, add your own host names, or '' for none. A read can
+// install a toolchain and packages. Remove what your projects do not need, add
+// more presets (java, ruby, php, deno, playwright, terraform, kubernetes,
+// microsoft, docs) or your own host names, or '' for none. A read can
 // carry data out in its URL (docs/deploy-azure.md, "Package feeds").
 param egressFeeds = 'npm,nuget,crates,rust,go,dotnet,pypi,node,apt,alpine,docker,ghcr,mcr,quay'
 // The public GitHub repositories that a run may read, besides its own: 'on'
