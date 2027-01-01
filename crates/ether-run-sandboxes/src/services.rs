@@ -258,7 +258,13 @@ impl Site {
         if let Err(e) = self.is_open() {
             match made {
                 true => self.group.destroy(&self.vm).await.map_err(is)?,
-                false => self.group.stop(&self.vm).await.map_err(is)?,
+                false => match self.group.stop(&self.vm).await {
+                    // No suspend here: its sandbox is gone for good.
+                    Err(sandbox::GroupError::Unsupported(_)) => {
+                        self.group.destroy(&self.vm).await.map_err(is)?
+                    }
+                    r => r.map_err(is)?,
+                },
             }
             return Err(e);
         }

@@ -615,7 +615,7 @@ The local group's backends and the ACA group, behind the same interface:
 | `EgressPolicy` enforced by | The egress proxy container on an internal network | Deny plus one allow rule to the egress proxy [docs] | Nothing (the proxy address only) | The platform: deny mode, HTTP on port 80 to one host or IP [seen on Azure by an earlier internal project] |
 | Header transform (runner token) | The egress proxy | The egress proxy (microsandbox's own host-side placeholders [docs] are not needed) | The egress proxy | Transform rule [docs; on an upgrade unverified] |
 | `keepalive` | No-op | No-op | No-op | Yes: only management calls (exec, file operations, resume) reset the auto-suspend timer; outbound traffic does not [seen on Azure by an earlier internal project] |
-| `stop` / `resume` | Pause | Pause and resume [docs] | No | Suspend and resume [docs] |
+| `stop` / `resume` | Pause | Not used: a paused sandbox keeps all its memory (measured 2027-01-01) | No | Suspend and resume [docs] |
 | `snapshot` | Commit (not used) | Snapshots [docs] (later, not for correctness) | No | Not used |
 | `exec` | Yes | Streamed exec [docs] | Yes | Yes |
 | Limits | CPU, memory, pids | CPU, memory, disk [docs]; pids is a local check | None | Sizes per sandbox [docs] |
@@ -910,7 +910,7 @@ stateDiagram-v2
 | Setting | Default | 0 means |
 | --- | --- | --- |
 | `sandbox_warm_ms` (`ETHER_SANDBOX_WARM_MS`) | 15 min; it starts again after each turn | not warm |
-| `sandbox_keep_ms` (`ETHER_SANDBOX_KEEP_MS`) | 48 h, after the warm window; only on a group with `suspend` | not suspended: deleted at the end of the warm window |
+| `sandbox_keep_ms` (`ETHER_SANDBOX_KEEP_MS`) | 48 h, after the warm window; only on a group with `suspend` (Azure, not microsandbox) | not suspended: deleted at the end of the warm window |
 | `sandbox_kept_max` (`ETHER_SANDBOX_KEPT_MAX`) | 20 suspended sandboxes per node on a shared group, the node's slots on a machine's own group | none suspended |
 
 | `sandbox_typing_ms` (`ETHER_SANDBOX_TYPING_MS`) | 2 min, from the first key of a message | no sandbox starts before the message |
@@ -919,7 +919,7 @@ With the warm and the suspended window 0, a sandbox is deleted at the end of its
 
 - **Who changes the state.** Each change is a compare-and-set on the record's version, in one write with what belongs to it. "Done" and "idle" are one write. The claim is one write with the new run's `runner_sandbox`. A give-up deletes the record first, then the sandbox. So of a claim, a give-up and a sweep, one wins, and the others leave the sandbox alone.
 - **Warm.** The runner stays connected and the node's keepalive runs (every 100 s on ACA, whose own auto-suspend is 300 s), so the group does not suspend it early. The keepalive stops when the warm window ends.
-- **Suspended.** The node calls `stop` on the group. The runner notices the clock jump after the resume and dials again at once.
+- **Suspended.** Only where the group can suspend. Microsandbox cannot: `msb pause` keeps all the memory of the sandbox, so there an idle sandbox is deleted at the end of the warm window, or sooner when a run needs its slot. The thread goes on from the checkpoint. Issue #363 has the plan to save a snapshot first. Elsewhere, the node calls `stop` on the group. The runner notices the clock jump after the resume and dials again at once.
 
 ### When a sandbox is reused
 
