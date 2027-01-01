@@ -4010,6 +4010,8 @@ export interface components {
              *     and its own sandbox. The stored/API field name remains `helpers`.
              */
             helpers?: boolean | null;
+            /** @description Show subagent sessions in the person's thread lists. */
+            list_subagents?: boolean | null;
             name?: string | null;
             /** @description Hide (or show again) the nudge to add cloud storage. */
             storage_nudge_dismissed?: boolean | null;
@@ -4613,6 +4615,8 @@ export interface components {
              *     them, until a sign-in finds them in a group again.
              */
             inactive?: boolean;
+            /** @description Whether this person wants subagent sessions shown in their thread lists. */
+            list_subagents?: boolean;
             name: string;
             owner: boolean;
             /**
@@ -10641,6 +10645,8 @@ export interface operations {
             query?: {
                 /** @description Only the threads of this project (or a personal space ID). */
                 project?: string;
+                /** @description Include subagents whose parent is in the list. Older clients omit this. */
+                subagents?: boolean;
             };
             header?: never;
             path?: never;

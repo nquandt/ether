@@ -33,6 +33,7 @@ impl Core {
             created: now_ms(),
             storage_nudge_dismissed: false,
             helpers: true,
+            list_subagents: false,
             theme: Theme::System,
             // The first owner claims on this node, their own: it holds their
             // personal space. Anyone else opts a node in (Settings).

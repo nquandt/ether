@@ -69,7 +69,7 @@ Ether remembers your level in this browser.
 
 Open a step to see its output. A shell step also shows the full command.
 
-An agent can start [subagents](agents.md#subagents) for a part of its work. The thread has one line for each, with its state, its time, its cost and how many files it changed. **Waits for 2 subagents** means that you need to do nothing.
+An agent can start [subagents](agents.md#subagents) for a part of its work. The conversation keeps its box of subagents, and the thread panel has a **Subagents** section with each one's title, state, time and cost. Select one to open it. **Waits for 2 subagents** means that you need to do nothing. If you turn on **Show subagent sessions in my lists** in Settings, each subagent also appears below its parent in thread lists.
 
 ## The start of the sandbox
 

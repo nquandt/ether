@@ -4,14 +4,14 @@
  */
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
-import type { ThreadFile, ThreadView } from '../api/client';
+import type { HelperInfo, ThreadFile, ThreadView } from '../api/client';
 import { useAgents, useCompany, useNodes } from '../api/hooks';
 import { pushedText } from '../lib/branch';
 import { shownName, type Shelf } from '../lib/canvas';
 import { savedText } from '../lib/files';
 import { LEVELS, nextLevel, type Level } from '../lib/feed';
 import { agoWords, capital, money, plural } from '../lib/format';
-import { helpersSpend } from '../lib/helpers';
+import { helperLine, helperState, helpersSpend } from '../lib/helpers';
 import { hostName } from '../lib/host';
 import { outputsOf, type Output } from '../lib/outputs';
 import { planMarks, planProgress } from '../lib/plan';
@@ -23,7 +23,7 @@ import { BranchIc, ChevRight, Close, CubeIc, External, FileIc, FolderIc, PrIc, W
 
 /** Whether the panel has more to say than the facts of the run: it then opens by itself. */
 export function panelContent(v: ThreadView, files: readonly ThreadFile[], shelf: Shelf): boolean {
-  return (v.run?.plan.length ?? 0) > 0 || outputsOf(v, files, shelf).length > 0 || v.work_item != null || v.thread.source != null;
+  return (v.run?.plan.length ?? 0) > 0 || outputsOf(v, files, shelf).length > 0 || v.work_item != null || v.thread.source != null || v.helpers.length > 0;
 }
 
 export function ThreadPanel({
@@ -86,6 +86,7 @@ export function ThreadPanel({
               ))}
             </Section>
           )}
+          <Subagents space={v.thread.space} helpers={v.helpers} />
           <SheetRows v={v} level={level} setLevel={setLevel} />
           {(files > 0 || stop) && (
             <div className="rs-f">
@@ -111,6 +112,7 @@ export function ThreadPanel({
           ))}
         </Section>
       )}
+      <Subagents space={v.thread.space} helpers={v.helpers} />
       <Related v={v} />
       <Facts v={v} />
     </>
@@ -125,6 +127,24 @@ export function ThreadPanel({
       </div>
       <div className="scroll tp">{body}</div>
     </aside>
+  );
+}
+
+function Subagents({ space, helpers }: { space: string; helpers: HelperInfo[] }) {
+  if (helpers.length === 0) return null;
+  return (
+    <Section title="Subagents">
+      {helpers.map((h) => (
+        <Link key={h.id} className="tp-r" to="/threads/$space/$id" params={{ space, id: h.id }}>
+          <span className="i"><Dot tone={helperState(h).tone} /></span>
+          <span className="tx">
+            <span className="t">{h.title}</span>
+            <span className="d">{helperLine(h)}</span>
+          </span>
+          <span className="go"><ChevRight /></span>
+        </Link>
+      ))}
+    </Section>
   );
 }
 

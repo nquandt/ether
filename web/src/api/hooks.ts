@@ -5,9 +5,10 @@ import { namedCanvas, parseCanvas, shelfOf, type Shelf } from '../lib/canvas';
 import { MAX_SHOWN } from '../lib/files';
 import { guarded, RETRY_MS, useReach, useUpdating } from '../lib/reach';
 import { pushState } from '../lib/push';
+import { noSubagents } from '../lib/subagents';
 import { mergeRepos } from '../lib/repos';
 import { pushFacts } from '../pwa/push';
-import type { AuditFilter, InboxItem, Thread, ThreadFile, ThreadView } from './client';
+import type { AuditFilter, InboxItem, ListedThread, Thread, ThreadFile, ThreadView } from './client';
 import type { components } from './schema';
 
 export const keys = {
@@ -87,9 +88,18 @@ export function useKnown<T>(queryKey: QueryKey): T | undefined {
 
 export const useSetup = () => useQuery({ queryKey: keys.setup, queryFn: () => call(api.GET('/setup')) });
 export const useVersion = () => useQuery({ queryKey: keys.version, queryFn: () => call(api.GET('/version')) });
-// The spec marks the optional `project` filter of these two lists as a path
-// parameter; the URL has no such segment, so null sends no filter.
-export const useThreads = () => useQuery({ queryKey: keys.threads, queryFn: () => call(api.GET('/threads')) });
+function useThreadQuery(select?: (threads: ListedThread[]) => ListedThread[]) {
+  const subagents = useMe().data?.person.list_subagents === true;
+  return useQuery({
+    queryKey: subagents ? [...keys.threads, 'subagents'] : keys.threads,
+    queryFn: () => call(api.GET('/threads', subagents ? { params: { query: { subagents } } } : {})),
+    select,
+  });
+}
+/** The threads of the person, without subagents: for counts, the sidebar, the Inbox and so on. */
+export const useThreads = () => useThreadQuery(noSubagents);
+/** For a `ThreadList`: with the subagents, if the person wants them in their lists. */
+export const useListedThreads = () => useThreadQuery();
 /** The person's open quick chats, newest first. */
 export const useQuickChats = () => useQuery({ queryKey: keys.quick, queryFn: () => call(api.GET('/quick')) });
 export const useInbox = () => useQuery({ queryKey: keys.inbox, queryFn: () => call(api.GET('/inbox')) });

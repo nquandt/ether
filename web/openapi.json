@@ -6226,6 +6226,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "subagents",
+            "in": "query",
+            "description": "Include subagents whose parent is in the list. Older clients omit this.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -10432,6 +10441,13 @@
             ],
             "description": "The Assistant may start subagents: second agents, each with one task\nand its own sandbox. The stored/API field name remains `helpers`."
           },
+          "list_subagents": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Show subagent sessions in the person's thread lists."
+          },
           "name": {
             "type": [
               "string",
@@ -12062,6 +12078,10 @@
           "inactive": {
             "type": "boolean",
             "description": "The person is in neither Entra group any more: nothing starts for\nthem, until a sign-in finds them in a group again."
+          },
+          "list_subagents": {
+            "type": "boolean",
+            "description": "Whether this person wants subagent sessions shown in their thread lists."
           },
           "name": {
             "type": "string"

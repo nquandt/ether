@@ -122,6 +122,9 @@ pub struct Person {
     /// This stored/API field keeps its historical name for compatibility.
     #[serde(default = "crate::parts::subagents_on")]
     pub helpers: bool,
+    /// Whether this person wants subagent sessions shown in their thread lists.
+    #[serde(default)]
+    pub list_subagents: bool,
     /// Goes up by one with each save from an edit form. Send it back as
     /// `version` in the PATCH: if the object changed since, the answer is
     /// 409 `changed` with the current object.
@@ -2615,12 +2618,21 @@ mod tests {
         }))
         .unwrap();
         assert!(person.helpers);
+        assert!(!person.list_subagents);
         let off: Person = serde_json::from_value(json!({
             "id":"p1", "name":"Sam", "email":null, "owner":false,
             "space":"me-1", "created":1, "helpers":false
         }))
         .unwrap();
         assert!(!off.helpers);
+        assert!(!off.list_subagents);
+
+        let enabled: Person = serde_json::from_value(json!({
+            "id":"p1", "name":"Sam", "email":null, "owner":false,
+            "space":"me-1", "created":1, "list_subagents":true
+        }))
+        .unwrap();
+        assert!(enabled.list_subagents);
 
         let missing: ProjectHelpers = serde_json::from_value(json!({})).unwrap();
         assert!(missing.on);

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import type { ListedItem, ListedThread, Project } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useAgents, usePeople, useProjects, useSchedules, useThreads, useTriggers, useWork, useWorkSource } from '../api/hooks';
+import { useAct, useAgents, usePeople, useProjects, useSchedules, useListedThreads, useThreads, useTriggers, useWork, useWorkSource } from '../api/hooks';
 import { ago, plural, useIsPhone } from '../lib/format';
 import { allRepos, reposText } from '../lib/repos';
 import { capTodo, foldedOnPhone, itemTone, needsYou, phoneWorkLine, workGroups, workLine } from '../lib/work';
@@ -249,7 +249,7 @@ function ProjectAgents({ p }: { p: Project }) {
 function ProjectThreads({ p }: { p: Project }) {
   const phone = useIsPhone();
   const search = useSearch({ from: '/projects/$id/$tab' });
-  const threads = useThreads();
+  const threads = useListedThreads();
   const list = (threads.data ?? []).filter((t) => t.project === p.id);
   const after = search.after ? list.find((t) => t.id === search.after) : undefined;
   return (

@@ -62,6 +62,7 @@ export function ProjectHelpersCard({ p, admin }: { p: Project; admin: boolean })
 export function MyHelpersCard() {
   const { me } = useCtx();
   const set = useAct((helpers: boolean) => call(api.PATCH('/me', { body: { helpers } })));
+  const setList = useAct((list_subagents: boolean) => call(api.PATCH('/me', { body: { list_subagents } })));
   const on = me.person.helpers ?? true;
   return (
     <Card title="Subagents">
@@ -74,7 +75,17 @@ export function MyHelpersCard() {
           {WHAT} {COST} They use the model of your chat.
         </p>
         {on && me.deployment.helpers_max === 0 && <p className="s-note">{lowerMax(MOST, 0)}</p>}
+        <label className="switch">
+          <input
+            type="checkbox"
+            checked={me.person.list_subagents ?? false}
+            disabled={setList.blocked}
+            onChange={(e) => setList.mutate(e.target.checked)}
+          />
+          Show subagent sessions in my lists
+        </label>
         <ErrorLine error={set.error} />
+        <ErrorLine error={setList.error} />
       </div>
     </Card>
   );

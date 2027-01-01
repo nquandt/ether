@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { errorText, type ListedThread, type Project, type Thread } from '../api/client';
 import { isActive, useArchive, usePeople } from '../api/hooks';
+import { groupSubagents, threadKey } from '../lib/subagents';
 import { threadGroups } from '../lib/work';
 import { ago, useIsPhone } from '../lib/format';
 import { localState, localText } from '../lib/local';
@@ -50,7 +51,7 @@ export function threadLine(t: Thread & Progress, where: string, meId: string, by
  */
 export function ArchiveButton({ t, size }: { t: Thread & { archived?: boolean }; size?: number }) {
   const act = useArchive();
-  if (isActive(t)) return null;
+  if (t.helper || isActive(t)) return null;
   const label = t.archived ? 'Unarchive' : 'Archive';
   return (
     <button
@@ -67,14 +68,14 @@ export function ArchiveButton({ t, size }: { t: Thread & { archived?: boolean };
 }
 
 /** `here`: the page is the place of the thread, so the row does not name it. */
-export function ThreadRow({ t, projects, phone, here }: { t: Thread & { archived?: boolean }; projects?: Project[]; phone?: boolean; here?: boolean }) {
+export function ThreadRow({ t, projects, phone, here, subagent = false }: { t: Thread & { archived?: boolean }; projects?: Project[]; phone?: boolean; here?: boolean; subagent?: boolean }) {
   const { me } = useCtx();
   const where = useWhere()(t, projects);
   const people = usePeople();
   const by = people.data?.find((p) => p.id === t.created_by)?.name.split(' ')[0];
   const line = threadLine(t, here ? '' : where, me.person.id, by);
   return (
-    <div className={'th-row' + (isActive(t) ? '' : ' can')}>
+    <div className={'th-row' + (!subagent && !isActive(t) ? ' can' : '') + (subagent ? ' th-subagent' : '')}>
       <Link
         to="/threads/$space/$id"
         params={{ space: t.space, id: t.id }}
@@ -82,7 +83,10 @@ export function ThreadRow({ t, projects, phone, here }: { t: Thread & { archived
         style={phone ? undefined : { margin: 0 }}
       >
         <span className="tx">
-          <span className="t">{t.title}</span>
+          <span className="t">
+            {t.title}
+            {subagent && <span className="th-tag">Subagent</span>}
+          </span>
           <span className="d" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             {line.tone && <Dot tone={line.tone} />}
             <span className="cut">{line.text}</span>
@@ -104,7 +108,8 @@ export function ThreadList({ threads, projects, here, max }: { threads: ListedTh
   const phone = useIsPhone();
   const [all, setAll] = useState(false);
   const [old, setOld] = useState(false);
-  const { running, recent, archived } = threadGroups(threads);
+  const grouped = groupSubagents(threads);
+  const { running, recent, archived } = threadGroups(grouped.roots);
   const cut = max != null && recent.length > max;
   const group = (label: string, rows: ListedThread[]) =>
     rows.length > 0 && (
@@ -113,7 +118,12 @@ export function ThreadList({ threads, projects, here, max }: { threads: ListedTh
           {label}
         </p>
         {rows.map((t) => (
-          <ThreadRow key={t.id} t={t} projects={projects} phone={phone} here={here} />
+          <Fragment key={threadKey(t)}>
+            <ThreadRow t={t} projects={projects} phone={phone} here={here} />
+            {(grouped.children.get(threadKey(t)) ?? []).map((child) => (
+              <ThreadRow key={threadKey(child)} t={child} projects={projects} phone={phone} here={here} subagent />
+            ))}
+          </Fragment>
         ))}
       </>
     );

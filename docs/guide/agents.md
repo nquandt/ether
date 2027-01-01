@@ -26,13 +26,13 @@ Subagents are on by default when the setting is unset. You can turn them off in 
 | For your own chats | **Settings**, **My models** |
 | The most for everyone in this Ether, or off for all | **Settings**, **Sandboxes**. Only an owner sees it |
 
-In the thread, each subagent has a line with its state, its time, its cost and how many files it changed. Select it to read all that it did. While the agent waits, the thread says **Waits for 2 subagents**. You need to do nothing. If you write a message, the agent reads it at once and can wait again.
+The conversation keeps its box of subagents. The thread panel also has a **Subagents** section with each one's title, state, time and cost. Select one to read all that it did. The panel stays useful after the parent finishes, and also on an imported thread with subagents. While the agent waits, the thread says **Waits for 2 subagents**. You need to do nothing. If you write a message, the agent reads it at once and can wait again.
 
 You cannot write to a subagent: write in the thread of its agent. You can stop one on its own page. When the agent finishes or you stop it, its subagents stop too.
 
 An agent in your terminal can have subagents too: see [Subagents of a session](local-sessions.md#subagents-of-a-session).
 
-A subagent is not in **Threads** or the **Inbox**. **Search** finds it and says which thread it is from.
+In **Settings**, **My models**, turn on **Show subagent sessions in my lists** to see subagents beneath their parent in thread lists. The setting is off by default. A subagent has a **Subagent** tag and no Archive button. If you archive its parent, both leave the active list. Subagents do not change **Recent**, the **Inbox**, **Work** or project counts. **Search** finds a subagent and says which thread it is from.
 
 ## The page of an agent
 

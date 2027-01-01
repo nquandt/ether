@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { api, call } from '../api/client';
-import { needsYou, useAct, useAgents, useBackends, useCards, useCompany, useGit, useInbox, useProjects, useStorage, useThreads } from '../api/hooks';
+import { needsYou, useAct, useAgents, useBackends, useCards, useCompany, useGit, useInbox, useProjects, useStorage, useListedThreads } from '../api/hooks';
 import { storagePage, type SettingsPageId } from '../lib/settingsPages';
 import { plural, useIsPhone } from '../lib/format';
 import { onNoAccount } from '../lib/githubApp';
@@ -26,7 +26,7 @@ const RECENT = 12;
 /** Threads in the sidebar: every thread that the person sees. A phone has one page for it and the composer. */
 export function ThreadsPage() {
   const phone = useIsPhone();
-  const threads = useThreads();
+  const threads = useListedThreads();
   const projects = useProjects();
   const navigate = useNavigate();
   const search = useSearch({ strict: false }) as { in?: string };
@@ -70,7 +70,7 @@ export function Home() {
   const { offline } = useCtx();
   const phone = useIsPhone();
   const checklist = useSetupList();
-  const threads = useThreads();
+  const threads = useListedThreads();
   const projects = useProjects();
   const inbox = useInbox();
   const cards = useCards();
