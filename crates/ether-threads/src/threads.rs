@@ -135,6 +135,9 @@ pub fn routes() -> OpenApiRouter<Arc<Threads>> {
 pub struct ThreadFilter {
     /// Only the threads of this project (or a personal space ID).
     pub project: Option<String>,
+    /// Include subagents whose parent is in the list. Older clients omit this.
+    #[serde(default)]
+    pub subagents: bool,
 }
 
 /// A thread as one person sees it in a list.
@@ -184,17 +187,62 @@ async fn threads(State(app): S, p: Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThr
     // Only the threads of the projects that the person may read.
     out.retain(|t| in_readable(t.project.as_deref(), &ids));
     out.sort_by_key(|t| std::cmp::Reverse(t.updated));
+
     let marks: std::collections::BTreeMap<String, ArchivedThread> =
         match app.spaces.every::<ArchivedThread>(&p.space, None).await {
             Ok(l) => l.into_iter().map(|a| (a.id.clone(), a)).collect(),
             Err(SpaceError::Unavailable(_)) => Default::default(),
             Err(e) => return Err(e.into()),
         };
+    // Children are fetched only for roots that survived the project filter
+    // and the per-space root limit. This keeps them from displacing roots and
+    // means an unreadable parent can never reveal its subagents.
+    let roots = out;
+    let parent_archive: std::collections::HashMap<(String, String), bool> = roots
+        .iter()
+        .map(|parent| {
+            (
+                (parent.space.clone(), parent.id.clone()),
+                marks.get(&parent.id).is_some_and(|mark| mark.holds(parent)),
+            )
+        })
+        .collect();
+    let mut out = roots.clone();
+    if f.subagents {
+        let spaces = &app.spaces;
+        let children = futures_util::future::join_all(roots.iter().map(|parent| async move {
+            let children = spaces
+                .every::<Thread>(&parent.space, Some(&parent.id))
+                .await?;
+            Ok::<_, SpaceError>((parent, children))
+        }))
+        .await;
+        for result in children {
+            let (parent, children) = result?;
+            out.extend(children.into_iter().filter(|child| {
+                child
+                    .helper
+                    .as_ref()
+                    .is_some_and(|helper| helper.parent == parent.id)
+                    && child.space == parent.space
+                    && child.project == parent.project
+                    && in_readable(child.project.as_deref(), &ids)
+            }));
+        }
+    }
+    out.sort_by_key(|t| std::cmp::Reverse(t.updated));
     let mut runs = progress::of_threads(&app, &out).await?;
     let out = out
         .into_iter()
         .map(|thread| ListedThread {
-            archived: marks.get(&thread.id).is_some_and(|a| a.holds(&thread)),
+            archived: if let Some(helper) = &thread.helper {
+                parent_archive
+                    .get(&(thread.space.clone(), helper.parent.clone()))
+                    .copied()
+                    .unwrap_or(false)
+            } else {
+                marks.get(&thread.id).is_some_and(|a| a.holds(&thread))
+            },
             progress: thread
                 .run
                 .as_ref()

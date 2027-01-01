@@ -126,6 +126,23 @@ async fn a_claim_code_is_checked_before_it_is_used() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_person_can_choose_whether_subagents_appear_in_their_lists() {
+    let site = Site::new("setup-list-subagents").await;
+    let (_ana, _ana_id, mut ben, _) = ana_and_ben(&site).await;
+
+    let person = ben.ok("GET", "/me", None).await["person"].clone();
+    assert_eq!(person["list_subagents"], false);
+    let person = ben
+        .ok("PATCH", "/me", Some(json!({"list_subagents": true})))
+        .await;
+    assert_eq!(person["list_subagents"], true);
+    let person = ben
+        .ok("PATCH", "/me", Some(json!({"list_subagents": false})))
+        .await;
+    assert_eq!(person["list_subagents"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_person_changes_their_own_name_and_email() {
     let site = Site::new("setup-name").await;
     let (mut ana, ana_id, mut ben, ben_id) = ana_and_ben(&site).await;

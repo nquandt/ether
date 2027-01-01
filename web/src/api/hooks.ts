@@ -87,9 +87,16 @@ export function useKnown<T>(queryKey: QueryKey): T | undefined {
 
 export const useSetup = () => useQuery({ queryKey: keys.setup, queryFn: () => call(api.GET('/setup')) });
 export const useVersion = () => useQuery({ queryKey: keys.version, queryFn: () => call(api.GET('/version')) });
-// The spec marks the optional `project` filter of these two lists as a path
-// parameter; the URL has no such segment, so null sends no filter.
-export const useThreads = () => useQuery({ queryKey: keys.threads, queryFn: () => call(api.GET('/threads')) });
+// Subagents are opt-in per person. Keep them out of older clients and of the
+// web app's other thread counts unless this setting is on.
+export const useThreads = () => {
+  const includeSubagents = useMe().data?.person.list_subagents === true;
+  return useQuery({
+    queryKey: [...keys.threads, includeSubagents],
+    queryFn: () =>
+      call(api.GET('/threads', { params: { query: includeSubagents ? { subagents: true } : {} } })),
+  });
+};
 /** The person's open quick chats, newest first. */
 export const useQuickChats = () => useQuery({ queryKey: keys.quick, queryFn: () => call(api.GET('/quick')) });
 export const useInbox = () => useQuery({ queryKey: keys.inbox, queryFn: () => call(api.GET('/inbox')) });

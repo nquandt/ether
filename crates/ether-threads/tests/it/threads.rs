@@ -8,6 +8,21 @@ use serde_json::{Value, json};
 
 use crate::world::*;
 
+async fn add_subagent(w: &World, parent: &ether_data::types::Thread, id: &str) {
+    let mut child = parent.clone();
+    child.id = id.into();
+    child.title = format!("Subagent {id}");
+    child.state = ThreadState::Done;
+    child.run = None;
+    child.updated = parent.updated + 1;
+    child.helper = Some(ether_data::types::HelperOf {
+        parent: parent.id.clone(),
+        parent_run: parent.run.clone().unwrap_or_default(),
+        spent_before: 0,
+    });
+    w.core.spaces.put(&child.space, &child).await.unwrap();
+}
+
 #[tokio::test]
 async fn get_threads_keeps_the_newest_200_threads() {
     let mut w = world("threads-keeps-newest-200").await;
@@ -61,6 +76,118 @@ async fn get_threads_keeps_the_newest_200_threads() {
     assert_eq!(ids.len(), 200);
     assert!(ids.contains(&"thread-249"));
     assert!(!ids.contains(&"thread-000"));
+
+    let newest = w
+        .core
+        .spaces
+        .get::<ether_data::types::Thread>(&w.ana_space, "thread-249")
+        .await
+        .unwrap()
+        .unwrap();
+    let oldest = w
+        .core
+        .spaces
+        .get::<ether_data::types::Thread>(&w.ana_space, "thread-000")
+        .await
+        .unwrap()
+        .unwrap();
+    add_subagent(&w, &newest, "subagent-newest").await;
+    add_subagent(&w, &oldest, "subagent-oldest").await;
+    let listed = w.ana.ok("GET", "/threads?subagents=true", None).await;
+    assert_eq!(
+        listed.as_array().unwrap().len(),
+        201,
+        "subagents do not use root slots"
+    );
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == "subagent-newest")
+    );
+    assert!(
+        !listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == "subagent-oldest"),
+        "an absent parent hides its child"
+    );
+    assert_eq!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["helper"].is_null())
+            .count(),
+        200,
+        "the root limit stays at 200"
+    );
+}
+
+#[tokio::test]
+async fn get_threads_includes_subagents_only_when_asked() {
+    let mut w = world("threads-subagents-flag").await;
+    let project = w.project("Subagents", &[]).await;
+    let (_, view) = w.thread(Some(&project), "Parent thread").await;
+    let parent: ether_data::types::Thread = serde_json::from_value(view["thread"].clone()).unwrap();
+    add_subagent(&w, &parent, "subagent-1").await;
+
+    let default = w.ana.ok("GET", "/threads", None).await;
+    assert_eq!(default.as_array().unwrap().len(), 1);
+    assert_eq!(default[0]["id"], parent.id);
+    assert!(!default.to_string().contains("subagent-1"));
+
+    let asked = w.ana.ok("GET", "/threads?subagents=true", None).await;
+    assert_eq!(asked.as_array().unwrap().len(), 2);
+    let child = row(&asked, &json!("subagent-1"));
+    assert_eq!(child["helper"]["parent"], parent.id);
+    assert_eq!(child["project"].as_str(), parent.project.as_deref());
+    assert_eq!(child["archived"], false);
+
+    let scoped = w
+        .ana
+        .ok(
+            "GET",
+            &format!("/threads?project={project}&subagents=true"),
+            None,
+        )
+        .await;
+    assert_eq!(scoped.as_array().unwrap().len(), 2);
+
+    w.end_run(&view, 0).await;
+    let path = format!("/s/{}/threads/{}", parent.space, parent.id);
+    w.ana.ok("POST", &format!("{path}/archive"), None).await;
+    let archived = w.ana.ok("GET", "/threads?subagents=true", None).await;
+    assert!(
+        row(&archived, &json!(parent.id))["archived"]
+            .as_bool()
+            .unwrap()
+    );
+    assert!(
+        row(&archived, &json!("subagent-1"))["archived"]
+            .as_bool()
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_reader_who_cannot_read_the_parent_never_gets_its_subagent() {
+    let mut w = world("threads-subagents-access").await;
+    let project = w.project("Private", &[]).await;
+    let (_, view) = w.thread(Some(&project), "Private parent").await;
+    let parent: ether_data::types::Thread = serde_json::from_value(view["thread"].clone()).unwrap();
+    add_subagent(&w, &parent, "secret-subagent").await;
+
+    for path in [
+        "/threads?subagents=true",
+        &format!("/threads?project={project}&subagents=true"),
+    ] {
+        let response = w.ben.ok("GET", path, None).await;
+        assert_eq!(response, json!([]), "{path}");
+        assert!(!response.to_string().contains("secret-subagent"));
+    }
 }
 
 #[tokio::test]

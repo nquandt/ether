@@ -75,6 +75,8 @@ pub struct MePatch {
     /// The Assistant may start subagents: second agents, each with one task
     /// and its own sandbox. The stored/API field name remains `helpers`.
     pub helpers: Option<bool>,
+    /// Show subagent sessions in the person's thread lists.
+    pub list_subagents: Option<bool>,
     /// The theme of the web client: `system`, `light` or `dark`.
     pub theme: Option<Theme>,
     /// The `version` of the object when the form opened. If it changed
@@ -105,6 +107,9 @@ async fn patch_me(State(app): S, me: Me, Json(b): Json<MePatch>) -> R<Person> {
     }
     if let Some(h) = b.helpers {
         p.helpers = h;
+    }
+    if let Some(show) = b.list_subagents {
+        p.list_subagents = show;
     }
     if let Some(t) = b.theme {
         p.theme = t;

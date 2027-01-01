@@ -159,7 +159,7 @@ function ProjectOverview({ p }: { p: Project }) {
   const groups = workGroups(items, tOf);
   const count = (k: string) => groups.find((g) => g.key === k)?.items.length ?? 0;
   const open = items.filter((i) => i.state !== 'done').length;
-  const live = (threads.data ?? []).filter((t) => t.project === p.id && t.state === 'running');
+  const live = (threads.data ?? []).filter((t) => !t.helper && t.project === p.id && t.state === 'running');
   const needs = groups.find((g) => g.key === 'needs')?.items ?? [];
   const nSched = schedules.data?.length ?? 0;
   const nTrig = triggers.data?.length ?? 0;

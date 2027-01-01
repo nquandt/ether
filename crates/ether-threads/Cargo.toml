@@ -9,7 +9,7 @@ version.workspace = true
 [features]
 # For tests, also those of `ether`: the promises of the trait `Terminals` with
 # its fake.
-testing = ["dep:futures-util"]
+testing = []
 
 [dependencies]
 axum = "0.8"
@@ -20,7 +20,7 @@ ether-http = { path = "../ether-http" }
 ether-recall = { path = "../ether-recall" }
 ether-runs = { path = "../ether-runs" }
 ether-work = { path = "../ether-work" }
-futures-util = { version = "0.3.34", optional = true }
+futures-util = "0.3.34"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tokio.workspace = true
@@ -31,7 +31,6 @@ utoipa-axum = "0.3.0"
 ether-lease = { path = "../ether-lease" }
 ether-testkit = { path = "../ether-testkit" }
 ether-threads = { path = ".", features = ["testing"] }
-futures-util = "0.3.34"
 
 [lints]
 workspace = true

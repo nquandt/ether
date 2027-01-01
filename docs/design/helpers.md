@@ -131,6 +131,7 @@ The agent of `ether chat` works on a person's computer. Its subagent works in a 
 | Subagents on or off | project settings | on when unset; stored choices stay as they are |
 | Subagents at the same time, 1 to 3 | project settings | 3 |
 | Subagents on or off | a person's own settings, for the personal space | on when unset; stored choices stay as they are |
+| Show subagent sessions in my lists | a person's own settings | off |
 | The most subagents at the same time | deployment; 0 is off everywhere | 3 |
 
 The owner and the person who made the project change the project settings. When subagents are off, the agent gets no subagent tools and no text about them, and the node refuses the call. A change to off lets subagents at work finish and starts no new one.
@@ -141,7 +142,9 @@ A subagent takes a normal slot of a node. Its cost counts for the same agent bud
 
 - The parent's thread shows one line for each subagent: title, state, time, cost and, if it changed files, how many files and lines. It opens the full session. Next to the cost of the run, the details of the thread say what its subagents cost.
 - The page of a subagent has a link to its parent and a Stop button. A person writes in the parent's thread, not there.
-- A subagent is not in Threads, Recent, Inbox, Work or the count of a project. Search finds it and says which thread it is from.
+- A subagent is not in a person's lists by default. The personal setting **Show subagent sessions in my lists** adds it beneath its parent in thread lists, with a **Subagent** tag. A subagent never uses a root thread's place in the list limit, and it appears only when its parent is in the list.
+- Subagents do not change Recent in the sidebar, the Inbox, Work or project counts. They have no Archive button; archiving the parent hides both from the active list.
+- Search finds a subagent and says which thread it is from. A subagent belongs to its parent's project for lists, project costs and search.
 - Who can read the parent's thread can read its subagents, and nobody else.
 
 ## Steps

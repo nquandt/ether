@@ -38,7 +38,7 @@ function useCounts() {
   const agents = useAgents();
   const names = new Set((agents.data ?? []).map((a) => a.name));
   const running = new Set(
-    (threads.data ?? []).filter((t) => t.state === 'running' && names.has(t.worker)).map((t) => t.worker),
+    (threads.data ?? []).filter((t) => !t.helper && t.state === 'running' && names.has(t.worker)).map((t) => t.worker),
   );
   return {
     inbox: needsYou(inbox.data).length + (cards.data?.length ?? 0),
