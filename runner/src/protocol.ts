@@ -256,7 +256,7 @@ export interface Next { type: "next"; run: string; stage: Stage }
 export interface Turn { type: "turn"; id: string; text: string }
 export interface Steer { type: "steer"; text: string }
 export interface Park { type: "park" }
-export interface Ship { type: "ship"; message: string }
+export interface Ship { type: "ship"; message: string; messages?: Record<string, string> }
 export interface Cancel { type: "cancel" }
 export interface Stop { type: "stop" }
 export interface Superseded { type: "superseded" }

@@ -28,7 +28,8 @@ use serde_json::{Value, json};
 use ether_core::Core;
 use ether_core::spaces::Res;
 use ether_data::effects::{
-    AddComment, COMMENT, CommentOn, OPEN_PR, OpenPr, comment, source_comment,
+    AddComment, COMMENT, CommentOn, OPEN_PR, OpenPr, UPDATE_PR, UpdatePr, comment,
+    pr_description_id, source_comment,
 };
 use ether_data::model::{Cmd, NewEffect, Query};
 use ether_data::types::{
@@ -234,9 +235,11 @@ pub async fn drain<I: SpaceIo, H: Hosts>(
     now: u64,
     node: &str,
 ) -> Result<Drained, String> {
+    revive_unknown_updates(io, now).await?;
     let mut out = Drained::default();
     for e in due(io, now).await? {
         let res = match hosts_for(hosts, &e).await {
+            Ok(h) if e.kind == UPDATE_PR => perform_update(io, &h, &e).await,
             Ok(h) => perform(&h, &e).await,
             Err(err) => Err(err),
         };
@@ -255,6 +258,34 @@ pub async fn drain<I: SpaceIo, H: Hosts>(
         }
     }
     Ok(out)
+}
+
+/// An older leader cannot carry out a newer effect kind. Its retries remain
+/// durable, and if they exhausted before an upgrade, the first newer leader
+/// revives only rows failed for that specific compatibility reason.
+async fn revive_unknown_updates<I: SpaceIo>(io: &I, now: u64) -> Result<(), String> {
+    let raw = io
+        .query(Query::Outbox {
+            due: None,
+            state: Some("failed".into()),
+            key: None,
+            limit: None,
+        })
+        .await?;
+    let failed: Vec<Effect> = serde_json::from_value(raw).map_err(|x| x.to_string())?;
+    for effect in failed.into_iter().filter(|e| {
+        e.kind == UPDATE_PR
+            && e.last_error
+                .as_deref()
+                .is_some_and(|x| x.contains("unknown effect kind"))
+    }) {
+        io.write(Cmd::OutboxRetry {
+            key: effect.key,
+            now,
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 async fn hosts_for<H: Hosts>(hosts: &H, e: &Effect) -> Result<Host, String> {
@@ -283,7 +314,11 @@ pub async fn perform(host: &Host, e: &Effect) -> Result<Value, String> {
             // from before the outbox is open.
             let found = pulls
                 .iter()
-                .find(|x| x.body.as_deref().is_some_and(|b| b.contains(&mark)))
+                .find(|x| {
+                    x.body
+                        .as_deref()
+                        .is_some_and(|b| b.trim_end().ends_with(&mark))
+                })
                 .or_else(|| pulls.iter().find(|x| x.state == "open"));
             let (pull, created) = match found {
                 Some(x) => (x.clone(), false),
@@ -303,15 +338,21 @@ pub async fn perform(host: &Host, e: &Effect) -> Result<Value, String> {
                     (x, true)
                 }
             };
+            let body = pull.body.clone().unwrap_or_default();
+            let expected_body = with_marker(&p.body, &e.key);
             Ok(json!({
                 "number": pull.number,
                 "url": pull.html_url,
                 "title": pull.title,
+                "body": body,
+                "title_written": created || pull.title == p.title,
+                "text_written": created || same_text(&body, &expected_body),
                 "head": pull.head.sha,
                 "private": pull.private(),
                 "created": created,
             }))
         }
+        UPDATE_PR => Err("a PR update needs the space state".into()),
         COMMENT => {
             let c: AddComment =
                 serde_json::from_value(e.payload.clone()).map_err(|x| x.to_string())?;
@@ -389,6 +430,170 @@ pub async fn perform(host: &Host, e: &Effect) -> Result<Value, String> {
     }
 }
 
+async fn perform_update<I: SpaceIo>(io: &I, host: &Host, e: &Effect) -> Result<Value, String> {
+    let mut p: UpdatePr = serde_json::from_value(e.payload.clone()).map_err(|x| x.to_string())?;
+    let desc_id = pr_description_id(&p.thread, p.host, &p.repo);
+    let raw = io
+        .query(Query::Get {
+            kind: "prdescription".into(),
+            id: desc_id,
+        })
+        .await?;
+    let description: Option<ether_data::types::PrDescription> = if raw.is_null() {
+        None
+    } else {
+        Some(serde_json::from_value(raw).map_err(|x| x.to_string())?)
+    };
+    // An older queued effect reconciles to the newest saved choice instead of
+    // reverting a later tool call.
+    if let Some(latest) = &description {
+        p.title.clone_from(&latest.title);
+        p.text.clone_from(&latest.text);
+    }
+    let thread_value = io
+        .query(Query::Get {
+            kind: "thread".into(),
+            id: p.thread.clone(),
+        })
+        .await?;
+    let thread: ether_data::types::Thread =
+        serde_json::from_value(thread_value).map_err(|x| x.to_string())?;
+    let linked = thread.prs.iter().any(|pr| {
+        pr.host == p.host
+            && pr.repo.eq_ignore_ascii_case(&p.repo)
+            && pr.number == p.number
+            && pr.branch == p.branch
+            && pr.state == "open"
+    });
+    if !linked {
+        return Ok(json!({"unlinked": true}));
+    }
+    let pull = match host {
+        Host::Github(g) => g.pull(&p.repo, p.number).await.map_err(|x| x.0)?,
+        Host::Ado(a) => a.pull(&p.repo, p.number).await.map_err(|x| x.0)?,
+    };
+    if pull.state != "open" || pull.head.branch != p.branch {
+        return Ok(json!({"closed": true}));
+    }
+
+    let mark_key = description
+        .as_ref()
+        .and_then(|d| d.marker_key.clone())
+        .unwrap_or_else(|| key_id("fx", &[io.space(), OPEN_PR, &p.repo, &p.branch]));
+    let mark = marker(&mark_key);
+    let current_body = pull.body.clone().unwrap_or_default();
+    let footer = description
+        .as_ref()
+        .and_then(|d| d.footer.clone())
+        .or_else(|| legacy_footer(&current_body, &thread.title, &mark));
+    let desired_body = footer
+        .as_deref()
+        .map(|f| format_pr_text(&p.text, f, &mark_key));
+    let title_baseline = description
+        .as_ref()
+        .and_then(|d| d.written_title.as_deref())
+        .unwrap_or(&thread.title);
+    let title_is_ours = same_title(&pull.title, title_baseline);
+    let title_already = same_title(&pull.title, &p.title);
+    let body_is_ours = description
+        .as_ref()
+        .and_then(|d| d.written_text.as_deref())
+        .is_some_and(|old| same_text(&current_body, old))
+        || (description
+            .as_ref()
+            .and_then(|d| d.written_text.as_deref())
+            .is_none()
+            && legacy_body(&current_body, &thread.title, &mark));
+    let body_already = desired_body
+        .as_deref()
+        .is_some_and(|body| same_text(&current_body, body));
+    let change_title = (!title_already && title_is_ours).then_some(p.title.as_str());
+    let change_body = desired_body
+        .as_deref()
+        .filter(|body| !same_text(&current_body, body) && body_is_ours);
+    let updated = match (change_title, change_body) {
+        (None, None) => pull,
+        (title, body) => match host {
+            Host::Github(g) => g
+                .update_pull(&p.repo, p.number, title, body)
+                .await
+                .map_err(|x| x.0)?,
+            Host::Ado(a) => a
+                .update_pull(&p.repo, p.number, title, body)
+                .await
+                .map_err(|x| x.0)?,
+        },
+    };
+    Ok(json!({
+        "number": updated.number,
+        "title": updated.title,
+        "body": updated.body.unwrap_or_default(),
+        "title_written": title_is_ours || title_already,
+        "text_written": desired_body.is_some() && (body_is_ours || body_already),
+        "title_preserved": !title_is_ours && !title_already,
+        "text_preserved": !body_is_ours && !body_already,
+        "desired_title": p.title,
+        "desired_text": desired_body,
+        "footer": footer,
+        "marker_key": mark_key,
+        "url": updated.html_url,
+    }))
+}
+
+fn same_title(a: &str, b: &str) -> bool {
+    a.trim() == b.trim()
+}
+
+/// Hosts may normalize line endings and trailing spaces. Those changes do not
+/// make a field person-owned.
+fn same_text(a: &str, b: &str) -> bool {
+    fn normalize(s: &str) -> String {
+        s.replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim_end()
+            .to_string()
+    }
+    normalize(a) == normalize(b)
+}
+
+fn format_pr_text(text: &str, footer: &str, marker_key: &str) -> String {
+    let content = if text.is_empty() {
+        format!("---\n{footer}")
+    } else {
+        format!("{text}\n\n---\n{footer}")
+    };
+    with_marker(&content, marker_key)
+}
+
+fn legacy_footer(body: &str, title: &str, mark: &str) -> Option<String> {
+    if !legacy_body(body, title, mark) {
+        return None;
+    }
+    let body = body
+        .trim_end()
+        .strip_suffix(mark)
+        .unwrap_or(body.trim_end());
+    let suffix = body.strip_prefix(&format!("{title}\n\n---\n"))?;
+    Some(suffix.to_string())
+}
+
+fn legacy_body(body: &str, title: &str, mark: &str) -> bool {
+    let body = body
+        .trim_end()
+        .strip_suffix(mark)
+        .unwrap_or(body.trim_end());
+    let Some(suffix) = body.strip_prefix(&format!("{title}\n\n---\n")) else {
+        return false;
+    };
+    suffix.starts_with("Opened by ")
+        && suffix.contains(" in Ether (run `")
+        && suffix.ends_with("`).")
+}
+
 /// Records the result of an effect, and what follows from it, in one write.
 /// An effect that is done already (another drain recorded it) adds nothing.
 pub async fn record<I: SpaceIo>(
@@ -407,10 +612,88 @@ pub async fn record<I: SpaceIo>(
     let mut after = None;
     if e.kind == OPEN_PR {
         let p: OpenPr = serde_json::from_value(e.payload.clone()).map_err(|x| x.to_string())?;
-        let (c, x, a) = opened(io, &p, &result, now, node).await?;
+        let (c, x, a) = opened(io, &p, &e.key, &result, now, node).await?;
         cmds.extend(c);
         effects.extend(x);
         after = a;
+    } else if e.kind == UPDATE_PR {
+        let p: UpdatePr = serde_json::from_value(e.payload.clone()).map_err(|x| x.to_string())?;
+        if !result["closed"].as_bool().unwrap_or(false)
+            && !result["unlinked"].as_bool().unwrap_or(false)
+        {
+            let id = pr_description_id(&p.thread, p.host, &p.repo);
+            let current = io
+                .query(Query::Get {
+                    kind: "prdescription".into(),
+                    id: id.clone(),
+                })
+                .await?;
+            if !current.is_null() {
+                let mut patch = serde_json::Map::new();
+                if result["title_written"].as_bool() == Some(true) {
+                    patch.insert("written_title".into(), result["desired_title"].clone());
+                }
+                if result["text_written"].as_bool() == Some(true) {
+                    patch.insert("written_text".into(), result["desired_text"].clone());
+                    patch.insert("footer".into(), result["footer"].clone());
+                    patch.insert("marker_key".into(), result["marker_key"].clone());
+                }
+                if !patch.is_empty() {
+                    cmds.push(Cmd::Patch {
+                        kind: "prdescription".into(),
+                        id,
+                        patch: Value::Object(patch),
+                    });
+                }
+            }
+            let thread = io
+                .query(Query::Get {
+                    kind: "thread".into(),
+                    id: p.thread.clone(),
+                })
+                .await?;
+            if !thread.is_null() {
+                let mut prs: Vec<PrRef> =
+                    serde_json::from_value(thread["prs"].clone()).map_err(|x| x.to_string())?;
+                if let Some(pr) = prs.iter_mut().find(|pr| {
+                    pr.host == p.host
+                        && pr.repo.eq_ignore_ascii_case(&p.repo)
+                        && pr.number == p.number
+                        && pr.branch == p.branch
+                }) && result["title"]
+                    .as_str()
+                    .is_some_and(|title| pr.title != title)
+                {
+                    pr.title = result["title"].as_str().unwrap().into();
+                    cmds.push(Cmd::Patch {
+                        kind: "thread".into(),
+                        id: p.thread.clone(),
+                        patch: json!({"prs": prs}),
+                    });
+                }
+            }
+            let kept_title = result["title_preserved"].as_bool().unwrap_or(false);
+            let kept_text = result["text_preserved"].as_bool().unwrap_or(false);
+            if kept_title || kept_text {
+                let what = match (kept_title, kept_text) {
+                    (true, true) => "Kept the PR title and text changed on the Git host",
+                    (true, false) => "Kept the PR title changed on the Git host",
+                    (false, true) => "Kept the PR text changed on the Git host",
+                    _ => unreachable!(),
+                };
+                cmds.push(Cmd::RunStep {
+                    id: p.run.clone(),
+                    step: json!({
+                        "kind": StepKind::Note,
+                        "title": what,
+                        "detail": result["url"],
+                        "node": node,
+                        "created": now,
+                    }),
+                    patch: json!({"updated": now}),
+                });
+            }
+        }
     }
     match io.write(Cmd::Batch { cmds, effects }).await {
         Ok(_) => {}
@@ -435,6 +718,7 @@ type Opened = (Vec<Cmd>, Vec<NewEffect>, Option<(String, String, Value)>);
 async fn opened<I: SpaceIo>(
     io: &I,
     p: &OpenPr,
+    effect_key: &str,
     result: &Value,
     now: u64,
     node: &str,
@@ -500,6 +784,40 @@ async fn opened<I: SpaceIo>(
             patch
         },
     });
+    let description_id = pr_description_id(&p.thread, p.host, &p.repo);
+    let description = io
+        .query(Query::Get {
+            kind: "prdescription".into(),
+            id: description_id.clone(),
+        })
+        .await?;
+    if !description.is_null() {
+        let mut patch = serde_json::Map::new();
+        if result["title_written"].as_bool() == Some(true) {
+            patch.insert("written_title".into(), json!(p.title));
+        }
+        if result["text_written"].as_bool() == Some(true) {
+            patch.insert(
+                "written_text".into(),
+                json!(with_marker(&p.body, effect_key)),
+            );
+            patch.insert(
+                "footer".into(),
+                json!(format!(
+                    "Opened by {} in Ether (run `{}`).",
+                    p.worker, p.run
+                )),
+            );
+            patch.insert("marker_key".into(), json!(effect_key));
+        }
+        if !patch.is_empty() {
+            cmds.push(Cmd::Patch {
+                kind: "prdescription".into(),
+                id: description_id,
+                patch: Value::Object(patch),
+            });
+        }
+    }
     let thread = io
         .query(Query::Get {
             kind: "thread".into(),

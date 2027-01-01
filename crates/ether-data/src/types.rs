@@ -1420,6 +1420,29 @@ pub struct PrRef {
     pub merged_at: Option<u64>,
 }
 
+/// The title and description an agent chose for one repository in a thread,
+/// plus the last values Ether successfully wrote to its PR.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PrDescription {
+    pub id: String,
+    pub thread: String,
+    pub host: GitHost,
+    pub repo: String,
+    pub title: String,
+    pub text: String,
+    pub updated: u64,
+    #[serde(default)]
+    pub written_title: Option<String>,
+    /// The complete host description, including Ether's footer and marker.
+    #[serde(default)]
+    pub written_text: Option<String>,
+    #[serde(default)]
+    pub footer: Option<String>,
+    #[serde(default)]
+    pub marker_key: Option<String>,
+}
+obj!(PrDescription, "prdescription", sort: updated);
+
 /// Failed checks of a PR that pass again after fix runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CiFixed {

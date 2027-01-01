@@ -235,6 +235,8 @@ struct Gh {
     bare: PathBuf,
     /// (number, head branch, base branch, title, repository)
     pulls: Vec<Pull>,
+    /// Descriptions on PRs: (repository, number) -> body.
+    descriptions: HashMap<(String, u64), String>,
     /// Comments on PRs: (repository, number, body).
     comments: Vec<(String, u64, String)>,
     /// Repositories (by path) that take no push now.
@@ -276,6 +278,7 @@ fn gh_pull(g: &Gh, p: &Pull) -> Value {
         "number": p.0,
         "html_url": format!("https://github.example/team/{}/pull/{}", p.4, p.0),
         "title": p.3,
+        "body": g.descriptions.get(&(p.4.clone(), p.0)),
         "state": "open",
         "merged_at": null,
         "head": {"sha": head_of(&bare, &p.1).unwrap_or_default(), "ref": p.1},
@@ -351,9 +354,13 @@ fn fake_github(state: GhS) -> Router {
             b["head"].as_str().unwrap().to_string(),
             b["base"].as_str().unwrap().to_string(),
             b["title"].as_str().unwrap().to_string(),
-            r,
+            r.clone(),
         );
         g.pulls.push(p.clone());
+        g.descriptions.insert(
+            (r.clone(), p.0),
+            b["body"].as_str().unwrap_or_default().into(),
+        );
         Json(gh_pull(&g, &p))
     }
     async fn pull(
@@ -363,6 +370,22 @@ fn fake_github(state: GhS) -> Router {
         let g = s.lock().unwrap();
         let p = g.pulls.iter().find(|p| p.0 == n && p.4 == r).unwrap();
         Json(gh_pull(&g, p))
+    }
+    async fn update_pull(
+        State(s): State<GhS>,
+        UrlPath((_, r, n)): UrlPath<(String, String, u64)>,
+        Json(b): Json<Value>,
+    ) -> Json<Value> {
+        let mut g = s.lock().unwrap();
+        let i = g.pulls.iter().position(|p| p.0 == n && p.4 == r).unwrap();
+        if let Some(title) = b["title"].as_str() {
+            g.pulls[i].3 = title.into();
+        }
+        if let Some(body) = b["body"].as_str() {
+            g.descriptions.insert((r, n), body.into());
+        }
+        let p = g.pulls[i].clone();
+        Json(gh_pull(&g, &p))
     }
     async fn comment(
         State(s): State<GhS>,
@@ -399,7 +422,7 @@ fn fake_github(state: GhS) -> Router {
         .route("/user", get(user))
         .route("/repos/{o}/{r}", get(repo))
         .route("/repos/{o}/{r}/pulls", get(list_pulls).post(open_pull))
-        .route("/repos/{o}/{r}/pulls/{n}", get(pull))
+        .route("/repos/{o}/{r}/pulls/{n}", get(pull).patch(update_pull))
         .route("/repos/{o}/{r}/commits/{sha}/check-runs", get(empty_checks))
         .route("/repos/{o}/{r}/pulls/{n}/comments", get(empty))
         .route("/repos/{o}/{r}/pulls/{n}/reviews", get(empty))
@@ -1136,6 +1159,82 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
     let dir = w.sandbox_dir(&kept[0]);
     w.node.stop().await;
     assert!(!dir.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_sets_the_pr_title_and_description_for_its_repository() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let pr_title = "Chosen title from the project agent";
+    let pr_description = "A description with a false marker: <!-- ether:not-the-marker -->";
+    let task = format!(
+        "Write the notes\nthen tool write {}\nthen tool ether_pr_describe {}\n",
+        json!({"path": "app/ether-notes.md", "content": "Task: Write the notes\n"}),
+        json!({"repository": "team/app", "title": pr_title, "description": pr_description})
+    );
+    let path = w.thread(&task).await;
+    let v =
+        w.c.wait("the run with the agent-described PR", &path, |v| {
+            v["run"]["state"] == "done" && v["thread"]["prs"][0]["number"] == 1
+        })
+        .await;
+    in_one_go(&v);
+    let branch = v["thread"]["prs"][0]["branch"].as_str().unwrap();
+    let head = head_of(&w.bare, branch).expect("the branch is pushed");
+    let log = git(&w.bare, &["log", "--format=%s", "-1", &head]);
+    assert_eq!(log, pr_title);
+
+    {
+        let gh = w.gh.lock().unwrap();
+        assert_eq!(gh.pulls.len(), 1);
+        assert_eq!(gh.pulls[0].3, pr_title);
+        let body = &gh.descriptions[&(String::from("app"), 1)];
+        assert!(body.contains(pr_description), "{body}");
+        assert!(body.contains("Opened by"), "{body}");
+        assert!(
+            body.ends_with("-->"),
+            "the hidden marker is at the end: {body}"
+        );
+        assert!(body.rfind("<!-- ether:").unwrap() > body.find(pr_description).unwrap());
+    }
+
+    let previous_run = v["run"]["id"].as_str().unwrap().to_string();
+    let revised_title = "Revised title from the project agent";
+    let revised_description = "Updated description for the existing PR";
+    let update = format!(
+        "Write the notes again\nthen tool write {}\nthen tool ether_pr_describe {}\n",
+        json!({"path": "app/ether-notes.md", "content": "Task: Revised notes\n"}),
+        json!({"repository": "team/app", "title": revised_title, "description": revised_description})
+    );
+    w.c.ok("POST", &format!("{path}/messages"), json!({"text": update}))
+        .await;
+    let v =
+        w.c.wait("the updated PR title and description", &path, |v| {
+            let gh = w.gh.lock().unwrap();
+            v["run"]["id"] != previous_run
+                && v["run"]["state"] == "done"
+                && v["thread"]["prs"][0]["title"] == revised_title
+                && gh.pulls.iter().any(|p| p.3 == revised_title)
+                && gh.descriptions[&(String::from("app"), 1)].contains(revised_description)
+        })
+        .await;
+    in_one_go(&v);
+    assert_eq!(v["thread"]["prs"][0]["title"], revised_title);
+    let branch = v["thread"]["prs"][0]["branch"].as_str().unwrap();
+    let head = head_of(&w.bare, branch).expect("the updated branch is pushed");
+    assert_eq!(
+        git(&w.bare, &["log", "--format=%s", "-1", &head]),
+        revised_title
+    );
+    let gh = w.gh.lock().unwrap();
+    assert_eq!(gh.pulls.len(), 1);
+    assert_eq!(gh.pulls[0].3, revised_title);
+    let body = &gh.descriptions[&(String::from("app"), 1)];
+    assert!(body.contains(revised_description), "{body}");
+    assert!(body.contains("Opened by"), "the Ether footer stays: {body}");
+    assert!(body.ends_with("-->"), "the hidden marker stays: {body}");
 }
 
 /// The same run on Azure DevOps in a project that acts as a team agent

@@ -1343,9 +1343,14 @@ impl Remote {
     /// Ship: the runner commits and pushes the run branch of each repository
     /// through the Git route. A push that fails is in its entry. A runner
     /// with an older stage answers with one, with no folder name.
-    pub async fn ship(&mut self, message: &str) -> Result<Vec<ShippedRepo>, String> {
+    pub async fn ship(
+        &mut self,
+        message: &str,
+        messages: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Vec<ShippedRepo>, String> {
         self.conn.send(&Down::Ship {
             message: message.to_string(),
+            messages: Some(messages.clone()),
         });
         self.until(|u| match u {
             Up::Shipped {

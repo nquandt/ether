@@ -7,14 +7,14 @@
 //! first object and makes nothing twice.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use ether_api::file_names::clean;
 
 use crate::call::input;
 use ether_core::facts::Core;
 use ether_core::spaces::SpaceError;
-use ether_data::effects::source_comment;
+use ether_data::effects::{self, source_comment};
 use ether_data::model::{DEPLOYMENT, NewEffect};
 use ether_data::tool_types::Who;
 use ether_data::tool_types::*;
@@ -74,6 +74,14 @@ pub enum Action {
         project: String,
         id: String,
     },
+    PrDescribe {
+        description: Box<PrDescription>,
+        space: String,
+        acts_as: ActsAs,
+        branch: Option<String>,
+        number: Option<u64>,
+        run: String,
+    },
 }
 
 /// A write that is ready to run or to go on a card.
@@ -99,6 +107,9 @@ pub struct Did {
 
 const MAX_TITLE: usize = 200;
 const MAX_TEXT: usize = 20_000;
+const PR_TITLE_MAX: usize = 256;
+const ADO_TITLE_LIMIT: usize = 255;
+const ADO_DESCRIPTION_LIMIT: usize = 4_000;
 
 fn one_line(s: &str, what: &str) -> Out<String> {
     let s = clean(s).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -111,6 +122,41 @@ fn one_line(s: &str, what: &str) -> Out<String> {
         )));
     }
     Ok(s)
+}
+
+fn pr_title(s: &str, host: GitHost) -> Out<String> {
+    if s.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        return Err(no("the pull request title must be one line"));
+    }
+    let title = clean(s).trim().to_string();
+    if title.is_empty() {
+        return Err(no("the pull request title is empty"));
+    }
+    let max = match host {
+        GitHost::Github => PR_TITLE_MAX,
+        GitHost::AzureDevops => ADO_TITLE_LIMIT,
+    };
+    if title.chars().count() > max {
+        return Err(no(format!(
+            "the pull request title is too long: at most {max} characters for this host"
+        )));
+    }
+    Ok(title)
+}
+
+fn host_name(host: GitHost) -> &'static str {
+    match host {
+        GitHost::Github => "github",
+        GitHost::AzureDevops => "azure_devops",
+    }
+}
+
+fn repository_choices(repos: &[RunRepo]) -> String {
+    repos
+        .iter()
+        .map(|r| format!("{}:{}", host_name(r.host), r.name))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn long(s: &str, what: &str) -> Out<String> {
@@ -210,6 +256,131 @@ pub async fn plan(app: &Core, c: &Caller, name: &str, args: &Value) -> Out<Plan>
         _ => Some(c.person()?),
     };
     match name {
+        "ether_pr_describe" => {
+            if c.who != Who::Project || c.run.helper.is_some() {
+                return Err(no("this tool is only for a project run with a repository"));
+            }
+            let i: PrDescribeIn = input(args)?;
+            let repositories = &c.run.repos;
+            if repositories.is_empty() {
+                return Err(no("this thread has no repository"));
+            }
+            let repo = match i
+                .repository
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(name) => {
+                    let matches: Vec<_> = repositories
+                        .iter()
+                        .filter(|r| {
+                            r.name.eq_ignore_ascii_case(name)
+                                || format!("{}:{}", host_name(r.host), r.name)
+                                    .eq_ignore_ascii_case(name)
+                        })
+                        .collect();
+                    match matches.as_slice() {
+                        [one] => *one,
+                        [] => {
+                            return Err(no(format!(
+                                "no such repository in this run; choose: {}",
+                                repository_choices(repositories)
+                            )));
+                        }
+                        _ => {
+                            return Err(no(format!(
+                                "more than one repository fits; choose: {}",
+                                repository_choices(repositories)
+                            )));
+                        }
+                    }
+                }
+                None if repositories.len() == 1 => &repositories[0],
+                None => {
+                    return Err(no(format!(
+                        "say which repository; choose: {}",
+                        repository_choices(repositories)
+                    )));
+                }
+            };
+            let title = pr_title(&i.title, repo.host)?;
+            let branch = repo.branch.clone();
+            let marker_key = key_id(
+                "fx",
+                &[
+                    &c.run.space,
+                    ether_data::effects::OPEN_PR,
+                    &repo.name,
+                    branch.as_deref().unwrap_or("run"),
+                ],
+            );
+            let text = clean(&i.description);
+            if text.chars().count() > MAX_TEXT {
+                return Err(no(format!(
+                    "the pull request description is too long: at most {MAX_TEXT} characters"
+                )));
+            }
+            let rendered =
+                ether_data::effects::pr_body(&text, &c.run.worker, &c.run.id, &marker_key);
+            let chars = rendered.chars().count();
+            if chars > ADO_DESCRIPTION_LIMIT {
+                return Err(no(format!(
+                    "the pull request text is too long: Ether's footer and marker make it {chars} characters; Azure DevOps accepts at most {ADO_DESCRIPTION_LIMIT}"
+                )));
+            }
+            let id = effects::pr_description_id(&c.run.thread, repo.host, &repo.name);
+            let old = app.spaces.get::<PrDescription>(&c.run.space, &id).await?;
+            let description = PrDescription {
+                id,
+                thread: c.run.thread.clone(),
+                host: repo.host,
+                repo: repo.name.clone(),
+                title: title.clone(),
+                text: text.clone(),
+                updated: now_ms(),
+                written_title: old.as_ref().and_then(|d| d.written_title.clone()),
+                written_text: old.as_ref().and_then(|d| d.written_text.clone()),
+                footer: old.as_ref().and_then(|d| d.footer.clone()),
+                marker_key: old.as_ref().and_then(|d| d.marker_key.clone()),
+            };
+            let thread = app
+                .spaces
+                .get::<Thread>(&c.run.space, &c.run.thread)
+                .await?
+                .ok_or_else(|| no("this thread is gone"))?;
+            if thread.quick || thread.helper.is_some() || thread.project != c.run.project {
+                return Err(no(
+                    "this tool is only for a project thread with a repository",
+                ));
+            }
+            let open = thread.prs.iter().find(|pr| {
+                pr.host == repo.host
+                    && pr.repo.eq_ignore_ascii_case(&repo.name)
+                    && pr.state == "open"
+            });
+            let branch = branch.or_else(|| open.map(|pr| pr.branch.clone()));
+            Ok(Plan {
+                title: "Set the pull request title and text".into(),
+                action: Action::PrDescribe {
+                    description: Box::new(description),
+                    space: c.run.space.clone(),
+                    acts_as: c.run.acts_as.clone(),
+                    branch,
+                    number: open.map(|pr| pr.number),
+                    run: c.run.id.clone(),
+                },
+                lines: vec![
+                    line(
+                        "Repository",
+                        format!("{}:{}", host_name(repo.host), repo.name),
+                    ),
+                    line("Title", title),
+                    line("Description", text),
+                ],
+                private: true,
+            })
+        }
         "ether_project_create" => {
             let i: ProjectCreateIn = input(args)?;
             let name = one_line(&i.name, "the name")?;
@@ -512,6 +683,86 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
     };
     let by_card = || person.ok_or_else(|| no("only a person can do this"));
     match a {
+        Action::PrDescribe {
+            description,
+            space,
+            acts_as,
+            branch,
+            number,
+            run,
+        } => {
+            let (project, thread_id) = match who {
+                Actor::Run {
+                    project: Some(project),
+                    ..
+                } => (project.clone(), description.thread.clone()),
+                _ => {
+                    return Err(no(
+                        "only a project run can set its pull request title and text",
+                    ));
+                }
+            };
+            let thread = app.spaces.get::<Thread>(space, &thread_id).await?;
+            let thread = thread.ok_or_else(|| no("this thread is gone"))?;
+            if thread.project.as_deref() != Some(project.as_str())
+                || thread.quick
+                || thread.helper.is_some()
+            {
+                return Err(no(
+                    "this tool is only for a project thread with a repository",
+                ));
+            }
+            let now = now_ms();
+            let cmds = vec![
+                ether_data::model::Cmd::Ensure {
+                    kind: "prdescription".into(),
+                    id: description.id.clone(),
+                    parent: Some(thread_id.clone()),
+                    sort: now as i64,
+                    data: serde_json::to_value(description).expect("description serializes"),
+                },
+                ether_data::model::Cmd::Patch {
+                    kind: "prdescription".into(),
+                    id: description.id.clone(),
+                    patch: json!({
+                        "title": description.title,
+                        "text": description.text,
+                        "updated": description.updated
+                    }),
+                },
+            ];
+            let mut outside = Vec::new();
+            if let (Some(branch), Some(number)) = (branch.as_ref(), number) {
+                let p = ether_data::effects::UpdatePr {
+                    host: description.host,
+                    acts_as: acts_as.clone(),
+                    repo: description.repo.clone(),
+                    branch: branch.clone(),
+                    number: *number,
+                    thread: thread_id.clone(),
+                    run: run.clone(),
+                    title: description.title.clone(),
+                    text: description.text.clone(),
+                };
+                outside.push(effects::update_pr(&p, space, now));
+            }
+            app.spaces
+                .write(
+                    space,
+                    ether_data::model::Cmd::Batch {
+                        cmds,
+                        effects: outside,
+                    },
+                )
+                .await?;
+            Ok(Did::new(
+                "Saved the pull request for",
+                &format!("{}:{}", host_name(description.host), description.repo),
+                format!("/threads/{space}/{thread_id}"),
+                &description.title,
+                description.text.clone(),
+            ))
+        }
         Action::ProjectCreate {
             name,
             key: short,
@@ -900,6 +1151,27 @@ mod tests {
             "Made work item [BIL-1](/projects/p/work): (x)(/settings) y"
         );
         assert_eq!(d.text, "Made work item BIL-1: (x)(/settings) y");
+    }
+
+    #[test]
+    fn pr_titles_are_one_line_and_host_limits_are_applied() {
+        assert_eq!(pr_title("  A title  ", GitHost::Github).unwrap(), "A title");
+        assert!(pr_title("two\nlines", GitHost::Github).is_err());
+        assert!(pr_title(&"x".repeat(PR_TITLE_MAX + 1), GitHost::Github).is_err());
+        assert!(pr_title(&"x".repeat(ADO_TITLE_LIMIT + 1), GitHost::AzureDevops).is_err());
+    }
+
+    #[test]
+    fn a_pr_description_keeps_false_markers_and_ether_adds_its_own_footer_and_marker() {
+        let body = ether_data::effects::pr_body(
+            "Description mentions <!-- ether:not-the-marker -->",
+            "Agent",
+            "run_1",
+            "the-real-marker",
+        );
+        assert!(body.contains("Description mentions <!-- ether:not-the-marker -->"));
+        assert!(body.contains("Opened by Agent in Ether (run `run_1`)."));
+        assert!(body.ends_with("<!-- ether:the-real-marker -->"));
     }
 
     #[test]

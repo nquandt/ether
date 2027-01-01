@@ -317,7 +317,13 @@ fn each_row_wraps_a_route_of_the_api() {
         assert!(names.insert(r.name), "{} is there two times", r.name);
         assert!(r.name.starts_with("ether_"), "{}", r.name);
         if r.route.is_empty() {
-            assert!(matches!(r.name, SEARCH | CALL), "{} has no route", r.name);
+            // These tools run through the tool engine rather than wrapping
+            // an HTTP route; PR descriptions are persisted by the run action.
+            assert!(
+                matches!(r.name, SEARCH | CALL | "ether_pr_describe"),
+                "{} has no route",
+                r.name
+            );
             continue;
         }
         let (method, path) = r.route.split_once(' ').unwrap();

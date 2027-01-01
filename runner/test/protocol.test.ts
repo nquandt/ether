@@ -127,7 +127,7 @@ const DOWN: Down[] = [
   { type: "turn", id: "t1", text: "Tidy the README" },
   { type: "steer", text: "Also the docs" },
   { type: "park" },
-  { type: "ship", message: "Tidy" },
+  { type: "ship", message: "Tidy", messages: { app: "Tidy app PR title", site: "Tidy site PR title" } },
   { type: "cancel" },
   { type: "stop" },
   { type: "superseded" },

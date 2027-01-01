@@ -23,6 +23,8 @@ What happens at the end is a setting of the project, **When a message is done**:
 
 You can ask for the other one in a message, for example "do not open a PR yet".
 
+A project agent can set a title and description for each repository's pull request. It follows the repository's rules, and uses the title for its commit message. If you edit the title or description on GitHub or Azure DevOps, Ether keeps that field while still updating the other one; it does not overwrite your edits.
+
 Review the pull request as you review the work of a colleague. **Ether never merges.** To change something, write in the thread, or comment on the pull request. With **Fix failed checks and review comments by itself** on, the agent reads the checks and the comments of trusted people and corrects the same pull request, up to three times.
 
 ## When the agent needs you
