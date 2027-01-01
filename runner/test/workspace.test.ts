@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { addErrors, change, checkpoint, git, prepare, ship } from "../src/workspace.ts";
-import type { Points, SavedChange } from "../src/workspace.ts";
+import { addErrors, change, checkpoint, git, leftBase, prepare, ship } from "../src/workspace.ts";
+import type { Change, Points, SavedChange } from "../src/workspace.ts";
 import type { Stage } from "../src/protocol.ts";
 
 async function repo(): Promise<string> {
@@ -178,7 +178,7 @@ async function remoteRun(): Promise<{ remote: string; work: string; st: Stage }>
 
 test("a kept work folder gets the branch as the remote has it now; ignored files stay", async () => {
   const { remote, work, st } = await remoteRun();
-  await prepare(work, st);
+  const left = (await prepare(work, st)).base;
   mkdirSync(join(work, "node_modules"));
   writeFileSync(join(work, "node_modules", "dep.js"), "x");
   writeFileSync(join(work, "a.txt"), "a\n");
@@ -190,10 +190,10 @@ test("a kept work folder gets the branch as the remote has it now; ignored files
   const pushed = await commit(remote, "b");
   await git(remote, ["checkout", "-q", "main"]);
   writeFileSync(join(remote, "c.txt"), "main\n");
-  const main = await commit(remote, "c");
+  await commit(remote, "c");
 
   const p = await prepare(work, st, null, true);
-  assert.deepEqual(p, { base: main, start: pushed });
+  assert.deepEqual(p, { base: left, start: pushed });
   assert.equal(readFileSync(join(work, "b.txt"), "utf8"), "by a person\n");
   assert.equal(existsSync(join(work, "node_modules", "dep.js")), true);
   // The lease is the remote's head: the next ship pushes on top of it.
@@ -201,6 +201,37 @@ test("a kept work folder gets the branch as the remote has it now; ignored files
   const r = await ship(work, "Add d", st.git);
   assert.equal(r.error, null);
   assert.equal((await git(remote, ["rev-parse", "ether/x~1"])).out.trim(), pushed);
+});
+
+test("what others merged into the base is no change of a later run", async () => {
+  const { remote, work, st } = await remoteRun();
+  await prepare(work, st);
+  writeFileSync(join(work, "a.txt"), "a\n");
+  assert.equal((await ship(work, "Add a", st.git)).error, null);
+  writeFileSync(join(remote, "c.txt"), "others\n");
+  const main = await commit(remote, "c");
+
+  const counted = async (dir: string, p: Points): Promise<Change> => change(dir, join(mkdtempSync(join(tmpdir(), "idx-")), "index"), p);
+  // The same in a new clone and in the kept work folder.
+  const clone = empty();
+  for (const [dir, kept] of [[clone, false], [work, true]] as const) {
+    const p = await prepare(dir, st, null, kept);
+    const c = await counted(dir, p);
+    assert.equal(c.numstat, "1\t0\ta.txt\n");
+    // Put back on the base as it is now, it takes nothing away.
+    const now = empty();
+    await git(now, ["clone", "-q", remote, "."]);
+    assert.equal((await git(now, ["apply", "--binary", "-"], {}, c.diff_base)).code, 0);
+    assert.equal(readFileSync(join(now, "c.txt"), "utf8").trim(), "others");
+    assert.equal(existsSync(join(now, "a.txt")), true);
+  }
+
+  // The agent merges the base: what came with it is not its change.
+  const p = await prepare(clone, st, null, true);
+  assert.notEqual(p.base, main);
+  assert.equal((await git(clone, [...WHO, "merge", "-q", "--no-edit", "origin/main"])).code, 0);
+  assert.equal(await leftBase(clone, "main"), main);
+  assert.equal((await counted(clone, { ...p, base: main })).numstat, "1\t0\ta.txt\n");
 });
 
 test("a kept work folder starts from the base when the branch was merged and deleted", async () => {
