@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { refusalPresentation, refusedHostRows } from './refusedHosts';
+import { defaultRefusedHostScope, projectForRefusedHost, refusalPresentation, refusedHostRows } from './refusedHosts';
 
 describe('public-host refusal presentation', () => {
   it('shows all five hosts without a more link', () => {
@@ -16,6 +16,14 @@ describe('public-host refusal presentation', () => {
     const rows = Array.from({ length: 20 }, (_, i) => `host-${i}.example.com`);
     expect(refusedHostRows(rows)).toEqual({ shown: rows.slice(0, 5), remaining: 15 });
   });
+  it('defaults project threads to a project grant and lets the owner choose all projects', () => {
+    expect(defaultRefusedHostScope('project-1')).toBe('project');
+    expect(projectForRefusedHost('project-1', defaultRefusedHostScope('project-1'))).toBe('project-1');
+    expect(projectForRefusedHost('project-1', 'all')).toBeUndefined();
+    expect(defaultRefusedHostScope(undefined)).toBe('all');
+    expect(projectForRefusedHost(undefined, 'all')).toBeUndefined();
+  });
+
   it('does not offer an action for a host that is open now', () => {
     expect(refusalPresentation({ open: true, locked: false, can_allow: false })).toBe('open');
   });

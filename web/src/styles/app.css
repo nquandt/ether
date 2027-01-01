@@ -518,7 +518,7 @@ body {
   gap: 12px;
   width: 100%;
   min-width: 0;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 .o .network-row-copy {
   flex: 1 1 auto;
@@ -534,6 +534,13 @@ body {
 }
 .o .network-row-action {
   flex: 0 0 auto;
+}
+.o .network-row-actions {
+  display: flex;
+  flex: 1 1 100%;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .o .check {
   display: flex;
@@ -913,6 +920,8 @@ body {
 .o .refused-host-name { overflow-wrap: anywhere; color: var(--foreground); }
 .o .refused-host-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .o .refused-host-confirm > span { overflow-wrap: anywhere; }
+.o .refused-host-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.o .refused-host-scope select { max-width: 100%; }
 @media (max-width: 420px) {
   .o .refused-host-confirm { align-items: flex-start; }
 }

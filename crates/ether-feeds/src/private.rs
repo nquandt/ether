@@ -81,6 +81,7 @@ pub struct PublicPresetState {
     pub hosts: Vec<String>,
     pub default_enabled: bool,
     pub enabled: bool,
+    pub projects: Vec<String>,
     pub source: &'static str,
     pub changed_by_name: Option<String>,
     pub updated: Option<u64>,
@@ -100,8 +101,6 @@ pub struct PrivateFeeds {
     gate: Arc<Gate>,
     known: Mutex<Option<(Instant, Arc<Vec<Open>>)>>,
     public_known: Mutex<Option<(Instant, Arc<PublicChoices>)>>,
-    /// The projects of the runs that read now.
-    projects: Mutex<HashMap<Reader, (Instant, Option<String>)>>,
     clients: Mutex<HashMap<Option<String>, Clients>>,
     /// `egress.resolve` of the node's settings.
     resolve: BTreeMap<String, SocketAddr>,
@@ -163,7 +162,6 @@ impl PrivateFeeds {
             gate,
             known: Default::default(),
             public_known: Default::default(),
-            projects: Default::default(),
             clients: Default::default(),
             resolve,
             public_config,
@@ -225,17 +223,32 @@ impl PrivateFeeds {
         let Some(reader) = reader else {
             return Ok(None);
         };
-        if let Some((at, p)) = self.projects.lock().expect("lock").get(reader)
-            && at.elapsed() < KNOWN_FOR
-        {
-            return Ok(p.clone());
-        }
-        let run = self.core.spaces.get::<Run>(&reader.space, &reader.run);
-        let project = run.await?.and_then(|r| r.project);
-        let mut known = self.projects.lock().expect("lock");
-        known.retain(|_, (at, _)| at.elapsed() < KNOWN_FOR);
-        known.insert(reader.clone(), (Instant::now(), project.clone()));
-        Ok(project)
+        let run = self
+            .core
+            .spaces
+            .get::<Run>(&reader.space, &reader.run)
+            .await?;
+        self.active_project(run.and_then(|r| r.project)).await
+    }
+
+    async fn active_project(&self, project: Option<String>) -> Res<Option<String>> {
+        let Some(project) = project else {
+            return Ok(None);
+        };
+        let team = self
+            .core
+            .deployment()
+            .await?
+            .map(|d| d.team_space)
+            .unwrap_or_default();
+        let project = self
+            .core
+            .spaces
+            .get::<ether_data::types::Project>(&team, &project)
+            .await?;
+        Ok(project
+            .filter(|project| project.archived.is_none())
+            .map(|project| project.id))
     }
 
     /// Whether deployment configuration explicitly locks the network page.
@@ -311,6 +324,11 @@ impl PrivateFeeds {
                         .collect(),
                     default_enabled,
                     enabled,
+                    projects: if self.public_config.locked || enabled {
+                        Vec::new()
+                    } else {
+                        choice.map(|row| row.projects.clone()).unwrap_or_default()
+                    },
                     source: if self.public_config.locked {
                         "deployment"
                     } else if choice.is_some() {
@@ -367,12 +385,14 @@ impl PrivateFeeds {
     }
 
     /// Package feeds that the deployment and current preset choices allow.
-    pub async fn effective_public_feeds(&self) -> Res<Vec<FeedHost>> {
+    pub async fn effective_public_feeds(&self, project: Option<&str>) -> Res<Vec<FeedHost>> {
         let choices = self.public_choices().await?;
         let states = self.preset_states(&choices.presets);
         let enabled = states
             .iter()
-            .filter(|state| state.enabled)
+            .filter(|state| {
+                state.enabled || project.is_some_and(|id| state.projects.iter().any(|p| p == id))
+            })
             .map(|state| state.preset.as_str())
             .collect::<Vec<_>>();
         let mut out = self.configured_public_feeds();
@@ -385,7 +405,9 @@ impl PrivateFeeds {
             }
         }
         if !self.public_config.locked {
-            for host in choices.hosts.iter().filter(|host| host.active) {
+            for host in choices.hosts.iter().filter(|host| {
+                host.active || project.is_some_and(|id| host.projects.iter().any(|p| p == id))
+            }) {
                 if !out
                     .iter()
                     .any(|feed| feed.host.eq_ignore_ascii_case(&host.host))
@@ -403,8 +425,14 @@ impl PrivateFeeds {
 
     /// The current public package host names, for Settings and new sandboxes.
     pub async fn public_host_names(&self) -> Res<Vec<String>> {
+        self.public_host_names_for(None).await
+    }
+
+    /// The public hosts available to one project, or to projectless runs.
+    pub async fn public_host_names_for(&self, project: Option<&str>) -> Res<Vec<String>> {
+        let project = self.active_project(project.map(str::to_string)).await?;
         Ok(self
-            .effective_public_feeds()
+            .effective_public_feeds(project.as_deref())
             .await?
             .into_iter()
             .map(|feed| feed.host)
@@ -412,10 +440,15 @@ impl PrivateFeeds {
     }
 
     /// The live public-host choice that the gateway applies to `host`.
-    pub async fn public_host(&self, host: &str) -> Res<PublicHostDecision> {
+    pub async fn public_host(
+        &self,
+        host: &str,
+        reader: Option<&Reader>,
+    ) -> Res<PublicHostDecision> {
         if self.public_config.locked || self.configured_public_host(host) {
             return Ok(PublicHostDecision::Configured);
         }
+        let project = self.project_of(reader).await?;
         let choices = self.public_choices().await?;
         let states = self.preset_states(&choices.presets);
         let matching: Vec<&str> = feeds::PRESETS
@@ -431,7 +464,13 @@ impl PrivateFeeds {
         if !matching.is_empty() {
             let feed = states
                 .iter()
-                .filter(|state| state.enabled && matching.contains(&state.preset.as_str()))
+                .filter(|state| {
+                    matching.contains(&state.preset.as_str())
+                        && (state.enabled
+                            || project
+                                .as_ref()
+                                .is_some_and(|id| state.projects.contains(id)))
+                })
                 .find_map(|state| {
                     feeds::parse(&state.preset)
                         .ok()?
@@ -447,11 +486,16 @@ impl PrivateFeeds {
                 .iter()
                 .find(|row| row.host.eq_ignore_ascii_case(normalized))
             {
-                Some(row) if row.active => PublicHostDecision::Open(FeedHost {
-                    host: row.host.clone(),
-                    path: None,
-                    upstream: None,
-                }),
+                Some(row)
+                    if row.active
+                        || project.as_ref().is_some_and(|id| row.projects.contains(id)) =>
+                {
+                    PublicHostDecision::Open(FeedHost {
+                        host: row.host.clone(),
+                        path: None,
+                        upstream: None,
+                    })
+                }
                 Some(_) => PublicHostDecision::Closed,
                 None => PublicHostDecision::Configured,
             },
@@ -460,6 +504,8 @@ impl PrivateFeeds {
 
     /// The hosts of the feeds and public hosts that a run may read.
     pub async fn hosts(&self, project: Option<&str>) -> Res<Vec<String>> {
+        let project = self.active_project(project.map(str::to_string)).await?;
+        let project = project.as_deref();
         let mut out: Vec<String> = Vec::new();
         for o in self.all().await?.iter() {
             if may_read(&o.feed, project)
@@ -468,7 +514,7 @@ impl PrivateFeeds {
                 out.push(o.feed.host.clone());
             }
         }
-        for feed in self.effective_public_feeds().await? {
+        for feed in self.effective_public_feeds(project).await? {
             if !out.iter().any(|host| host.eq_ignore_ascii_case(&feed.host)) {
                 out.push(feed.host);
             }

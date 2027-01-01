@@ -35,8 +35,8 @@ use ether::Node;
 use ether_data::parts::GatewayLimits;
 use ether_data::parts::GitLimits;
 use ether_data::types::{
-    BackendKind, EgressCall, FeedAuth, GitCall, GitHost, PrivateFeed, PublicHost, PublicPreset,
-    Step,
+    ActsAs, BackendKind, EgressCall, FeedAuth, GitCall, GitHost, PrivateFeed, Project, PublicHost,
+    PublicPreset, Run, Step,
 };
 use ether_egress::AdoIdentity;
 use ether_egress::settings::github::PublicGithub;
@@ -743,7 +743,11 @@ impl PrivatePackages for GatewayPublicHost {
         Ok(Found::None)
     }
 
-    async fn public_host(&self, host: &str) -> Result<PublicHostDecision, String> {
+    async fn public_host(
+        &self,
+        host: &str,
+        _: Option<&ether_egress::Reader>,
+    ) -> Result<PublicHostDecision, String> {
         if !self.host.eq_ignore_ascii_case(host) {
             return Ok(PublicHostDecision::Configured);
         }
@@ -829,10 +833,25 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
         .json(&serde_json::json!({"name":"Echo","kind":"echo","models":["echo"],"default_model":"echo"}))
         .send().await.unwrap();
     assert_eq!(backend.status(), StatusCode::OK);
+    let team = node
+        .app()
+        .core
+        .deployment()
+        .await
+        .unwrap()
+        .unwrap()
+        .team_space;
+    let project: Project = serde_json::from_value(serde_json::json!({
+        "id":"egress-project", "space":"default", "name":"Egress project", "key":"EG",
+        "repos":[], "acts_as":ActsAs::Owner { person: owner.id.clone() }, "members":[],
+        "next_item":1, "created":T0,
+    }))
+    .unwrap();
+    node.app().spaces.put(&team, &project).await.unwrap();
     let created = http
         .post(format!("{api}/threads"))
         .header("cookie", &owner.cookie)
-        .json(&serde_json::json!({"text":"Install package"}))
+        .json(&serde_json::json!({"text":"Install package", "project":"egress-project"}))
         .send()
         .await
         .unwrap();
@@ -855,6 +874,7 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
                 id: format!("ph_{}", &ether_data::util::sha256_hex(host)[..24]),
                 host: host.into(),
                 active: false,
+                projects: Vec::new(),
                 added_by: owner.id.clone(),
                 added_by_name: "Ana".into(),
                 created: T0,
@@ -871,7 +891,12 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
         trust: ether_run_sandboxes::remote::Trust::Pem("test certificate".into()),
         rewrite_to: None,
     };
-    let before_hosts = node.app().private_feeds.hosts(None).await.unwrap();
+    let before_hosts = node
+        .app()
+        .private_feeds
+        .hosts(Some("egress-project"))
+        .await
+        .unwrap();
     assert!(!before_hosts.iter().any(|rule| rule == host));
     let before_policy =
         make_egress_policy(ether_run::runner::egress_hosts(before_hosts, &policy_cfg));
@@ -979,10 +1004,10 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
     let view: serde_json::Value = view.json().await.unwrap();
     let rows = view["refused_public_hosts"].as_array().unwrap();
     assert_eq!(rows.len(), 20);
-    assert!(
-        rows.iter()
-            .any(|row| row["host"] == host && row["can_allow"] == true)
-    );
+    let refused = rows.iter().find(|row| row["host"] == host).unwrap();
+    assert_eq!(refused["can_allow"], true);
+    assert_eq!(refused["project_id"], "egress-project");
+    assert_eq!(refused["project_name"], "Egress project");
     assert!(
         rows.iter()
             .any(|row| { row["host"] == "unruled.example.com" && row["can_allow"] == true }),
@@ -999,21 +1024,75 @@ async fn a_proxy_refusal_is_shown_and_an_owner_can_open_the_host() {
             .contains("extra-19.example.com"),
         "the 21st distinct refusal is audited but not offered"
     );
+    let mut member_project = node
+        .app()
+        .spaces
+        .get::<Project>(&team, "egress-project")
+        .await
+        .unwrap()
+        .unwrap();
+    let member = ether_testkit::person(&node.app().core, "Project member", false).await;
+    member_project.members.push(member.id.clone());
+    node.app().spaces.put(&team, &member_project).await.unwrap();
+    let member_view = http
+        .get(format!("{api}{path}"))
+        .header("cookie", &member.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(member_view.status(), StatusCode::OK);
+    let member_view: serde_json::Value = member_view.json().await.unwrap();
+    assert!(
+        !member_view["refused_public_hosts"]
+            .to_string()
+            .contains("Egress project")
+    );
+    assert!(
+        !member_view["refused_public_hosts"]
+            .to_string()
+            .contains("egress-project")
+    );
 
     let allowed = http
-        .post(format!("{api}/public-hosts"))
+        .post(format!("{api}/public-hosts/project"))
         .header("cookie", &owner.cookie)
-        .json(&serde_json::json!({"host": host}))
+        .json(&serde_json::json!({"host": host, "project":"egress-project"}))
         .send()
         .await
         .unwrap();
     assert_eq!(allowed.status(), StatusCode::OK);
     assert!(matches!(
-        node.app().private_feeds.public_host(host).await.unwrap(),
+        node.app()
+            .private_feeds
+            .public_host(
+                host,
+                Some(&ether_egress::Reader {
+                    space: space.into(),
+                    run: run.into()
+                })
+            )
+            .await
+            .unwrap(),
         PublicHostDecision::Open(_)
     ));
-    let after_hosts = node.app().private_feeds.hosts(None).await.unwrap();
+    let after_hosts = node
+        .app()
+        .private_feeds
+        .hosts(Some("egress-project"))
+        .await
+        .unwrap();
     assert!(after_hosts.iter().any(|h| h == host));
+    assert!(
+        !node
+            .app()
+            .private_feeds
+            .hosts(None)
+            .await
+            .unwrap()
+            .iter()
+            .any(|h| h == host),
+        "project grants are not global"
+    );
     let next_policy = make_egress_policy(ether_run::runner::egress_hosts(after_hosts, &policy_cfg));
     assert!(next_policy.ruled.iter().any(|rule| rule == host));
     let next_fingerprint = ether_run::runner::egress_policy_fingerprint(&next_policy);
@@ -1239,6 +1318,7 @@ async fn preset_registry_keeps_its_bearer_but_owner_added_host_does_not() {
                 id: format!("pp_{}", &ether_data::util::sha256_hex(preset)[..24]),
                 preset: preset.into(),
                 enabled: true,
+                projects: Vec::new(),
                 changed_by: "owner".into(),
                 changed_by_name: "Owner".into(),
                 updated: T0,
@@ -1255,6 +1335,7 @@ async fn preset_registry_keeps_its_bearer_but_owner_added_host_does_not() {
                 id: format!("ph_{}", &ether_data::util::sha256_hex(owner_host)[..24]),
                 host: owner_host.into(),
                 active: true,
+                projects: Vec::new(),
                 added_by: "owner".into(),
                 added_by_name: "Owner".into(),
                 created: T0,
@@ -1265,7 +1346,7 @@ async fn preset_registry_keeps_its_bearer_but_owner_added_host_does_not() {
     assert!(matches!(
         node.app()
             .private_feeds
-            .public_host("registry-1.docker.io")
+            .public_host("registry-1.docker.io", None)
             .await
             .unwrap(),
         PublicHostDecision::Preset(_)
@@ -1273,7 +1354,7 @@ async fn preset_registry_keeps_its_bearer_but_owner_added_host_does_not() {
     assert!(matches!(
         node.app()
             .private_feeds
-            .public_host(owner_host)
+            .public_host(owner_host, None)
             .await
             .unwrap(),
         PublicHostDecision::Open(_)
@@ -1385,7 +1466,10 @@ async fn a_private_feed_outside_its_path_falls_back_to_public_preset() {
         (&private_config).into(),
     );
     assert!(matches!(
-        private.public_host("registry.npmjs.org").await.unwrap(),
+        private
+            .public_host("registry.npmjs.org", None)
+            .await
+            .unwrap(),
         PublicHostDecision::Preset(_)
     ));
     let mut cfg = EgressConfig::local();
@@ -1480,13 +1564,18 @@ async fn a_private_feed_still_serves_when_its_public_host_is_closed() {
         id: format!("ph_{}", &ether_data::util::sha256_hex(FEED)[..24]),
         host: FEED.into(),
         active: false,
+        projects: Vec::new(),
         added_by: "owner".into(),
         added_by_name: "Owner".into(),
         created: T0,
     };
     node.app().spaces.put("deployment", &closed).await.unwrap();
     assert!(matches!(
-        node.app().private_feeds.public_host(FEED).await.unwrap(),
+        node.app()
+            .private_feeds
+            .public_host(FEED, None)
+            .await
+            .unwrap(),
         PublicHostDecision::Closed
     ));
 
@@ -1536,6 +1625,14 @@ async fn a_closed_page_host_is_not_public_for_a_private_feed_redirect() {
     resolve.insert(owner_host.into(), local);
     let tmp = TempDir::new().unwrap();
     let node = start_with_options(&tmp, GitHosts::default(), Some("all"), resolve).await;
+    let team = "";
+    let project: Project = serde_json::from_value(serde_json::json!({
+        "id":"redirect-project", "space":"default", "name":"Redirect project", "key":"RP",
+        "repos":[], "acts_as":ActsAs::Owner { person: "owner".into() }, "members":[],
+        "next_item":1, "created":T0,
+    }))
+    .unwrap();
+    node.app().spaces.put(team, &project).await.unwrap();
     let preset = "npm";
     node.app()
         .spaces
@@ -1545,6 +1642,7 @@ async fn a_closed_page_host_is_not_public_for_a_private_feed_redirect() {
                 id: format!("pp_{}", &ether_data::util::sha256_hex(preset)[..24]),
                 preset: preset.into(),
                 enabled: false,
+                projects: vec!["redirect-project".into()],
                 changed_by: "owner".into(),
                 changed_by_name: "Owner".into(),
                 updated: T0,
@@ -1559,7 +1657,8 @@ async fn a_closed_page_host_is_not_public_for_a_private_feed_redirect() {
             &PublicHost {
                 id: format!("ph_{}", &ether_data::util::sha256_hex(owner_host)[..24]),
                 host: owner_host.into(),
-                active: true,
+                active: false,
+                projects: vec!["redirect-project".into()],
                 added_by: "owner".into(),
                 added_by_name: "Owner".into(),
                 created: T0,
@@ -1587,7 +1686,7 @@ async fn a_closed_page_host_is_not_public_for_a_private_feed_redirect() {
     assert!(matches!(
         node.app()
             .private_feeds
-            .public_host("registry.npmjs.org")
+            .public_host("registry.npmjs.org", None)
             .await
             .unwrap(),
         PublicHostDecision::Closed
@@ -1625,11 +1724,53 @@ async fn a_closed_page_host_is_not_public_for_a_private_feed_redirect() {
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     assert!(response.headers().get("location").is_none());
 
+    let (project_token, project_run, project_sandbox) = (
+        "egress-open-redirect-project-token",
+        "run-open-redirect-project",
+        "sb-open-redirect-project",
+    );
+    open_run(&node, project_token, project_run, &none);
+    let run_record: Run = serde_json::from_value(serde_json::json!({
+        "id":project_run, "space":"default", "thread":"t", "project":"redirect-project",
+        "acts_as":ActsAs::Owner { person: "owner".into() }, "worker":"", "backend":"",
+        "model":"", "state":"running", "step":0, "plan":[], "holder":"",
+        "holder_name":"", "lease_epoch":0, "lease_until":0, "repos":[],
+        "spent_cents":0, "tokens":0, "question":null, "error":null, "activity":null,
+        "started":0, "updated":0,
+    }))
+    .unwrap();
+    node.app().spaces.put("default", &run_record).await.unwrap();
+    let project_reader = ether_egress::Reader {
+        space: "default".into(),
+        run: project_run.into(),
+    };
+    assert!(matches!(
+        node.app()
+            .private_feeds
+            .public_host(owner_host, Some(&project_reader))
+            .await
+            .unwrap(),
+        PublicHostDecision::Open(_)
+    ));
+    assert!(matches!(
+        node.app()
+            .private_feeds
+            .public_host("registry.npmjs.org", Some(&project_reader))
+            .await
+            .unwrap(),
+        PublicHostDecision::Preset(_)
+    ));
+    let project_key = egress_gw::new_key();
+    assert!(run_tokens::bind_egress(
+        project_token,
+        &project_key,
+        project_sandbox
+    ));
     let response = gateway
         .serve_ruled(
             RuledCall {
-                sandbox: sandbox.into(),
-                key: Some(Secret::new(key.clone())),
+                sandbox: project_sandbox.into(),
+                key: Some(Secret::new(project_key)),
                 host: FEED.into(),
                 plain: false,
             },
@@ -1645,6 +1786,25 @@ async fn a_closed_page_host_is_not_public_for_a_private_feed_redirect() {
         response.headers().get("location").unwrap(),
         "https://packages.example.invalid/artifact"
     );
+
+    let response = gateway
+        .serve_ruled(
+            RuledCall {
+                sandbox: sandbox.into(),
+                key: Some(Secret::new(key.clone())),
+                host: FEED.into(),
+                plain: false,
+            },
+            Request::builder()
+                .method("GET")
+                .uri("/redirect/owner")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(response.headers().get("location").is_none());
+    run_tokens::finish(project_token).await;
     run_tokens::finish(token).await;
 }
 

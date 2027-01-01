@@ -58,7 +58,11 @@ async fn thread_view(
     if hosts.is_empty() {
         return Ok(view);
     }
-    let statuses = match app.refused_hosts.status(&hosts).await {
+    let statuses = match app
+        .refused_hosts
+        .status(&hosts, run.project.as_deref())
+        .await
+    {
         Ok(statuses) => statuses,
         Err(error) => {
             ether_data::log::log_line(&format!(
@@ -66,6 +70,37 @@ async fn thread_view(
             ));
             return Ok(view);
         }
+    };
+    let project = if p.owner {
+        if let Some(id) = run.project.as_deref() {
+            match app.deployment().await {
+                Ok(deployment) => {
+                    let team = deployment.map(|d| d.team_space).unwrap_or_default();
+                    match app.spaces.get::<Project>(&team, id).await {
+                        Ok(Some(project)) if project.archived.is_none() => {
+                            Some((project.id, project.name))
+                        }
+                        Ok(_) => None,
+                        Err(error) => {
+                            ether_data::log::log_line(&format!(
+                                "thread refused-host project was not available: {error:?}"
+                            ));
+                            None
+                        }
+                    }
+                }
+                Err(error) => {
+                    ether_data::log::log_line(&format!(
+                        "thread refused-host deployment was not available: {error:?}"
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
     };
     for (host, status) in hosts.into_iter().zip(statuses) {
         if !status.eligible {
@@ -76,6 +111,8 @@ async fn thread_view(
             open: status.open,
             locked: status.locked,
             can_allow: p.owner && !status.open && !status.locked && status.can_allow,
+            project_id: project.as_ref().map(|(id, _)| id.clone()),
+            project_name: project.as_ref().map(|(_, name)| name.clone()),
             preset: status.preset,
         });
     }

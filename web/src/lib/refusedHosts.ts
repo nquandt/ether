@@ -1,4 +1,13 @@
 export type RefusalState = 'open' | 'locked' | 'allow' | 'owner';
+export type RefusedHostScope = 'project' | 'all';
+
+export function defaultRefusedHostScope(projectId?: string | null): RefusedHostScope {
+  return projectId ? 'project' : 'all';
+}
+
+export function projectForRefusedHost(projectId: string | null | undefined, scope: RefusedHostScope): string | undefined {
+  return projectId && scope === 'project' ? projectId : undefined;
+}
 
 export const REFUSED_HOSTS_SHOWN = 5;
 

@@ -10,12 +10,20 @@ export function NetworkAccessPage() {
   const settings = usePublicHosts();
   const [host, setHost] = useState('');
   const add = useAct(() => call(api.POST('/public-hosts', { body: { host: host.trim() } })));
+  const openAll = useAct((name: string) => call(api.POST('/public-hosts', { body: { host: name } })));
   const close = useAct((id: string) => call(api.DELETE('/public-hosts/{id}', { params: { path: { id } } })));
   const setPreset = useAct(({ preset, enabled }: { preset: string; enabled: boolean }) =>
     call(api.POST('/public-presets/{preset}', { params: { path: { preset } }, body: { enabled } })),
   );
+  const setProjectPreset = useAct(({ preset, project, enabled }: { preset: string; project: string; enabled: boolean }) =>
+    call(api.POST('/public-presets/{preset}/projects/{project}', { params: { path: { preset, project } }, body: { enabled } })),
+  );
+  const closeProject = useAct(({ id, project }: { id: string; project: string }) =>
+    call(api.DELETE('/public-hosts/{id}/projects/{project}', { params: { path: { id, project } } })),
+  );
   const configured = new Set((settings.data?.configured_feeds ?? []).map((feed) => feed.host.toLowerCase()));
-  const openEntries = settings.data?.locked ? [] : (settings.data?.entries ?? []).filter((entry) => entry.active);
+  const openEntries = settings.data?.locked ? [] : (settings.data?.entries ?? []).filter((entry) => entry.active || (entry.projects?.length ?? 0) > 0);
+  const projectName = (id: string) => settings.data?.projects.find((project) => project.id === id)?.name ?? id;
   return (
     <>
       <EtherHead title="Network access">
@@ -34,6 +42,12 @@ export function NetworkAccessPage() {
                 <small className="s-note">
                   {preset.hosts.map((name) => <code key={name}>{name} </code>)}
                 </small>
+                {(preset.projects ?? []).map((project) => (
+                  <small className="s-note" key={project}>
+                    Open for {projectName(project)}
+                    <button className="f-btn danger" disabled={setProjectPreset.blocked} onClick={() => setProjectPreset.mutate({ preset: preset.preset, project, enabled: false })}>Close</button>
+                  </small>
+                ))}
                 {preset.changed_by_name && (
                   <small className="s-note">Changed by {preset.changed_by_name}</small>
                 )}
@@ -49,7 +63,7 @@ export function NetworkAccessPage() {
               </label>
             </div>
           ))}
-          <ErrorLine error={setPreset.error} />
+          <ErrorLine error={setPreset.error ?? setProjectPreset.error} />
         </div>
       </Card>
       {!!settings.data?.configured_feeds.length && (
@@ -94,19 +108,28 @@ export function NetworkAccessPage() {
             </form>
             {openEntries.map((entry) => (
               <div className="network-row" key={entry.id}>
-                <code className="network-row-copy">{entry.host}</code>
+                <div className="network-row-copy">
+                  <code>{entry.host}</code>
+                  {!entry.active && (entry.projects ?? []).map((project) => (
+                    <small className="s-note" key={project}>Open for {projectName(project)}</small>
+                  ))}
+                </div>
                 {!configured.has(entry.host.toLowerCase()) && (
-                  <button
-                    className="f-btn danger network-row-action"
-                    disabled={close.blocked}
-                    onClick={() => close.mutate(entry.id)}
-                  >
-                    Close
-                  </button>
+                  <div className="network-row-actions">
+                    {!entry.active && (entry.projects ?? []).map((project) => (
+                      <button key={project} className="f-btn danger network-row-action" aria-label={`Close ${entry.host} for ${projectName(project)}`} disabled={closeProject.blocked} onClick={() => closeProject.mutate({ id: entry.id, project })}>
+                        Close
+                      </button>
+                    ))}
+                    {!entry.active && <button className="f-btn network-row-action" disabled={openAll.blocked} onClick={() => openAll.mutate(entry.host)}>
+                      Open for all projects
+                    </button>}
+                    <button className="f-btn danger network-row-action" aria-label={entry.active ? `Close ${entry.host} for all projects` : `Close all grants for ${entry.host}`} disabled={close.blocked} onClick={() => close.mutate(entry.id)}>{entry.active ? 'Close' : 'Close all grants'}</button>
+                  </div>
                 )}
               </div>
             ))}
-            <ErrorLine error={add.error ?? close.error} />
+            <ErrorLine error={add.error ?? openAll.error ?? close.error ?? closeProject.error} />
           </div>
         </Card>
       )}
@@ -118,12 +141,12 @@ export function NetworkAccessPage() {
               <ul className="s-note">
                 {settings.data.preset_changes.map((change) => (
                   <li key={change.id}>
-                    Turned {change.enabled ? 'on' : 'off'} <code>{change.preset}</code> by {change.changed_by_name} on {new Date(change.created).toLocaleString()}
+                    {change.project ? `${change.enabled ? 'Opened' : 'Closed'} ${change.preset} for ${change.project_name ?? change.project}` : `Turned ${change.enabled ? 'on' : 'off'} ${change.preset} for all projects`} by {change.changed_by_name} on {new Date(change.created).toLocaleString()}
                   </li>
                 ))}
                 {settings.data.changes.map((change) => (
                   <li key={change.id}>
-                    {change.action === 'allowed' ? 'Opened' : 'Closed'} <code>{change.host}</code> by {change.changed_by_name} on {new Date(change.created).toLocaleString()}
+                    {change.action === 'allowed' ? 'Opened' : 'Closed'} <code>{change.host}</code> {change.project ? `for ${change.project_name ?? change.project}` : 'for all projects'} by {change.changed_by_name} on {new Date(change.created).toLocaleString()}
                   </li>
                 ))}
               </ul>

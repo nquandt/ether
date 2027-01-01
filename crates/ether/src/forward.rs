@@ -131,6 +131,11 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     };
     let role = app.spaces.role_of(&space);
     let Some(id) = whole_leader(&app, &space, needs).await else {
+        if needs == Some(ether_feeds::CAP_PUBLIC_HOSTS_PROJECTS) && !app.spaces.leads(&space) {
+            return unavailable(
+                "the space leader does not support project-scoped public host choices yet; update the leader and try again",
+            );
+        }
         return next.run(req).await;
     };
     let id = match id {
@@ -200,6 +205,10 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
                     }
                     // This node leads the space now, or the new leader
                     // takes no whole requests: serve it here.
+                    None if needs == Some(ether_feeds::CAP_PUBLIC_HOSTS_PROJECTS)
+                        && !app.spaces.leads(&space) => {
+                            return unavailable("the new space leader does not support project-scoped public host choices yet; update the leader and try again");
+                        }
                     None => return next.run(Request::from_parts(parts, Body::from(body))).await,
                 }
             }
@@ -306,9 +315,14 @@ async fn whole_leader(
         ))));
     }
     let caps = ether_http::caps(app, id).await?;
-    let has = |want: &str| caps.iter().any(|c| c == want);
-    let whole = has(CAP_HTTP) && has(CAP_PROOF) && needs.is_none_or(has);
-    whole.then_some(Ok(id))
+    supports_whole_requests(&caps, needs).then_some(Ok(id))
+}
+
+/// Whether a node can safely take a forwarded request, including the feature
+/// capability that keeps new fields away from older leaders.
+fn supports_whole_requests(caps: &[String], needs: Option<&str>) -> bool {
+    let has = |want: &str| caps.iter().any(|cap| cap == want);
+    has(CAP_HTTP) && has(CAP_PROOF) && needs.is_none_or(has)
 }
 
 /// The leader's side: runs a forwarded request through the API, as the
@@ -468,6 +482,32 @@ impl HttpHandler for Leader {
 mod tests {
     use super::*;
 
+    #[test]
+    fn project_public_host_requests_require_the_new_leader_capability() {
+        let old_leader = vec![
+            CAP_HTTP.to_string(),
+            CAP_PROOF.to_string(),
+            ether_feeds::CAP_PUBLIC_HOSTS.to_string(),
+        ];
+        assert!(supports_whole_requests(
+            &old_leader,
+            Some(ether_feeds::CAP_PUBLIC_HOSTS)
+        ));
+        assert!(!supports_whole_requests(
+            &old_leader,
+            Some(ether_feeds::CAP_PUBLIC_HOSTS_PROJECTS)
+        ));
+        let new_leader = [
+            old_leader,
+            vec![ether_feeds::CAP_PUBLIC_HOSTS_PROJECTS.to_string()],
+        ]
+        .concat();
+        assert!(supports_whole_requests(
+            &new_leader,
+            Some(ether_feeds::CAP_PUBLIC_HOSTS_PROJECTS)
+        ));
+    }
+
     /// An answer that stops coming (its leader died) ends with an error
     /// when the lease moves; an answer that ends, ends as it is.
     #[tokio::test]
@@ -602,6 +642,17 @@ mod tests {
             (all, "/git/github-apps", "deployment"),
             (all, "/public-hosts", "deployment public-hosts/1"),
             (all, "/public-hosts/ph_1", "deployment public-hosts/1"),
+            (all, "/public-hosts/project", "deployment public-hosts/2"),
+            (
+                all,
+                "/public-hosts/ph_1/projects/p_1",
+                "deployment public-hosts/2",
+            ),
+            (
+                all,
+                "/public-presets/npm/projects/p_1",
+                "deployment public-hosts/2",
+            ),
             (all, "/public-presets/npm", "deployment public-hosts/1"),
             (all, "/private-feeds", "deployment private-feeds/1"),
             (all, "/private-feeds/pf_1", "deployment private-feeds/1"),

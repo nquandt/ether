@@ -214,6 +214,6 @@ export function connectionFault(r: Out): boolean {
 function blockedText(hosts: string[]): string {
   const next = hosts.every((h) => GIT_HOSTS.test(h))
     ? "This tool comes from there. Besides its own repository, a run may read only the public GitHub repositories that the deployment opens (ETHER_EGRESS_GITHUB)."
-    : 'An owner can allow this public package host in Settings, Network access, unless the deployment has locked that list.';
+    : 'An owner can allow this public package host in Settings, Network access for this project or all projects, unless the deployment has locked that list.';
   return `Blocked: ${hosts.join(", ")}. ${next}`;
 }

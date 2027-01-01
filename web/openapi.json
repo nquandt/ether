@@ -3973,6 +3973,54 @@
         }
       }
     },
+    "/public-hosts/project": {
+      "post": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "Adds a public host for one project. The legacy `active` field stays false.",
+        "operationId": "add_project_public_host",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewProjectPublicHost"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicHost"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/public-hosts/{id}": {
       "delete": {
         "tags": [
@@ -3983,6 +4031,54 @@
         "parameters": [
           {
             "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/public-hosts/{id}/projects/{project}": {
+      "delete": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "Closes one project grant without changing grants for other projects.",
+        "operationId": "close_project_public_host",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
             "in": "path",
             "required": true,
             "schema": {
@@ -4035,6 +4131,72 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SetPublicPreset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicPreset"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/public-presets/{preset}/projects/{project}": {
+      "post": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "Changes a package preset for one project. Scoped records keep `enabled` false for older nodes.",
+        "operationId": "set_project_public_preset",
+        "parameters": [
+          {
+            "name": "preset",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetProjectPublicPreset"
               }
             }
           },
@@ -10956,6 +11118,23 @@
           }
         }
       },
+      "NewProjectPublicHost": {
+        "type": "object",
+        "description": "One host to allow for a selected project.",
+        "required": [
+          "host",
+          "project"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "A single full DNS name, without a scheme, port or path."
+          },
+          "project": {
+            "type": "string"
+          }
+        }
+      },
       "NewPublicHost": {
         "type": "object",
         "description": "One host to add to the public list.",
@@ -12729,7 +12908,8 @@
         ],
         "properties": {
           "active": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Older nodes treat this as the all-projects switch. Project grants keep it false."
           },
           "added_by": {
             "type": "string",
@@ -12749,6 +12929,13 @@
           },
           "id": {
             "type": "string"
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Projects allowed when `active` is false. Empty means closed."
           }
         }
       },
@@ -12790,6 +12977,20 @@
           },
           "id": {
             "type": "string"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`None` means all projects; otherwise the selected project ID."
+          },
+          "project_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The selected project name at the time of the change."
           }
         }
       },
@@ -12804,6 +13005,7 @@
           "presets",
           "preset_changes",
           "entries",
+          "projects",
           "changes"
         ],
         "properties": {
@@ -12855,6 +13057,13 @@
               "$ref": "#/components/schemas/PublicPresetSetting"
             },
             "description": "Each known preset, its hosts, and the source of its current choice."
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicProjectChoice"
+            },
+            "description": "Existing project names for project-scoped host choices."
           }
         }
       },
@@ -12877,13 +13086,21 @@
             "type": "string"
           },
           "enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Older nodes treat this as the all-projects switch. Project grants keep it false."
           },
           "id": {
             "type": "string"
           },
           "preset": {
             "type": "string"
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Projects allowed when `enabled` is false. Empty means closed."
           },
           "updated": {
             "type": "integer",
@@ -12923,6 +13140,20 @@
           },
           "preset": {
             "type": "string"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`None` means all projects; otherwise the selected project ID."
+          },
+          "project_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The selected project name at the time of the change."
           }
         }
       },
@@ -12934,6 +13165,7 @@
           "hosts",
           "default_enabled",
           "enabled",
+          "projects",
           "source"
         ],
         "properties": {
@@ -12958,6 +13190,13 @@
           "preset": {
             "type": "string"
           },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Project IDs allowed when the preset is not open to all projects."
+          },
           "source": {
             "type": "string",
             "description": "`default`, `page`, or `deployment`."
@@ -12969,6 +13208,22 @@
             ],
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "PublicProjectChoice": {
+        "type": "object",
+        "description": "A project name returned only to an owner of the deployment.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -13095,6 +13350,18 @@
             "type": "boolean"
           },
           "preset": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_name": {
             "type": [
               "string",
               "null"
@@ -13823,6 +14090,18 @@
           "gateway",
           "web_and_gateway"
         ]
+      },
+      "SetProjectPublicPreset": {
+        "type": "object",
+        "description": "Opens or closes a preset for one selected project.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
       },
       "SetPublicPreset": {
         "type": "object",
