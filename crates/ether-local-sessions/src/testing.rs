@@ -420,14 +420,14 @@ impl Helpers for FakeHelpers {
     fn offer<'a>(&'a self, _: &'a ActsAs) -> BoxFuture<'a, Res<Option<Tools>>> {
         let tool = |name: &str| Tool {
             name: name.into(),
-            description: "A fake".into(),
+            description: format!("A fake, as {}", helpers::WAIT),
             parameters: json!({}),
             route: None,
         };
         let on = self.on.load(Ordering::Relaxed);
         let tools = on.then(|| Tools {
             list: [helpers::START, helpers::WAIT].map(tool).into(),
-            rules: "\nThe rules of the fake helpers.\n".into(),
+            rules: format!("\nThe rules of the fake helpers: {}.\n", helpers::START),
         });
         Box::pin(std::future::ready(Ok(tools)))
     }

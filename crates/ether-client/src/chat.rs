@@ -444,7 +444,7 @@ impl Chat {
             }
         }
         if place.files.is_some() {
-            path += "helpers=true";
+            path += "helpers=true&subagents=true";
         }
         let req = api.request(Method::GET, &path, None);
         let text = api.checked(req).await?.text().await?;

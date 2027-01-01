@@ -9746,6 +9746,11 @@ export interface operations {
                  *     subagents on.
                  */
                 helpers?: boolean;
+                /**
+                 * @description The terminal knows these tools by their names of today. Without it they
+                 *     come with their older names, `ether_helper_*`.
+                 */
+                subagents?: boolean;
             };
             header?: never;
             path: {

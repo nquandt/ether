@@ -588,7 +588,7 @@ async fn a_parent_takes_the_change_of_its_helper() {
     let v = w.ends_with_pr(&path).await;
     let said = last_agent_message(&v);
     let wait = "It changed 2 files (+3 -0). They are not in your files until you take them with \
-                ether_helper_take:\n- app/late.txt +1 -0\n- app/new.txt +2 -0\n\nIts report:";
+                ether_subagent_take:\n- app/late.txt +1 -0\n- app/new.txt +2 -0\n\nIts report:";
     assert!(said.contains(wait), "{said}");
     assert_eq!(said.matches("It changed").count(), 1, "{said}");
     assert!(said.contains("No push: "), "{said}");
@@ -601,11 +601,11 @@ async fn a_parent_takes_the_change_of_its_helper() {
     assert!(after.contains("app/new.txt: one\ntwo"), "{said}");
     assert!(after.contains("app/local/x.txt: no such file"), "{said}");
     assert!(
-        after.contains("You have the whole change of this helper already"),
+        after.contains("You have the whole change of this subagent already"),
         "{said}"
     );
     assert!(
-        after.contains("The helper \"Reader\" changed no file."),
+        after.contains("The subagent \"Reader\" changed no file."),
         "{said}"
     );
 

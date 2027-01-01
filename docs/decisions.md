@@ -1072,7 +1072,7 @@ Decided in the build of step 3 (2026-12-26):
 - **One repository for each subagent,** the default branch or a branch that is pushed.
 - **Only the end of the session stops its subagents.** A terminal with no connection does not: then the work of a long subagent would be lost with each sleep of the computer.
 - **A start asks no question in the terminal,** as each other Ether tool. The person permits subagents with the setting.
-- **Tool names are `ether_subagent_*`;** the node also accepts the prior `ether_helper_*` names for in-flight calls and older runners. Stored and API fields retain their helper names so nodes of two versions can share a store.
+- **Tool names are `ether_subagent_*`;** the node also accepts the prior `ether_helper_*` names for in-flight calls and older runners, and it offers them by those names to an `ether chat` of an earlier version, which does not know the new ones. Stored and API fields retain their helper names so nodes of two versions can share a store.
 
 ### Voice to text (2026-12-26)
 

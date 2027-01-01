@@ -4824,6 +4824,15 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "subagents",
+            "in": "query",
+            "description": "The terminal knows these tools by their names of today. Without it they\ncome with their older names, `ether_helper_*`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {

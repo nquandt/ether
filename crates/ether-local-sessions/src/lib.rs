@@ -103,6 +103,21 @@ pub struct Tools {
     pub rules: String,
 }
 
+impl Tools {
+    /// The subagent tools for a terminal from before they were named so. It
+    /// sends a call of a name that it does not know without the ID that the
+    /// call needs.
+    fn with_old_names(mut self) -> Tools {
+        let old = |s: &str| s.replace("ether_subagent_", "ether_helper_");
+        for t in &mut self.list {
+            t.name = old(&t.name);
+            t.description = old(&t.description);
+        }
+        self.rules = old(&self.rules);
+        self
+    }
+}
+
 /// The limits of the calls of a session.
 #[derive(Clone, Copy)]
 pub struct Limits {

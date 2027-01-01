@@ -56,6 +56,10 @@ pub struct Choice {
     /// subagents on.
     #[serde(default)]
     pub helpers: bool,
+    /// The terminal knows these tools by their names of today. Without it they
+    /// come with their older names, `ether_helper_*`.
+    #[serde(default)]
+    pub subagents: bool,
 }
 
 // ---- Who ----
@@ -201,8 +205,11 @@ async fn set_up(
     let mut tools = app.tools.list.clone();
     let mut rules = format!("{RULES}{}", app.tools.rules);
     if c.helpers
-        && let Some(more) = app.helpers.offer(&acts_as).await?
+        && let Some(mut more) = app.helpers.offer(&acts_as).await?
     {
+        if !c.subagents {
+            more = more.with_old_names();
+        }
         tools.extend(more.list);
         rules += &more.rules;
     }
