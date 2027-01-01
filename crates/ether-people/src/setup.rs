@@ -246,7 +246,7 @@ pub struct DeploymentPatch {
     /// The most that a project may set for its sandboxes. Runs that start
     /// later keep to it, also in projects with a higher value.
     pub sandbox_limits: Option<ether_data::sandbox_settings::SandboxLimits>,
-    /// The most helpers that may work at the same time for one thread, 0 to
+    /// The most subagents that may work at the same time for one thread, 0 to
     /// 3. With 0, no agent starts one, also in projects that allow them.
     pub helpers_max: Option<u32>,
     /// The `version` of the object when the form opened. If it changed
@@ -293,7 +293,7 @@ async fn patch_deployment(State(app): S, p: Me, Json(b): Json<DeploymentPatch>) 
     }
     if let Some(n) = b.helpers_max {
         if n > ether_data::parts::MOST {
-            return Err(bad("at most 3 helpers can work at the same time"));
+            return Err(bad("at most 3 subagents can work at the same time"));
         }
         d.helpers_max = n;
     }

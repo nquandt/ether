@@ -129,7 +129,7 @@ function RefusedPublicHosts({ v }: { v: ThreadView }) {
 /** Archives the open thread for this person, or puts it back. The page stays, so a second press undoes it. */
 function ArchiveThread({ v }: { v: ThreadView }) {
   const act = useArchive();
-  // A helper is in no list.
+  // A subagent is in no list.
   if (isActive(v.thread) || v.parent) return null;
   const label = v.archived ? 'Unarchive this thread' : 'Archive this thread';
   return (

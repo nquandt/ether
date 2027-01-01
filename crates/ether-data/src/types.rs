@@ -118,9 +118,9 @@ pub struct Person {
     /// membership and no account is left. None while Ether still works on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared: Option<u64>,
-    /// The Assistant may start helpers in the person's own space (see
-    /// `ether::helpers`).
-    #[serde(default)]
+    /// Whether the Assistant may start subagents in the person's own space.
+    /// This stored/API field keeps its historical name for compatibility.
+    #[serde(default = "crate::parts::subagents_on")]
     pub helpers: bool,
     /// Goes up by one with each save from an edit form. Send it back as
     /// `version` in the PATCH: if the object changed since, the answer is
@@ -281,7 +281,7 @@ pub struct Deployment {
     /// The most that a project may set for its sandboxes.
     #[serde(default)]
     pub sandbox_limits: crate::sandbox_settings::SandboxLimits,
-    /// The most helpers that one thread may have at work at the same time;
+    /// The most subagents that one thread may have at work at the same time;
     /// 0: no agent starts one.
     #[serde(default = "crate::parts::most")]
     pub helpers_max: u32,
@@ -788,19 +788,20 @@ pub struct Project {
     /// Ether (see `ether::work_source`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_source: Option<WorkSource>,
-    /// Whether its agents may start helpers, and how many.
+    /// Whether its agents may start subagents, and how many.
     #[serde(default)]
     pub helpers: ProjectHelpers,
 }
 obj!(Project, "project", sort: created);
 upgraded!(Project);
 
-/// The setting of a project for helpers (see `ether::helpers`).
+/// The setting of a project for subagents. The stored/API field names keep
+/// their historical helper spelling for compatibility.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ProjectHelpers {
-    /// An agent may start helpers: second agents, each with one task and its
+    /// An agent may start subagents: second agents, each with one task and its
     /// own sandbox.
-    #[serde(default)]
+    #[serde(default = "crate::parts::subagents_on")]
     pub on: bool,
     /// How many of them may work at the same time for one thread, 1 to 3.
     /// The deployment's maximum can make it less.
@@ -811,7 +812,7 @@ pub struct ProjectHelpers {
 impl Default for ProjectHelpers {
     fn default() -> Self {
         Self {
-            on: false,
+            on: true,
             at_once: crate::parts::MOST,
         }
     }
@@ -1116,14 +1117,15 @@ pub struct Thread {
     /// sandbox (see `ether::local_session`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalSession>,
-    /// The thread of a helper: another agent started it, with one task. It
+    /// The thread of a subagent: another agent started it, with one task. It
     /// is not in the lists; the thread of that agent shows it (see
-    /// `ether::helpers`).
+    /// `ether::helpers`). The stored/API field name stays `helper` for compatibility.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper: Option<HelperOf>,
 }
 
-/// A helper, as the thread of its parent shows it.
+/// A subagent, as the thread of its parent shows it. The API type name stays
+/// unchanged for compatibility.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct HelperInfo {
     /// Its thread.
@@ -1155,12 +1157,12 @@ pub struct ParentThread {
     pub title: String,
 }
 
-/// For whom a helper works.
+/// For whom a subagent works. The API type name stays unchanged for compatibility.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct HelperOf {
     /// The thread of the agent that started it.
     pub parent: String,
-    /// The run there that it works for now. The helper stops when this run
+    /// The run there that it works for now. The subagent stops when this run
     /// ends.
     pub parent_run: String,
     /// What its runs before the newest one cost.
@@ -1708,11 +1710,11 @@ pub struct Run {
     /// one that never ends. Only while the run is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<QuietCommand>,
-    /// The run of a helper: the thread that it works for. It pushes nothing
+    /// The run of a subagent: the thread that it works for. It pushes nothing
     /// and tells nobody but its parent (see `ether::helpers`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper: Option<String>,
-    /// In `needs_input` with no question: the run waits for its helpers.
+    /// In `needs_input` with no question: the run waits for its subagents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_on: Option<HelperWait>,
     /// A run of a helper that finished: the call that first told its parent.
@@ -1755,10 +1757,10 @@ pub struct HeardQuiet {
     pub by: String,
 }
 
-/// A wait of a run for its helpers.
+/// A wait of a run for its subagents. The API type and field names stay unchanged for compatibility.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct HelperWait {
-    /// The threads of the helpers.
+    /// The threads of the subagents.
     pub helpers: Vec<String>,
     /// Until all of them finished, not only one.
     #[serde(default)]
@@ -1856,7 +1858,7 @@ pub struct RunRepo {
     /// The files that the run changed; none until it changed one.
     #[serde(default)]
     pub changes: Option<Changes>,
-    /// Of a helper: what it changed itself, without the change that it
+    /// Of a subagent: what it changed itself, without the change that it
     /// started with. None when that is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own: Option<Changes>,
@@ -2599,6 +2601,27 @@ pub fn watermark_id(project: &str, host: GitHost, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_subagent_settings_default_on_and_explicit_off_stays_off() {
+        let person: Person = serde_json::from_value(json!({
+            "id":"p1", "name":"Sam", "email":null, "owner":false,
+            "space":"me-1", "created":1
+        }))
+        .unwrap();
+        assert!(person.helpers);
+        let off: Person = serde_json::from_value(json!({
+            "id":"p1", "name":"Sam", "email":null, "owner":false,
+            "space":"me-1", "created":1, "helpers":false
+        }))
+        .unwrap();
+        assert!(!off.helpers);
+
+        let missing: ProjectHelpers = serde_json::from_value(json!({})).unwrap();
+        assert!(missing.on);
+        let off: ProjectHelpers = serde_json::from_value(json!({"on":false})).unwrap();
+        assert!(!off.on);
+    }
 
     #[test]
     fn legacy_public_choices_keep_project_grants_closed() {

@@ -345,9 +345,9 @@ pub async fn stage(files: &StepFiles, state: &Value, helper: bool) -> StageFiles
     }
 }
 
-/// Copies what a helper starts with (`ether-helpers`): the change and
+/// Copies what a subagent starts with (`ether-helpers`): the change and
 /// the local commits of the repositories in `folders`, from `state`, the
-/// `runstate` of its parent. They become pieces of the helper's own thread `to`, because a later
+/// `runstate` of its parent. They become pieces of the subagent's own thread `to`, because a later
 /// step of the parent deletes the ones of `from`.
 ///
 /// The files that git ignores and the secret files stay behind: only the
@@ -426,13 +426,13 @@ pub async fn for_helper(
     Ok(Some(json!({"manifest": refs, "change": true})))
 }
 
-/// The way back: what the parent needs to take the change of its helper, from
-/// `state`, the `runstate` of the helper. The patches become pieces of the
+/// The way back: what the parent needs to take the change of its subagent, from
+/// `state`, the `runstate` of the subagent. The patches become pieces of the
 /// parent's thread `to`, where its runner reads them; the next sweep there
 /// removes them. `folder_of` gives the folder of a repository in the
 /// workspace of the parent.
 ///
-/// None when the helper has no saved files, so it changed nothing. The error
+/// None when the subagent has no saved files, so it changed nothing. The error
 /// is a text for the agent.
 pub async fn from_helper(
     files: &StepFiles,
@@ -471,10 +471,10 @@ pub async fn from_helper(
 }
 
 fn lost_change(e: &str) -> String {
-    format!("the change of the helper could not be read: {e}")
+    format!("the change of the subagent could not be read: {e}")
 }
 
-/// The repositories in the manifest of a helper where it changed something
+/// The repositories in the manifest of a subagent where it changed something
 /// itself, each with its name and its start commit. The error is a text for
 /// the agent.
 fn own_changes(m: &Value) -> Result<Vec<(&Value, &str, &str)>, String> {
@@ -491,7 +491,7 @@ fn own_changes(m: &Value) -> Result<Vec<(&Value, &str, &str)>, String> {
             // Its patch has the change of the parent in it too. With no way to
             // tell them apart, a take could undo work of the parent.
             return Err(format!(
-                "it is not known what the helper itself changed in {name}, so its change cannot be taken: \
+                "it is not known what the subagent itself changed in {name}, so its change cannot be taken: \
                  ask it for a report of what to change, and make the changes yourself"
             ));
         };
@@ -502,7 +502,7 @@ fn own_changes(m: &Value) -> Result<Vec<(&Value, &str, &str)>, String> {
     Ok(out)
 }
 
-/// The change of a helper that started with a clean clone of one repository:
+/// The change of a subagent that started with a clean clone of one repository:
 /// the start commit and the patch on it. None when it changed nothing. The
 /// error is a text for the agent.
 pub async fn own_patch(
@@ -524,7 +524,7 @@ pub async fn own_patch(
         patch.extend(from.get(files, r).await.map_err(lost_change)?);
         if patch.len() as u64 > most {
             return Err(format!(
-                "the change of the helper is larger than {} MB, so it cannot come as a patch: \
+                "the change of the subagent is larger than {} MB, so it cannot come as a patch: \
                  ask it for a report of what to change",
                 most >> 20
             ));

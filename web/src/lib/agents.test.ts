@@ -66,7 +66,7 @@ describe('agentLine', () => {
     expect(line({ working: { ...run, state: 'queued' } }).text).toBe('Billing · run 41 · queued');
     // An agent that waits for its helpers runs, and asks nobody.
     const waits = { ...run, state: 'needs_input', waits_for: 2 };
-    expect(line({ working: waits })).toEqual({ tone: 'info', text: 'Billing · run 41 · waits for 2 helpers' });
+    expect(line({ working: waits })).toEqual({ tone: 'info', text: 'Billing · run 41 · waits for 2 subagents' });
     expect(isRunning({ working: waits })).toBe(true);
     expect(line({ working: { state: 'running' } }).text).toBe('Billing · runs');
     expect(line({ working: run, spent_cents: 4920 })).toEqual({ tone: 'warn', text: 'Billing · 82% of budget' });

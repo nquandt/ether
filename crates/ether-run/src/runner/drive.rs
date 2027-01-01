@@ -91,7 +91,7 @@ impl Job {
         if session.is_none() {
             // No open question in the session: give the answer as a message.
             self.note = Some(match &wait {
-                Some(_) => format!("Your wait for helpers is over.\n\n{answer}"),
+                Some(_) => format!("Your wait for subagents is over.\n\n{answer}"),
                 None => format!("The answer to your question: {answer}"),
             });
         }
@@ -700,8 +700,9 @@ impl Job {
         ws: &Path,
     ) -> Result<(), String> {
         let name = ev["toolName"].as_str().unwrap_or("tool");
+        let canonical = ether_api::helpers::canonical(name).unwrap_or(name);
         // Their steps come with the answer.
-        if name == "ask_person" || name == ether_api::helpers::WAIT && ev["isError"] != true {
+        if name == "ask_person" || canonical == ether_api::helpers::WAIT && ev["isError"] != true {
             return Ok(());
         }
         let title = tool_title(&ev["toolName"], &ev["args"], true);
@@ -729,8 +730,10 @@ impl Job {
         {
             patch["end_choice"] = json!(c);
         }
-        if matches!(name, "write" | "edit" | "bash" | ether_api::helpers::TAKE)
-            && !self.run.repos.is_empty()
+        if matches!(
+            canonical,
+            "write" | "edit" | "bash" | ether_api::helpers::TAKE
+        ) && !self.run.repos.is_empty()
         {
             let now = match pi {
                 Harness::Local(_) => self.diff(ws).await.into_iter().collect(),
@@ -763,7 +766,9 @@ impl Job {
         let app = self.r.app.clone();
         let (call, name) = (
             ev["id"].as_str().unwrap_or_default().to_string(),
-            ev["name"].as_str().unwrap_or_default().to_string(),
+            ether_api::helpers::canonical(ev["name"].as_str().unwrap_or_default())
+                .unwrap_or_default()
+                .to_string(),
         );
         let mut take = None;
         let answer = if name == ether_api::helpers::WAIT {

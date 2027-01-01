@@ -321,7 +321,7 @@ pub struct CheckpointRepo {
     pub diff_base: String,
     pub diff_start: String,
     pub numstat: String,
-    /// Of a helper: the numstat of what it changed itself, without the change
+    /// Of a subagent: the numstat of what it changed itself, without the change
     /// that it started with. None when the runner cannot tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own: Option<String>,
@@ -393,7 +393,7 @@ pub enum Down {
         call: String,
         text: String,
         is_error: bool,
-        /// The change of a helper: the runner merges it into the work folder
+        /// The change of a subagent: the runner merges it into the work folder
         /// and answers with how that ended, in place of `text`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         take: Option<Vec<TakeRepo>>,
@@ -493,20 +493,20 @@ pub const TOOL_QUIET: &str = "tool_quiet";
 pub const REPOS: &str = "repos";
 
 /// The ability of a runner, in the `ops` of its `hello`, to merge the change
-/// of a helper ([`Down::ToolResult`]).
+/// of a subagent ([`Down::ToolResult`]).
 pub const TAKE: &str = "take";
 
-/// The change of a helper in one repository: the refs of two patches against
+/// The change of a subagent in one repository: the refs of two patches against
 /// the commit `start`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TakeRepo {
     pub folder: String,
     pub start: String,
-    /// What the helper started with; empty: no change.
+    /// What the subagent started with; empty: no change.
     pub before: Vec<String>,
     /// What it has now.
     pub after: Vec<String>,
-    /// The local branch that gets the work of the helper. An older runner
+    /// The local branch that gets the work of the subagent. An older runner
     /// makes none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
@@ -549,7 +549,7 @@ pub struct StageFiles {
     pub max_secret: u64,
     pub max_count: u64,
     pub max_pack: u64,
-    /// The run is a helper: the runner keeps the change that it started with.
+    /// The run is a subagent: the runner keeps the change that it started with.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub helper: bool,
 }

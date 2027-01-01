@@ -20,7 +20,7 @@
 //!   the thread in the person's own space, without secrets of known shapes.
 //!
 //! A tool of [`ether_api::helpers`] is also a request to Ether. The change that a
-//! helper made comes as a patch into the files of this start; the agent
+//! subagent made comes as a patch into the files of this start; the agent
 //! applies it with its own tools.
 //!
 //! A message that Ether does not take now stays here and goes again, so the
@@ -91,13 +91,13 @@ const POLL: Duration = Duration::from_secs(25);
 const QUIET: Duration = Duration::from_secs(15);
 /// The pause before the request for orders goes again.
 const AGAIN: Duration = Duration::from_secs(2);
-/// How long a call of a helper tool goes on, with all its tries. Longer than
+/// How long a call of a subagent tool goes on, with all its tries. Longer than
 /// one wait on the node, and shorter than the 5 minutes that Pi's `fetch`
 /// waits for an answer.
 const HELPER: Duration = Duration::from_secs(240);
 /// The longest output of a command in the thread, in characters: its end.
 const OUTPUT: usize = 4_000;
-/// The longest answer of a helper tool: a patch in base64.
+/// The longest answer of a subagent tool: a patch in base64.
 const ANSWER: usize = 2 * helpers::MAX_PATCH as usize;
 /// The most messages of one request.
 const BATCH: usize = 20;
@@ -230,7 +230,7 @@ pub struct Place {
     pub branch: Option<String>,
     pub commit: Option<String>,
     /// The folder for the files of this start, outside the project. None: the
-    /// agent gets no helpers.
+    /// agent gets no subagents.
     pub files: Option<PathBuf>,
 }
 
@@ -1036,7 +1036,7 @@ impl Chat {
         (link, left)
     }
 
-    /// One call of the gateway or of a helper tool: its status and headers,
+    /// One call of the gateway or of a subagent tool: its status and headers,
     /// then its body. A call with [`CALL`] can go again, so it also ends when
     /// the connection is silent.
     async fn call(
@@ -1104,7 +1104,7 @@ impl Chat {
         }
     }
 
-    /// One call of a helper tool. While Ether is away it goes again with the
+    /// One call of a subagent tool. While Ether is away it goes again with the
     /// same ID, so it does nothing twice.
     async fn helper(&self, files: &Path, name: &str, args: Bytes) -> Result<String, String> {
         let id = random_hex(12).parse().expect("hex is a header value");
@@ -1115,8 +1115,8 @@ impl Chat {
             let one = self.helper_once(name, &headers, args.clone());
             let e = match tokio::time::timeout_at(until, one).await {
                 Ok(Ok((status, text))) if status < 300 => {
-                    return match name {
-                        helpers::TAKE => keep_patch(files, &text),
+                    return match ether_api::helpers::canonical(name) {
+                        Some(helpers::TAKE) => keep_patch(files, &text),
                         _ => Ok(text),
                     };
                 }
@@ -1134,7 +1134,7 @@ impl Chat {
             let next = tokio::time::Instant::now() + AGAIN;
             if next >= until {
                 return Err(format!(
-                    "{e}. Helpers that work go on: call the tool again later"
+                    "{e}. Subagents that work go on: call the tool again later"
                 ));
             }
             tokio::time::sleep_until(next).await;
@@ -1240,7 +1240,7 @@ fn keep_patch(files: &Path, answer: &str) -> Result<String, String> {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || "_-".contains(*c))
         .collect();
-    let path = files.join(format!("helper-{name}.patch"));
+    let path = files.join(format!("subagent-{name}.patch"));
     ether_os::files::replace_private(&path, &patch)
         .map_err(|e| format!("the patch could not be written: {e}"))?;
     Ok(t.text + &helpers::patch_text(&path.to_string_lossy()))

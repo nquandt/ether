@@ -116,7 +116,7 @@ ether import apply <bundle> [--project <name>] [--agent <name>] [--dry-run]
 
 ## Not built
 
-- A bundle as a zip file, and `--fold-subagents` (a helper is always a thread of its own).
+- A bundle as a zip file, and `--fold-subagents` (a subagent is always a thread of its own).
 - A page in the web app: an uploaded bundle, the review report shown in the page, then a confirm. The web app never runs a converter; it takes a bundle.
 
 ## Cost (the estimate of 2026-12-20)

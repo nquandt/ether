@@ -286,7 +286,7 @@ export async function run(s: Settings): Promise<number> {
     // A repository whose folder the agent removed keeps its last checkpoint.
     const there = repos.filter((r) => !r.folder || existsSync(join(r.dir, ".git")));
     const made = await pool(AT_ONCE, there, (r, i) => change(r.dir, join(s.state, `ckpt-index-${i}`), r.points));
-    // What a helper changed itself. The folders take turns: they share one index file.
+    // What a subagent changed itself. The folders take turns: they share one index file.
     const own = new Map<string, string>();
     for (const [i, { folder }] of there.entries()) {
       const o = await files?.own(folder, made[i]);
@@ -567,7 +567,7 @@ export async function run(s: Settings): Promise<number> {
         return;
       case "tool_result":
         if (!d.take) return forward.onDown(d);
-        // A helper's change goes into the files between two steps. The same
+        // A subagent's change goes into the files between two steps. The same
         // answer may come twice, after a break of the connection.
         serial(async () => {
           if (!stage || !d.take || !forward.pendingTools().includes(d.call)) return;

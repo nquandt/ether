@@ -1,6 +1,6 @@
 [package]
 name = "ether-checkpoints"
-description = "The saved files of the runs: their pieces in the bucket, the seal of the secret ones, and the copy between a run and its helper"
+description = "The saved files of the runs: their pieces in the bucket, the seal of the secret ones, and the copy between a run and its subagent"
 edition.workspace = true
 license-file.workspace = true
 repository.workspace = true

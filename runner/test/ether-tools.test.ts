@@ -1,4 +1,4 @@
-// The Ether tools as Pi has them: in a terminal, a wait for helpers ends when
+// The Ether tools as Pi has them: in a terminal, a wait for subagents ends when
 // the person stops the agent or writes.
 
 import assert from "node:assert/strict";
@@ -28,7 +28,7 @@ test("a wait in a terminal ends with a stop or a message", async () => {
   let left = () => {};
   const server = createServer((req, res) => {
     // A wait never ends by itself; the others answer.
-    if (!req.url!.endsWith("ether_helper_wait")) return void res.end(JSON.stringify({ text: "ok" }));
+    if (!req.url!.endsWith("ether_helper_wait") && !req.url!.endsWith("ether_subagent_wait")) return void res.end(JSON.stringify({ text: "ok" }));
     res.on("close", () => left());
     came();
   });
@@ -36,7 +36,7 @@ test("a wait in a terminal ends with a stop or a message", async () => {
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const load = (saved?: string) => {
     const at = join(dir, "tools.json");
-    const tools = ["ether_helper_wait", "ether_recall_search"].map((name) => ({ name, description: "A. B", parameters: {} }));
+    const tools = ["ether_helper_wait", "ether_subagent_wait", "ether_recall_search"].map((name) => ({ name, description: "A. B", parameters: {} }));
     writeFileSync(at, JSON.stringify({ url, saved, tools }));
     process.env.ETHER_TOOLS = at;
     const on = new Map<string, (e: unknown) => unknown>();
@@ -49,21 +49,21 @@ test("a wait in a terminal ends with a stop or a message", async () => {
     assert.equal(load().on.has("input"), false);
 
     const { on, all } = load("saved.ts");
-    const wait = async (signal?: AbortSignal) => {
+    const wait = async (name: string, signal?: AbortSignal) => {
       const here = new Promise<void>((r) => (came = r));
       const gone = new Promise<void>((r) => (left = r));
-      const end = all.get("ether_helper_wait")!.execute("c1", {}, signal);
+      const end = all.get(name)!.execute("c1", {}, signal);
       await here;
       return { end, gone };
     };
     const stop = new AbortController();
-    const one = await wait(stop.signal);
+    const one = await wait("ether_helper_wait", stop.signal);
     stop.abort();
     await assert.rejects(one.end);
     await one.gone;
 
-    const two = await wait(new AbortController().signal);
-    // Words for the next turn do not end it.
+    const two = await wait("ether_subagent_wait", new AbortController().signal);
+    // The current tool name ends when the person writes.
     on.get("input")!({ text: "a", streamingBehavior: "followUp" });
     on.get("input")!({ text: "b", streamingBehavior: "steer" });
     assert.match((await two.end).content[0].text, /The person wrote a message/);

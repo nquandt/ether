@@ -1,9 +1,9 @@
-// A parent takes the change of a helper into its own files
-// (docs/design/helpers.md, "Take the change of a helper"). It is a merge with
-// three sides: what the helper started with, what it has now, and the files
+// A parent takes the change of a subagent into its own files
+// (docs/design/helpers.md, "Take the change of a subagent"). It is a merge with
+// three sides: what the subagent started with, what it has now, and the files
 // of the parent. Git does it in temporary trees, so the agent's index, its
 // branches and its commits stay as they are, and the work folder changes only
-// when the change of every repository fits. The work of the helper is also a
+// when the change of every repository fits. The work of the subagent is also a
 // local branch of its own, for the Git tools of the agent.
 
 import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -15,7 +15,7 @@ import type { GitOut } from "./workspace.ts";
 
 /** Files named one by one in an answer. */
 const NAMED = 50;
-/** Who commits the branches with the work of helpers: a branch with another one at its end is the agent's own. */
+/** Who commits the branches with the work of subagents: a branch with another one at its end is the agent's own. */
 const HELPER = "helper@ether.invalid";
 
 const DIFF = ["-c", "core.quotepath=off", "diff", "--no-ext-diff", "--no-textconv", "--no-renames"];
@@ -89,12 +89,12 @@ async function ours(work: string, index: string, paths: string[]): Promise<strin
   }
 }
 
-/** Fetches the base again if the helper started from a commit that this clone does not have. No ref moves. */
+/** Fetches the base again if the subagent started from a commit that this clone does not have. No ref moves. */
 async function need(work: string, start: string, base: string | null): Promise<void> {
   const has = async (): Promise<boolean> => (await git(work, ["cat-file", "-e", `${start}^{commit}`])).code === 0;
   if (await has()) return;
   if (base) await git(work, ["fetch", "-q", "--no-write-fetch-head", "--refmap=", "origin", `refs/heads/${base}`]);
-  if (!(await has())) throw new Error(`the commit that the helper started from (${start.slice(0, 12)}) is not in this clone`);
+  if (!(await has())) throw new Error(`the commit that the subagent started from (${start.slice(0, 12)}) is not in this clone`);
 }
 
 /** A repository that is there. */
@@ -110,7 +110,7 @@ interface Merged {
   /** The files of the parent before the take, and with the change, as trees. */
   mine: string;
   tree: string;
-  /** What the helper has, as a commit on what it started with. */
+  /** What the subagent has, as a commit on what it started with. */
   tip: string;
   /** The local branch with that commit; null: there is none. */
   branch: string | null;
@@ -118,7 +118,7 @@ interface Merged {
   patch: Buffer;
   stat: string;
   conflicts: string[];
-  /** What the helper itself changed. */
+  /** What the subagent itself changed. */
   theirs: Buffer;
 }
 
@@ -138,8 +138,8 @@ async function merge(at: Into, index: string, start: string, before: Buffer, aft
   };
   const commit = async (tree: string, on: string, text: string): Promise<string> =>
     good("git commit-tree", await git(work, ["commit-tree", tree, "-p", on, "-m", text], who)).out.trim();
-  const from = before.length ? await commit(was, start, "The files that the helper started with") : start;
-  const [a, b] = [await commit(mine, from, "x"), await commit(now, from, "The work of the helper")];
+  const from = before.length ? await commit(was, start, "The files that the subagent started with") : start;
+  const [a, b] = [await commit(mine, from, "x"), await commit(now, from, "The work of the subagent")];
   const m = await git(work, ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", a, b]);
   if (m.code !== 0 && m.code !== 1) throw new Error(`git merge-tree failed: ${m.err.trim()}`);
   const [tree, ...names] = split(m.out);
@@ -153,7 +153,7 @@ async function merge(at: Into, index: string, start: string, before: Buffer, aft
 }
 
 /**
- * Puts the work of the helper on the local branch `name`. A branch where the
+ * Puts the work of the subagent on the local branch `name`. A branch where the
  * agent has commits of its own, or that is checked out, stays: the next free
  * name is used. The agent can only push its run branch, so this one stays
  * here. Null: it was not possible, and the take goes on without it.
@@ -214,11 +214,11 @@ async function refused(m: Merged): Promise<string | null> {
   return r.code === 0 ? null : r.err.trim();
 }
 
-/** The change of the helper as patches in the keep folder, for the agent to read. */
+/** The change of the subagent as patches in the keep folder, for the agent to read. */
 function keep(work: string, all: Merged[]): string[] {
   mkdirSync(join(work, ".ether/keep"), { recursive: true });
   return all.filter((m) => m.theirs.length).map((m) => {
-    const path = `.ether/keep/helper-change${m.at.folder && `-${m.at.folder}`}.patch`;
+    const path = `.ether/keep/subagent-change${m.at.folder && `-${m.at.folder}`}.patch`;
     writeFileSync(join(work, path), m.theirs);
     return path;
   });
@@ -244,14 +244,14 @@ export async function take(
       if (!at) throw new Error(`the repository in the folder ${c.folder} is not there`);
       all.push(await merge(at, index, c.start, await fetch(c.before), await fetch(c.after)));
     }
-    if (!all.some((m) => m.theirs.length)) return { text: "The helper changed no file.", is_error: false };
+    if (!all.some((m) => m.theirs.length)) return { text: "The subagent changed no file.", is_error: false };
     for (const [i, m] of all.entries()) {
       const name = change[i].branch;
       if (name && m.theirs.length) m.branch = await branch(m.at.dir, name, m.tip);
     }
     const on = all.filter((m) => m.branch).map((m) => m.branch + (m.at.folder && ` in ${m.at.folder}`));
     const where = on.length
-      ? `\n\nThe work of the helper is also on a local branch, as its last commit: ${on.join(", ")}. It is only here, and you cannot push it.`
+      ? `\n\nThe work of the subagent is also on a local branch, as its last commit: ${on.join(", ")}. It is only here, and you cannot push it.`
       : "";
     const both = all.flatMap((m) => m.conflicts.map((p) => under(m.at.folder, p)));
     const todo = all.filter((m) => m.patch.length);
@@ -259,16 +259,16 @@ export async function take(
     if (!both.length) for (const m of todo) why.push(...[await refused(m)].filter((w) => w !== null));
     if (both.length || why.length) {
       const what = both.length
-        ? `Your change and the change of the helper do not fit together in these files:\n${list(both)}`
+        ? `Your change and the change of the subagent do not fit together in these files:\n${list(both)}`
         : `Something in your work folder is in the way:\n${why.join("\n")}`;
       const patches = keep(work, all);
       return no(
         `Nothing was taken, and your files are as they were. ${what}\n\n` +
-          `The whole change of the helper is here as a patch, to read: ${patches.join(", ")}. Make the changes that you want by hand. ` +
+          `The whole change of the subagent is here as a patch, to read: ${patches.join(", ")}. Make the changes that you want by hand. ` +
           `If you took this change before and then edited the same lines, you have it already.${where}`,
       );
     }
-    if (!todo.length) return { text: "You have the whole change of this helper already. Nothing changed.", is_error: false };
+    if (!todo.length) return { text: "You have the whole change of this subagent already. Nothing changed.", is_error: false };
     for (const [i, m] of todo.entries()) {
       const r = await git(m.at.dir, ["apply", "--binary", "--whitespace=nowarn", "-"], {}, m.patch);
       if (r.code === 0) continue;
@@ -280,14 +280,14 @@ export async function take(
       const state = left.length
         ? `These files are not as they were. They can have the change, a part of it, or be gone:\n${list(left)}\nAll other files are as they were.`
         : "Nothing was taken, and your files are as they were.";
-      return no(`The change of the helper could not be written: ${r.err.trim()}\n\n${state}${where}`);
+      return no(`The change of the subagent could not be written: ${r.err.trim()}\n\n${state}${where}`);
     }
     const l = todo.flatMap((m) => files(m.at.folder, m.stat));
     return {
-      text: `The change of the helper is in your files now. It is in no commit:\n${list(l)}\n\nIt is your change from here: read it and test it.${where}`,
+      text: `The change of the subagent is in your files now. It is in no commit:\n${list(l)}\n\nIt is your change from here: read it and test it.${where}`,
       is_error: false,
     };
   } catch (e) {
-    return no(`The change of the helper could not be taken: ${(e as Error).message}`);
+    return no(`The change of the subagent could not be taken: ${(e as Error).message}`);
   }
 }

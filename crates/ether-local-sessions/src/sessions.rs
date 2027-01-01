@@ -52,8 +52,8 @@ pub struct Choice {
     pub backend: Option<String>,
     /// A model of it; else its default one.
     pub model: Option<String>,
-    /// The terminal can serve the helper tools. It gets them if the person has
-    /// helpers on.
+    /// The terminal can serve the subagent tools. It gets them if the person has
+    /// subagents on.
     #[serde(default)]
     pub helpers: bool,
 }

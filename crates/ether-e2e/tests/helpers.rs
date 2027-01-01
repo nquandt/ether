@@ -169,7 +169,7 @@ async fn a_helper_reads_the_change_of_its_parent_and_reports() {
     assert!(said.contains("app/plan.txt: the plan"), "{said}");
     assert!(said.contains("app/.env: no such file"), "{said}");
     assert!(said.contains("No push: "), "{said}");
-    assert!(said.contains("no tool ether_helper_start"), "{said}");
+    assert!(said.contains("no tool ether_subagent_start"), "{said}");
 
     // The page of the parent.
     let all = v["helpers"].as_array().unwrap();
@@ -230,7 +230,7 @@ async fn a_helper_reads_the_change_of_its_parent_and_reports() {
     let run = app.spaces.get::<Run>(&w.space, run).await.unwrap().unwrap();
     assert_eq!(
         helpers::limit(app, &run).await.unwrap(),
-        Err("a helper cannot start a helper".to_string())
+        Err("a subagent cannot start another subagent".to_string())
     );
     w.node.stop().await;
 }
@@ -254,7 +254,7 @@ async fn a_parent_and_its_helpers_share_one_slot() {
     assert!(said.contains("app/README.md: # App"), "{said}");
     assert!(said.contains("app/none.txt: no such file"), "{said}");
     let steps = v["steps"].to_string();
-    assert!(steps.contains("Waited for 2 helpers"), "{steps}");
+    assert!(steps.contains("Waited for 2 subagents"), "{steps}");
     w.node.stop().await;
 }
 
@@ -288,7 +288,7 @@ async fn a_helper_asks_its_parent_and_a_third_one_has_no_place() {
         .await;
     let v = w.ends(&path).await;
     let said = last_agent_message(&v);
-    assert!(said.contains("2 helpers work already"), "{said}");
+    assert!(said.contains("2 subagents work already"), "{said}");
     assert!(said.contains("asks you:\n\nWhich branch?"), "{said}");
     assert!(said.contains("so it takes no message"), "{said}");
     assert!(
@@ -339,9 +339,9 @@ async fn a_finished_helper_takes_more_work() {
     w.node.stop().await;
 }
 
-/// The setting is off: the agent has no such tools, and the node refuses.
+/// New projects allow subagents; a stored off setting and deployment limits still apply.
 #[tokio::test(flavor = "multi_thread")]
-async fn helpers_are_off_until_a_project_turns_them_on() {
+async fn new_projects_allow_subagents_and_stored_off_stays_off() {
     if !enabled() {
         return;
     }
@@ -350,18 +350,28 @@ async fn helpers_are_off_until_a_project_turns_them_on() {
     let path = w.thread(&text).await;
     let v = w.ends(&path).await;
     let said = last_agent_message(&v);
-    assert!(said.contains("no tool ether_helper_start"), "{said}");
-    assert!(said.contains("no tool ether_helper_wait"), "{said}");
-    assert_eq!(v["helpers"], json!([]));
+    assert!(!said.contains("no tool ether_subagent_start"), "{said}");
+    assert_eq!(v["helpers"].as_array().unwrap().len(), 1, "{v:#}");
     let id = v["run"]["id"].as_str().unwrap();
     let app = w.node.app();
     let run = app.spaces.get::<Run>(&w.space, id).await.unwrap().unwrap();
-    assert!(helpers::limit(app, &run).await.unwrap().is_err());
+    assert_eq!(helpers::limit(app, &run).await.unwrap(), Ok(3));
 
-    // On, but the maximum of this Ether is 0.
+    // An explicit stored off remains off, and the deployment limit still wins.
     let project = format!("/projects/{}", w.project);
-    let set = json!({"helpers": {"on": true, "at_once": 3}});
-    w.c.ok("PATCH", &project, set).await;
+    w.c.ok(
+        "PATCH",
+        &project,
+        json!({"helpers": {"on": false, "at_once": 3}}),
+    )
+    .await;
+    assert!(helpers::limit(app, &run).await.unwrap().is_err());
+    w.c.ok(
+        "PATCH",
+        &project,
+        json!({"helpers": {"on": true, "at_once": 3}}),
+    )
+    .await;
     assert_eq!(helpers::limit(app, &run).await.unwrap(), Ok(3));
     w.c.ok("PATCH", "/deployment", json!({"helpers_max": 2}))
         .await;
@@ -667,7 +677,10 @@ async fn a_change_that_does_not_fit_changes_nothing() {
     let (no, yes) = said.split_once("is in your files now").expect(&said);
     assert!(no.contains("Nothing was taken"), "{said}");
     assert!(no.contains("in these files:\n- app/plan.txt\n\n"), "{said}");
-    assert!(no.contains(".ether/keep/helper-change-app.patch"), "{said}");
+    assert!(
+        no.contains(".ether/keep/subagent-change-app.patch"),
+        "{said}"
+    );
     assert!(no.contains("app/fits.txt: no such file"), "{said}");
     assert!(no.contains("app/plan.txt: of the parent"), "{said}");
     assert!(yes.contains(":\n- app/fits.txt +1 -0\n\n"), "{said}");
@@ -783,7 +796,7 @@ async fn a_stopped_parent_stops_its_helpers() {
         .await;
     let v = w.waits(&path, 2).await;
     // It waits, and it asks nobody.
-    assert_eq!(v["run"]["activity"], "Waits for 2 helpers", "{v:#}");
+    assert_eq!(v["run"]["activity"], "Waits for 2 subagents", "{v:#}");
     assert_eq!(v["thread"]["state"], "running", "{v:#}");
     assert!(v["run"]["question"].is_null(), "{v:#}");
     let (one, two) = (w.helper(&v, 0), w.helper(&v, 1));
@@ -1025,7 +1038,7 @@ async fn a_local_session_takes_the_change_of_its_helper() {
     assert!(said.contains(&start), "{said}");
     assert!(said.contains("README.md +1 -1"), "{said}");
     assert!(said.contains("new/note.txt +1 -0"), "{said}");
-    let patch = files.join(format!("helper-{id}.patch"));
+    let patch = files.join(format!("subagent-{id}.patch"));
     assert!(said.contains(&*patch.to_string_lossy()), "{said}");
     // Nothing changed until the agent applies it.
     assert_eq!(git(&work, &["status", "--porcelain"]), "?? own.txt");

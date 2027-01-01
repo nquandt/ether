@@ -60,7 +60,7 @@ function iso(ms: number): string {
 }
 
 /** The tools whose call waits in the saved session (`WAITING` in harness.rs). */
-const WAITING = ["ask_person", "ether_helper_wait"];
+const WAITING = ["ask_person", "ether_subagent_wait", "ether_helper_wait"];
 
 /**
  * A session that waits on a call of one of `WAITING`, with `answer` added as

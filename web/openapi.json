@@ -4819,7 +4819,7 @@
           {
             "name": "helpers",
             "in": "query",
-            "description": "The terminal can serve the helper tools. It gets them if the person has\nhelpers on.",
+            "description": "The terminal can serve the subagent tools. It gets them if the person has\nsubagents on.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -7005,7 +7005,7 @@
               "integer",
               "null"
             ],
-            "description": "While it waits for helpers: how many (see [`crate::helpers`]).",
+            "description": "While it waits for subagents: how many (see [`crate::helpers`]).",
             "minimum": 0
           }
         }
@@ -8053,7 +8053,7 @@
           "helpers_max": {
             "type": "integer",
             "format": "int32",
-            "description": "The most helpers that one thread may have at work at the same time;\n0: no agent starts one.",
+            "description": "The most subagents that one thread may have at work at the same time;\n0: no agent starts one.",
             "minimum": 0
           },
           "id": {
@@ -8145,7 +8145,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The most helpers that may work at the same time for one thread, 0 to\n3. With 0, no agent starts one, also in projects that allow them.",
+            "description": "The most subagents that may work at the same time for one thread, 0 to\n3. With 0, no agent starts one, also in projects that allow them.",
             "minimum": 0
           },
           "logo": {
@@ -9101,7 +9101,7 @@
       },
       "HelperInfo": {
         "type": "object",
-        "description": "A helper, as the thread of its parent shows it.",
+        "description": "A subagent, as the thread of its parent shows it. The API type name stays\nunchanged for compatibility.",
         "required": [
           "id",
           "title",
@@ -9175,7 +9175,7 @@
       },
       "HelperOf": {
         "type": "object",
-        "description": "For whom a helper works.",
+        "description": "For whom a subagent works. The API type name stays unchanged for compatibility.",
         "required": [
           "parent",
           "parent_run"
@@ -9187,7 +9187,7 @@
           },
           "parent_run": {
             "type": "string",
-            "description": "The run there that it works for now. The helper stops when this run\nends."
+            "description": "The run there that it works for now. The subagent stops when this run\nends."
           },
           "spent_before": {
             "type": "integer",
@@ -9198,7 +9198,7 @@
       },
       "HelperWait": {
         "type": "object",
-        "description": "A wait of a run for its helpers.",
+        "description": "A wait of a run for its subagents. The API type and field names stay unchanged for compatibility.",
         "required": [
           "helpers"
         ],
@@ -9212,7 +9212,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The threads of the helpers."
+            "description": "The threads of the subagents."
           }
         }
       },
@@ -9256,7 +9256,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ParentThread",
-                "description": "The thread is a helper's: the thread that it worked for."
+                "description": "The thread is a subagent's: the thread that it worked for."
               },
               {
                 "type": "null"
@@ -10421,7 +10421,7 @@
               "boolean",
               "null"
             ],
-            "description": "The Assistant may start helpers: second agents, each with one task\nand its own sandbox."
+            "description": "The Assistant may start subagents: second agents, each with one task\nand its own sandbox. The stored/API field name remains `helpers`."
           },
           "name": {
             "type": [
@@ -12045,7 +12045,7 @@
           },
           "helpers": {
             "type": "boolean",
-            "description": "The Assistant may start helpers in the person's own space (see\n`ether::helpers`)."
+            "description": "Whether the Assistant may start subagents in the person's own space.\nThis stored/API field keeps its historical name for compatibility."
           },
           "id": {
             "type": "string"
@@ -12541,7 +12541,7 @@
           },
           "helpers": {
             "$ref": "#/components/schemas/ProjectHelpers",
-            "description": "Whether its agents may start helpers, and how many."
+            "description": "Whether its agents may start subagents, and how many."
           },
           "hidden": {
             "type": "boolean",
@@ -12649,7 +12649,7 @@
       },
       "ProjectHelpers": {
         "type": "object",
-        "description": "The setting of a project for helpers (see `ether::helpers`).",
+        "description": "The setting of a project for subagents. The stored/API field names keep\ntheir historical helper spelling for compatibility.",
         "properties": {
           "at_once": {
             "type": "integer",
@@ -12659,7 +12659,7 @@
           },
           "on": {
             "type": "boolean",
-            "description": "An agent may start helpers: second agents, each with one task and its\nown sandbox."
+            "description": "An agent may start subagents: second agents, each with one task and its\nown sandbox."
           }
         }
       },
@@ -12704,7 +12704,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ProjectHelpers",
-                "description": "Whether the project's agents may start helpers, and how many can work\nat the same time for one thread (1 to 3). The owner or the person who\nmade the project."
+                "description": "Whether the project's agents may start subagents, and how many can work\nat the same time for one thread (1 to 3). The owner or the person who\nmade the project. The stored/API field name remains `helpers`."
               },
               {
                 "type": "null"
@@ -13595,7 +13595,7 @@
               "string",
               "null"
             ],
-            "description": "The run of a helper: the thread that it works for. It pushes nothing\nand tells nobody but its parent (see `ether::helpers`)."
+            "description": "The run of a subagent: the thread that it works for. It pushes nothing\nand tells nobody but its parent (see `ether::helpers`)."
           },
           "holder": {
             "type": "string",
@@ -13797,7 +13797,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/HelperWait",
-                "description": "In `needs_input` with no question: the run waits for its helpers."
+                "description": "In `needs_input` with no question: the run waits for its subagents."
               },
               {
                 "type": "null"
@@ -13884,7 +13884,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Changes",
-                "description": "Of a helper: what it changed itself, without the change that it\nstarted with. None when that is not known."
+                "description": "Of a subagent: what it changed itself, without the change that it\nstarted with. None when that is not known."
               },
               {
                 "type": "null"
@@ -14741,7 +14741,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/HelperOf",
-                "description": "The thread of a helper: another agent started it, with one task. It\nis not in the lists; the thread of that agent shows it (see\n`ether::helpers`)."
+                "description": "The thread of a subagent: another agent started it, with one task. It\nis not in the lists; the thread of that agent shows it (see\n`ether::helpers`). The stored/API field name stays `helper` for compatibility."
               },
               {
                 "type": "null"
@@ -14968,7 +14968,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ParentThread",
-                "description": "For the thread of a helper: the thread that it works for."
+                "description": "For the thread of a subagent: the thread that it works for."
               },
               {
                 "type": "null"

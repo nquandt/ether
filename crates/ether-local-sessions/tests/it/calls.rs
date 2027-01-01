@@ -209,7 +209,7 @@ async fn a_helper_tool_is_answered_with_the_id_of_its_call() {
     assert_eq!(lines.end().await, "The helper of c-1");
     let want = HelperCall {
         call: "c-1".into(),
-        tool: "ether_helper_start".into(),
+        tool: "ether_subagent_start".into(),
         args,
     };
     assert_eq!(w.helpers.calls(), [want]);

@@ -330,7 +330,7 @@ pub fn with_cwd(session: &str, cwd: &str) -> String {
 
 /// The tools whose call waits in the saved session: a question, and the wait
 /// for helpers (see `ether_helpers`).
-const WAITING: [&str; 2] = ["ask_person", ether_data::parts::WAIT];
+const WAITING: [&str; 3] = ["ask_person", ether_data::parts::WAIT, "ether_helper_wait"];
 
 /// A saved session that waits on a call of one of `WAITING`, with `answer`
 /// added as the result of that call. The call is in the last model message;

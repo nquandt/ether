@@ -55,15 +55,15 @@ export default function (pi) {
           return JSON.parse(await r.text());
         };
         let out;
-        if (cfg.saved && t.name.startsWith("ether_helper_")) {
+        if (cfg.saved && (t.name.startsWith("ether_subagent_") || t.name.startsWith("ether_helper_"))) {
           // `signal`: the person stopped the agent.
           const wrote = new AbortController();
-          if (t.name === "ether_helper_wait") waits.add(wrote);
+          if (t.name === "ether_subagent_wait" || t.name === "ether_helper_wait") waits.add(wrote);
           try {
             out = await call(AbortSignal.any([wrote.signal, ...(signal ? [signal] : [])]));
           } catch (e) {
             if (!wrote.signal.aborted || signal?.aborted) throw e;
-            out = { text: "The person wrote a message, so this wait ended. The helpers still work. Read the message first; you can wait again later." };
+            out = { text: "The person wrote a message, so this wait ended. The subagents still work. Read the message first; you can wait again later." };
           } finally {
             waits.delete(wrote);
           }

@@ -17,6 +17,7 @@ async fn the_fake_gateway_keeps_its_promises() {
 async fn the_fake_helpers_keep_their_promises() {
     let w = World::new("local-fake-helpers").await;
     let run = stored_run(&w.core, &w.ben, "run-fake-helpers").await;
-    let on = async || w.helpers.on.store(true, Ordering::Relaxed);
-    helpers_contract(&*w.helpers, &run, on, async || w.helpers.working()).await;
+    w.helpers.on.store(true, Ordering::Relaxed);
+    let set_on = async |on| w.helpers.on.store(on, Ordering::Relaxed);
+    helpers_contract(&*w.helpers, &run, set_on, async || w.helpers.working()).await;
 }

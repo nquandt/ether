@@ -129,16 +129,16 @@ There is no sandbox: the agent can do what you can do. So it asks you first:
 
 It does not ask before it reads a file, or before it changes a file in that folder. **Yes, and do not ask again in this session** stops the questions of that kind. `ether chat --auto` starts with no questions at all. In a session, `/auto` turns all questions off, and `/auto off` turns them on again. Be careful: there is no sandbox, so nothing stops a command that deletes files.
 
-## Helpers of a session
+## Subagents of a session
 
-The agent in your terminal can give a part of its work to a [helper](agents.md#helpers): a second agent in a sandbox, not on your computer. It is good for research, for reading a large repository, or for a separate change. Turn it on in **Settings**, **My models**, then start `ether chat` again.
+The agent in your terminal can give a part of its work to a [subagent](agents.md#subagents): a second agent in a sandbox, not on your computer. It is good for research, for reading a large repository, or for a separate change. Subagents are on by default when the setting is unset. You can turn them off in **Settings**, **My models**, then start `ether chat` again.
 
-- **What the helper gets:** the task that your agent writes and, if your agent names one, a new copy of a repository that you connected in Ether. It does not see your files, your changes that you did not push, your tools or your sign-ins.
-- **What comes back:** a report. If the helper changed files, your agent gets the change as a patch file. Nothing on your computer changes until your agent applies it, and it asks you as for each other command.
-- **While your agent waits,** you can write a message or press Esc. The helper works on.
-- **When the session ends,** its helpers stop. When only the connection is away, they work on, and the report waits for your agent.
+- **What the subagent gets:** the task that your agent writes and, if your agent names one, a new copy of a repository that you connected in Ether. It does not see your files, your changes that you did not push, your tools or your sign-ins.
+- **What comes back:** a report. If the subagent changed files, your agent gets the change as a patch file. Nothing on your computer changes until your agent applies it, and it asks you as for each other command.
+- **While your agent waits,** you can write a message or press Esc. The subagent works on.
+- **When the session ends,** its subagents stop. When only the connection is away, they work on, and the report waits for your agent.
 
-The page of the thread shows each helper. Select one to read what it did, or to stop it.
+The page of the thread shows each subagent. Select one to read what it did, or to stop it.
 
 ## Go on with a session
 

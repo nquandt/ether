@@ -93,7 +93,7 @@ export function SearchPage() {
               </span>
               <span className="d faint">
                 {line}
-                {h.parent && ` · a helper of ${h.parent.title}`}
+                {h.parent && ` · a subagent of ${h.parent.title}`}
               </span>
             </span>
             <span className="w">{ago(h.at)}</span>

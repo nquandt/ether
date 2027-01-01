@@ -173,7 +173,7 @@ export interface CheckpointRepo {
   diff_base: string;
   diff_start: string;
   numstat: string;
-  /** Of a helper: the numstat of what it changed itself. */
+  /** Of a subagent: the numstat of what it changed itself. */
   own?: string;
 }
 
@@ -193,7 +193,7 @@ export interface StageFiles {
   max_secret: number;
   max_count: number;
   max_pack: number;
-  /** The run is a helper: keep the change that it started with. */
+  /** The run is a subagent: keep the change that it started with. */
   helper?: boolean;
 }
 
@@ -263,7 +263,7 @@ export interface Superseded { type: "superseded" }
 export interface Moved { type: "moved"; after_ms: number }
 export interface Ack { type: "ack"; seq: number }
 export interface ToolResult { type: "tool_result"; call: string; text: string; is_error: boolean; take?: TakeRepo[] }
-/** The change of a helper in one repository: the refs of the patch that it started with and of the one that it has now, both against `start`. */
+/** The change of a subagent in one repository: the refs of the patch that it started with and of the one that it has now, both against `start`. */
 export interface TakeRepo { folder: string; start: string; before: string[]; after: string[]; branch?: string }
 export interface ModelHead { type: "model_head"; call: string; status: number; content_type: string | null }
 export interface ModelBody { type: "model_body"; call: string; data: string }

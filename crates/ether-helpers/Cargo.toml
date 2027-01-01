@@ -1,6 +1,6 @@
 [package]
 name = "ether-helpers"
-description = "The helpers of an agent: who may start one, their tools, the wait for them, and their stop"
+description = "The subagents of an agent: who may start one, their tools, the wait for them, and their stop"
 edition.workspace = true
 license-file.workspace = true
 repository.workspace = true

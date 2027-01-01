@@ -121,7 +121,7 @@ test("a conflict changes nothing in any repository, and names the files", async 
   assert.equal(read(parent, "lines.txt"), LINES.replace("5\n", "parent\n"));
   assert.equal(await must(parent, "status", "--porcelain"), before2);
   assert.ok(!existsSync(join(work, "two/fits.txt")));
-  const kept = read(work, ".ether/keep/helper-change-w.patch");
+  const kept = read(work, ".ether/keep/subagent-change-w.patch");
   assert.ok(kept.includes("+helper") && kept.includes("other.txt") && !kept.includes("the plan"), kept);
 
   // The parent makes room: both go in.
