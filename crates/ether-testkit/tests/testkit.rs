@@ -60,7 +60,7 @@ async fn the_clock_can_be_set() {
     core.set_clock(|| 5_000);
     assert_eq!(core.now(), 5_000);
     let ana = person(&core, "Ana", true).await;
-    let list = core.spaces.list::<Session>(DEPLOYMENT, Some(&ana.id));
+    let list = core.spaces.every::<Session>(DEPLOYMENT, Some(&ana.id));
     let sessions = list.await.unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].expires, 5_000 + SESSION_LIFE_MS);

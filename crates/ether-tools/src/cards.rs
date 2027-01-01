@@ -132,7 +132,7 @@ pub async fn propose(app: &Core, c: &Caller, args: &Value) -> Out<Value> {
     }
     let old = app
         .spaces
-        .list::<ToolCard>(&person.space, Some(&c.run.thread));
+        .every::<ToolCard>(&person.space, Some(&c.run.thread));
     let mut cmds = Vec::new();
     for x in old.await? {
         let mine = x.run.as_deref() == Some(c.run.id.as_str());
@@ -162,7 +162,10 @@ pub async fn from_chat(
     chat: &Thread,
     pr: &Project,
 ) -> Result<ToolCard, Fail> {
-    let messages = app.spaces.list::<Message>(&p.space, Some(&chat.id)).await?;
+    let messages = app
+        .spaces
+        .every::<Message>(&p.space, Some(&chat.id))
+        .await?;
     let brief = brief_of(chat, &messages);
     let brief = brief.ok_or_else(|| bad("ask something first: the chat is empty"))?;
     let team = ether_http::projects::team(app).await?;

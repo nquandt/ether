@@ -3,6 +3,13 @@
 
 use super::*;
 
+async fn prompt_messages(app: &Core, space: &str, thread: &str) -> Result<Vec<Message>, String> {
+    app.spaces
+        .every::<Message>(space, Some(thread))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// A second question or wait while one is open.
 pub(super) const ONE_WAIT: &str = "one question or wait at a time: this message has another one open, so call it again after that";
 
@@ -173,12 +180,7 @@ impl Job {
         resumed: bool,
         has_session: bool,
     ) -> Result<String, String> {
-        let msgs = self
-            .app()
-            .spaces
-            .list::<Message>(&self.space, Some(&self.run.thread))
-            .await
-            .map_err(|e| e.to_string())?;
+        let msgs = prompt_messages(self.app(), &self.space, &self.run.thread).await?;
         let seen = if has_session {
             self.run.seen_message
         } else {
@@ -501,12 +503,13 @@ impl Job {
         if cur.state == RunState::Running {
             let msgs = app
                 .spaces
-                .list_q::<Message>(
+                .every_q::<Message>(
                     &self.space,
                     Query::List {
                         kind: "message".into(),
                         parent: Some(self.run.thread.clone()),
                         after: Some(self.run.seen_message as i64),
+                        after_id: None,
                         limit: Some(50),
                         desc: false,
                     },
@@ -910,5 +913,52 @@ impl Job {
         };
         self.app().inbox(item).await.map_err(|e| e.to_string())?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ether_data::model::Cmd;
+    use ether_testkit::core;
+
+    #[tokio::test]
+    async fn prompt_includes_the_newest_message_after_500_earlier_messages() {
+        let app = core("runner-prompt-over-500").await;
+        let cmds = (0..501)
+            .map(|n| {
+                ether_data::model::put_cmd(&Message {
+                    id: format!("message-{n:04}"),
+                    thread: "thread".into(),
+                    author: AuthorKind::Person,
+                    author_id: "sam".into(),
+                    author_name: "Sam".into(),
+                    body: if n == 500 {
+                        "newest message for the next run".into()
+                    } else {
+                        format!("older message {n}")
+                    },
+                    from: None,
+                    client_id: None,
+                    created: n + 1,
+                    tools: Vec::new(),
+                })
+            })
+            .collect();
+        app.spaces
+            .write(
+                "sam-space",
+                Cmd::Batch {
+                    cmds,
+                    effects: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let messages = prompt_messages(&app, "sam-space", "thread").await.unwrap();
+        let prompt = prompt_text(&messages, 0, false, false, None);
+        assert_eq!(messages.len(), 501);
+        assert!(prompt.contains("newest message for the next run"));
     }
 }

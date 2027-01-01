@@ -76,7 +76,7 @@ pub const FORWARD: &[Rule] = &[
 /// agents and threads that use it go on.
 async fn replaced(m: &Models, new: &Backend) -> Res<Option<Backend>> {
     let mut refused = Vec::new();
-    for b in m.core.spaces.list::<Backend>(DEPLOYMENT, None).await? {
+    for b in m.core.spaces.every::<Backend>(DEPLOYMENT, None).await? {
         let same = (b.kind, &b.person, &b.base_url, &b.provider)
             == (new.kind, &new.person, &new.base_url, &new.provider);
         if same && b.has_secret && is_refused(&m.core, &b.id).await? {

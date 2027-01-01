@@ -662,7 +662,7 @@ impl Updater {
             report.failed_version = local_failed.as_ref().map(|f| f.version.clone());
             None
         };
-        if let Ok(nodes) = core.spaces.list::<NodeUpdate>(DEPLOYMENT, None).await {
+        if let Ok(nodes) = core.spaces.every::<NodeUpdate>(DEPLOYMENT, None).await {
             failed.extend(nodes.into_iter().filter_map(|n| n.failed_version));
         }
         let offered = l.offer.as_ref().map(|o| &o.manifest);

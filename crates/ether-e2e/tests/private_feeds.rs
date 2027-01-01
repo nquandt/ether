@@ -360,6 +360,7 @@ async fn a_refused_credential_is_in_the_inbox_until_there_is_a_new_one() {
                 kind: "fault".into(),
                 parent: None,
                 after: None,
+                after_id: None,
                 limit: None,
                 desc: false,
             },

@@ -30,7 +30,7 @@ async fn me(State(app): S, p: Me) -> R<MeInfo> {
     let spaces = app.spaces_of(&p).await?;
     let oidc_linked = !app
         .spaces
-        .list::<OidcLink>(DEPLOYMENT, Some(&p.id))
+        .every::<OidcLink>(DEPLOYMENT, Some(&p.id))
         .await?
         .is_empty();
     let microsoft = match &app.credentials.entra {
@@ -188,7 +188,7 @@ async fn set_space_nodes(app: &People, mut p: Person, list: Vec<String>) -> R<Pe
 
 #[utoipa::path(get, path = "/people", tag = "setup", responses((status = 200, body = Vec<Person>)))]
 async fn people(State(app): S, _me: Me) -> R<Vec<Person>> {
-    Ok(Json(app.spaces.list::<Person>(DEPLOYMENT, None).await?))
+    Ok(Json(app.spaces.every::<Person>(DEPLOYMENT, None).await?))
 }
 
 pub(crate) fn routes() -> OpenApiRouter<Arc<People>> {

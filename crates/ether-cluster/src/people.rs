@@ -20,7 +20,7 @@ impl Leases {
     /// the opted-in node, once; until then any node that the certificate
     /// allows may hold it, as before.
     pub async fn sync_people(&self, company: bool) -> Res<()> {
-        let people = self.spaces.list::<Person>(DEPLOYMENT, None).await?;
+        let people = self.spaces.every::<Person>(DEPLOYMENT, None).await?;
         let me = self.mesh.id().to_string();
         for p in people {
             let allowed = self.mesh.allows(&p.space);

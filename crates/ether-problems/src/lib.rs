@@ -219,10 +219,10 @@ fn certificate_problem(c: &NodeCert) -> Problem {
 impl Problems {
     async fn wrong_now(&self, team: &str, month: &str) -> Res<Vec<Problem>> {
         let app = &self.core;
-        let faults = app.spaces.list::<Fault>(DEPLOYMENT, None).await?;
-        let conns = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
-        let backends = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
-        let feeds = app.spaces.list::<PrivateFeed>(DEPLOYMENT, None).await?;
+        let faults = app.spaces.every::<Fault>(DEPLOYMENT, None).await?;
+        let conns = app.spaces.every::<GitConn>(DEPLOYMENT, None).await?;
+        let backends = app.spaces.every::<Backend>(DEPLOYMENT, None).await?;
+        let feeds = app.spaces.every::<PrivateFeed>(DEPLOYMENT, None).await?;
         let mut out = Vec::new();
         for f in &feeds {
             if faulty(app, &faults, &f.id).await? {
@@ -249,7 +249,7 @@ impl Problems {
         }
         let ending = (self.ending)().await.map_err(SpaceError::Unavailable)?;
         out.extend(ending.iter().map(certificate_problem));
-        for a in app.spaces.list::<Agent>(team, None).await? {
+        for a in app.spaces.every::<Agent>(team, None).await? {
             if a.stopped {
                 out.push(agent_problem(&a, month));
             }
@@ -302,13 +302,13 @@ impl Problems {
         let wrong = self.wrong_now(&team, &month_of(now)).await?;
         let owners: Vec<String> = app
             .spaces
-            .list::<Person>(DEPLOYMENT, None)
+            .every::<Person>(DEPLOYMENT, None)
             .await?
             .into_iter()
             .filter(|p| p.owner && !p.inactive && !p.removed)
             .map(|p| p.id)
             .collect();
-        let mut open = app.spaces.list::<OpenProblem>(DEPLOYMENT, None).await?;
+        let mut open = app.spaces.every::<OpenProblem>(DEPLOYMENT, None).await?;
         for p in wrong {
             let id = problem_id(&p);
             let old = open

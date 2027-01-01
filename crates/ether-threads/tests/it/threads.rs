@@ -2,11 +2,66 @@
 
 use axum::http::StatusCode;
 use ether_data::model::{Cmd, DEFAULT_SPACE as TEAM};
-use ether_data::types::{EgressCall, Run, Step, StepKind};
+use ether_data::types::{EgressCall, Run, Step, StepKind, ThreadState};
 use ether_testkit::{Client, core_grouped};
 use serde_json::{Value, json};
 
 use crate::world::*;
+
+#[tokio::test]
+async fn get_threads_keeps_the_newest_200_threads() {
+    let mut w = world("threads-keeps-newest-200").await;
+    let commands = (0..250)
+        .map(|n| {
+            let thread = ether_data::types::Thread {
+                id: format!("thread-{n:03}"),
+                space: w.ana_space.clone(),
+                project: None,
+                repos: Vec::new(),
+                title: format!("Thread {n}"),
+                created_by: w.ana_id.clone(),
+                worker: "Assistant".into(),
+                state: ThreadState::Idle,
+                run: None,
+                work_item: None,
+                prs: Vec::new(),
+                created: n + 1,
+                updated: n + 1,
+                source: None,
+                quick: false,
+                expires: None,
+                context: None,
+                agent: None,
+                imported: None,
+                local: None,
+                helper: None,
+            };
+            ether_data::model::put_cmd(&thread)
+        })
+        .collect();
+    w.core
+        .spaces
+        .write(
+            &w.ana_space,
+            Cmd::Batch {
+                cmds: commands,
+                effects: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let listed = w.ana.ok("GET", "/threads", None).await;
+    let ids: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|thread| thread["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 200);
+    assert!(ids.contains(&"thread-249"));
+    assert!(!ids.contains(&"thread-000"));
+}
 
 #[tokio::test]
 async fn refused_hosts_come_from_node_records_and_only_an_owner_can_allow_them() {
@@ -83,21 +138,35 @@ async fn refused_hosts_come_from_node_records_and_only_an_owner_can_allow_them()
             &space,
             &Step {
                 id: format!("{run}-failed-command"),
-                run,
-                seq: 501,
+                run: run.clone(),
+                seq: 502,
                 kind: StepKind::Error,
                 title: "Command failed".into(),
                 detail: None,
                 command: Some("curl command-only.example.invalid".into()),
                 node: "node-1".into(),
-                created: 501,
+                created: 502,
             },
         )
         .await
         .unwrap();
+    w.core
+        .spaces
+        .patch::<Run>(
+            &space,
+            &run,
+            json!({"start": {"at": 1, "steps": [], "ready": null}}),
+        )
+        .await
+        .unwrap();
     let owner = w.ana.ok("GET", &path, None).await;
-    assert_eq!(owner["steps"].as_array().unwrap().len(), 500);
-    assert!(!owner["steps"].to_string().contains("failed-command"));
+    let steps = owner["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 500);
+    assert_eq!(owner["older_steps"], 1);
+    assert_eq!(steps[0]["seq"], 2);
+    assert_eq!(steps.last().unwrap()["id"], format!("{run}-failed-command"));
+    assert_eq!(owner["previous_step_created"], 1);
+    assert_eq!(owner["setup_location"], "Setup 1");
     assert_eq!(owner["refused_public_hosts"][0]["host"], host);
     let calls = w.refused_hosts.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1, "settings are requested once for the batch");

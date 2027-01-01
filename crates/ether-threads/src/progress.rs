@@ -22,6 +22,7 @@ fn newest(parent: Option<&str>, limit: i64) -> Query {
         kind: Run::KIND.into(),
         parent: parent.map(String::from),
         after: None,
+        after_id: None,
         limit: Some(limit),
         desc: true,
     }
@@ -70,7 +71,7 @@ pub async fn of_threads(app: &Core, threads: &[Thread]) -> Res<HashMap<String, P
     let mut out = HashMap::new();
     let spaces: BTreeSet<&str> = threads.iter().map(|t| t.space.as_str()).collect();
     for space in spaces {
-        match app.spaces.list_q::<Run>(space, newest(None, 500)).await {
+        match app.spaces.first_q::<Run>(space, newest(None, 500)).await {
             Ok(runs) => out.extend(runs.iter().map(|r| (r.id.clone(), Progress::of(r)))),
             // The space closed since its threads were read.
             Err(SpaceError::Unavailable(_)) => continue,
@@ -113,10 +114,16 @@ pub async fn of_items(app: &Core, team: &str, items: Vec<WorkItem>) -> Res<Vec<L
     // The runs of each thread, newest first.
     let mut runs: BTreeMap<String, Vec<Run>> = BTreeMap::new();
     for p in projects {
-        let q = newest(Some(p), MAX_RUNS);
-        for r in app.spaces.list_q::<Run>(team, q).await? {
+        for r in app
+            .spaces
+            .first_q::<Run>(team, newest(Some(p), MAX_RUNS))
+            .await?
+        {
             runs.entry(r.thread.clone()).or_default().push(r);
         }
+    }
+    for by_thread in runs.values_mut() {
+        by_thread.sort_by_key(|r| std::cmp::Reverse(r.started));
     }
     Ok(items
         .into_iter()

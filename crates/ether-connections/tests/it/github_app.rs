@@ -204,7 +204,7 @@ async fn world_on(core: TestCore) -> World {
 impl World {
     async fn conns(&self) -> Vec<GitConn> {
         let spaces = &self.p.core.spaces;
-        spaces.list::<GitConn>(DEPLOYMENT, None).await.unwrap()
+        spaces.first::<GitConn>(DEPLOYMENT, None).await.unwrap()
     }
 
     /// The codes that Ether asked GitHub to change.
@@ -259,7 +259,7 @@ async fn an_owner_makes_installs_and_uses_the_app() {
     let steps =
         w.p.core
             .spaces
-            .list::<GithubAppStep>(DEPLOYMENT, None)
+            .first::<GithubAppStep>(DEPLOYMENT, None)
             .await
             .unwrap();
     assert!(steps.iter().any(|s| s.id == sha256_hex(&state)));

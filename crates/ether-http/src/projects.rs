@@ -49,7 +49,7 @@ pub async fn readable_ids(app: &Core, p: &Person) -> Result<HashSet<String>, Fai
     let t = team(app).await?;
     Ok(app
         .spaces
-        .list::<Project>(&t, None)
+        .every::<Project>(&t, None)
         .await?
         .into_iter()
         .filter(|pr| pr.readable_by(p))

@@ -78,7 +78,7 @@ impl World {
         // The node leads a space from the first request for it. A stream that was
         // open before then ends.
         for p in [&ana, &ben] {
-            core.spaces.list::<Thread>(&p.space, None).await.unwrap();
+            core.spaces.first::<Thread>(&p.space, None).await.unwrap();
         }
         let mut d = core.deployment().await.unwrap().unwrap();
         d.mode = Some(Mode::Team);

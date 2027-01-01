@@ -57,7 +57,7 @@ impl World {
 
     /// The open items of `who`.
     async fn items(&self, who: &Person) -> Vec<InboxItem> {
-        let mut all: Vec<InboxItem> = self.core.spaces.list(DEFAULT_SPACE, None).await.unwrap();
+        let mut all: Vec<InboxItem> = self.core.spaces.first(DEFAULT_SPACE, None).await.unwrap();
         all.retain(|i| i.person.as_ref() == Some(&who.id) && i.resolved.is_none());
         all
     }
@@ -140,12 +140,12 @@ async fn a_problem_is_one_item_for_each_person_who_can_correct_it() {
     assert_eq!(w.told().await, NOBODY);
     assert!(
         spaces
-            .list::<Fault>(DEPLOYMENT, None)
+            .first::<Fault>(DEPLOYMENT, None)
             .await
             .unwrap()
             .is_empty()
     );
-    let open = spaces.list::<OpenProblem>(DEPLOYMENT, None).await.unwrap();
+    let open = spaces.first::<OpenProblem>(DEPLOYMENT, None).await.unwrap();
     assert!(open.is_empty(), "{open:?}");
 }
 

@@ -159,7 +159,7 @@ impl World {
     async fn refused(&self) -> Vec<String> {
         keep(&self.core).await.unwrap();
         let mut out = Vec::new();
-        let feeds = self.core.spaces.list::<PrivateFeed>(DEPLOYMENT, None);
+        let feeds = self.core.spaces.every::<PrivateFeed>(DEPLOYMENT, None);
         for f in feeds.await.unwrap() {
             if is_refused(&self.core, &f.id).await.unwrap() {
                 out.push(f.id);

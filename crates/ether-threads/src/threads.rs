@@ -38,15 +38,7 @@ async fn thread_view(
             .iter()
             .any(|step| step.state == ether_data::start_steps::StartState::Failed)
     });
-    let failed_command = if failed_setup {
-        false
-    } else {
-        app.spaces
-            .every::<Step>(space, Some(&run.id))
-            .await?
-            .iter()
-            .any(|step| step.kind == StepKind::Error && step.command.is_some())
-    };
+    let failed_command = !failed_setup && view.has_failed_command;
     if !failed_setup && !failed_command {
         return Ok(view);
     }
@@ -133,14 +125,14 @@ async fn threads(State(app): S, p: Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThr
             continue;
         }
         let q = Query::List {
-            kind: "thread".into(),
+            kind: Thread::KIND.into(),
             parent: None,
             after: None,
-            // An import can bring many threads that no list shows.
+            after_id: None,
             limit: Some(500),
             desc: true,
         };
-        match app.spaces.list_q::<Thread>(&space, q).await {
+        match app.spaces.first_q::<Thread>(&space, q).await {
             Ok(list) => out.extend(list.into_iter().filter(|t| !t.unlisted()).take(200)),
             // A personal space can be paused while the team space is on.
             Err(SpaceError::Unavailable(_)) if space == p.space => {}
@@ -156,7 +148,7 @@ async fn threads(State(app): S, p: Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThr
     out.retain(|t| in_readable(t.project.as_deref(), &ids));
     out.sort_by_key(|t| std::cmp::Reverse(t.updated));
     let marks: std::collections::BTreeMap<String, ArchivedThread> =
-        match app.spaces.list::<ArchivedThread>(&p.space, None).await {
+        match app.spaces.every::<ArchivedThread>(&p.space, None).await {
             Ok(l) => l.into_iter().map(|a| (a.id.clone(), a)).collect(),
             Err(SpaceError::Unavailable(_)) => Default::default(),
             Err(e) => return Err(e.into()),

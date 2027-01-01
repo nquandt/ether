@@ -753,7 +753,7 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     run_tokens::finish(token3).await;
     let cap = app
         .spaces
-        .list::<GitCall>("default", Some("run-fixer-3"))
+        .first::<GitCall>("default", Some("run-fixer-3"))
         .await
         .unwrap();
     let push = cap.iter().find(|r| r.op == "push").expect("a push record");
@@ -827,7 +827,7 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     run_tokens::finish(token5).await;
     let refused = app
         .spaces
-        .list::<GitCall>("default", Some("run-new"))
+        .first::<GitCall>("default", Some("run-new"))
         .await
         .unwrap();
     assert!(
@@ -967,7 +967,7 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     }
     let calls = app
         .spaces
-        .list::<GitCall>("default", Some("run-fixer"))
+        .first::<GitCall>("default", Some("run-fixer"))
         .await
         .unwrap();
     let text = serde_json::to_string(&calls).unwrap();

@@ -334,7 +334,7 @@ async fn steps(node: &Node, run: &str) -> Vec<(u64, StepKind, String, String)> {
     let mut v: Vec<_> = node
         .app()
         .spaces
-        .list::<Step>(SPACE, Some(run))
+        .first::<Step>(SPACE, Some(run))
         .await
         .unwrap()
         .into_iter()
@@ -646,7 +646,7 @@ async fn a_run_goes_on_after_its_node_dies_mid_turn() {
     let agent: Vec<String> = b
         .app()
         .spaces
-        .list::<ThreadMessage>(SPACE, Some(&thread.id))
+        .first::<ThreadMessage>(SPACE, Some(&thread.id))
         .await
         .unwrap()
         .into_iter()

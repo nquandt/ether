@@ -35,7 +35,7 @@ pub(crate) fn routes() -> OpenApiRouter<Arc<Automation>> {
     responses((status = 200, body = Vec<Schedule>), (status = 403, body = ApiError)))]
 async fn schedules(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<Schedule>> {
     let (t, _) = readable_project(&app, &p, &id).await?;
-    Ok(Json(app.spaces.list::<Schedule>(&t, Some(&id)).await?))
+    Ok(Json(app.spaces.every::<Schedule>(&t, Some(&id)).await?))
 }
 
 /// Adds a schedule. Its runs start as the person who adds it, so only a
@@ -80,7 +80,7 @@ async fn delete_schedule(
     responses((status = 200, body = Vec<Trigger>), (status = 403, body = ApiError)))]
 async fn triggers(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<Trigger>> {
     let (t, _) = readable_project(&app, &p, &id).await?;
-    Ok(Json(app.spaces.list::<Trigger>(&t, Some(&id)).await?))
+    Ok(Json(app.spaces.every::<Trigger>(&t, Some(&id)).await?))
 }
 
 /// Adds an event trigger. Events from before it are not delivered.
@@ -126,7 +126,7 @@ async fn delete_trigger(
     responses((status = 200, body = Vec<OutsideItem>), (status = 403, body = ApiError)))]
 async fn outside_items(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<OutsideItem>> {
     let (t, _) = readable_project(&app, &p, &id).await?;
-    let mut list = app.spaces.list::<OutsideItem>(&t, Some(&id)).await?;
+    let mut list = app.spaces.every::<OutsideItem>(&t, Some(&id)).await?;
     list.retain(|i| i.resolved.is_none());
     list.sort_by_key(|i| std::cmp::Reverse(i.at));
     Ok(Json(list))
@@ -161,7 +161,7 @@ async fn answer_outside(
         return Ok(Json(item));
     }
     if b.start {
-        let triggers = app.spaces.list::<Trigger>(&t, Some(&pr.id)).await?;
+        let triggers = app.spaces.every::<Trigger>(&t, Some(&pr.id)).await?;
         if !triggers.iter().any(|x| x.on == item.on) {
             return Err(bad(
                 "the project has no trigger for this kind of event: add one first",
@@ -174,7 +174,7 @@ async fn answer_outside(
     // back.
     item.body = String::new();
     app.spaces.put(&t, &item).await?;
-    let held = app.spaces.list::<OutsideItem>(&t, Some(&pr.id)).await?;
+    let held = app.spaces.every::<OutsideItem>(&t, Some(&pr.id)).await?;
     outside::sync_line(&app, &pr, &held, now_ms()).await?;
     Ok(Json(item))
 }

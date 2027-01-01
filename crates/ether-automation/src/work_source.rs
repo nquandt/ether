@@ -230,7 +230,7 @@ async fn let_go(app: &Core, team: &str, i: &WorkItem) -> Res<Cmd> {
         || !i.prs.is_empty()
         || !app
             .spaces
-            .list::<WorkComment>(team, Some(&i.id))
+            .every::<WorkComment>(team, Some(&i.id))
             .await?
             .is_empty();
     let source = i.source.clone().map(|s| ItemSource { live: false, ..s });
@@ -245,7 +245,7 @@ async fn let_go(app: &Core, team: &str, i: &WorkItem) -> Res<Cmd> {
 
 /// The copies of the project, also the ones that are not live now.
 async fn copies(app: &Core, team: &str, project: &str) -> Res<Vec<WorkItem>> {
-    let mut all = app.spaces.list::<WorkItem>(team, Some(project)).await?;
+    let mut all = app.spaces.every::<WorkItem>(team, Some(project)).await?;
     all.retain(|i| i.source.is_some());
     Ok(all)
 }
@@ -370,7 +370,7 @@ pub async fn sync(app: &Automation, p: &Project, source: &dyn Source, now: u64) 
 async fn link_threads(app: &Core, p: &Project, src: &WorkSource) -> Res<()> {
     let triggers: Vec<Trigger> = app
         .spaces
-        .list::<Trigger>(&p.space, None)
+        .every::<Trigger>(&p.space, None)
         .await?
         .into_iter()
         .filter(|t| t.project == p.id && t.on == EventKind::Issue)
@@ -424,12 +424,12 @@ pub async fn tick_with(app: &Automation, now: u64, source: &dyn Source) -> Res<(
     if !app.spaces.leads(&team) {
         return Ok(());
     }
-    let mut projects = app.spaces.list::<Project>(&team, None).await?;
+    let mut projects = app.spaces.every::<Project>(&team, None).await?;
     projects.retain(|p| p.work_source.is_some() && p.archived.is_none());
     if projects.is_empty() {
         return Ok(());
     }
-    let agents = app.spaces.list::<Agent>(&team, None).await?;
+    let agents = app.spaces.every::<Agent>(&team, None).await?;
     for p in projects.iter().filter(|p| assigned(p, &agents)) {
         let last = app.spaces.get::<WorkSync>(&team, &sync_id(&p.id)).await?;
         if last.is_some_and(|s| s.at + EVERY_MS > now) {
@@ -472,7 +472,7 @@ async fn source_comments(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<
     // Azure DevOps can take the hidden mark out of a comment.
     let own: HashSet<String> = app
         .spaces
-        .list::<WorkComment>(&t, Some(&i.id))
+        .every::<WorkComment>(&t, Some(&i.id))
         .await?
         .iter()
         .map(|c| words(&outside_text(&c.author_name, &c.body)))
@@ -540,7 +540,7 @@ async fn set_work_source(
 ) -> R<WorkSourceView> {
     let (t, mut pr) = as_admin(&app, &p, &id).await?;
     let src = checked(&pr, b).map_err(bad)?;
-    let agents = app.spaces.list::<Agent>(&t, None).await?;
+    let agents = app.spaces.every::<Agent>(&t, None).await?;
     if !assigned(&pr, &agents) {
         return Err(bad(
             "the agent of the project may not work in it yet: an owner of this Ether adds the project on the page of the agent",

@@ -149,7 +149,7 @@ pub async fn actor(
         return Err(bad(INACTIVE));
     }
     let team = is_team(app).await?;
-    let all = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
+    let all = app.spaces.every::<Backend>(DEPLOYMENT, None).await?;
     let be = Backend::of_person(&all, &p.id, team, backend.as_deref()).map_err(bad)?;
     let model = model.unwrap_or_else(|| be.default_model.clone());
     let acts_as = ActsAs::Owner {
@@ -186,7 +186,7 @@ async fn set_up(
     let first = app.gateway.model(&be, &acts_as, &model).map_err(bad)?;
     let is_team = is_team(&app.core).await?;
     let mut models = vec![first.clone()];
-    for b in app.core.spaces.list::<Backend>(DEPLOYMENT, None).await? {
+    for b in app.core.spaces.every::<Backend>(DEPLOYMENT, None).await? {
         if !b.serves_person(&p.id, is_team) {
             continue;
         }

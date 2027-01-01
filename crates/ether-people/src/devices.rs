@@ -44,7 +44,11 @@ pub struct Device {
 async fn my_sessions(app: &Core, person: &str) -> Result<Vec<Session>, Fail> {
     let now = app.now();
     let mut out = Vec::new();
-    for s in app.spaces.list::<Session>(DEPLOYMENT, Some(person)).await? {
+    for s in app
+        .spaces
+        .every::<Session>(DEPLOYMENT, Some(person))
+        .await?
+    {
         if s.expires > now {
             out.push(s);
         } else {

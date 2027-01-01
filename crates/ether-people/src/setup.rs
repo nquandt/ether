@@ -79,21 +79,21 @@ async fn setup_state(State(app): S) -> R<SetupState> {
     let team = d.as_ref().and_then(|d| d.mode) == Some(Mode::Team);
     let has_model = app
         .spaces
-        .list::<Backend>(DEPLOYMENT, None)
+        .every::<Backend>(DEPLOYMENT, None)
         .await?
         .iter()
         .any(|b| !team || !b.is_personal());
     // A GitHub App that is on no account yet connects nothing.
     let has_git = app
         .spaces
-        .list::<GitConn>(DEPLOYMENT, None)
+        .every::<GitConn>(DEPLOYMENT, None)
         .await?
         .iter()
         .any(|c| c.auth != GitAuth::App || c.owners.as_ref().is_none_or(|o| !o.is_empty()));
     let has_project = match &d {
         Some(d) => !app
             .spaces
-            .list::<Project>(&d.team_space, None)
+            .every::<Project>(&d.team_space, None)
             .await?
             .is_empty(),
         None => false,
@@ -223,7 +223,7 @@ pub(crate) async fn admit(
 ) -> Result<Person, Fail> {
     let first = app.deployment().await?.is_none();
     if owner_code && !first {
-        let people = app.spaces.list::<Person>(DEPLOYMENT, None).await?;
+        let people = app.spaces.every::<Person>(DEPLOYMENT, None).await?;
         if let Some(o) = people
             .into_iter()
             .filter(|p| p.owner && !p.removed)

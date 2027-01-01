@@ -73,7 +73,7 @@ async fn scope(core: &Core, host: GitHost, acts_as: &ActsAs) -> Res<Scope> {
         closed: Vec::new(),
         key,
     };
-    for c in core.spaces.list::<GitConn>(DEPLOYMENT, None).await? {
+    for c in core.spaces.every::<GitConn>(DEPLOYMENT, None).await? {
         if c.host != host {
             continue;
         }
@@ -463,7 +463,7 @@ pub async fn keep_short(core: &Core, person: Option<&str>, new: Option<&str>) ->
 async fn several_orgs(core: &Core) -> Res<bool> {
     let mut orgs: Vec<String> = core
         .spaces
-        .list::<GitConn>(DEPLOYMENT, None)
+        .every::<GitConn>(DEPLOYMENT, None)
         .await?
         .iter()
         .filter(|c| c.host == GitHost::AzureDevops)

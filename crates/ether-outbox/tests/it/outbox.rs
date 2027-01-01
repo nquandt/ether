@@ -69,6 +69,7 @@ impl Leader {
             kind: kind.into(),
             parent: None,
             after: None,
+            after_id: None,
             limit: None,
             desc: false,
         })

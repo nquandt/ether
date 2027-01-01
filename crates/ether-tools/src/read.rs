@@ -34,7 +34,7 @@ pub async fn run(app: &Tools, c: &Caller, name: &str, args: &Value) -> Out<Value
         "ether_work_read" => {
             let i: WorkReadIn = input(args)?;
             let (item, pr) = c.item(app, &i.item).await?;
-            let comments = app.spaces.list::<WorkComment>(&c.team, Some(&item.id));
+            let comments = app.spaces.every::<WorkComment>(&c.team, Some(&item.id));
             let comments = comments.await?.into_iter().map(|m| CommentBrief {
                 by: m.author_name,
                 at: iso_of(m.created),
@@ -92,12 +92,12 @@ pub async fn run(app: &Tools, c: &Caller, name: &str, args: &Value) -> Out<Value
         "ether_schedule_list" => {
             let i: ProjectIn = input(args)?;
             let pr = c.project(i.project.as_deref())?;
-            json!(app.spaces.list::<Schedule>(&c.team, Some(&pr.id)).await?)
+            json!(app.spaces.every::<Schedule>(&c.team, Some(&pr.id)).await?)
         }
         "ether_trigger_list" => {
             let i: ProjectIn = input(args)?;
             let pr = c.project(i.project.as_deref())?;
-            json!(app.spaces.list::<Trigger>(&c.team, Some(&pr.id)).await?)
+            json!(app.spaces.every::<Trigger>(&c.team, Some(&pr.id)).await?)
         }
         "ether_deployment_read" => json!(deployment(app, c).await?),
         _ => return Err(No::Unknown),
@@ -105,7 +105,7 @@ pub async fn run(app: &Tools, c: &Caller, name: &str, args: &Value) -> Out<Value
 }
 
 async fn agents(app: &Core, c: &Caller) -> Out<Vec<Agent>> {
-    Ok(app.spaces.list::<Agent>(&c.team, None).await?)
+    Ok(app.spaces.every::<Agent>(&c.team, None).await?)
 }
 
 fn works_as(p: &Project, agents: &[Agent]) -> String {
@@ -139,8 +139,8 @@ fn project(p: &Project, agents: &[Agent]) -> ProjectBrief {
 
 async fn project_detail(app: &Core, c: &Caller, p: &Project) -> Out<ProjectDetail> {
     let agents = agents(app, c).await?;
-    let people = app.spaces.list::<Person>(DEPLOYMENT, None).await?;
-    let items = app.spaces.list::<WorkItem>(&c.team, Some(&p.id)).await?;
+    let people = app.spaces.every::<Person>(DEPLOYMENT, None).await?;
+    let items = app.spaces.every::<WorkItem>(&c.team, Some(&p.id)).await?;
     let mut threads = threads(app, c, Some(p)).await?;
     threads.truncate(10);
     let name = |id: &String| people.iter().find(|x| &x.id == id).map(|x| x.name.clone());
@@ -194,7 +194,7 @@ async fn work_list(app: &Core, c: &Caller, i: &WorkListIn) -> Out<WorkList> {
     };
     let mut items = Vec::new();
     for p in projects {
-        let of = app.spaces.list::<WorkItem>(&c.team, Some(&p.id)).await?;
+        let of = app.spaces.every::<WorkItem>(&c.team, Some(&p.id)).await?;
         items.extend(of.into_iter().map(|i| (i, p)));
     }
     items.retain(|(i, _)| state.is_none_or(|s| word(&i.state) == s));
@@ -229,17 +229,18 @@ async fn threads(app: &Core, c: &Caller, only: Option<&Project>) -> Out<Vec<Thre
         kind: "thread".into(),
         parent: None,
         after: None,
+        after_id: None,
         limit: Some(1000),
         desc: true,
     };
-    let mut out = app.spaces.list_q::<Thread>(&c.team, q()).await?;
+    let mut out = app.spaces.first_q::<Thread>(&c.team, q()).await?;
     out.retain(|t| match (only, t.project.as_deref()) {
         (Some(p), Some(id)) => p.id == id,
         (None, Some(id)) => c.known(id).is_some(),
         (_, None) => false,
     });
     if let (None, Some(own)) = (only, &c.reach.own) {
-        match app.spaces.list_q::<Thread>(own, q()).await {
+        match app.spaces.first_q::<Thread>(own, q()).await {
             Ok(mine) => out.extend(mine),
             Err(SpaceError::Unavailable(_)) => {}
             Err(e) => return Err(e.into()),
@@ -302,7 +303,7 @@ async fn status(app: &Core, c: &Caller, t: &Thread) -> Out<RunStatus> {
 /// No join ticket, no key, no address: only what helps to answer a question.
 async fn deployment(app: &Tools, c: &Caller) -> Out<DeploymentInfo> {
     let person = c.person()?;
-    let models = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
+    let models = app.spaces.every::<Backend>(DEPLOYMENT, None).await?;
     Ok(DeploymentInfo {
         version: app.version.into(),
         this_node: app.node_name.clone(),

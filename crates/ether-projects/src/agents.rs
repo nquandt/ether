@@ -32,7 +32,7 @@ pub fn routes() -> OpenApiRouter<Arc<Projects>> {
 async fn agents(State(app): S, p: Me) -> R<Vec<ListedAgent>> {
     let t = team(&app).await?;
     let ids = readable_ids(&app, &p).await?;
-    let all = app.spaces.list::<Agent>(&t, None).await?;
+    let all = app.spaces.every::<Agent>(&t, None).await?;
     Ok(Json(of_agents(&app, &t, all, &ids).await?))
 }
 
@@ -193,7 +193,7 @@ async fn check_agent(State(app): S, p: Me, Path(id): Path<String>) -> R<AgentIdC
     }
     let mut orgs: Vec<String> = app
         .spaces
-        .list::<GitConn>(DEPLOYMENT, None)
+        .every::<GitConn>(DEPLOYMENT, None)
         .await?
         .into_iter()
         .filter(|c| c.host == GitHost::AzureDevops && c.auth == GitAuth::Entra)
@@ -250,20 +250,21 @@ async fn agent_runs(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<Run>>
         .ok_or_else(|| not_found("agent"))?;
     // Agent runs are runs of team projects; a run's parent is its project.
     let mut out = Vec::new();
-    for pr in app.spaces.list::<Project>(&t, None).await? {
+    for pr in app.spaces.every::<Project>(&t, None).await? {
         if !pr.readable_by(&p) {
             continue;
         }
         let q = Query::List {
-            kind: "run".into(),
+            kind: Run::KIND.into(),
             parent: Some(pr.id),
             after: None,
+            after_id: None,
             limit: Some(200),
             desc: true,
         };
         out.extend(
             app.spaces
-                .list_q::<Run>(&t, q)
+                .first_q::<Run>(&t, q)
                 .await?
                 .into_iter()
                 .filter(|r| matches!(&r.acts_as, ActsAs::Agent { agent } if *agent == id))
@@ -286,6 +287,7 @@ fn newest(parent: Option<&str>, limit: i64) -> Query {
         kind: Run::KIND.into(),
         parent: parent.map(String::from),
         after: None,
+        after_id: None,
         limit: Some(limit),
         desc: true,
     }
@@ -328,7 +330,7 @@ pub async fn of_agents(
 ) -> Res<Vec<ListedAgent>> {
     let runs = app
         .spaces
-        .list_q::<Run>(team, newest(None, MAX_RUNS))
+        .first_q::<Run>(team, newest(None, MAX_RUNS))
         .await?;
     let month = month_of(now_ms());
     Ok(agents

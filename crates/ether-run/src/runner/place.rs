@@ -1,6 +1,7 @@
 //! Which run this node takes, and when a waiting one gives its slot away.
 
 use super::*;
+use ether_data::model::Query;
 
 /// Whether a node may take run `r` at `now`: queued, or its node stopped
 /// (the lease ran out). A taken run stays queued until its first commit, so
@@ -79,10 +80,11 @@ impl Runner {
                 kind: "run".into(),
                 parent: None,
                 after: None,
+                after_id: None,
                 limit: Some(100),
                 desc: true,
             };
-            let runs = match self.app.spaces.list_q::<Run>(&space, q).await {
+            let runs = match self.app.spaces.first_q::<Run>(&space, q).await {
                 Ok(r) => r,
                 Err(SpaceError::Unavailable(_)) => continue,
                 Err(e) => return Err(e),

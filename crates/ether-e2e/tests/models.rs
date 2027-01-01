@@ -265,7 +265,7 @@ async fn a_call_over_the_rate_limit_waits_and_goes_again() {
         assert_eq!(run_tokens::waits(t), None);
         assert!(!run_tokens::gave_up(t));
         run_tokens::finish(t).await;
-        let recs = node.app().spaces.list::<GatewayCall>("default", Some(t));
+        let recs = node.app().spaces.first::<GatewayCall>("default", Some(t));
         let recs = recs.await.unwrap();
         assert_eq!(recs.len(), 1, "{recs:?}");
         assert_eq!(recs[0].status, 200);

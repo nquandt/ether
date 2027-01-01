@@ -446,7 +446,7 @@ async fn an_older_copy_and_a_copy_after_a_crash_both_start() {
             .unwrap()
     };
     let ids = async |n: &Node| {
-        let all = n.app().spaces.list::<Project>(SPACE, None).await.unwrap();
+        let all = n.app().spaces.every::<Project>(SPACE, None).await.unwrap();
         let mut ids: Vec<String> = all.into_iter().map(|p| p.id).collect();
         ids.sort();
         ids

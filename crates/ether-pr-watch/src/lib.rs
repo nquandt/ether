@@ -48,12 +48,13 @@ impl PrWatch {
             }
             let threads = app
                 .spaces
-                .list_q::<Thread>(
+                .first_q::<Thread>(
                     &space,
                     Query::List {
                         kind: "thread".into(),
                         parent: None,
                         after: None,
+                        after_id: None,
                         limit: Some(200),
                         desc: true,
                     },

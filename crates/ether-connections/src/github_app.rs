@@ -240,7 +240,7 @@ async fn new_step(
     let now = core.now();
     let old = core
         .spaces
-        .list::<GithubAppStep>(DEPLOYMENT, None)
+        .every::<GithubAppStep>(DEPLOYMENT, None)
         .await?
         .into_iter()
         .filter(|s| s.expires <= now)

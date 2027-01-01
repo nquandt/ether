@@ -15,7 +15,7 @@ pub async fn spaces_of(app: &Core) -> Res<Vec<String>> {
     // A personal space only on a node that its person opted in. A company's
     // servers serve everyone's space, and nobody opts them in.
     let me = &app.node_id;
-    for p in app.spaces.list::<Person>(DEPLOYMENT, None).await? {
+    for p in app.spaces.every::<Person>(DEPLOYMENT, None).await? {
         if app.company() || p.opted_in(me) {
             out.push(p.space);
         }

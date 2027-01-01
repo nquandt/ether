@@ -135,7 +135,7 @@ async fn a_request_that_comes_again_changes_nothing() {
     }
     let t = sp.get::<Thread>(TEAM, &id).await.unwrap().unwrap();
     assert_eq!((&t.created_by, t.run), (&w.ben_id, None));
-    let all = sp.list::<Message>(TEAM, Some(&id)).await.unwrap();
+    let all = sp.first::<Message>(TEAM, Some(&id)).await.unwrap();
     let all: Vec<_> = all.iter().map(|m| (&*m.body, &m.author_id)).collect();
     assert_eq!(all, [("two", &w.ben_id)]);
 
@@ -145,7 +145,7 @@ async fn a_request_that_comes_again_changes_nothing() {
         let v = w.ben.ok("POST", &files, Some(body.clone())).await;
         assert_eq!(counts(&v), want);
     }
-    let saved = sp.list::<SavedFile>(TEAM, Some(&id)).await.unwrap();
+    let saved = sp.first::<SavedFile>(TEAM, Some(&id)).await.unwrap();
     let mut versions: Vec<_> = saved.iter().map(|f| f.file.version).collect();
     versions.sort();
     assert_eq!(versions, [1, 2]);
@@ -157,7 +157,7 @@ async fn a_request_that_comes_again_changes_nothing() {
         let v = w.ben.ok("POST", &work, Some(item(title))).await;
         assert_eq!(counts(&v), want, "{title}");
     }
-    let items = sp.list::<WorkItem>(TEAM, Some(HOUSE)).await.unwrap();
+    let items = sp.first::<WorkItem>(TEAM, Some(HOUSE)).await.unwrap();
     let items: Vec<_> = items.iter().map(|i| (&*i.title, &*i.key)).collect();
     assert_eq!(items, [("First", "IMP-7")]);
 }

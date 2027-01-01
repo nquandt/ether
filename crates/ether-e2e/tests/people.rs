@@ -383,7 +383,10 @@ async fn a_removal_ends_all_that_the_person_has_and_keeps_the_history() {
         let (s, v) = ben.send(method, &path, body).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED, "{method} {path}: {v}");
     }
-    let none = sp.list::<Session>(DEPLOYMENT, Some(&ben_id)).await.unwrap();
+    let none = sp
+        .first::<Session>(DEPLOYMENT, Some(&ben_id))
+        .await
+        .unwrap();
     assert!(none.is_empty(), "{none:?}");
     let pair = sp.get::<Pairing>(DEPLOYMENT, "pair-1").await.unwrap();
     assert!(pair.is_none());
@@ -850,7 +853,7 @@ async fn fired(w: &Company, at: u64) -> (Thread, String) {
     assert_eq!(t.threads.len(), 1, "{t:?}");
     let id = &t.threads[0];
     let thread = app.spaces.get::<Thread>("default", id).await.unwrap();
-    let said = app.spaces.list::<Message>("default", Some(id)).await;
+    let said = app.spaces.first::<Message>("default", Some(id)).await;
     let said: Vec<String> = said.unwrap().into_iter().map(|m| m.body).collect();
     (thread.unwrap(), said.join("\n"))
 }

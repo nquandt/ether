@@ -513,7 +513,7 @@ async fn a_run_over_the_runner_connection() {
     let recs: Vec<GatewayCall> = node
         .app()
         .spaces
-        .list::<GatewayCall>("default", Some(run))
+        .first::<GatewayCall>("default", Some(run))
         .await
         .unwrap();
     assert_eq!(recs.len(), 3, "{recs:?}");

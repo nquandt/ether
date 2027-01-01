@@ -45,7 +45,7 @@ pub struct CardFilter {
 #[utoipa::path(get, path = "/cards", tag = "cards", params(CardFilter),
     responses((status = 200, body = Vec<ToolCard>)))]
 async fn list_cards(State(app): S, p: Me, Query(f): Query<CardFilter>) -> R<Vec<ToolCard>> {
-    let list = app.spaces.list::<ToolCard>(&p.space, f.thread.as_deref());
+    let list = app.spaces.every::<ToolCard>(&p.space, f.thread.as_deref());
     let mut list = match list.await {
         Ok(l) => l,
         // The person's own space can be paused while the team space is on.
@@ -114,7 +114,7 @@ async fn hand_over_chat(
 async fn comments(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<WorkComment>> {
     let (t, item) = readable_item(&app, &p, &id).await?;
     Ok(Json(
-        app.spaces.list::<WorkComment>(&t, Some(&item.id)).await?,
+        app.spaces.every::<WorkComment>(&t, Some(&item.id)).await?,
     ))
 }
 
@@ -171,14 +171,20 @@ async fn tool_calls(
     let run = app.spaces.get::<Run>(&space, &id).await?;
     let run = run.ok_or_else(|| not_found("run"))?;
     may_read(&app, &p, run.project.as_deref()).await?;
-    let q = ether_data::model::Query::List {
-        kind: "toolcall".into(),
-        parent: Some(id),
-        after: None,
-        limit: Some(500),
-        desc: true,
-    };
-    let mut calls = app.spaces.list_q::<ToolCall>(&space, q).await?;
+    let mut calls = app
+        .spaces
+        .first_q::<ToolCall>(
+            &space,
+            ether_data::model::Query::List {
+                kind: "toolcall".into(),
+                parent: Some(id),
+                after: None,
+                after_id: None,
+                limit: Some(500),
+                desc: true,
+            },
+        )
+        .await?;
     // The answer of a write is for the run.
     calls.iter_mut().for_each(|c| c.answer = None);
     Ok(Json(calls))

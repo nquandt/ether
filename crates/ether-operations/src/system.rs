@@ -75,7 +75,7 @@ pub struct SystemView {
 pub async fn view(app: &Operations) -> SystemView {
     let mesh = app.spaces.mesh();
     let mut problems = Vec::new();
-    let reports: Vec<NodeUpdate> = match app.spaces.list(DEPLOYMENT, None).await {
+    let reports: Vec<NodeUpdate> = match app.spaces.every(DEPLOYMENT, None).await {
         Ok(l) => l,
         Err(_) => {
             problems.push("The shared data does not answer now.".to_string());

@@ -13,7 +13,13 @@ impl World {
     }
 
     async fn ben_is(&self) -> ether_data::types::Person {
-        let all = self.node.app().spaces.list(DEPLOYMENT, None).await.unwrap();
+        let all = self
+            .node
+            .app()
+            .spaces
+            .first(DEPLOYMENT, None)
+            .await
+            .unwrap();
         let mut all = all.into_iter();
         all.find(|p: &ether_data::types::Person| p.space == self.ben.space)
             .expect("Ben")
@@ -40,7 +46,7 @@ async fn the_helpers_of_the_node_keep_their_promises() {
     let space = w.ben.space.clone();
     let run = app.spaces.get::<Run>(&space, id).await.unwrap().unwrap();
     let working = async || {
-        let threads = app.spaces.list::<Thread>(&space, None).await.unwrap();
+        let threads = app.spaces.first::<Thread>(&space, None).await.unwrap();
         let mut n = 0;
         for t in threads.iter().filter(|t| t.helper.is_some()) {
             let r = app.spaces.get::<Run>(&space, t.run.as_ref().unwrap());

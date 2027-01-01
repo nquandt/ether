@@ -31,7 +31,7 @@ pub fn routes() -> OpenApiRouter<Arc<Projects>> {
 #[utoipa::path(get, path = "/projects", tag = "projects", responses((status = 200, body = Vec<Project>)))]
 async fn projects(State(app): S, p: Me) -> R<Vec<Project>> {
     let t = team(&app).await?;
-    let mut list = app.spaces.list::<Project>(&t, None).await?;
+    let mut list = app.spaces.every::<Project>(&t, None).await?;
     list.retain(|pr| pr.readable_by(&p));
     Ok(Json(list))
 }

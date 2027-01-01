@@ -44,7 +44,21 @@ pub struct ThreadView {
     pub archived: bool,
     pub messages: Vec<Message>,
     pub run: Option<Run>,
+    /// The newest 500 steps; older steps are counted in `older_steps`.
     pub steps: Vec<Step>,
+    /// The number of earlier steps omitted from `steps`.
+    pub older_steps: usize,
+    /// The time of the step immediately before the visible steps, for timing
+    /// the first visible step without its earlier history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_step_created: Option<u64>,
+    /// The sandbox location line, which may be older than the visible steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_location: Option<String>,
+    /// Whether any step in this run is a failed command.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub has_failed_command: bool,
     pub project: Option<Project>,
     pub work_item: Option<WorkItem>,
     /// The agents that help the one of this thread, in the order of their
@@ -81,10 +95,31 @@ pub async fn thread_view(
         Some(r) => app.spaces.get::<Run>(space, r).await?,
         None => None,
     };
-    let steps = match &thread.run {
-        Some(r) => app.spaces.list::<Step>(space, Some(r)).await?,
+    let all_steps = match &thread.run {
+        Some(r) => app.spaces.every::<Step>(space, Some(r)).await?,
         None => Vec::new(),
     };
+    let has_failed_command = all_steps
+        .iter()
+        .any(|step| step.kind == ether_data::types::StepKind::Error && step.command.is_some());
+    let setup_location = run
+        .as_ref()
+        .and_then(|run| run.start.as_ref())
+        .and_then(|start| {
+            all_steps
+                .iter()
+                .find(|step| {
+                    step.seq == start.at && step.kind == ether_data::types::StepKind::Setup
+                })
+                .map(|step| step.title.clone())
+        });
+    let first_visible = all_steps.len().saturating_sub(500);
+    let older_steps = first_visible;
+    let previous_step_created = first_visible
+        .checked_sub(1)
+        .and_then(|i| all_steps.get(i))
+        .map(|step| step.created);
+    let steps = all_steps.into_iter().skip(first_visible).collect();
     let project = match &thread.project {
         Some(pid) => app.spaces.get::<Project>(&t, pid).await?,
         None => None,
@@ -109,6 +144,10 @@ pub async fn thread_view(
         messages,
         run,
         steps,
+        older_steps,
+        previous_step_created,
+        setup_location,
+        has_failed_command,
         project,
         work_item,
         refused_public_hosts: Vec::new(),

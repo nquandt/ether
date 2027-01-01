@@ -239,7 +239,7 @@ async fn a_question_and_the_end_of_a_turn_are_told_once() {
     let w = World::new("local-notices").await;
     let s = w.start("s-1").await;
     let notices = async || {
-        let all = w.core.spaces.list::<Notice>(&w.ben.space, None).await;
+        let all = w.core.spaces.every::<Notice>(&w.ben.space, None).await;
         all.unwrap().len()
     };
     let q = json!({"question": {"id": "q-1", "text": "Run it?", "options": ["Yes", "No"]}});
@@ -395,7 +395,7 @@ async fn a_person_with_no_access_starts_nothing() {
     assert!(s.is_client_error(), "{s} {v}");
     assert!(
         spaces
-            .list::<Thread>(&w.ben.space, None)
+            .first::<Thread>(&w.ben.space, None)
             .await
             .unwrap()
             .is_empty()

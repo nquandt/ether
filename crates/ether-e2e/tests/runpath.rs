@@ -630,7 +630,7 @@ fn ado_git_host(s: AdoS, root: PathBuf) -> Router {
 async fn counted_by_the_gateway(w: &World, run: &str) {
     let sp = &w.node.app().spaces;
     let calls = sp
-        .list::<GatewayCall>(&w.space, Some(run))
+        .first::<GatewayCall>(&w.space, Some(run))
         .await
         .unwrap()
         .into_iter()
@@ -651,7 +651,7 @@ async fn assert_egress(w: &World, run: &str, host: &str) {
         .node
         .app()
         .spaces
-        .list::<EgressCall>(&w.space, Some(run))
+        .first::<EgressCall>(&w.space, Some(run))
         .await
         .unwrap();
     let git: Vec<_> = recs.iter().filter(|r| r.host == host).collect();
@@ -771,7 +771,7 @@ impl World {
     /// The model calls of a run.
     async fn model_calls(&self, run: &str) -> usize {
         let spaces = &self.node.app().spaces;
-        let calls = spaces.list::<GatewayCall>(&self.space, Some(run)).await;
+        let calls = spaces.first::<GatewayCall>(&self.space, Some(run)).await;
         calls.unwrap().len()
     }
 
@@ -1029,7 +1029,7 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
         .node
         .app()
         .spaces
-        .list::<GitCall>(&w.space, Some(&run))
+        .first::<GitCall>(&w.space, Some(&run))
         .await
         .unwrap();
     let text = serde_json::to_string(&calls).unwrap();
@@ -1211,7 +1211,7 @@ async fn a_run_on_azure_devops_pushes_and_opens_its_pr_as_the_agent_user() {
         .node
         .app()
         .spaces
-        .list(ether_data::model::DEPLOYMENT, None)
+        .first(ether_data::model::DEPLOYMENT, None)
         .await
         .unwrap();
     let b = bound
@@ -1229,7 +1229,7 @@ async fn a_run_on_azure_devops_pushes_and_opens_its_pr_as_the_agent_user() {
         .node
         .app()
         .spaces
-        .list::<GitCall>(&w.space, Some(&run))
+        .first::<GitCall>(&w.space, Some(&run))
         .await
         .unwrap();
     assert!(
@@ -1293,7 +1293,7 @@ async fn only_a_turn_that_ends_well_leaves_a_notice() {
     let first = v["run"]["id"].as_str().unwrap().to_string();
     let space = w.space.clone();
     let app = w.node.app().clone();
-    let notices = async || app.spaces.list::<Notice>(&space, None).await.unwrap();
+    let notices = async || app.spaces.every::<Notice>(&space, None).await.unwrap();
     w.done(&path, &first).await;
     let got = notices().await;
     assert_eq!(got.len(), 1);
@@ -1541,7 +1541,7 @@ async fn the_assistant_recalls_through_the_runner_within_its_scope() {
         .node
         .app()
         .spaces
-        .list::<GatewayCall>(&ana_space, Some(&run))
+        .first::<GatewayCall>(&ana_space, Some(&run))
         .await
         .unwrap();
     let recall: Vec<&GatewayCall> = calls
@@ -1589,7 +1589,7 @@ async fn the_assistant_recalls_through_the_runner_within_its_scope() {
         .node
         .app()
         .spaces
-        .list::<GatewayCall>(&ana_space, Some(&run))
+        .first::<GatewayCall>(&ana_space, Some(&run))
         .await
         .unwrap();
     let read: Vec<&GatewayCall> = calls

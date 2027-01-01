@@ -1165,7 +1165,7 @@ async fn pr_loop(kind: Kind) {
         let app = node.app().clone();
         let person = app
             .spaces
-            .list::<ether_data::types::Person>("deployment", None);
+            .first::<ether_data::types::Person>("deployment", None);
         let person = person.await.unwrap()[0].id.clone();
         bind(
             &app,
@@ -1183,7 +1183,9 @@ async fn pr_loop(kind: Kind) {
             None
         );
         if let (Kind::GithubApp, Fake::Github(s)) = (kind, &fake) {
-            let agents = app.spaces.list::<ether_data::types::Agent>("default", None);
+            let agents = app
+                .spaces
+                .first::<ether_data::types::Agent>("default", None);
             let agents = agents.await.unwrap();
             let agent = agents.iter().find(|a| a.name == "Rook").unwrap().id.clone();
             bind(
@@ -1386,7 +1388,7 @@ async fn azure_schedule(backend: Value, audience: &str, trouble: Vec<Trouble>, e
         let runs = node
             .app()
             .spaces
-            .list::<ether_data::types::Run>(space, None);
+            .first::<ether_data::types::Run>(space, None);
         let run = runs.await.unwrap().into_iter().next();
         let run = run.map(|r| serde_json::to_value(r).unwrap());
         if let Some(r) = run.as_ref().filter(|r| r["state"] == end) {

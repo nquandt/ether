@@ -118,7 +118,7 @@ impl<'a> Check<'a> {
             Host::Github(_) => GitHost::Github,
             Host::Ado(_) => GitHost::AzureDevops,
         };
-        for c in creds.core.spaces.list::<GitConn>(DEPLOYMENT, None).await? {
+        for c in creds.core.spaces.every::<GitConn>(DEPLOYMENT, None).await? {
             if c.host != kind || !c.person.as_ref().is_some_and(|p| people.contains(p)) {
                 continue;
             }

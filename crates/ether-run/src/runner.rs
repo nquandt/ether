@@ -974,6 +974,7 @@ impl Job {
                         kind: "gitcall".into(),
                         parent: Some(self.run.id.clone()),
                         after: None,
+                        after_id: None,
                         limit: Some(1),
                         desc: true,
                     },

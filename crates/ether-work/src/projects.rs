@@ -2,7 +2,6 @@
 
 use axum::http::StatusCode;
 use ether_core::Core;
-use ether_data::model::Query;
 use ether_data::types::*;
 use ether_data::util::{now_ms, repo_name};
 use ether_http::projects::{admin_of, team};
@@ -172,16 +171,9 @@ pub async fn archive(app: &Core, p: &Person, id: &str) -> Result<Project, Fail> 
     if pr.archived.is_some() {
         return Ok(pr);
     }
-    let q = Query::List {
-        kind: "thread".into(),
-        parent: None,
-        after: None,
-        limit: Some(10_000),
-        desc: true,
-    };
     let working = app
         .spaces
-        .list_q::<Thread>(&t, q)
+        .every::<Thread>(&t, None)
         .await?
         .into_iter()
         // A helper stops with the thread that it works for.

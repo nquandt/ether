@@ -208,27 +208,30 @@ impl World {
         let sp = &self.core.spaces;
         let t = sp.get::<Thread>(TEAM, thread).await.unwrap().unwrap();
         let run = sp.get::<Run>(TEAM, t.run.as_ref().unwrap()).await.unwrap();
-        let said = sp.list::<Message>(TEAM, Some(thread)).await.unwrap();
+        let said = sp.first::<Message>(TEAM, Some(thread)).await.unwrap();
         json!({"thread": t, "run": run, "messages": said})
     }
 
     pub async fn items(&self, project: &str) -> Vec<WorkItem> {
         let sp = &self.core.spaces;
-        sp.list::<WorkItem>(TEAM, Some(project)).await.unwrap()
+        sp.first::<WorkItem>(TEAM, Some(project)).await.unwrap()
     }
 
     pub async fn threads(&self) -> Vec<Thread> {
-        self.core.spaces.list::<Thread>(TEAM, None).await.unwrap()
+        self.core.spaces.first::<Thread>(TEAM, None).await.unwrap()
     }
 
     pub async fn calls(&self, c: &Call) -> Vec<ToolCall> {
         let sp = &self.core.spaces;
-        sp.list::<ToolCall>(&c.space, Some(&c.run)).await.unwrap()
+        sp.first::<ToolCall>(&c.space, Some(&c.run)).await.unwrap()
     }
 
     pub async fn lines(&self, c: &Call) -> Vec<String> {
         let sp = &self.core.spaces;
-        let all = sp.list::<Message>(&c.space, Some(&c.thread)).await.unwrap();
+        let all = sp
+            .first::<Message>(&c.space, Some(&c.thread))
+            .await
+            .unwrap();
         let all = all.into_iter().filter(|m| m.author_id == "ether");
         all.map(|m| m.body).collect()
     }

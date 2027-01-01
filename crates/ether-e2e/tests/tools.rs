@@ -23,7 +23,7 @@ impl Call {
 }
 
 async fn threads(w: &World) -> usize {
-    let all = w.node.app().spaces.list::<Thread>("default", None).await;
+    let all = w.node.app().spaces.first::<Thread>("default", None).await;
     all.unwrap().len()
 }
 
@@ -141,9 +141,9 @@ async fn a_quick_chat_closes_with_its_cards_and_its_log() {
     assert_eq!(v["result"], json!(ToolResult::Ok));
     let app = w.node.app();
     let sp = &app.spaces;
-    let cards = async || sp.list::<ToolCard>(&chat.space, None).await.unwrap();
+    let cards = async || sp.first::<ToolCard>(&chat.space, None).await.unwrap();
     let calls = async || {
-        let all = sp.list::<ToolCall>(&chat.space, Some(&chat.run)).await;
+        let all = sp.first::<ToolCall>(&chat.space, Some(&chat.run)).await;
         all.unwrap()
     };
     assert_eq!(cards().await[0].state, CardState::Proposed);

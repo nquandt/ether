@@ -594,7 +594,7 @@ async fn a_sandbox_reaches_github_with_no_token_and_the_node_adds_it() {
     let recs = node
         .app()
         .spaces
-        .list::<EgressCall>("default", Some(run))
+        .first::<EgressCall>("default", Some(run))
         .await
         .unwrap();
     assert!(recs.iter().any(|r| r.mode == "pass" && r.result == "ok"));
@@ -606,7 +606,7 @@ async fn a_sandbox_reaches_github_with_no_token_and_the_node_adds_it() {
     let git_calls = node
         .app()
         .spaces
-        .list::<GitCall>("default", Some(run))
+        .first::<GitCall>("default", Some(run))
         .await
         .unwrap();
     assert!(
@@ -2393,7 +2393,7 @@ async fn git_clones_another_public_repository_and_cannot_push_to_it() {
     let calls = node
         .app()
         .spaces
-        .list::<GitCall>("default", Some(run))
+        .first::<GitCall>("default", Some(run))
         .await
         .unwrap();
     let of = |repo: &str| calls.iter().filter(|c| c.repo == repo).count();

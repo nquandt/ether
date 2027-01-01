@@ -181,7 +181,7 @@ impl World {
     }
 
     pub async fn messages(&self, space: &str, thread: &str) -> Vec<String> {
-        let all = self.core.spaces.list::<Message>(space, Some(thread)).await;
+        let all = self.core.spaces.first::<Message>(space, Some(thread)).await;
         all.unwrap().into_iter().map(|m| m.body).collect()
     }
 

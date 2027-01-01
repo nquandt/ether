@@ -191,14 +191,19 @@ async fn readers(app: &Core, now: u64) -> Res<Vec<Reader>> {
 
 /// The items that the Inbox shows of a space.
 pub(crate) async fn newest(app: &Core, space: &str) -> Res<Vec<InboxItem>> {
-    let q = Query::List {
-        kind: "inbox".into(),
-        parent: None,
-        after: None,
-        limit: Some(200),
-        desc: true,
-    };
-    app.spaces.list_q::<InboxItem>(space, q).await
+    app.spaces
+        .first_q(
+            space,
+            Query::List {
+                kind: InboxItem::KIND.into(),
+                parent: None,
+                after: None,
+                after_id: None,
+                limit: Some(200),
+                desc: true,
+            },
+        )
+        .await
 }
 
 /// Changes an object, if it is still there.
@@ -236,7 +241,7 @@ impl Notifications {
                 .filter(|i| in_inbox(i, p, projects))
                 .count();
         }
-        if let Ok(cards) = self.core.spaces.list::<ToolCard>(&p.space, None).await {
+        if let Ok(cards) = self.core.spaces.every::<ToolCard>(&p.space, None).await {
             n += cards
                 .iter()
                 .filter(|c| c.person == p.id)
@@ -274,7 +279,7 @@ impl Notifications {
         let mut waits = false;
         let mut out = Vec::new();
         let items = newest(app, space).await?.into_iter().map(What::Item);
-        let cards = app.spaces.list::<ToolCard>(space, None).await?;
+        let cards = app.spaces.every::<ToolCard>(space, None).await?;
         for w in items.chain(cards.into_iter().map(What::Card)) {
             // The items of the demo are no work of a person.
             if is_seed(w.id()) {
@@ -291,7 +296,7 @@ impl Notifications {
             }
         }
         let mut notices = Vec::new();
-        for n in app.spaces.list::<Notice>(space, None).await? {
+        for n in app.spaces.every::<Notice>(space, None).await? {
             let from = seen.again.get(&n.id).copied().unwrap_or(0);
             if n.at + LATE_MS <= now {
                 app.spaces.delete::<Notice>(space, &n.id).await?;

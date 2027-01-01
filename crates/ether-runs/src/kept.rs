@@ -7,7 +7,7 @@ use ether_data::types::KeptSandbox;
 pub async fn idle_of(app: &Core, space: &str, thread: &str) -> Option<KeptSandbox> {
     let now = app.now();
     app.spaces
-        .list::<KeptSandbox>(space, Some(thread))
+        .every::<KeptSandbox>(space, Some(thread))
         .await
         .ok()?
         .into_iter()
@@ -30,7 +30,7 @@ pub async fn holder(app: &Core, space: &str, thread: &str, person: &str) -> Opti
 
 /// The sandboxes in `space` that wait for the first message of `person`.
 pub async fn waiting_for(app: &Core, space: &str, person: &str) -> Vec<KeptSandbox> {
-    let all = app.spaces.list::<KeptSandbox>(space, Some("")).await;
+    let all = app.spaces.every::<KeptSandbox>(space, Some("")).await;
     let mut v = all.unwrap_or_default();
     v.retain(|r| r.person == person && r.run.is_none());
     v

@@ -40,5 +40,6 @@ utoipa-axum = "0.3.0"
 workspace = true
 
 [dev-dependencies]
+ether-testkit = { path = "../ether-testkit" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

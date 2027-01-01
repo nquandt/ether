@@ -293,7 +293,10 @@ async fn the_gateway_counts_tokens_and_cost_of_each_answer() {
         assert!(r.text().await.unwrap().ends_with("\n\n"));
         run_tokens::finish(&token).await;
 
-        let recs = sp.list::<GatewayCall>("default", Some(&run)).await.unwrap();
+        let recs = sp
+            .first::<GatewayCall>("default", Some(&run))
+            .await
+            .unwrap();
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].model.as_deref(), Some(model));
         let told = recs[0].cost_micros.map(|c| (recs[0].tokens(), c));
@@ -571,7 +574,7 @@ async fn a_run_token_reaches_only_its_model_endpoints_within_its_limits() {
     let recs: Vec<GatewayCall> = node
         .app()
         .spaces
-        .list::<GatewayCall>("default", Some(run))
+        .first::<GatewayCall>("default", Some(run))
         .await
         .unwrap();
     assert_eq!(recs.len(), 15, "{recs:?}");
@@ -649,7 +652,7 @@ async fn a_model_call_in_flight_ends_with_its_run() {
     let recs = node
         .app()
         .spaces
-        .list::<GatewayCall>("default", Some(run))
+        .first::<GatewayCall>("default", Some(run))
         .await
         .unwrap();
     assert_eq!(recs.iter().map(|r| r.status).collect::<Vec<_>>(), [503]);

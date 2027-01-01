@@ -160,7 +160,7 @@ impl Reach {
         let projects = match app.deployment().await? {
             Some(d) => app
                 .spaces
-                .list::<Project>(&d.team_space, None)
+                .every::<Project>(&d.team_space, None)
                 .await?
                 .into_iter()
                 .filter(|p| p.readable_by(person))
@@ -239,7 +239,7 @@ pub async fn search_in(app: &Core, reach: &Reach, f: &Filter) -> Result<SearchRe
             projects: projects.clone(),
             limit: limit as i64,
         };
-        match app.spaces.list_q::<Row>(&space, q).await {
+        match app.spaces.first_q::<Row>(&space, q).await {
             Ok(found) => rows.extend(found.into_iter().map(|r| (space.clone(), r))),
             Err(SpaceError::Unavailable(_)) => missing.push(space),
             Err(e) => return Err(e.into()),
@@ -451,7 +451,7 @@ pub async fn read_thread_in(
         }
         let steps = app
             .spaces
-            .list::<Step>(space, Some(r))
+            .every::<Step>(space, Some(r))
             .await
             .map_err(|e| e.to_string())?;
         let decisions: Vec<&Step> = steps
@@ -467,7 +467,7 @@ pub async fn read_thread_in(
     }
     let msgs = app
         .spaces
-        .list::<Message>(space, Some(id))
+        .every::<Message>(space, Some(id))
         .await
         .map_err(|e| e.to_string())?;
     s.push_str("\n## Messages\n");

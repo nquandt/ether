@@ -87,7 +87,7 @@ async fn whole_turn(node: &Node, spec: &SandboxSpec, run: &str, session: &str) -
 async fn records(node: &Node, thread: &str) -> Vec<KeptSandbox> {
     node.app()
         .spaces
-        .list::<KeptSandbox>(SPACE, Some(thread))
+        .every::<KeptSandbox>(SPACE, Some(thread))
         .await
         .unwrap()
 }
@@ -651,7 +651,7 @@ async fn goes_on_at(w: &World, b: &Node, p: &Posted, spec: &SandboxSpec) {
     until("sandbox kept by node B", move || async move {
         b.app()
             .spaces
-            .list::<KeptSandbox>(SPACE, Some(&p.thread))
+            .every::<KeptSandbox>(SPACE, Some(&p.thread))
             .await
             .is_ok_and(|v| {
                 v.iter()

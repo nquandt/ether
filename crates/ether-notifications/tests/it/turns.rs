@@ -212,7 +212,7 @@ async fn the_end_of_a_turn_goes_once_to_the_person_who_started_it() {
     assert_eq!(n["navigate"], page);
     assert_eq!(n.get("app_badge"), None);
     let sp = &w.core.spaces;
-    let inbox = sp.list::<InboxItem>(&w.team, None).await.unwrap();
+    let inbox = sp.first::<InboxItem>(&w.team, None).await.unwrap();
     assert!(inbox.is_empty());
 
     // Ben wrote in Ana's thread: this turn is his.

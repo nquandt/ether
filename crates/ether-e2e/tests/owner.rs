@@ -473,7 +473,7 @@ async fn steps(node: &Node, run: &str) -> Vec<(u64, StepKind, String, String)> {
     let mut v: Vec<_> = node
         .app()
         .spaces
-        .list::<Step>(SPACE, Some(run))
+        .first::<Step>(SPACE, Some(run))
         .await
         .unwrap()
         .into_iter()
@@ -502,7 +502,7 @@ async fn session(node: &Node, run: &str) -> Option<String> {
 async fn agent_messages(node: &Node, thread: &str) -> Vec<String> {
     node.app()
         .spaces
-        .list::<ThreadMessage>(SPACE, Some(thread))
+        .first::<ThreadMessage>(SPACE, Some(thread))
         .await
         .unwrap()
         .into_iter()
@@ -1095,7 +1095,7 @@ async fn a_command_with_no_output_shows_on_the_run_and_gives_one_notice() {
     assert!(q.since <= r.updated - 600_000);
     let notices = async || {
         let sp = &na.app().spaces;
-        sp.list::<Notice>(SPACE, None).await.unwrap()
+        sp.first::<Notice>(SPACE, None).await.unwrap()
     };
     let got = notices().await;
     assert_eq!(got.len(), 1);
@@ -1240,7 +1240,7 @@ async fn the_tick_finds_a_late_message_and_starts_one_run() {
     c.app().put_message(SPACE, &m).await.unwrap();
     ether_runs::late_tick(c.app(), &all).await.unwrap();
     assert_eq!(thread_of(&c, &p.thread).await.run, Some(next));
-    let runs = spaces.list::<Run>(SPACE, None).await.unwrap();
+    let runs = spaces.first::<Run>(SPACE, None).await.unwrap();
     assert_eq!(runs.iter().filter(|r| r.thread == p.thread).count(), 3);
     c.stop().await;
 }
