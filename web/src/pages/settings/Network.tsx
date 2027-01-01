@@ -23,7 +23,12 @@ export function NetworkAccessPage() {
   );
   const configured = new Set((settings.data?.configured_feeds ?? []).map((feed) => feed.host.toLowerCase()));
   const openEntries = settings.data?.locked ? [] : (settings.data?.entries ?? []).filter((entry) => entry.active || (entry.projects?.length ?? 0) > 0);
-  const projectName = (id: string) => settings.data?.projects.find((project) => project.id === id)?.name ?? id;
+  // An older node sends no projects, and an archived project is not in the list.
+  const projectName = (id: string) => settings.data?.projects?.find((project) => project.id === id)?.name;
+  const openFor = (id: string) => {
+    const name = projectName(id);
+    return name ? `Open for ${name}` : 'Not open now. The project is archived or deleted.';
+  };
   return (
     <>
       <EtherHead title="Network access">
@@ -43,9 +48,9 @@ export function NetworkAccessPage() {
                   {preset.hosts.map((name) => <code key={name}>{name} </code>)}
                 </small>
                 {(preset.projects ?? []).map((project) => (
-                  <small className="s-note" key={project}>
-                    Open for {projectName(project)}
-                    <button className="f-btn danger" disabled={setProjectPreset.blocked} onClick={() => setProjectPreset.mutate({ preset: preset.preset, project, enabled: false })}>Close</button>
+                  <small className="s-note network-project" key={project}>
+                    {openFor(project)}
+                    <button className="f-btn danger" aria-label={`Close ${preset.preset} for ${projectName(project) ?? project}`} disabled={setProjectPreset.blocked} onClick={() => setProjectPreset.mutate({ preset: preset.preset, project, enabled: false })}>Close</button>
                   </small>
                 ))}
                 {preset.changed_by_name && (
@@ -107,24 +112,22 @@ export function NetworkAccessPage() {
               <button className="f-btn pri" disabled={add.blocked || !host.trim()}>Add host</button>
             </form>
             {openEntries.map((entry) => (
-              <div className="network-row" key={entry.id}>
+              <div className={`network-row${entry.active ? '' : ' for-projects'}`} key={entry.id}>
                 <div className="network-row-copy">
                   <code>{entry.host}</code>
                   {!entry.active && (entry.projects ?? []).map((project) => (
-                    <small className="s-note" key={project}>Open for {projectName(project)}</small>
+                    <small className="s-note network-project" key={project}>
+                      {openFor(project)}
+                      <button className="f-btn danger" aria-label={`Close ${entry.host} for ${projectName(project) ?? project}`} disabled={closeProject.blocked} onClick={() => closeProject.mutate({ id: entry.id, project })}>Close</button>
+                    </small>
                   ))}
                 </div>
                 {!configured.has(entry.host.toLowerCase()) && (
                   <div className="network-row-actions">
-                    {!entry.active && (entry.projects ?? []).map((project) => (
-                      <button key={project} className="f-btn danger network-row-action" aria-label={`Close ${entry.host} for ${projectName(project)}`} disabled={closeProject.blocked} onClick={() => closeProject.mutate({ id: entry.id, project })}>
-                        Close
-                      </button>
-                    ))}
                     {!entry.active && <button className="f-btn network-row-action" disabled={openAll.blocked} onClick={() => openAll.mutate(entry.host)}>
                       Open for all projects
                     </button>}
-                    <button className="f-btn danger network-row-action" aria-label={entry.active ? `Close ${entry.host} for all projects` : `Close all grants for ${entry.host}`} disabled={close.blocked} onClick={() => close.mutate(entry.id)}>{entry.active ? 'Close' : 'Close all grants'}</button>
+                    <button className="f-btn danger network-row-action" aria-label={entry.active ? `Close ${entry.host} for all projects` : `Close ${entry.host} for each project`} disabled={close.blocked} onClick={() => close.mutate(entry.id)}>{entry.active ? 'Close' : 'Close for each project'}</button>
                   </div>
                 )}
               </div>
@@ -141,7 +144,7 @@ export function NetworkAccessPage() {
               <ul className="s-note">
                 {settings.data.preset_changes.map((change) => (
                   <li key={change.id}>
-                    {change.project ? `${change.enabled ? 'Opened' : 'Closed'} ${change.preset} for ${change.project_name ?? change.project}` : `Turned ${change.enabled ? 'on' : 'off'} ${change.preset} for all projects`} by {change.changed_by_name} on {new Date(change.created).toLocaleString()}
+                    {change.project ? (change.enabled ? 'Opened' : 'Closed') : `Turned ${change.enabled ? 'on' : 'off'}`} <code>{change.preset}</code> for {change.project ? change.project_name ?? change.project : 'all projects'} by {change.changed_by_name} on {new Date(change.created).toLocaleString()}
                   </li>
                 ))}
                 {settings.data.changes.map((change) => (

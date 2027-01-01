@@ -518,7 +518,7 @@ body {
   gap: 12px;
   width: 100%;
   min-width: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 .o .network-row-copy {
   flex: 1 1 auto;
@@ -535,9 +535,21 @@ body {
 .o .network-row-action {
   flex: 0 0 auto;
 }
+.o .network-project {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.o .network-row.for-projects {
+  flex-wrap: wrap;
+}
+.o .network-row.for-projects .network-row-actions {
+  flex: 1 1 100%;
+}
 .o .network-row-actions {
   display: flex;
-  flex: 1 1 100%;
+  flex: 0 0 auto;
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;

@@ -462,6 +462,7 @@ async fn add_public_host(State(feeds): S, p: Me, Json(body): Json<NewPublicHost>
     if feeds.public_hosts_locked() {
         return Err(forbidden("the public host list is set by the deployment"));
     }
+    let _one = feeds.public_writes.lock().await;
     let host = public_host_add_check(&feeds, &body.host).await?;
     let id = public_host_id(&host);
     let old = feeds.core.spaces.get::<PublicHost>(DEPLOYMENT, &id).await?;
@@ -546,6 +547,7 @@ async fn add_project_public_host(
     if feeds.public_hosts_locked() {
         return Err(forbidden("the public host list is set by the deployment"));
     }
+    let _one = feeds.public_writes.lock().await;
     let project = checked_public_project(&feeds.core, &body.project).await?;
     let host = public_host_add_check(&feeds, &body.host).await?;
     let id = public_host_id(&host);
@@ -616,6 +618,7 @@ async fn close_project_public_host(
     if feeds.public_hosts_locked() {
         return Err(forbidden("the public host list is set by the deployment"));
     }
+    let _one = feeds.public_writes.lock().await;
     let mut record = feeds
         .core
         .spaces
@@ -679,6 +682,7 @@ async fn close_public_host(
     if feeds.public_hosts_locked() {
         return Err(forbidden("the public host list is set by the deployment"));
     }
+    let _one = feeds.public_writes.lock().await;
     let mut record = feeds
         .core
         .spaces
@@ -737,6 +741,7 @@ async fn set_public_preset(
     if feeds.public_hosts_locked() {
         return Err(forbidden("package presets are set by the deployment"));
     }
+    let _one = feeds.public_writes.lock().await;
     let preset = preset.trim().to_ascii_lowercase();
     if !ether_egress::settings::feeds::PRESETS
         .iter()
@@ -806,6 +811,7 @@ async fn set_project_public_preset(
     if feeds.public_hosts_locked() {
         return Err(forbidden("package presets are set by the deployment"));
     }
+    let _one = feeds.public_writes.lock().await;
     let preset = raw_preset.trim().to_ascii_lowercase();
     if !ether_egress::settings::feeds::PRESETS
         .iter()
@@ -824,7 +830,15 @@ async fn set_project_public_preset(
         .spaces
         .get::<PublicPreset>(DEPLOYMENT, &id)
         .await?;
-    if old.as_ref().is_some_and(|old| old.enabled) {
+    feeds.forget_public();
+    // The state, not the record: a preset that is on by default has no record,
+    // and a record for one project would close it for all the others.
+    if feeds
+        .public_preset_states()
+        .await?
+        .iter()
+        .any(|state| state.preset == preset && state.enabled)
+    {
         return Err(bad(
             "this preset is open for all projects; change it for all projects",
         ));
@@ -916,10 +930,19 @@ async fn add_private_feed(State(feeds): S, p: Me, Json(b): Json<NewPrivateFeed>)
     owner(&p)?;
     let text = |t: &Option<String>| t.clone().unwrap_or_default();
     let host = checked_host(&b.host).map_err(bad)?;
-    if matches!(
-        feeds.public_host(&host, None).await?,
-        ether_egress::PublicHostDecision::Open(_)
-    ) {
+    // Also a host that is open for some projects only.
+    let open_for_projects = !feeds.public_hosts_locked()
+        && feeds
+            .public_hosts()
+            .await?
+            .iter()
+            .any(|row| row.host.eq_ignore_ascii_case(&host) && !row.projects.is_empty());
+    if open_for_projects
+        || matches!(
+            feeds.public_host(&host, None).await?,
+            ether_egress::PublicHostDecision::Open(_)
+        )
+    {
         return Err(bad(
             "close this host in Settings, Network access before adding a private feed",
         ));

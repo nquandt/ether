@@ -74,6 +74,14 @@ struct PublicChoices {
     presets: Vec<PublicPreset>,
 }
 
+impl PublicChoices {
+    /// Whether a host or a preset is open for some projects only.
+    fn for_projects(&self) -> bool {
+        self.hosts.iter().any(|row| !row.projects.is_empty())
+            || self.presets.iter().any(|row| !row.projects.is_empty())
+    }
+}
+
 /// The preset choice and attribution shown on Network access.
 #[derive(Clone, Debug)]
 pub struct PublicPresetState {
@@ -101,6 +109,11 @@ pub struct PrivateFeeds {
     gate: Arc<Gate>,
     known: Mutex<Option<(Instant, Arc<Vec<Open>>)>>,
     public_known: Mutex<Option<(Instant, Arc<PublicChoices>)>>,
+    /// One change of the public hosts at a time. Each route reads a record and
+    /// writes it again, and two at once could bring back a closed project.
+    pub(crate) public_writes: tokio::sync::Mutex<()>,
+    /// The projects of the runs that read now.
+    projects: Mutex<HashMap<Reader, (Instant, Option<String>)>>,
     clients: Mutex<HashMap<Option<String>, Clients>>,
     /// `egress.resolve` of the node's settings.
     resolve: BTreeMap<String, SocketAddr>,
@@ -162,6 +175,8 @@ impl PrivateFeeds {
             gate,
             known: Default::default(),
             public_known: Default::default(),
+            public_writes: Default::default(),
+            projects: Default::default(),
             clients: Default::default(),
             resolve,
             public_config,
@@ -223,14 +238,21 @@ impl PrivateFeeds {
         let Some(reader) = reader else {
             return Ok(None);
         };
-        let run = self
-            .core
-            .spaces
-            .get::<Run>(&reader.space, &reader.run)
-            .await?;
-        self.active_project(run.and_then(|r| r.project)).await
+        if let Some((at, p)) = self.projects.lock().expect("lock").get(reader)
+            && at.elapsed() < KNOWN_FOR
+        {
+            return Ok(p.clone());
+        }
+        let run = self.core.spaces.get::<Run>(&reader.space, &reader.run);
+        let project = run.await?.and_then(|r| r.project);
+        let mut known = self.projects.lock().expect("lock");
+        known.retain(|_, (at, _)| at.elapsed() < KNOWN_FOR);
+        known.insert(reader.clone(), (Instant::now(), project.clone()));
+        Ok(project)
     }
 
+    /// The project, if public hosts can be open for it: it exists and is not
+    /// archived.
     async fn active_project(&self, project: Option<String>) -> Res<Option<String>> {
         let Some(project) = project else {
             return Ok(None);
@@ -448,8 +470,13 @@ impl PrivateFeeds {
         if self.public_config.locked || self.configured_public_host(host) {
             return Ok(PublicHostDecision::Configured);
         }
-        let project = self.project_of(reader).await?;
         let choices = self.public_choices().await?;
+        // Most deployments have no choice for one project: no lookup then.
+        let project = if choices.for_projects() {
+            self.active_project(self.project_of(reader).await?).await?
+        } else {
+            None
+        };
         let states = self.preset_states(&choices.presets);
         let matching: Vec<&str> = feeds::PRESETS
             .iter()
@@ -504,8 +531,6 @@ impl PrivateFeeds {
 
     /// The hosts of the feeds and public hosts that a run may read.
     pub async fn hosts(&self, project: Option<&str>) -> Res<Vec<String>> {
-        let project = self.active_project(project.map(str::to_string)).await?;
-        let project = project.as_deref();
         let mut out: Vec<String> = Vec::new();
         for o in self.all().await?.iter() {
             if may_read(&o.feed, project)
@@ -514,7 +539,8 @@ impl PrivateFeeds {
                 out.push(o.feed.host.clone());
             }
         }
-        for feed in self.effective_public_feeds(project).await? {
+        let active = self.active_project(project.map(str::to_string)).await?;
+        for feed in self.effective_public_feeds(active.as_deref()).await? {
             if !out.iter().any(|host| host.eq_ignore_ascii_case(&feed.host)) {
                 out.push(feed.host);
             }
