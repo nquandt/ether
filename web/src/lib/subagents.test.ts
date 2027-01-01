@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { groupSubagents } from './subagents';
+import { groupSubagents, noSubagents } from './subagents';
 
 type Row = { id: string; space: string; helper?: { parent: string; parent_run: string } | null };
 const root = (id: string, space = 'team'): Row => ({ id, space });
 const child = (id: string, parent: string, space = 'team'): Row => ({ id, space, helper: { parent, parent_run: 'run' } });
+
+it('leaves subagents out where a count or a short list is about threads', () => {
+  expect(noSubagents([root('a'), child('b', 'a'), root('c')]).map((t) => t.id)).toEqual(['a', 'c']);
+});
 
 describe('groupSubagents', () => {
   it('keeps each subagent under its parent wherever the parent is in the input', () => {

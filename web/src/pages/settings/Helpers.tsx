@@ -78,7 +78,7 @@ export function MyHelpersCard() {
         <label className="switch">
           <input
             type="checkbox"
-            checked={me.person.list_subagents}
+            checked={me.person.list_subagents ?? false}
             disabled={setList.blocked}
             onChange={(e) => setList.mutate(e.target.checked)}
           />

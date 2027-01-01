@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path, Query as Q, State};
 use axum::http::StatusCode;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -14,6 +15,7 @@ use utoipa_axum::routes;
 use crate::progress::{self, Progress};
 use crate::{S, Threads};
 use ether_api::setup::ApiError;
+use ether_core::Core;
 use ether_core::spaces::SpaceError;
 use ether_data::model::{Obj, Query};
 use ether_data::types::*;
@@ -152,11 +154,57 @@ pub struct ListedThread {
     pub progress: Progress,
 }
 
+/// The most threads of one space in a list, without their subagents.
+const MOST_LISTED: usize = 200;
+
+/// How many pages of threads a list reads at most.
+const MOST_PAGES: usize = 10;
+
+/// The newest threads of a space that lists show, and its subagents. None in
+/// place of these if the space has more threads than were read: then ask for
+/// those of each parent. A subagent takes the place of no thread.
+async fn listed(app: &Core, space: &str) -> Result<(Vec<Thread>, Option<Vec<Thread>>), SpaceError> {
+    const PAGE: usize = 500;
+    let (mut roots, mut subagents) = (Vec::new(), Vec::new());
+    let (mut after, mut after_id) = (None, None);
+    let mut all = false;
+    for _ in 0..MOST_PAGES {
+        let q = Query::List {
+            kind: Thread::KIND.into(),
+            parent: None,
+            after,
+            after_id,
+            limit: Some(PAGE as i64),
+            desc: true,
+        };
+        let rows = app.spaces.first_q::<serde_json::Value>(space, q).await?;
+        all = rows.len() < PAGE;
+        after = rows.last().and_then(|r| r["updated"].as_i64());
+        after_id = rows.last().and_then(|r| r["id"].as_str().map(Into::into));
+        for t in rows
+            .into_iter()
+            .filter_map(|r| serde_json::from_value::<Thread>(r).ok())
+        {
+            if !t.unlisted() {
+                roots.push(t);
+            } else if t.helper.is_some() {
+                subagents.push(t);
+            }
+        }
+        if all || after.is_none() || roots.len() >= MOST_LISTED {
+            break;
+        }
+    }
+    roots.truncate(MOST_LISTED);
+    Ok((roots, all.then_some(subagents)))
+}
+
 #[utoipa::path(get, path = "/threads", tag = "threads", params(ThreadFilter),
     responses((status = 200, body = Vec<ListedThread>)))]
 async fn threads(State(app): S, p: Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThread>> {
     let ids = readable_ids(&app, &p).await?;
     let mut out = Vec::new();
+    let mut subagents = std::collections::HashMap::new();
     for space in app.spaces_of(&p).await? {
         if let Some(pr) = &f.project
             && pr.starts_with("me-")
@@ -164,16 +212,11 @@ async fn threads(State(app): S, p: Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThr
         {
             continue;
         }
-        let q = Query::List {
-            kind: Thread::KIND.into(),
-            parent: None,
-            after: None,
-            after_id: None,
-            limit: Some(500),
-            desc: true,
-        };
-        match app.spaces.first_q::<Thread>(&space, q).await {
-            Ok(list) => out.extend(list.into_iter().filter(|t| !t.unlisted()).take(200)),
+        match listed(&app, &space).await {
+            Ok((roots, seen)) => {
+                out.extend(roots);
+                subagents.insert(space, seen);
+            }
             // A personal space can be paused while the team space is on.
             Err(SpaceError::Unavailable(_)) if space == p.space => {}
             Err(e) => return Err(e.into()),
@@ -194,11 +237,7 @@ async fn threads(State(app): S, p: Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThr
             Err(SpaceError::Unavailable(_)) => Default::default(),
             Err(e) => return Err(e.into()),
         };
-    // Children are fetched only for roots that survived the project filter
-    // and the per-space root limit. This keeps them from displacing roots and
-    // means an unreadable parent can never reveal its subagents.
-    let roots = out;
-    let parent_archive: std::collections::HashMap<(String, String), bool> = roots
+    let parent_archive: std::collections::HashMap<(String, String), bool> = out
         .iter()
         .map(|parent| {
             (
@@ -207,30 +246,42 @@ async fn threads(State(app): S, p: Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThr
             )
         })
         .collect();
-    let mut out = roots.clone();
     if f.subagents {
-        let spaces = &app.spaces;
-        let children = futures_util::future::join_all(roots.iter().map(|parent| async move {
-            let children = spaces
-                .every::<Thread>(&parent.space, Some(&parent.id))
-                .await?;
-            Ok::<_, SpaceError>((parent, children))
-        }))
-        .await;
-        for result in children {
-            let (parent, children) = result?;
-            out.extend(children.into_iter().filter(|child| {
-                child
-                    .helper
-                    .as_ref()
-                    .is_some_and(|helper| helper.parent == parent.id)
-                    && child.space == parent.space
-                    && child.project == parent.project
-                    && in_readable(child.project.as_deref(), &ids)
-            }));
+        // Only those of the threads that are in the list: one whose parent
+        // the person cannot read is in no list.
+        let mut children = Vec::new();
+        for (space, seen) in subagents {
+            match seen {
+                Some(seen) => children.extend(seen),
+                None => {
+                    let parents: Vec<String> = out
+                        .iter()
+                        .filter(|t| t.space == space)
+                        .map(|t| t.id.clone())
+                        .collect();
+                    let (spaces, space) = (&app.spaces, &space);
+                    let lists: Vec<Vec<Thread>> = stream::iter(parents)
+                        .map(|id| async move { spaces.every(space, Some(&id)).await })
+                        .buffered(8)
+                        .try_collect()
+                        .await?;
+                    children.extend(lists.into_iter().flatten());
+                }
+            }
         }
+        let parents: std::collections::HashMap<(&str, &str), &Thread> = out
+            .iter()
+            .map(|t| ((t.space.as_str(), t.id.as_str()), t))
+            .collect();
+        children.retain(|c| {
+            c.helper
+                .as_ref()
+                .and_then(|h| parents.get(&(c.space.as_str(), h.parent.as_str())))
+                .is_some_and(|parent| c.project == parent.project)
+        });
+        out.extend(children);
+        out.sort_by_key(|t| std::cmp::Reverse(t.updated));
     }
-    out.sort_by_key(|t| std::cmp::Reverse(t.updated));
     let mut runs = progress::of_threads(&app, &out).await?;
     let out = out
         .into_iter()

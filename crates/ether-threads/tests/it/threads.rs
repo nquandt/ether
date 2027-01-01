@@ -124,6 +124,47 @@ async fn get_threads_keeps_the_newest_200_threads() {
         200,
         "the root limit stays at 200"
     );
+
+    // More subagents than the store reads at one time, newer than each thread
+    // and older than each thread: they push no thread out, and all those of a
+    // listed thread are there.
+    let many = |parent: &ether_data::types::Thread, name: &str, updated: u64| {
+        (0..600)
+            .map(|n| {
+                let mut child = parent.clone();
+                child.id = format!("{name}-{n}");
+                child.updated = updated;
+                child.helper = Some(ether_data::types::HelperOf {
+                    parent: parent.id.clone(),
+                    parent_run: String::new(),
+                    spent_before: 0,
+                });
+                ether_data::model::put_cmd(&child)
+            })
+            .collect::<Vec<_>>()
+    };
+    let cmds = [many(&newest, "new", 1000), many(&oldest, "old", 0)].concat();
+    w.core
+        .spaces
+        .write(
+            &w.ana_space,
+            Cmd::Batch {
+                cmds,
+                effects: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let plain = w.ana.ok("GET", "/threads", None).await;
+    assert_eq!(plain.as_array().unwrap().len(), 200);
+    let listed = w.ana.ok("GET", "/threads?subagents=true", None).await;
+    let of = |parent: &str| {
+        let rows = listed.as_array().unwrap().iter();
+        rows.filter(|t| t["helper"]["parent"] == parent).count()
+    };
+    assert_eq!(of("thread-249"), 601);
+    assert_eq!(of("thread-000"), 0);
+    assert_eq!(listed.as_array().unwrap().len(), 801);
 }
 
 #[tokio::test]

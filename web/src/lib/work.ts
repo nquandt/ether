@@ -181,8 +181,8 @@ export const foldedOnPhone = ['todo', 'done'];
 export const RECENT = 8;
 
 /** The threads of the sidebar: the ones that changed last, the newest first, without the archived ones. */
-export function recentThreads<T extends { updated: number; archived?: boolean; helper?: unknown }>(threads: readonly T[], max = RECENT): T[] {
-  return threads.filter((t) => !t.archived && !t.helper).sort((a, b) => b.updated - a.updated).slice(0, max);
+export function recentThreads<T extends { updated: number; archived?: boolean }>(threads: readonly T[], max = RECENT): T[] {
+  return threads.filter((t) => !t.archived).sort((a, b) => b.updated - a.updated).slice(0, max);
 }
 
 /** The groups of a thread list. An older server does not say `archived`. */

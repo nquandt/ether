@@ -1,4 +1,4 @@
-import { useThreads } from '../api/hooks';
+import { useListedThreads } from '../api/hooks';
 import { letter, useIsPhone } from '../lib/format';
 import { spaceName, useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
@@ -10,7 +10,7 @@ import { ThreadList } from '../ui/rows';
 export function SpacePage() {
   const { me } = useCtx();
   const phone = useIsPhone();
-  const threads = useThreads();
+  const threads = useListedThreads();
   const name = spaceName(me.person.name);
   const mine = (threads.data ?? []).filter((t) => !t.project);
   const body = (

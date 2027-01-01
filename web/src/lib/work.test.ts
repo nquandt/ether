@@ -15,11 +15,6 @@ describe('recentThreads', () => {
     const t = [{ updated: 9, archived: true }, { updated: 5, archived: false }, { updated: 3 }];
     expect(recentThreads(t, 2).map((x) => x.updated)).toEqual([5, 3]);
   });
-
-  it('does not let a subagent change the Recent sidebar', () => {
-    const t = [{ updated: 10, helper: { parent: 'p' } }, { updated: 5 }, { updated: 3 }];
-    expect(recentThreads(t, 2).map((x) => x.updated)).toEqual([5, 3]);
-  });
 });
 
 describe('threadGroups', () => {

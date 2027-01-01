@@ -12,7 +12,7 @@ export function PausedView() {
   const company = useCompany();
   const last = company ? undefined : nodes.data?.nodes.find((n) => n.this_node);
   const lastSeen = qc.getQueryState(keys.me)?.dataUpdatedAt;
-  const active = (threads.data ?? []).filter((t) => !t.helper && (t.state === 'running' || t.state === 'needs_you')).length;
+  const active = (threads.data ?? []).filter((t) => t.state === 'running' || t.state === 'needs_you').length;
   return (
     <div style={{ width: '100%', maxWidth: 640, padding: '80px 24px 40px', display: 'flex', flexDirection: 'column' }}>
       <span className="pz-ic">

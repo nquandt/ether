@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { errorText, type ListedThread, type Project, type Thread } from '../api/client';
 import { isActive, useArchive, usePeople } from '../api/hooks';
@@ -118,12 +118,12 @@ export function ThreadList({ threads, projects, here, max }: { threads: ListedTh
           {label}
         </p>
         {rows.map((t) => (
-          <div key={threadKey(t)}>
+          <Fragment key={threadKey(t)}>
             <ThreadRow t={t} projects={projects} phone={phone} here={here} />
             {(grouped.children.get(threadKey(t)) ?? []).map((child) => (
               <ThreadRow key={threadKey(child)} t={child} projects={projects} phone={phone} here={here} subagent />
             ))}
-          </div>
+          </Fragment>
         ))}
       </>
     );

@@ -116,7 +116,7 @@ export function QuickChat({ phone }: { phone: boolean }) {
 
   const quick = useQuickChats();
   const threads = useThreads();
-  const asks = (threads.data ?? []).filter((t) => !t.helper && t.state === 'needs_you');
+  const asks = (threads.data ?? []).filter((t) => t.state === 'needs_you');
   const heads: Head[] = [
     ...(quick.data ?? []).map((t) => ({ key: keyOf(t), space: t.space, id: t.id, label: t.title, ask: false })),
     ...asks.map((t) => ({ key: keyOf(t), space: t.space, id: t.id, label: `${t.worker} asks`, ask: true })),
