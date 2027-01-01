@@ -870,6 +870,11 @@ async fn a_crash_after_the_call_opens_one_pr_and_posts_one_comment_on_github() {
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0]["kind"], "review");
     assert_eq!(inbox[0]["title"], "Review PR #1: Notes");
+    assert_eq!(
+        inbox[0]["id"],
+        ether_data::util::review_pr_inbox_id(SPACE, "https://github.example/team/app/pull/1")
+    );
+    assert_eq!(inbox[0]["resolved_by_pr"], false);
 
     // The PR adds a comment on the issue that started the thread. Leader 2
     // posts it and stops too; leader 3 finds it by its marker.

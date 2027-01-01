@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use ether::Node;
-use ether_data::types::{GitHost, Run, Thread, one_repo};
+use ether_data::types::{GitHost, InboxItem, InboxKind, PrRef, Run, Thread, one_repo};
 use ether_git::hosts::GitHosts;
 use ether_mesh::node_id;
 use ether_runs::continues_pr;
@@ -42,6 +42,14 @@ struct Gh {
     access: HashMap<&'static str, &'static str>,
     /// The check runs: name, status, conclusion.
     checks: Vec<(&'static str, &'static str, Option<&'static str>)>,
+    /// Per-PR overrides for a thread with more than one PR.
+    pulls: HashMap<u64, FakePull>,
+}
+
+struct FakePull {
+    state: &'static str,
+    merged: bool,
+    head: String,
 }
 
 type GhS = Arc<Mutex<Gh>>;
@@ -55,16 +63,21 @@ fn fake_github(s: GhS) -> Router {
     }
     async fn pull(
         State(s): State<GhS>,
-        UrlPath((o, r, _)): UrlPath<(String, String, u64)>,
+        UrlPath((o, r, number)): UrlPath<(String, String, u64)>,
     ) -> Json<Value> {
         let g = s.lock().unwrap();
+        let (state, merged, head) = g
+            .pulls
+            .get(&number)
+            .map(|p| (p.state, p.merged, p.head.as_str()))
+            .unwrap_or((g.state, g.merged, &g.head));
         Json(json!({
-            "number": 1,
-            "html_url": format!("https://github.example/{o}/{r}/pull/1"),
+            "number": number,
+            "html_url": format!("https://github.example/{o}/{r}/pull/{number}"),
             "title": "Notes",
-            "state": g.state,
-            "merged_at": g.merged.then_some("2027-01-01T00:00:00Z"),
-            "head": {"sha": g.head, "ref": BRANCH},
+            "state": state,
+            "merged_at": merged.then_some("2027-01-01T00:00:00Z"),
+            "head": {"sha": head, "ref": BRANCH},
         }))
     }
     async fn none() -> Json<Value> {
@@ -188,6 +201,7 @@ impl World {
             reviews: Vec::new(),
             access: HashMap::new(),
             checks: Vec::new(),
+            pulls: HashMap::new(),
         }));
         let api = serve(fake_github(gh.clone())).await;
         let owner = OwnerKey::generate();
@@ -339,6 +353,197 @@ impl World {
         self.c.ok("POST", &path, json!({"text": "And more"})).await;
         self.run().await
     }
+
+    /// Adds the Review item the open-PR effect creates, using its stable ID.
+    async fn review_item(&self, pr: &PrRef) -> InboxItem {
+        let item = InboxItem {
+            id: ether_data::util::review_pr_inbox_id(&self.space, &pr.url),
+            space: self.space.clone(),
+            kind: InboxKind::Review,
+            project: self.run().await.project,
+            thread: Some(self.thread.clone()),
+            run: Some(self.run().await.id),
+            agent: None,
+            person: None,
+            title: format!("Review PR #{}: {}", pr.number, pr.title),
+            body: "Ether opened it. Review and merge it on the Git host.".into(),
+            options: Vec::new(),
+            answer: None,
+            resolved: None,
+            snoozed_until: None,
+            created: T0,
+            effect: None,
+            about: None,
+            asker: None,
+            pushed: None,
+            resolved_by_pr: Some(false),
+        };
+        self.node
+            .app()
+            .spaces
+            .put(&self.space, &item)
+            .await
+            .unwrap();
+        item
+    }
+
+    async fn inbox_item(&self, item: &InboxItem) -> InboxItem {
+        self.node
+            .app()
+            .spaces
+            .get::<InboxItem>(&self.space, &item.id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+}
+
+/// Adds a second repository and gives the thread two PRs with independent
+/// GitHub states, as in the multi-PR thread fixture below.
+async fn two_prs(w: &mut World) -> (Run, PrRef, PrRef) {
+    let project = w.run().await.project.unwrap();
+    w.c.ok(
+        "PATCH",
+        &format!("/projects/{project}"),
+        json!({"repos": [{"host": "github", "name": "team/app"},
+                {"host": "github", "name": "team/site"}]}),
+    )
+    .await;
+    let run = w.follow_up().await;
+    let app_pr = run.repos[0].pr.clone().unwrap();
+    let mut site_pr = app_pr.clone();
+    site_pr.repo = "team/site".into();
+    site_pr.number = 2;
+    site_pr.url = "https://github.example/team/site/pull/2".into();
+    let mut patch = one_repo(GitHost::Github, "team/site", json!({"pr": site_pr.clone()}));
+    patch["state"] = json!("done");
+    w.patch("run", &run.id, patch).await;
+    w.patch(
+        "thread",
+        &w.thread,
+        json!({"prs": {"set": [app_pr.clone(), site_pr.clone()]}}),
+    )
+    .await;
+    (w.run().await, app_pr, site_pr)
+}
+
+#[tokio::test]
+async fn a_merge_resolves_only_its_review_item_in_a_multi_pr_thread() {
+    let mut w = World::start().await;
+    let (_run, app_pr, site_pr) = two_prs(&mut w).await;
+    let app_item = w.review_item(&app_pr).await;
+    let site_item = w.review_item(&site_pr).await;
+
+    w.set(|g| {
+        g.pulls.insert(
+            1,
+            FakePull {
+                state: "closed",
+                merged: true,
+                head: "sha-1".into(),
+            },
+        );
+    });
+    w.check().await;
+
+    assert!(w.inbox_item(&app_item).await.resolved.is_some());
+    assert_eq!(w.inbox_item(&site_item).await.resolved, None);
+    w.node.stop().await;
+}
+
+#[tokio::test]
+async fn closing_then_reopening_a_pr_reopens_its_review_item() {
+    let w = World::start().await;
+    let pr = w.run().await.repos[0].pr.clone().unwrap();
+    let item = w.review_item(&pr).await;
+
+    w.set(|g| g.state = "closed");
+    w.check().await;
+    assert!(w.inbox_item(&item).await.resolved.is_some());
+    let seq = w.node.app().spaces.seq(&w.space).await.unwrap();
+    w.check().await;
+    assert_eq!(w.node.app().spaces.seq(&w.space).await.unwrap(), seq);
+
+    w.set(|g| g.state = "open");
+    w.check().await;
+    assert_eq!(w.inbox_item(&item).await.resolved, None);
+    w.node.stop().await;
+}
+
+#[tokio::test]
+async fn a_person_resolved_review_item_stays_resolved_while_the_pr_is_open() {
+    let mut w = World::start().await;
+    let pr = w.run().await.repos[0].pr.clone().unwrap();
+    let item = w.review_item(&pr).await;
+    let path = format!("/s/{}/inbox/{}", w.space, item.id);
+    let answered = w.c.ok("POST", &path, json!({"answer": null})).await;
+    let person_resolution = answered["resolved"].as_u64().unwrap();
+
+    assert_eq!(w.check().await.state, "open");
+    assert_eq!(w.inbox_item(&item).await.resolved, Some(person_resolution));
+    w.node.stop().await;
+}
+
+#[tokio::test]
+async fn an_old_item_closes_also_when_a_later_run_saw_the_merge() {
+    let mut w = World::start().await;
+    let first = w.run().await;
+    let mut pr = first.repos[0].pr.clone().unwrap();
+    let item = w.review_item(&pr).await;
+    let old = json!({"resolved_by_pr": null});
+    w.node
+        .app()
+        .spaces
+        .patch::<InboxItem>(&w.space, &item.id, old)
+        .await
+        .unwrap();
+    // The follow-up is the run of the thread now: the first one still says
+    // that the PR is open.
+    let next = w.follow_up().await;
+    assert_ne!(next.id, first.id);
+    pr.state = "merged".into();
+    pr.branch_deleted = true;
+    let mut done = one_repo(GitHost::Github, "team/app", json!({"pr": pr.clone()}));
+    done["state"] = json!("done");
+    w.patch("run", &next.id, done).await;
+    w.patch("thread", &w.thread, json!({"prs": {"set": [pr]}}))
+        .await;
+
+    // No need to ask the Git host: it says "open" here.
+    w.check().await;
+    let item = w.inbox_item(&item).await;
+    assert_eq!(item.resolved_by_pr, Some(true));
+    assert!(item.resolved.is_some());
+    w.node.stop().await;
+}
+
+#[tokio::test]
+async fn a_legacy_finished_pr_item_is_backfilled_without_reading_the_pr_again() {
+    let w = World::start().await;
+    let pr = w.run().await.repos[0].pr.clone().unwrap();
+    let item = w.review_item(&pr).await;
+    w.node
+        .app()
+        .spaces
+        .patch::<InboxItem>(&w.space, &item.id, json!({"resolved_by_pr": null}))
+        .await
+        .unwrap();
+    let mut finished = pr;
+    finished.state = "merged".into();
+    w.patch(
+        "run",
+        &w.run().await.id,
+        one_repo(GitHost::Github, "team/app", json!({"pr": finished.clone()})),
+    )
+    .await;
+    w.patch("thread", &w.thread, json!({"prs": {"set": [finished]}}))
+        .await;
+
+    w.check().await;
+    let item = w.inbox_item(&item).await;
+    assert!(item.resolved.is_some());
+    assert_eq!(item.resolved_by_pr, Some(true));
+    w.node.stop().await;
 }
 
 #[tokio::test]

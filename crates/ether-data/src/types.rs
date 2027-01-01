@@ -2452,6 +2452,11 @@ pub struct InboxItem {
     /// When it went out as a notification (see `ether::push`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pushed: Option<u64>,
+    /// For a Review item: whether the PR loop resolved it. `None` is an old
+    /// item that has not gone through the one-time backfill yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(ignore)]
+    pub resolved_by_pr: Option<bool>,
 }
 obj!(InboxItem, "inbox", sort: created);
 
@@ -2910,6 +2915,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(item.agent, None);
+        assert_eq!(item.resolved_by_pr, None);
         assert_eq!(
             serde_json::to_value(ReviewState::ChangesRequested).unwrap(),
             json!("changes_requested")

@@ -305,6 +305,7 @@ impl Job {
                     about: None,
                     asker: None,
                     pushed: None,
+                    resolved_by_pr: None,
                     id: key_id("ib", &[&self.run.id, "failed", &self.run.step.to_string()]),
                     space: self.space.clone(),
                     kind: InboxKind::Failed,

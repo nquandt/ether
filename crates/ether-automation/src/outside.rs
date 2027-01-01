@@ -144,6 +144,7 @@ pub async fn sync_line(app: &Core, p: &Project, held: &[OutsideItem], now: u64) 
         about: None,
         asker: None,
         pushed: None,
+        resolved_by_pr: None,
         id,
         space: p.space.clone(),
         kind: InboxKind::Paused,

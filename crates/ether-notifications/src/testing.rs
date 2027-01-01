@@ -212,6 +212,7 @@ pub fn item(space: &str, id: &str, person: Option<&str>, created: u64) -> InboxI
         about: None,
         asker: None,
         pushed: None,
+        resolved_by_pr: None,
     }
 }
 
