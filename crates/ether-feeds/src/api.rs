@@ -195,7 +195,10 @@ pub fn routes() -> OpenApiRouter<Arc<PrivateFeeds>> {
             add_public_host,
             close_public_host
         ))
+        .routes(routes!(add_project_public_host))
+        .routes(routes!(close_project_public_host))
         .routes(routes!(set_public_preset))
+        .routes(routes!(set_project_public_preset))
         .routes(routes!(change_private_feed, remove_private_feed))
         .routes(routes!(check_private_feed))
 }
@@ -216,6 +219,8 @@ pub struct PublicHostSettings {
     pub preset_changes: Vec<PublicPresetChange>,
     /// Current owner-managed host entries.
     pub entries: Vec<PublicHost>,
+    /// Existing project names for project-scoped host choices.
+    pub projects: Vec<PublicProjectChoice>,
     /// The immutable audit entries for every change.
     pub changes: Vec<PublicHostChange>,
 }
@@ -237,6 +242,8 @@ pub struct PublicPresetSetting {
     pub hosts: Vec<String>,
     pub default_enabled: bool,
     pub enabled: bool,
+    /// Project IDs allowed when the preset is not open to all projects.
+    pub projects: Vec<String>,
     /// `default`, `page`, or `deployment`.
     pub source: String,
     pub changed_by_name: Option<String>,
@@ -249,11 +256,32 @@ pub struct SetPublicPreset {
     pub enabled: bool,
 }
 
+/// A project name returned only to an owner of the deployment.
+#[derive(Serialize, ToSchema)]
+pub struct PublicProjectChoice {
+    pub id: String,
+    pub name: String,
+}
+
 /// One host to add to the public list.
 #[derive(Deserialize, ToSchema)]
 pub struct NewPublicHost {
     /// A single full DNS name, without a scheme, port or path.
     pub host: String,
+}
+
+/// One host to allow for a selected project.
+#[derive(Deserialize, ToSchema)]
+pub struct NewProjectPublicHost {
+    /// A single full DNS name, without a scheme, port or path.
+    pub host: String,
+    pub project: String,
+}
+
+/// Opens or closes a preset for one selected project.
+#[derive(Deserialize, ToSchema)]
+pub struct SetProjectPublicPreset {
+    pub enabled: bool,
 }
 
 pub fn checked_public_host(host: &str) -> Result<String, String> {
@@ -319,9 +347,10 @@ pub struct RefusedPublicHostStatus {
 pub async fn refused_public_host_statuses(
     feeds: &PrivateFeeds,
     hosts: &[String],
+    project: Option<&str>,
 ) -> Result<Vec<RefusedPublicHostStatus>, Fail> {
     let locked = feeds.public_hosts_locked();
-    let open_hosts = feeds.public_host_names().await?;
+    let open_hosts = feeds.public_host_names_for(project).await?;
     let private = feeds
         .core
         .spaces
@@ -370,6 +399,24 @@ pub async fn public_host_add_check(feeds: &PrivateFeeds, raw: &str) -> Result<St
 async fn list_public_hosts(State(feeds): S, p: Me) -> R<PublicHostSettings> {
     owner(&p)?;
     let locked = feeds.public_hosts_locked();
+    let team = feeds
+        .core
+        .deployment()
+        .await?
+        .map(|d| d.team_space)
+        .unwrap_or_default();
+    let projects = feeds
+        .core
+        .spaces
+        .every::<Project>(&team, None)
+        .await?
+        .into_iter()
+        .filter(|project| project.archived.is_none())
+        .map(|project| PublicProjectChoice {
+            id: project.id,
+            name: project.name,
+        })
+        .collect();
     let presets = feeds
         .public_preset_states()
         .await?
@@ -379,6 +426,7 @@ async fn list_public_hosts(State(feeds): S, p: Me) -> R<PublicHostSettings> {
             hosts: state.hosts,
             default_enabled: state.default_enabled,
             enabled: state.enabled,
+            projects: state.projects,
             source: state.source.into(),
             changed_by_name: state.changed_by_name,
             updated: state.updated,
@@ -401,6 +449,7 @@ async fn list_public_hosts(State(feeds): S, p: Me) -> R<PublicHostSettings> {
         presets,
         preset_changes: feeds.public_preset_changes().await?,
         entries: feeds.public_host_records().await?,
+        projects,
         changes: feeds.public_host_changes().await?,
     }))
 }
@@ -413,11 +462,13 @@ async fn add_public_host(State(feeds): S, p: Me, Json(body): Json<NewPublicHost>
     if feeds.public_hosts_locked() {
         return Err(forbidden("the public host list is set by the deployment"));
     }
+    let _one = feeds.public_writes.lock().await;
     let host = public_host_add_check(&feeds, &body.host).await?;
     let id = public_host_id(&host);
     let old = feeds.core.spaces.get::<PublicHost>(DEPLOYMENT, &id).await?;
     if let Some(old) = old.as_ref()
         && old.active
+        && old.projects.is_empty()
     {
         return Ok(Json(old.clone()));
     }
@@ -426,6 +477,7 @@ async fn add_public_host(State(feeds): S, p: Me, Json(body): Json<NewPublicHost>
         id,
         host: host.clone(),
         active: true,
+        projects: Vec::new(),
         added_by: old
             .as_ref()
             .map(|old| old.added_by.clone())
@@ -440,6 +492,8 @@ async fn add_public_host(State(feeds): S, p: Me, Json(body): Json<NewPublicHost>
         id: new_id("phc"),
         host,
         action: PublicHostAction::Allowed,
+        project: None,
+        project_name: None,
         changed_by: who.id,
         changed_by_name: who.name,
         created: now_ms(),
@@ -462,6 +516,160 @@ async fn add_public_host(State(feeds): S, p: Me, Json(body): Json<NewPublicHost>
     Ok(Json(record))
 }
 
+/// The selected, existing project of a project-only host grant.
+async fn checked_public_project(app: &Core, id: &str) -> Result<Project, Fail> {
+    checked_projects(app, false, &[id.to_string()]).await?;
+    let team = app
+        .deployment()
+        .await?
+        .map(|d| d.team_space)
+        .unwrap_or_default();
+    let project = app
+        .spaces
+        .get::<Project>(&team, id)
+        .await?
+        .ok_or_else(|| bad("choose an existing project"))?;
+    if project.archived.is_some() {
+        return Err(bad("an archived project cannot get a public host"));
+    }
+    Ok(project)
+}
+
+/// Adds a public host for one project. The legacy `active` field stays false.
+#[utoipa::path(post, path = "/public-hosts/project", tag = "feeds", request_body = NewProjectPublicHost,
+    responses((status = 200, body = PublicHost), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
+async fn add_project_public_host(
+    State(feeds): S,
+    p: Me,
+    Json(body): Json<NewProjectPublicHost>,
+) -> R<PublicHost> {
+    owner(&p)?;
+    if feeds.public_hosts_locked() {
+        return Err(forbidden("the public host list is set by the deployment"));
+    }
+    let _one = feeds.public_writes.lock().await;
+    let project = checked_public_project(&feeds.core, &body.project).await?;
+    let host = public_host_add_check(&feeds, &body.host).await?;
+    let id = public_host_id(&host);
+    let old = feeds.core.spaces.get::<PublicHost>(DEPLOYMENT, &id).await?;
+    if let Some(old) = old.as_ref()
+        && (old.active || old.projects.contains(&project.id))
+    {
+        return Ok(Json(old.clone()));
+    }
+    let who = p.into_person();
+    let mut projects = old
+        .as_ref()
+        .map(|old| old.projects.clone())
+        .unwrap_or_default();
+    projects.push(project.id.clone());
+    let record = PublicHost {
+        id,
+        host: host.clone(),
+        active: false,
+        projects,
+        added_by: old
+            .as_ref()
+            .map(|old| old.added_by.clone())
+            .unwrap_or_else(|| who.id.clone()),
+        added_by_name: old
+            .as_ref()
+            .map(|old| old.added_by_name.clone())
+            .unwrap_or_else(|| who.name.clone()),
+        created: old.as_ref().map_or_else(now_ms, |old| old.created),
+    };
+    let change = PublicHostChange {
+        id: new_id("phc"),
+        host,
+        action: PublicHostAction::Allowed,
+        project: Some(project.id),
+        project_name: Some(project.name),
+        changed_by: who.id,
+        changed_by_name: who.name,
+        created: now_ms(),
+    };
+    feeds
+        .core
+        .spaces
+        .write(
+            DEPLOYMENT,
+            Cmd::Batch {
+                cmds: vec![
+                    ether_data::model::put_cmd(&record),
+                    ether_data::model::insert_cmd(&change),
+                ],
+                effects: vec![],
+            },
+        )
+        .await?;
+    feeds.forget_public();
+    Ok(Json(record))
+}
+
+/// Closes one project grant without changing grants for other projects.
+#[utoipa::path(delete, path = "/public-hosts/{id}/projects/{project}", tag = "feeds", params(("id" = String, Path), ("project" = String, Path)),
+    responses((status = 204), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
+async fn close_project_public_host(
+    State(feeds): S,
+    p: Me,
+    Path((id, project_id)): Path<(String, String)>,
+) -> Result<StatusCode, Fail> {
+    owner(&p)?;
+    if feeds.public_hosts_locked() {
+        return Err(forbidden("the public host list is set by the deployment"));
+    }
+    let _one = feeds.public_writes.lock().await;
+    let mut record = feeds
+        .core
+        .spaces
+        .get::<PublicHost>(DEPLOYMENT, &id)
+        .await?
+        .ok_or_else(|| not_found("public host"))?;
+    if record.active || !record.projects.contains(&project_id) {
+        return Err(not_found("open project host"));
+    }
+    record.projects.retain(|project| project != &project_id);
+    let team = feeds
+        .core
+        .deployment()
+        .await?
+        .map(|d| d.team_space)
+        .unwrap_or_default();
+    let project_name = feeds
+        .core
+        .spaces
+        .get::<Project>(&team, &project_id)
+        .await?
+        .map(|project| project.name);
+    let who = p.into_person();
+    let change = PublicHostChange {
+        id: new_id("phc"),
+        host: record.host.clone(),
+        action: PublicHostAction::Closed,
+        project: Some(project_id),
+        project_name,
+        changed_by: who.id,
+        changed_by_name: who.name,
+        created: now_ms(),
+    };
+    feeds
+        .core
+        .spaces
+        .write(
+            DEPLOYMENT,
+            Cmd::Batch {
+                cmds: vec![
+                    ether_data::model::put_cmd(&record),
+                    ether_data::model::insert_cmd(&change),
+                ],
+                effects: vec![],
+            },
+        )
+        .await?;
+    feeds.forget_public();
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Closes an owner-added host. Configured package hosts cannot be changed here.
 #[utoipa::path(delete, path = "/public-hosts/{id}", tag = "feeds", params(("id" = String, Path)),
     responses((status = 204), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
@@ -474,6 +682,7 @@ async fn close_public_host(
     if feeds.public_hosts_locked() {
         return Err(forbidden("the public host list is set by the deployment"));
     }
+    let _one = feeds.public_writes.lock().await;
     let mut record = feeds
         .core
         .spaces
@@ -485,15 +694,18 @@ async fn close_public_host(
             "this host is set by the deployment and cannot be changed here",
         ));
     }
-    if !record.active {
+    if !record.active && record.projects.is_empty() {
         return Err(not_found("open public host"));
     }
     let who = p.into_person();
     record.active = false;
+    record.projects.clear();
     let change = PublicHostChange {
         id: new_id("phc"),
         host: record.host.clone(),
         action: PublicHostAction::Closed,
+        project: None,
+        project_name: None,
         changed_by: who.id,
         changed_by_name: who.name,
         created: now_ms(),
@@ -529,6 +741,7 @@ async fn set_public_preset(
     if feeds.public_hosts_locked() {
         return Err(forbidden("package presets are set by the deployment"));
     }
+    let _one = feeds.public_writes.lock().await;
     let preset = preset.trim().to_ascii_lowercase();
     if !ether_egress::settings::feeds::PRESETS
         .iter()
@@ -543,6 +756,7 @@ async fn set_public_preset(
         .get::<PublicPreset>(DEPLOYMENT, &id)
         .await?
         && old.enabled == body.enabled
+        && old.projects.is_empty()
     {
         return Ok(Json(old));
     }
@@ -551,6 +765,7 @@ async fn set_public_preset(
         id,
         preset: preset.clone(),
         enabled: body.enabled,
+        projects: Vec::new(),
         changed_by: who.id.clone(),
         changed_by_name: who.name.clone(),
         updated: now_ms(),
@@ -559,9 +774,128 @@ async fn set_public_preset(
         id: new_id("ppc"),
         preset,
         enabled: body.enabled,
+        project: None,
+        project_name: None,
         changed_by: who.id,
         changed_by_name: who.name,
         created: record.updated,
+    };
+    feeds
+        .core
+        .spaces
+        .write(
+            DEPLOYMENT,
+            Cmd::Batch {
+                cmds: vec![
+                    ether_data::model::put_cmd(&record),
+                    ether_data::model::insert_cmd(&change),
+                ],
+                effects: vec![],
+            },
+        )
+        .await?;
+    feeds.forget_public();
+    Ok(Json(record))
+}
+
+/// Changes a package preset for one project. Scoped records keep `enabled` false for older nodes.
+#[utoipa::path(post, path = "/public-presets/{preset}/projects/{project}", tag = "feeds", params(("preset" = String, Path), ("project" = String, Path)), request_body = SetProjectPublicPreset,
+    responses((status = 200, body = PublicPreset), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
+async fn set_project_public_preset(
+    State(feeds): S,
+    p: Me,
+    Path((raw_preset, project_id)): Path<(String, String)>,
+    Json(body): Json<SetProjectPublicPreset>,
+) -> R<PublicPreset> {
+    owner(&p)?;
+    if feeds.public_hosts_locked() {
+        return Err(forbidden("package presets are set by the deployment"));
+    }
+    let _one = feeds.public_writes.lock().await;
+    let preset = raw_preset.trim().to_ascii_lowercase();
+    if !ether_egress::settings::feeds::PRESETS
+        .iter()
+        .any(|known| known.name == preset)
+    {
+        return Err(bad("this package preset is not known"));
+    }
+    let project = if body.enabled {
+        Some(checked_public_project(&feeds.core, &project_id).await?)
+    } else {
+        None
+    };
+    let id = public_preset_id(&preset);
+    let old = feeds
+        .core
+        .spaces
+        .get::<PublicPreset>(DEPLOYMENT, &id)
+        .await?;
+    feeds.forget_public();
+    // The state, not the record: a preset that is on by default has no record,
+    // and a record for one project would close it for all the others.
+    if feeds
+        .public_preset_states()
+        .await?
+        .iter()
+        .any(|state| state.preset == preset && state.enabled)
+    {
+        return Err(bad(
+            "this preset is open for all projects; change it for all projects",
+        ));
+    }
+    let mut projects = old
+        .as_ref()
+        .map(|old| old.projects.clone())
+        .unwrap_or_default();
+    let project_id = project
+        .as_ref()
+        .map_or(project_id, |project| project.id.clone());
+    let already = projects.contains(&project_id);
+    if body.enabled && !already {
+        projects.push(project_id.clone());
+    } else if !body.enabled && already {
+        projects.retain(|id| id != &project_id);
+    } else {
+        return old
+            .map(Json)
+            .ok_or_else(|| not_found("project preset grant"));
+    }
+    let project_name = if let Some(project) = project {
+        Some(project.name)
+    } else {
+        let team = feeds
+            .core
+            .deployment()
+            .await?
+            .map(|deployment| deployment.team_space)
+            .unwrap_or_default();
+        feeds
+            .core
+            .spaces
+            .get::<Project>(&team, &project_id)
+            .await?
+            .map(|project| project.name)
+    };
+    let who = p.into_person();
+    let now = now_ms();
+    let record = PublicPreset {
+        id,
+        preset: preset.clone(),
+        enabled: false,
+        projects,
+        changed_by: who.id.clone(),
+        changed_by_name: who.name.clone(),
+        updated: now,
+    };
+    let change = PublicPresetChange {
+        id: new_id("ppc"),
+        preset,
+        enabled: body.enabled,
+        project: Some(project_id),
+        project_name,
+        changed_by: who.id,
+        changed_by_name: who.name,
+        created: now,
     };
     feeds
         .core
@@ -596,10 +930,19 @@ async fn add_private_feed(State(feeds): S, p: Me, Json(b): Json<NewPrivateFeed>)
     owner(&p)?;
     let text = |t: &Option<String>| t.clone().unwrap_or_default();
     let host = checked_host(&b.host).map_err(bad)?;
-    if matches!(
-        feeds.public_host(&host).await?,
-        ether_egress::PublicHostDecision::Open(_)
-    ) {
+    // Also a host that is open for some projects only.
+    let open_for_projects = !feeds.public_hosts_locked()
+        && feeds
+            .public_hosts()
+            .await?
+            .iter()
+            .any(|row| row.host.eq_ignore_ascii_case(&host) && !row.projects.is_empty());
+    if open_for_projects
+        || matches!(
+            feeds.public_host(&host, None).await?,
+            ether_egress::PublicHostDecision::Open(_)
+        )
+    {
         return Err(bad(
             "close this host in Settings, Network access before adding a private feed",
         ));

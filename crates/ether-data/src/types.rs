@@ -550,7 +550,11 @@ pub struct PublicHost {
     pub id: String,
     /// A single full DNS name; no wildcard, scheme, port or path.
     pub host: String,
+    /// Older nodes treat this as the all-projects switch. Project grants keep it false.
     pub active: bool,
+    /// Projects allowed when `active` is false. Empty means closed.
+    #[serde(default)]
+    pub projects: Vec<String>,
     /// The person who first allowed the host.
     pub added_by: String,
     pub added_by_name: String,
@@ -571,6 +575,12 @@ pub struct PublicHostChange {
     pub id: String,
     pub host: String,
     pub action: PublicHostAction,
+    /// `None` means all projects; otherwise the selected project ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The selected project name at the time of the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
     pub changed_by: String,
     pub changed_by_name: String,
     pub created: u64,
@@ -582,7 +592,11 @@ obj!(PublicHostChange, "publichostchange", sort: created);
 pub struct PublicPreset {
     pub id: String,
     pub preset: String,
+    /// Older nodes treat this as the all-projects switch. Project grants keep it false.
     pub enabled: bool,
+    /// Projects allowed when `enabled` is false. Empty means closed.
+    #[serde(default)]
+    pub projects: Vec<String>,
     pub changed_by: String,
     pub changed_by_name: String,
     pub updated: u64,
@@ -595,6 +609,12 @@ pub struct PublicPresetChange {
     pub id: String,
     pub preset: String,
     pub enabled: bool,
+    /// `None` means all projects; otherwise the selected project ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The selected project name at the time of the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
     pub changed_by: String,
     pub changed_by_name: String,
     pub created: u64,
@@ -2579,6 +2599,44 @@ pub fn watermark_id(project: &str, host: GitHost, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_public_choices_keep_project_grants_closed() {
+        #[derive(Deserialize)]
+        struct OldHost {
+            active: bool,
+        }
+        #[derive(Deserialize)]
+        struct OldPreset {
+            enabled: bool,
+        }
+
+        let old_host: PublicHost = serde_json::from_value(json!({
+            "id":"ph_old", "host":"packages.example.test", "active":true,
+            "added_by":"owner", "added_by_name":"Owner", "created":1
+        }))
+        .unwrap();
+        assert!(old_host.active);
+        assert!(old_host.projects.is_empty());
+
+        let scoped_host: PublicHost = serde_json::from_value(json!({
+            "id":"ph_new", "host":"packages.example.test", "active":false, "projects":["p_1"],
+            "added_by":"owner", "added_by_name":"Owner", "created":1
+        }))
+        .unwrap();
+        let old_host: OldHost =
+            serde_json::from_value(serde_json::to_value(scoped_host).unwrap()).unwrap();
+        assert!(!old_host.active);
+
+        let scoped_preset: PublicPreset = serde_json::from_value(json!({
+            "id":"pp_new", "preset":"npm", "enabled":false, "projects":["p_1"],
+            "changed_by":"owner", "changed_by_name":"Owner", "updated":1
+        }))
+        .unwrap();
+        let old_preset: OldPreset =
+            serde_json::from_value(serde_json::to_value(scoped_preset).unwrap()).unwrap();
+        assert!(!old_preset.enabled);
+    }
 
     fn pr_json(url: &str) -> Value {
         json!({

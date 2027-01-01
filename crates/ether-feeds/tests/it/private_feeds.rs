@@ -388,7 +388,10 @@ async fn only_an_owner_can_add_public_hosts_and_each_add_is_audit_data() {
     );
     assert_eq!(w.feeds.hosts(None).await.unwrap(), ["packages.example.com"]);
     assert!(matches!(
-        w.feeds.public_host("PACKAGES.EXAMPLE.COM.").await.unwrap(),
+        w.feeds
+            .public_host("PACKAGES.EXAMPLE.COM.", None)
+            .await
+            .unwrap(),
         PublicHostDecision::Open(_)
     ));
     let other_node = PrivateFeeds::with_public_hosts(
@@ -423,7 +426,10 @@ async fn only_an_owner_can_add_public_hosts_and_each_add_is_audit_data() {
     assert_eq!(list["changes"].as_array().unwrap().len(), 2);
     assert_eq!(list["changes"][0]["action"], "closed");
     assert!(matches!(
-        w.feeds.public_host("packages.example.com").await.unwrap(),
+        w.feeds
+            .public_host("packages.example.com", None)
+            .await
+            .unwrap(),
         PublicHostDecision::Closed
     ));
     assert!(w.feeds.hosts(None).await.unwrap().is_empty());
@@ -529,7 +535,10 @@ async fn a_private_feed_takes_priority_over_an_enabled_preset() {
     )
     .await;
     assert!(matches!(
-        w.feeds.public_host("registry.npmjs.org").await.unwrap(),
+        w.feeds
+            .public_host("registry.npmjs.org", None)
+            .await
+            .unwrap(),
         PublicHostDecision::Preset(_)
     ));
     assert!(matches!(
@@ -564,7 +573,7 @@ async fn refused_host_statuses_hide_hosts_no_owner_can_allow() {
         "registry.npmjs.org",
     ]
     .map(str::to_string);
-    let statuses = refused_public_host_statuses(&w.feeds, &hosts)
+    let statuses = refused_public_host_statuses(&w.feeds, &hosts, None)
         .await
         .unwrap();
     assert_eq!(statuses.len(), hosts.len());
@@ -641,7 +650,10 @@ async fn owners_change_preset_choices_live_and_locked_nodes_ignore_them() {
     w.ok("POST", "/public-presets/npm", json!({"enabled":false}))
         .await;
     assert!(matches!(
-        w.feeds.public_host("registry.npmjs.org").await.unwrap(),
+        w.feeds
+            .public_host("registry.npmjs.org", None)
+            .await
+            .unwrap(),
         PublicHostDecision::Closed
     ));
     assert!(w.feeds.hosts(None).await.unwrap().is_empty());
@@ -657,7 +669,10 @@ async fn owners_change_preset_choices_live_and_locked_nodes_ignore_them() {
         },
     );
     assert!(matches!(
-        locked.public_host("registry.npmjs.org").await.unwrap(),
+        locked
+            .public_host("registry.npmjs.org", None)
+            .await
+            .unwrap(),
         PublicHostDecision::Configured
     ));
     assert!(
@@ -671,7 +686,10 @@ async fn owners_change_preset_choices_live_and_locked_nodes_ignore_them() {
     w.ok("POST", "/public-presets/npm", json!({"enabled":true}))
         .await;
     assert!(matches!(
-        w.feeds.public_host("registry.npmjs.org").await.unwrap(),
+        w.feeds
+            .public_host("registry.npmjs.org", None)
+            .await
+            .unwrap(),
         PublicHostDecision::Preset(_)
     ));
     assert!(
@@ -691,6 +709,274 @@ async fn owners_change_preset_choices_live_and_locked_nodes_ignore_them() {
     assert_eq!(npm["enabled"], true);
     assert_eq!(npm["source"], "page");
     assert_eq!(after["preset_changes"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_public_hosts_are_scoped_validated_and_audited() {
+    let w = World::new("public-hosts-project").await;
+    let (status, _) = w
+        .send(
+            &w.ben,
+            "POST",
+            "/public-hosts/project",
+            json!({"host":"packages.example.com","project":"web"}),
+        )
+        .await;
+    assert_eq!(status, 403, "a non-owner cannot grant a project host");
+    let grant = w
+        .ok(
+            "POST",
+            "/public-hosts/project",
+            json!({"host":"packages.example.com","project":"web"}),
+        )
+        .await;
+    assert_eq!(
+        grant["active"], false,
+        "old nodes must keep the project grant closed"
+    );
+    assert_eq!(grant["projects"], json!(["web"]));
+
+    let (web, api, chat) = (
+        w.run(Some("web")).await,
+        w.run(Some("api")).await,
+        w.run(None).await,
+    );
+    assert!(matches!(
+        w.feeds
+            .public_host("packages.example.com", Some(&web))
+            .await
+            .unwrap(),
+        PublicHostDecision::Open(_)
+    ));
+    assert!(matches!(
+        w.feeds
+            .public_host("packages.example.com", Some(&api))
+            .await
+            .unwrap(),
+        PublicHostDecision::Closed
+    ));
+    assert!(matches!(
+        w.feeds
+            .public_host("packages.example.com", Some(&chat))
+            .await
+            .unwrap(),
+        PublicHostDecision::Closed
+    ));
+    assert!(w.feeds.hosts(None).await.unwrap().is_empty());
+    assert_eq!(
+        w.feeds.hosts(Some("web")).await.unwrap(),
+        ["packages.example.com"]
+    );
+    assert!(w.feeds.hosts(Some("api")).await.unwrap().is_empty());
+
+    let list = w.ok("GET", "/public-hosts", Value::Null).await;
+    assert_eq!(list["entries"][0]["projects"], json!(["web"]));
+    assert!(
+        list["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|project| project["name"] == "web")
+    );
+    assert_eq!(list["changes"][0]["project"], "web");
+    assert_eq!(list["changes"][0]["project_name"], "web");
+
+    let mut archived_web: Project = w.core.spaces.get("default", "web").await.unwrap().unwrap();
+    archived_web.archived = Some(10);
+    w.core.spaces.put("default", &archived_web).await.unwrap();
+    assert!(matches!(
+        w.feeds
+            .public_host("packages.example.com", Some(&web))
+            .await
+            .unwrap(),
+        PublicHostDecision::Closed
+    ));
+    let list = w.ok("GET", "/public-hosts", Value::Null).await;
+    assert!(
+        !list["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|project| project["id"] == "web")
+    );
+    archived_web.archived = None;
+    w.core.spaces.put("default", &archived_web).await.unwrap();
+
+    let mut archived: Project = w.core.spaces.get("default", "api").await.unwrap().unwrap();
+    archived.archived = Some(10);
+    w.core.spaces.put("default", &archived).await.unwrap();
+    let (status, _) = w
+        .send(
+            &w.ana,
+            "POST",
+            "/public-hosts/project",
+            json!({"host":"other.example.com","project":"api"}),
+        )
+        .await;
+    assert_eq!(status, 400, "archived projects cannot get a new grant");
+    let (status, _) = w
+        .send(
+            &w.ana,
+            "POST",
+            "/public-hosts/project",
+            json!({"host":"other.example.com","project":"missing"}),
+        )
+        .await;
+    assert_eq!(status, 400, "missing projects cannot get a new grant");
+
+    let id = grant["id"].as_str().unwrap();
+    let (status, _) = w
+        .send(
+            &w.ana,
+            "DELETE",
+            &format!("/public-hosts/{id}/projects/web"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 204);
+    let closed = w
+        .core
+        .spaces
+        .get::<ether_data::types::PublicHost>(DEPLOYMENT, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(closed.projects.is_empty() && !closed.active);
+    assert_eq!(
+        w.feeds
+            .public_host("packages.example.com", Some(&web))
+            .await
+            .unwrap(),
+        PublicHostDecision::Closed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_project_of_a_public_host_opens_and_closes_alone() {
+    let w = World::new("public-hosts-two-projects").await;
+    let host = "packages.example.com";
+    let open = |project: &str| json!({"host":host,"project":project});
+    let grant = w.ok("POST", "/public-hosts/project", open("web")).await;
+    let both = w.ok("POST", "/public-hosts/project", open("api")).await;
+    assert_eq!(both["projects"], json!(["web", "api"]));
+
+    // A private feed has a credential, so its host is never a public one too.
+    let feed = json!({
+        "name":"Packages", "host":host, "path":null, "auth":"none", "user":null,
+        "credential":null, "ca":null, "everywhere":true, "projects":[]
+    });
+    let (status, _) = w.send(&w.ana, "POST", "/private-feeds", feed).await;
+    assert_eq!(status, 400, "the host is open for two projects");
+
+    // The lock of a deployment closes this way too.
+    let locked = PrivateFeeds::with_public_hosts(
+        w.core.clone(),
+        gate(&w.core),
+        w.up.resolve(),
+        PublicFeedsConfig {
+            locked: true,
+            packages: "none".into(),
+            feeds: Vec::new(),
+        },
+    );
+    let web = w.run(Some("web")).await;
+    assert!(matches!(
+        locked.public_host(host, Some(&web)).await.unwrap(),
+        PublicHostDecision::Configured
+    ));
+    assert!(locked.hosts(Some("web")).await.unwrap().is_empty());
+
+    let id = grant["id"].as_str().unwrap();
+    let path = format!("/public-hosts/{id}/projects/web");
+    let (status, _) = w.send(&w.ana, "DELETE", &path, Value::Null).await;
+    assert_eq!(status, 204);
+    assert!(w.feeds.hosts(Some("web")).await.unwrap().is_empty());
+    assert_eq!(w.feeds.hosts(Some("api")).await.unwrap(), [host]);
+
+    let all = w.ok("POST", "/public-hosts", json!({"host":host})).await;
+    assert_eq!(all["active"], true);
+    assert_eq!(all["projects"], json!([]));
+    assert_eq!(w.feeds.hosts(None).await.unwrap(), [host]);
+    let same = w.ok("POST", "/public-hosts/project", open("web")).await;
+    assert_eq!(same["active"], true, "it stays open for all projects");
+}
+
+/// A preset that is on by default has no record. A record for one project would
+/// close it for all the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_choice_does_not_close_a_preset_that_is_on_by_default() {
+    let w = World::with_package_setting("public-preset-default-on", false, "npm").await;
+    let path = "/public-presets/npm/projects/web";
+    let (status, _) = w.send(&w.ana, "POST", path, json!({"enabled":true})).await;
+    assert_eq!(status, 400);
+    let api = w.run(Some("api")).await;
+    assert!(matches!(
+        w.feeds
+            .public_host("registry.npmjs.org", Some(&api))
+            .await
+            .unwrap(),
+        PublicHostDecision::Preset(_)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_presets_are_not_the_global_switch() {
+    let w = World::with_package_setting("public-preset-project", false, "none").await;
+    let preset = w
+        .ok(
+            "POST",
+            "/public-presets/npm/projects/web",
+            json!({"enabled":true}),
+        )
+        .await;
+    assert_eq!(preset["enabled"], false);
+    assert_eq!(preset["projects"], json!(["web"]));
+    let (web, api) = (w.run(Some("web")).await, w.run(Some("api")).await);
+    assert!(matches!(
+        w.feeds
+            .public_host("registry.npmjs.org", Some(&web))
+            .await
+            .unwrap(),
+        PublicHostDecision::Preset(_)
+    ));
+    assert!(matches!(
+        w.feeds
+            .public_host("registry.npmjs.org", Some(&api))
+            .await
+            .unwrap(),
+        PublicHostDecision::Closed
+    ));
+    assert!(
+        !w.feeds
+            .hosts(None)
+            .await
+            .unwrap()
+            .contains(&"registry.npmjs.org".to_string())
+    );
+
+    let mut archived: Project = w.core.spaces.get("default", "web").await.unwrap().unwrap();
+    archived.archived = Some(10);
+    w.core.spaces.put("default", &archived).await.unwrap();
+    let closed = w
+        .ok(
+            "POST",
+            "/public-presets/npm/projects/web",
+            json!({"enabled":false}),
+        )
+        .await;
+    assert_eq!(closed["projects"], json!([]));
+
+    w.ok("POST", "/public-presets/npm", json!({"enabled":true}))
+        .await;
+    let list = w.ok("GET", "/public-hosts", Value::Null).await;
+    let npm = list["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["preset"] == "npm")
+        .unwrap();
+    assert_eq!(npm["enabled"], true);
+    assert_eq!(npm["projects"], json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -729,7 +1015,10 @@ async fn deployment_settings_lock_the_managed_public_host_list() {
         ["feeds.example.com", "registry.example.com"]
     );
     assert!(matches!(
-        w.feeds.public_host("packages.example.com").await.unwrap(),
+        w.feeds
+            .public_host("packages.example.com", None)
+            .await
+            .unwrap(),
         PublicHostDecision::Configured
     ));
 }
@@ -925,6 +1214,17 @@ fn the_leader_changes_a_feed_and_each_node_checks_it() {
         let runs = rule(FORWARD, &method, path).unwrap().runs;
         assert!(
             matches!(runs, Runs::Leader { cap: Some(c) } if c == CAP_PUBLIC_HOSTS),
+            "{method} {path}"
+        );
+    }
+    for (method, path) in [
+        (Method::POST, "/public-hosts/project"),
+        (Method::DELETE, "/public-hosts/ph_1/projects/p_1"),
+        (Method::POST, "/public-presets/npm/projects/p_1"),
+    ] {
+        let runs = rule(FORWARD, &method, path).unwrap().runs;
+        assert!(
+            matches!(runs, Runs::Leader { cap: Some(c) } if c == ether_feeds::CAP_PUBLIC_HOSTS_PROJECTS),
             "{method} {path}"
         );
     }

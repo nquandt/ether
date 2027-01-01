@@ -567,7 +567,7 @@ impl NodeEgress {
             );
         }
         let reader = ether_run_tokens::run_of(&token).map(|(space, run)| Reader { space, run });
-        let decision = match self.packages.public_host(&call.host).await {
+        let decision = match self.packages.public_host(&call.host, reader.as_ref()).await {
             Ok(decision) => decision,
             Err(e) => {
                 return crate::refuse(
@@ -659,14 +659,16 @@ impl NodeEgress {
                 // settings still allow the sandbox to read that host.
                 let packages = self.packages.clone();
                 let cfg = self.cfg.clone();
+                let reader_for_redirect = reader.clone();
                 let public = move |host: &str| -> std::pin::Pin<
                     Box<dyn std::future::Future<Output = bool> + Send + 'static>,
                 > {
                     let packages = packages.clone();
                     let cfg = cfg.clone();
+                    let reader = reader_for_redirect.clone();
                     let host = host.to_string();
                     Box::pin(async move {
-                        match packages.public_host(&host).await {
+                        match packages.public_host(&host, reader.as_ref()).await {
                             Ok(
                                 crate::PublicHostDecision::Preset(_)
                                 | crate::PublicHostDecision::Open(_),

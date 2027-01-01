@@ -36,7 +36,7 @@ import { HelperFailed, HelperFoot, HelperList, HelperQuestion, ParentLink } from
 import { panelContent, PlanBar, ThreadPanel } from './ThreadPanel';
 import { pushedText } from '../lib/branch';
 import { failureText } from '../lib/failure';
-import { refusalPresentation, refusedHostRows } from '../lib/refusedHosts';
+import { defaultRefusedHostScope, projectForRefusedHost, refusalPresentation, refusedHostRows, type RefusedHostScope } from '../lib/refusedHosts';
 import { hostName } from '../lib/host';
 import { isStarting } from '../lib/start';
 import { useTyping } from '../lib/typing';
@@ -59,6 +59,7 @@ function RefusedPublicHosts({ v }: { v: ThreadView }) {
   const rows = v.refused_public_hosts ?? [];
   const { shown, remaining } = refusedHostRows(rows);
   const [confirm, setConfirm] = useState<string | null>(null);
+  const [scope, setScope] = useState<Record<string, RefusedHostScope>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const query = useQueryClient();
@@ -67,8 +68,13 @@ function RefusedPublicHosts({ v }: { v: ThreadView }) {
     setBusy(true);
     setError(null);
     try {
-      if (row.preset) {
+      const project = projectForRefusedHost(row.project_id, scope[row.host] ?? defaultRefusedHostScope(row.project_id));
+      if (row.preset && project) {
+        await call(api.POST('/public-presets/{preset}/projects/{project}', { params: { path: { preset: row.preset, project } }, body: { enabled: true } }));
+      } else if (row.preset) {
         await call(api.POST('/public-presets/{preset}', { params: { path: { preset: row.preset } }, body: { enabled: true } }));
+      } else if (project) {
+        await call(api.POST('/public-hosts/project', { body: { host: row.host, project } }));
       } else {
         await call(api.POST('/public-hosts', { body: { host: row.host } }));
       }
@@ -90,7 +96,22 @@ function RefusedPublicHosts({ v }: { v: ThreadView }) {
           {state === 'open' ? <span>Open. The next message in this thread can reach it.</span> : state === 'locked' ? null : state === 'allow' ? (
             confirm === row.host ? (
               <div className="refused-host-confirm">
-                <span>{row.preset ? `Sandboxes of all projects can read from ${row.host} and the other hosts of ${row.preset}. Allow?` : `Sandboxes of all projects can read from ${row.host}. Allow?`}</span>
+                {row.project_id && row.project_name && (
+                  <label className="refused-host-scope">
+                    Open for
+                    <select className="inp" value={scope[row.host] ?? defaultRefusedHostScope(row.project_id)} onChange={(e) => setScope((old) => ({ ...old, [row.host]: e.target.value as RefusedHostScope }))}>
+                      <option value="project">This project: {row.project_name}</option>
+                      <option value="all">All projects</option>
+                    </select>
+                  </label>
+                )}
+                <span>{row.project_id && row.project_name && projectForRefusedHost(row.project_id, scope[row.host] ?? defaultRefusedHostScope(row.project_id))
+                  ? row.preset
+                    ? `Sandboxes of ${row.project_name} can read from ${row.host} and the other hosts of ${row.preset}. Allow?`
+                    : `Sandboxes of ${row.project_name} can read from ${row.host}. Allow?`
+                  : row.preset
+                    ? `Sandboxes of all projects can read from ${row.host} and the other hosts of ${row.preset}. Allow?`
+                    : `Sandboxes of all projects can read from ${row.host}. Allow?`}</span>
                 <button className="f-btn pri" disabled={busy} onClick={() => void allow(row)}>{busy ? 'Allowing…' : 'Allow'}</button>
                 <button className="f-btn" disabled={busy} onClick={() => setConfirm(null)}>Cancel</button>
               </div>

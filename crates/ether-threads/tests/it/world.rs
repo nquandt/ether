@@ -26,6 +26,7 @@ impl RefusedHostStatusProvider for RefusedHosts {
     fn status<'a>(
         &'a self,
         hosts: &'a [String],
+        _project: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RefusedHostStatus>, ether_http::Fail>> + Send + 'a>>
     {
         Box::pin(async move {

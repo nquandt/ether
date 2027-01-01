@@ -64,6 +64,7 @@ pub trait RefusedHostStatusProvider: Send + Sync {
     fn status<'a>(
         &'a self,
         hosts: &'a [String],
+        project: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RefusedHostStatus>, Fail>> + Send + 'a>>;
 }
 

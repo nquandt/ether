@@ -79,6 +79,10 @@ pub struct RefusedPublicHost {
     pub locked: bool,
     pub can_allow: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
 }
 

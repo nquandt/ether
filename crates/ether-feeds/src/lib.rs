@@ -40,9 +40,21 @@ use ether_http::{Rule, Runs};
 pub const CAP_PRIVATE_FEEDS: &str = "private-feeds/1";
 /// The capability of a node that knows public-host owner settings.
 pub const CAP_PUBLIC_HOSTS: &str = "public-hosts/1";
+/// Project-scoped public host choices are safe only on a leader that knows them.
+pub const CAP_PUBLIC_HOSTS_PROJECTS: &str = "public-hosts/2";
 
 /// Where the requests run.
 pub const FORWARD: &[Rule] = &[
+    Rule {
+        paths: &[
+            "/public-hosts/project",
+            "/public-hosts/*/projects/*",
+            "/public-presets/*/projects/*",
+        ],
+        runs: Runs::Leader {
+            cap: Some(CAP_PUBLIC_HOSTS_PROJECTS),
+        },
+    },
     Rule {
         paths: &["/public-hosts", "/public-hosts/*", "/public-presets/*"],
         runs: Runs::Leader {

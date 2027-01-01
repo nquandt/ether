@@ -74,6 +74,14 @@ struct PublicChoices {
     presets: Vec<PublicPreset>,
 }
 
+impl PublicChoices {
+    /// Whether a host or a preset is open for some projects only.
+    fn for_projects(&self) -> bool {
+        self.hosts.iter().any(|row| !row.projects.is_empty())
+            || self.presets.iter().any(|row| !row.projects.is_empty())
+    }
+}
+
 /// The preset choice and attribution shown on Network access.
 #[derive(Clone, Debug)]
 pub struct PublicPresetState {
@@ -81,6 +89,7 @@ pub struct PublicPresetState {
     pub hosts: Vec<String>,
     pub default_enabled: bool,
     pub enabled: bool,
+    pub projects: Vec<String>,
     pub source: &'static str,
     pub changed_by_name: Option<String>,
     pub updated: Option<u64>,
@@ -100,6 +109,9 @@ pub struct PrivateFeeds {
     gate: Arc<Gate>,
     known: Mutex<Option<(Instant, Arc<Vec<Open>>)>>,
     public_known: Mutex<Option<(Instant, Arc<PublicChoices>)>>,
+    /// One change of the public hosts at a time. Each route reads a record and
+    /// writes it again, and two at once could bring back a closed project.
+    pub(crate) public_writes: tokio::sync::Mutex<()>,
     /// The projects of the runs that read now.
     projects: Mutex<HashMap<Reader, (Instant, Option<String>)>>,
     clients: Mutex<HashMap<Option<String>, Clients>>,
@@ -163,6 +175,7 @@ impl PrivateFeeds {
             gate,
             known: Default::default(),
             public_known: Default::default(),
+            public_writes: Default::default(),
             projects: Default::default(),
             clients: Default::default(),
             resolve,
@@ -238,6 +251,28 @@ impl PrivateFeeds {
         Ok(project)
     }
 
+    /// The project, if public hosts can be open for it: it exists and is not
+    /// archived.
+    async fn active_project(&self, project: Option<String>) -> Res<Option<String>> {
+        let Some(project) = project else {
+            return Ok(None);
+        };
+        let team = self
+            .core
+            .deployment()
+            .await?
+            .map(|d| d.team_space)
+            .unwrap_or_default();
+        let project = self
+            .core
+            .spaces
+            .get::<ether_data::types::Project>(&team, &project)
+            .await?;
+        Ok(project
+            .filter(|project| project.archived.is_none())
+            .map(|project| project.id))
+    }
+
     /// Whether deployment configuration explicitly locks the network page.
     pub fn public_hosts_locked(&self) -> bool {
         self.public_config.locked
@@ -311,6 +346,11 @@ impl PrivateFeeds {
                         .collect(),
                     default_enabled,
                     enabled,
+                    projects: if self.public_config.locked || enabled {
+                        Vec::new()
+                    } else {
+                        choice.map(|row| row.projects.clone()).unwrap_or_default()
+                    },
                     source: if self.public_config.locked {
                         "deployment"
                     } else if choice.is_some() {
@@ -367,12 +407,14 @@ impl PrivateFeeds {
     }
 
     /// Package feeds that the deployment and current preset choices allow.
-    pub async fn effective_public_feeds(&self) -> Res<Vec<FeedHost>> {
+    pub async fn effective_public_feeds(&self, project: Option<&str>) -> Res<Vec<FeedHost>> {
         let choices = self.public_choices().await?;
         let states = self.preset_states(&choices.presets);
         let enabled = states
             .iter()
-            .filter(|state| state.enabled)
+            .filter(|state| {
+                state.enabled || project.is_some_and(|id| state.projects.iter().any(|p| p == id))
+            })
             .map(|state| state.preset.as_str())
             .collect::<Vec<_>>();
         let mut out = self.configured_public_feeds();
@@ -385,7 +427,9 @@ impl PrivateFeeds {
             }
         }
         if !self.public_config.locked {
-            for host in choices.hosts.iter().filter(|host| host.active) {
+            for host in choices.hosts.iter().filter(|host| {
+                host.active || project.is_some_and(|id| host.projects.iter().any(|p| p == id))
+            }) {
                 if !out
                     .iter()
                     .any(|feed| feed.host.eq_ignore_ascii_case(&host.host))
@@ -403,8 +447,14 @@ impl PrivateFeeds {
 
     /// The current public package host names, for Settings and new sandboxes.
     pub async fn public_host_names(&self) -> Res<Vec<String>> {
+        self.public_host_names_for(None).await
+    }
+
+    /// The public hosts available to one project, or to projectless runs.
+    pub async fn public_host_names_for(&self, project: Option<&str>) -> Res<Vec<String>> {
+        let project = self.active_project(project.map(str::to_string)).await?;
         Ok(self
-            .effective_public_feeds()
+            .effective_public_feeds(project.as_deref())
             .await?
             .into_iter()
             .map(|feed| feed.host)
@@ -412,11 +462,21 @@ impl PrivateFeeds {
     }
 
     /// The live public-host choice that the gateway applies to `host`.
-    pub async fn public_host(&self, host: &str) -> Res<PublicHostDecision> {
+    pub async fn public_host(
+        &self,
+        host: &str,
+        reader: Option<&Reader>,
+    ) -> Res<PublicHostDecision> {
         if self.public_config.locked || self.configured_public_host(host) {
             return Ok(PublicHostDecision::Configured);
         }
         let choices = self.public_choices().await?;
+        // Most deployments have no choice for one project: no lookup then.
+        let project = if choices.for_projects() {
+            self.active_project(self.project_of(reader).await?).await?
+        } else {
+            None
+        };
         let states = self.preset_states(&choices.presets);
         let matching: Vec<&str> = feeds::PRESETS
             .iter()
@@ -431,7 +491,13 @@ impl PrivateFeeds {
         if !matching.is_empty() {
             let feed = states
                 .iter()
-                .filter(|state| state.enabled && matching.contains(&state.preset.as_str()))
+                .filter(|state| {
+                    matching.contains(&state.preset.as_str())
+                        && (state.enabled
+                            || project
+                                .as_ref()
+                                .is_some_and(|id| state.projects.contains(id)))
+                })
                 .find_map(|state| {
                     feeds::parse(&state.preset)
                         .ok()?
@@ -447,11 +513,16 @@ impl PrivateFeeds {
                 .iter()
                 .find(|row| row.host.eq_ignore_ascii_case(normalized))
             {
-                Some(row) if row.active => PublicHostDecision::Open(FeedHost {
-                    host: row.host.clone(),
-                    path: None,
-                    upstream: None,
-                }),
+                Some(row)
+                    if row.active
+                        || project.as_ref().is_some_and(|id| row.projects.contains(id)) =>
+                {
+                    PublicHostDecision::Open(FeedHost {
+                        host: row.host.clone(),
+                        path: None,
+                        upstream: None,
+                    })
+                }
                 Some(_) => PublicHostDecision::Closed,
                 None => PublicHostDecision::Configured,
             },
@@ -468,7 +539,8 @@ impl PrivateFeeds {
                 out.push(o.feed.host.clone());
             }
         }
-        for feed in self.effective_public_feeds().await? {
+        let active = self.active_project(project.map(str::to_string)).await?;
+        for feed in self.effective_public_feeds(active.as_deref()).await? {
             if !out.iter().any(|host| host.eq_ignore_ascii_case(&feed.host)) {
                 out.push(feed.host);
             }

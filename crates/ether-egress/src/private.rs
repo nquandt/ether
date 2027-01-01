@@ -59,7 +59,11 @@ pub trait PrivatePackages: Send + Sync {
 
     /// Whether deployment-space public host choices override this node's
     /// configured rules for `host`.
-    async fn public_host(&self, _host: &str) -> Result<PublicHostDecision, String> {
+    async fn public_host(
+        &self,
+        _host: &str,
+        _reader: Option<&Reader>,
+    ) -> Result<PublicHostDecision, String> {
         Ok(PublicHostDecision::Configured)
     }
 

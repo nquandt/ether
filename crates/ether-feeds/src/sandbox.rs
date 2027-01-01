@@ -60,9 +60,13 @@ impl PrivatePackages for SandboxFeeds {
         })
     }
 
-    async fn public_host(&self, host: &str) -> Result<PublicHostDecision, String> {
+    async fn public_host(
+        &self,
+        host: &str,
+        reader: Option<&Reader>,
+    ) -> Result<PublicHostDecision, String> {
         self.connected
-            .public_host(host)
+            .public_host(host, reader)
             .await
             .map_err(|e| e.to_string())
     }

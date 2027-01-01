@@ -155,6 +155,7 @@ impl Node {
             ether_import::CAP_IMPORT.to_string(),
             ether_feeds::CAP_PRIVATE_FEEDS.to_string(),
             ether_feeds::CAP_PUBLIC_HOSTS.to_string(),
+            ether_feeds::CAP_PUBLIC_HOSTS_PROJECTS.to_string(),
             ether_projects::CAP_DIRECTORY.to_string(),
             ether_automation::CAP_WORK_SOURCE.to_string(),
         ];

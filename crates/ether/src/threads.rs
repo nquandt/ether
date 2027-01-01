@@ -20,9 +20,10 @@ impl RefusedHostStatusProvider for RefusedHosts {
     fn status<'a>(
         &'a self,
         hosts: &'a [String],
+        project: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RefusedHostStatus>, Fail>> + Send + 'a>> {
         Box::pin(async move {
-            ether_feeds::refused_public_host_statuses(&self.0, hosts)
+            ether_feeds::refused_public_host_statuses(&self.0, hosts, project)
                 .await
                 .map(|statuses| {
                     statuses

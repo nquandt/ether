@@ -1492,6 +1492,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/public-hosts/project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Adds a public host for one project. The legacy `active` field stays false. */
+        post: operations["add_project_public_host"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/public-hosts/{id}": {
         parameters: {
             query?: never;
@@ -1509,6 +1526,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/public-hosts/{id}/projects/{project}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Closes one project grant without changing grants for other projects. */
+        delete: operations["close_project_public_host"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/public-presets/{preset}": {
         parameters: {
             query?: never;
@@ -1520,6 +1554,23 @@ export interface paths {
         put?: never;
         /** Changes whether one package preset is available to sandbox runs. */
         post: operations["set_public_preset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/public-presets/{preset}/projects/{project}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Changes a package preset for one project. Scoped records keep `enabled` false for older nodes. */
+        post: operations["set_project_public_preset"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4198,6 +4249,12 @@ export interface components {
              */
             repos?: components["schemas"]["NewRepo"][];
         };
+        /** @description One host to allow for a selected project. */
+        NewProjectPublicHost: {
+            /** @description A single full DNS name, without a scheme, port or path. */
+            host: string;
+            project: string;
+        };
         /** @description One host to add to the public list. */
         NewPublicHost: {
             /** @description A single full DNS name, without a scheme, port or path. */
@@ -4918,6 +4975,7 @@ export interface components {
         };
         /** @description The current owner-managed state for one public sandbox host. */
         PublicHost: {
+            /** @description Older nodes treat this as the all-projects switch. Project grants keep it false. */
             active: boolean;
             /** @description The person who first allowed the host. */
             added_by: string;
@@ -4927,6 +4985,8 @@ export interface components {
             /** @description A single full DNS name; no wildcard, scheme, port or path. */
             host: string;
             id: string;
+            /** @description Projects allowed when `active` is false. Empty means closed. */
+            projects?: string[];
         };
         /**
          * @description One append-only audit record for an owner changing a public host.
@@ -4941,6 +5001,10 @@ export interface components {
             created: number;
             host: string;
             id: string;
+            /** @description `None` means all projects; otherwise the selected project ID. */
+            project?: string | null;
+            /** @description The selected project name at the time of the change. */
+            project_name?: string | null;
         };
         /** @description The owner-managed public hosts and whether deployment settings lock them. */
         PublicHostSettings: {
@@ -4959,14 +5023,19 @@ export interface components {
             preset_changes: components["schemas"]["PublicPresetChange"][];
             /** @description Each known preset, its hosts, and the source of its current choice. */
             presets: components["schemas"]["PublicPresetSetting"][];
+            /** @description Existing project names for project-scoped host choices. */
+            projects: components["schemas"]["PublicProjectChoice"][];
         };
         /** @description The owner's current choice for one package preset. */
         PublicPreset: {
             changed_by: string;
             changed_by_name: string;
+            /** @description Older nodes treat this as the all-projects switch. Project grants keep it false. */
             enabled: boolean;
             id: string;
             preset: string;
+            /** @description Projects allowed when `enabled` is false. Empty means closed. */
+            projects?: string[];
             /** Format: int64 */
             updated: number;
         };
@@ -4979,6 +5048,10 @@ export interface components {
             enabled: boolean;
             id: string;
             preset: string;
+            /** @description `None` means all projects; otherwise the selected project ID. */
+            project?: string | null;
+            /** @description The selected project name at the time of the change. */
+            project_name?: string | null;
         };
         /** @description A preset as its current value appears on Network access. */
         PublicPresetSetting: {
@@ -4987,10 +5060,17 @@ export interface components {
             enabled: boolean;
             hosts: string[];
             preset: string;
+            /** @description Project IDs allowed when the preset is not open to all projects. */
+            projects: string[];
             /** @description `default`, `page`, or `deployment`. */
             source: string;
             /** Format: int64 */
             updated?: number | null;
+        };
+        /** @description A project name returned only to an owner of the deployment. */
+        PublicProjectChoice: {
+            id: string;
+            name: string;
         };
         /** @description What this device gets a notification for, besides what needs the person. */
         PushChange: {
@@ -5037,6 +5117,8 @@ export interface components {
             locked: boolean;
             open: boolean;
             preset?: string | null;
+            project_id?: string | null;
+            project_name?: string | null;
         };
         /**
          * @description What a removal does, for the dialog before it. Only counts: the names of
@@ -5326,6 +5408,10 @@ export interface components {
          * @enum {string}
          */
         ServiceKind: "web" | "gateway" | "web_and_gateway";
+        /** @description Opens or closes a preset for one selected project. */
+        SetProjectPublicPreset: {
+            enabled: boolean;
+        };
         /** @description Changes one preset in Settings. */
         SetPublicPreset: {
             enabled: boolean;
@@ -9107,12 +9193,87 @@ export interface operations {
             };
         };
     };
+    add_project_public_host: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewProjectPublicHost"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicHost"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     close_public_host: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    close_project_public_host: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                project: string;
             };
             cookie?: never;
         };
@@ -9154,6 +9315,48 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SetPublicPreset"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicPreset"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    set_project_public_preset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                preset: string;
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetProjectPublicPreset"];
             };
         };
         responses: {
