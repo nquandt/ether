@@ -21,6 +21,7 @@
 // through undecrypted.
 
 import { spawnSync } from "node:child_process";
+import { createHash, X509Certificate } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -43,6 +44,11 @@ export const BUNDLE_VARS = [
 ];
 
 const LOOPBACK = "127.0.0.1,localhost,.localhost,.ether.test,::1";
+const JAVA_NON_PROXY_HOSTS = "127.0.0.1|localhost|*.localhost|*.ether.test|::1";
+const JKS_MAGIC = 0xfeedfeed;
+// The store holds public certificates only; this password is for JKS integrity.
+const JKS_PASSWORD = "changeit";
+const JKS_WHITENING = "Mighty Aphrodite";
 
 /**
  * The environment for the sandbox's tools, from the runner's own: the
@@ -77,9 +83,35 @@ export function egressEnv(
   const roots = system ? readFileSync(system, "utf8") : "";
   const bundle = join(state, "egress-bundle.pem");
   writeFileSync(bundle, `${roots}${roots.endsWith("\n") || !roots ? "" : "\n"}${ca}`);
+  const trustStore = join(state, "egress-truststore.jks");
+  writeFileSync(trustStore, jksTrustStore(`${roots}${roots.endsWith("\n") || !roots ? "" : "\n"}${ca}`));
   for (const k of BUNDLE_VARS) out[k] = bundle;
   out.NODE_EXTRA_CA_CERTS = caFile;
   out.NODE_USE_SYSTEM_CA = "1";
+  const javaOptions: string[] = [];
+  if (proxy) {
+    const parsed = new URL(proxy);
+    if (!parsed.hostname || !["http:", "https:"].includes(parsed.protocol)) {
+      throw new Error("ETHER_EGRESS_PROXY must be an HTTP proxy URL");
+    }
+    let host = parsed.hostname;
+    if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+    const port = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+    javaOptions.push(
+      `-Dhttp.proxyHost=${host}`,
+      `-Dhttp.proxyPort=${port}`,
+      `-Dhttps.proxyHost=${host}`,
+      `-Dhttps.proxyPort=${port}`,
+      `-Dhttp.nonProxyHosts=${JAVA_NON_PROXY_HOSTS}`,
+      "-Daether.connector.http.useSystemProperties=true",
+    );
+  }
+  javaOptions.push(
+    javaProperty("javax.net.ssl.trustStore", trustStore),
+    "-Djavax.net.ssl.trustStoreType=JKS",
+    `-Djavax.net.ssl.trustStorePassword=${JKS_PASSWORD}`,
+  );
+  out.JAVA_TOOL_OPTIONS = [env.JAVA_TOOL_OPTIONS?.trim(), ...javaOptions].filter(Boolean).join(" ");
   if (process.platform === "win32") {
     // Git for Windows may use Schannel, which reads only the Windows store.
     out.GIT_CONFIG_COUNT = "1";
@@ -87,6 +119,68 @@ export function egressEnv(
     out.GIT_CONFIG_VALUE_0 = "openssl";
   }
   return out;
+}
+
+/** Write JKS v2 trusted-certificate entries and its SHA-1 integrity digest. */
+function jksTrustStore(pem: string): Buffer {
+  const certificates = pem.match(/-----BEGIN CERTIFICATE-----[^]*?-----END CERTIFICATE-----/g) ?? [];
+  if (!certificates.length) throw new Error("the egress CA bundle has no PEM certificates");
+
+  const entries: Buffer[] = [];
+  const seen = new Set<string>();
+  for (const certificate of certificates) {
+    let der: Buffer;
+    try {
+      der = Buffer.from(new X509Certificate(certificate).raw);
+    } catch {
+      throw new Error("the egress CA bundle contains an invalid PEM certificate");
+    }
+    const fingerprint = createHash("sha256").update(der).digest("hex");
+    if (seen.has(fingerprint)) continue;
+    seen.add(fingerprint);
+    entries.push(jksEntry(`ether-root-${entries.length}`, der));
+  }
+
+  const header = Buffer.alloc(12);
+  header.writeUInt32BE(JKS_MAGIC, 0);
+  header.writeUInt32BE(2, 4);
+  header.writeUInt32BE(entries.length, 8);
+  const body = Buffer.concat([header, ...entries]);
+  const passwordBytes = Buffer.from([...JKS_PASSWORD].flatMap((character) => [0, character.charCodeAt(0)]));
+  const digest = createHash("sha1")
+    .update(passwordBytes)
+    .update(JKS_WHITENING, "ascii")
+    .update(body)
+    .digest();
+  return Buffer.concat([body, digest]);
+}
+
+function jksEntry(alias: string, certificate: Buffer): Buffer {
+  const tag = Buffer.alloc(4);
+  tag.writeUInt32BE(2, 0); // trusted certificate entry
+  const timestamp = Buffer.alloc(8);
+  timestamp.writeBigInt64BE(BigInt(Date.now()), 0);
+  const certLength = Buffer.alloc(4);
+  certLength.writeUInt32BE(certificate.length, 0);
+  return Buffer.concat([
+    tag,
+    javaUtf(alias),
+    timestamp,
+    javaUtf("X.509"),
+    certLength,
+    certificate,
+  ]);
+}
+
+function javaUtf(value: string): Buffer {
+  const encoded = Buffer.from(value, "ascii");
+  const length = Buffer.alloc(2);
+  length.writeUInt16BE(encoded.length, 0);
+  return Buffer.concat([length, encoded]);
+}
+
+function javaProperty(key: string, value: string): string {
+  return `-D${key}="${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
 /**

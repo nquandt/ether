@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Builds and runs a small project with one public package in Rust, Go, .NET
-# and Node, each with the tools that the runner's setup step installs from the
-# project's own version file. Runs in a container of the sandbox image; with
-# ETHER_EGRESS_PROXY and ETHER_EGRESS_CA it goes through Ether's egress
-# gateway (see the sandbox image workflow), and it also reads public GitHub.
-# Exits with 1 if one fails.
+# Builds and runs a small project with one public package in Rust, Go, .NET,
+# Node, Maven and Gradle, using the tools that the runner's setup step installs
+# from each project's own version file. Runs in a container of the sandbox
+# image; with ETHER_EGRESS_PROXY and ETHER_EGRESS_CA it goes through Ether's
+# egress gateway (see the sandbox image workflow), and it also reads public
+# GitHub. Exits with 1 if one fails.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -21,7 +21,7 @@ project() {
   case "$out" in *"$2"*) ;; *) echo "$1: no \"$2\" in the output"; exit 1 ;; esac
 }
 
-mkdir -p "$root"/{rust/src,go,dotnet,node,java,agent,plain,blocked,public/src,python}
+mkdir -p "$root"/{rust/src,go,dotnet,node,java,maven/src/main/java/example,gradle/src/main/java/example,agent,plain,blocked,public/src,python}
 
 cat > "$root/rust/rust-toolchain.toml" <<'X'
 [toolchain]
@@ -72,9 +72,51 @@ project dotnet 'hello from dotnet [1]' 'export DOTNET_CLI_TELEMETRY_OPTOUT=1; do
 # The install of Node must not change the Node of the runner and of Pi.
 project node 'hello from node v20.18.1 true' 'npm install --no-fund && node main.js'
 
-# The JDK only: Maven and Gradle do not read the proxy and CA variables.
+# Java tool clients use JAVA_TOOL_OPTIONS from runner/src/egress.ts. The
+# local Maven and Gradle caches are new for this proof, so both resolve their
+# dependency through the real gateway.
 echo 'java openjdk-21.0.2' > "$root/java/.tool-versions"
 project java 'openjdk 21.0.2' 'java --version'
+
+cat > "$root/maven/.tool-versions" <<'X'
+java openjdk-21.0.2
+maven 3.9.9
+X
+cat > "$root/maven/pom.xml" <<'X'
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>example</groupId><artifactId>egress-proof</artifactId><version>1.0</version>
+  <properties><maven.compiler.release>21</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+  <dependencies><dependency><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>3.17.0</version></dependency></dependencies>
+</project>
+X
+cat > "$root/maven/src/main/java/example/Main.java" <<'X'
+package example;
+import org.apache.commons.lang3.StringUtils;
+public class Main { public static void main(String[] args) { System.out.println("maven " + StringUtils.reverse("hello")); } }
+X
+project maven 'maven olleh' 'mvn -B -q -Dmaven.repo.local="$PWD/../maven-cache" package && java -cp target/classes:"$PWD/../maven-cache/org/apache/commons/commons-lang3/3.17.0/commons-lang3-3.17.0.jar" example.Main'
+
+cat > "$root/gradle/.tool-versions" <<'X'
+java openjdk-21.0.2
+gradle 8.12.1
+X
+cat > "$root/gradle/settings.gradle" <<'X'
+rootProject.name = 'egress-proof'
+X
+cat > "$root/gradle/build.gradle" <<'X'
+plugins { id 'application' }
+repositories { mavenCentral() }
+dependencies { implementation 'org.apache.commons:commons-lang3:3.17.0' }
+application { mainClass = 'example.Main' }
+X
+cat > "$root/gradle/src/main/java/example/Main.java" <<'X'
+package example;
+import org.apache.commons.lang3.StringUtils;
+public class Main { public static void main(String[] args) { System.out.println("gradle " + StringUtils.reverse("hello")); } }
+X
+project gradle 'gradle olleh' 'GRADLE_USER_HOME="$PWD/../gradle-cache" gradle --no-daemon --no-build-cache --console=plain -q run'
 
 # What the agent installs itself, with nothing declared: each program must be
 # on PATH for the next command, and the repository must not change.
