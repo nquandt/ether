@@ -87,6 +87,11 @@ pub fn title(name: &str, args: &Value, done: bool) -> Option<String> {
         "ether_work_read" => ("Reading work item", "Read work item", of("item")),
         "ether_work_create" => ("Adding a work item", "Added a work item", of("title")),
         "ether_work_comment" => ("Commenting on", "Commented on", of("item")),
+        "ether_pr_describe" => (
+            "Setting the PR title and description for",
+            "Set the PR title and description for",
+            of("repository"),
+        ),
         "ether_thread_list" => (
             "Looking at the threads",
             "Looked at the threads",

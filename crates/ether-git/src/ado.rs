@@ -634,6 +634,28 @@ impl Ado {
         Ok(self.to_pull(repo, &v))
     }
 
+    /// Changes only the PR fields that Ether still owns.
+    pub async fn update_pull(
+        &self,
+        repo: &str,
+        number: u64,
+        title: Option<&str>,
+        body: Option<&str>,
+    ) -> Res<Pull> {
+        let mut patch = serde_json::Map::new();
+        if let Some(title) = title {
+            patch.insert("title".into(), json!(title));
+        }
+        if let Some(body) = body {
+            patch.insert("description".into(), json!(body));
+        }
+        let url = self.api(repo, &format!("pullrequests/{number}?{V}"));
+        let v = self
+            .call(reqwest::Method::PATCH, &url, Some(Value::Object(patch)))
+            .await?;
+        Ok(self.to_pull(repo, &v))
+    }
+
     pub async fn open_pull(
         &self,
         repo: &str,

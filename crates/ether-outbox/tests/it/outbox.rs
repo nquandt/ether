@@ -17,7 +17,7 @@ use axum::extract::{Json, Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use ether_data::effects::{self, AddComment, CommentOn, OpenPr};
+use ether_data::effects::{self, AddComment, CommentOn, OpenPr, UpdatePr};
 use ether_data::model::{Cmd, Model, NewEffect, Query as Q};
 use ether_data::types::{ActsAs, EventKind, GitHost, SourceRef};
 use ether_git::ado::Ado;
@@ -167,6 +167,8 @@ struct Gh {
     pulls: Vec<(u64, String, String)>,
     /// The repository of each of these.
     repos: Vec<String>,
+    titles: HashMap<u64, String>,
+    states: HashMap<u64, String>,
     /// Comments by issue or PR number: (id, body).
     comments: HashMap<u64, Vec<(u64, String)>>,
     /// Comments of a stranger, on every issue and PR.
@@ -175,15 +177,17 @@ struct Gh {
     user_down: bool,
     /// PR creations that fail (a 502) before one works.
     fail_creates: usize,
+    fail_updates_after_write: usize,
+    updates: usize,
     creates: usize,
     posts: usize,
 }
 
 type GhS = Arc<Mutex<Gh>>;
 
-fn gh_pull(repo: &str, p: &(u64, String, String)) -> Value {
+fn gh_pull(repo: &str, p: &(u64, String, String), title: &str, state: &str) -> Value {
     json!({"number": p.0, "html_url": format!("https://github.example/{repo}/pull/{}", p.0),
-        "title": "Notes", "state": "open", "merged_at": null, "body": p.2,
+        "title": title, "state": state, "merged_at": null, "body": p.2,
         "head": {"sha": "abc", "ref": p.1}, "base": {"repo": {"private": true}}})
 }
 
@@ -213,7 +217,14 @@ fn fake_github(state: GhS) -> Router {
             .zip(&g.repos)
             .rev()
             .filter(|(p, of)| p.1 == head && **of == repo)
-            .map(|(p, of)| gh_pull(of, p))
+            .map(|(p, of)| {
+                gh_pull(
+                    of,
+                    p,
+                    g.titles.get(&p.0).map(String::as_str).unwrap_or("Notes"),
+                    g.states.get(&p.0).map(String::as_str).unwrap_or("open"),
+                )
+            })
             .collect();
         Json(json!(list))
     }
@@ -240,7 +251,75 @@ fn fake_github(state: GhS) -> Router {
         g.pulls.push(p.clone());
         let repo = format!("{o}/{r}");
         g.repos.push(repo.clone());
-        (StatusCode::CREATED, Json(gh_pull(&repo, &p))).into_response()
+        let title = b["title"].as_str().unwrap_or("Notes").to_string();
+        g.titles.insert(p.0, title.clone());
+        g.states.insert(p.0, "open".into());
+        (
+            StatusCode::CREATED,
+            Json(gh_pull(&repo, &p, &title, "open")),
+        )
+            .into_response()
+    }
+    async fn get_pull(
+        State(s): State<GhS>,
+        UrlPath((o, r, n)): UrlPath<(String, String, u64)>,
+    ) -> Response {
+        let g = s.lock().unwrap();
+        let repo = format!("{o}/{r}");
+        match g
+            .pulls
+            .iter()
+            .find(|p| p.0 == n)
+            .filter(|_| g.repos.iter().any(|x| x == &repo))
+        {
+            Some(p) => Json(gh_pull(
+                &repo,
+                p,
+                g.titles.get(&n).map(String::as_str).unwrap_or("Notes"),
+                g.states.get(&n).map(String::as_str).unwrap_or("open"),
+            ))
+            .into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+    async fn update_pull(
+        State(s): State<GhS>,
+        UrlPath((o, r, n)): UrlPath<(String, String, u64)>,
+        Json(b): Json<Value>,
+    ) -> Response {
+        let mut g = s.lock().unwrap();
+        let repo = format!("{o}/{r}");
+        let Some(i) = g
+            .pulls
+            .iter()
+            .position(|p| p.0 == n)
+            .filter(|_| g.repos.iter().any(|x| x == &repo))
+        else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Some(title) = b["title"].as_str() {
+            g.titles.insert(n, title.into());
+        }
+        if let Some(body) = b["body"].as_str() {
+            g.pulls[i].2 = body.into();
+        }
+        g.updates += 1;
+        if g.fail_updates_after_write > 0 {
+            g.fail_updates_after_write -= 1;
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"message": "response lost"})),
+            )
+                .into_response();
+        }
+        let p = g.pulls[i].clone();
+        Json(gh_pull(
+            &repo,
+            &p,
+            g.titles.get(&n).map(String::as_str).unwrap_or("Notes"),
+            g.states.get(&n).map(String::as_str).unwrap_or("open"),
+        ))
+        .into_response()
     }
     async fn comments(
         State(s): State<GhS>,
@@ -279,6 +358,7 @@ fn fake_github(state: GhS) -> Router {
     Router::new()
         .route("/user", get(user))
         .route("/repos/{o}/{r}/pulls", get(list).post(create))
+        .route("/repos/{o}/{r}/pulls/{n}", get(get_pull).patch(update_pull))
         .route(
             "/repos/{o}/{r}/issues/{n}/comments",
             get(comments).post(comment),
@@ -292,10 +372,14 @@ fn fake_github(state: GhS) -> Router {
 struct AdoFake {
     /// (number, source branch, description)
     pulls: Vec<(u64, String, String)>,
+    titles: HashMap<u64, String>,
+    states: HashMap<u64, String>,
     /// PR threads as posted, with the content as the API keeps it.
     threads: Vec<Value>,
     /// Work item comments: (work item, id, text).
     wi_comments: Vec<(u64, u64, String)>,
+    fail_updates_after_write: usize,
+    updates: usize,
     creates: usize,
     posts: usize,
 }
@@ -320,8 +404,8 @@ fn strip_html_comments(s: &str) -> String {
     out
 }
 
-fn ado_pull(p: &(u64, String, String)) -> Value {
-    json!({"pullRequestId": p.0, "title": "Notes", "status": "active", "description": p.2,
+fn ado_pull(p: &(u64, String, String), title: &str, state: &str) -> Value {
+    json!({"pullRequestId": p.0, "title": title, "status": state, "description": p.2,
         "sourceRefName": format!("refs/heads/{}", p.1), "targetRefName": "refs/heads/main",
         "lastMergeSourceCommit": {"commitId": "abc"}})
 }
@@ -336,10 +420,20 @@ fn fake_ado(state: AdoS) -> Router {
             .iter()
             .rev()
             .filter(|p| format!("refs/heads/{}", p.1) == src)
-            .map(ado_pull)
+            .map(|p| {
+                ado_pull(
+                    p,
+                    a.titles.get(&p.0).map(String::as_str).unwrap_or("Notes"),
+                    a.states.get(&p.0).map(String::as_str).unwrap_or("active"),
+                )
+            })
             .collect();
         // The PR of a fork, from a branch with the same name.
-        let mut fork = ado_pull(&(99, src[11..].to_string(), "Not Ether's".into()));
+        let mut fork = ado_pull(
+            &(99, src[11..].to_string(), "Not Ether's".into()),
+            "Notes",
+            "active",
+        );
         fork["forkSource"] = json!({"name": src});
         let list: Vec<Value> = std::iter::once(fork).chain(list).collect();
         Json(json!({"count": list.len(), "value": list}))
@@ -358,7 +452,57 @@ fn fake_ado(state: AdoS) -> Router {
             b["description"].as_str().unwrap().to_string(),
         );
         a.pulls.push(p.clone());
-        Json(ado_pull(&p))
+        let title = b["title"].as_str().unwrap_or("Notes").to_string();
+        a.titles.insert(p.0, title.clone());
+        a.states.insert(p.0, "active".into());
+        Json(ado_pull(&p, &title, "active"))
+    }
+    async fn get_pull(
+        State(s): State<AdoS>,
+        UrlPath((_, _, n)): UrlPath<(String, String, u64)>,
+    ) -> Response {
+        let a = s.lock().unwrap();
+        match a.pulls.iter().find(|p| p.0 == n) {
+            Some(p) => Json(ado_pull(
+                p,
+                a.titles.get(&n).map(String::as_str).unwrap_or("Notes"),
+                a.states.get(&n).map(String::as_str).unwrap_or("active"),
+            ))
+            .into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+    async fn update_pull(
+        State(s): State<AdoS>,
+        UrlPath((_, _, n)): UrlPath<(String, String, u64)>,
+        Json(b): Json<Value>,
+    ) -> Response {
+        let mut a = s.lock().unwrap();
+        let Some(i) = a.pulls.iter().position(|p| p.0 == n) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Some(title) = b["title"].as_str() {
+            a.titles.insert(n, title.into());
+        }
+        if let Some(body) = b["description"].as_str() {
+            a.pulls[i].2 = body.into();
+        }
+        a.updates += 1;
+        if a.fail_updates_after_write > 0 {
+            a.fail_updates_after_write -= 1;
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"message": "response lost"})),
+            )
+                .into_response();
+        }
+        let p = a.pulls[i].clone();
+        Json(ado_pull(
+            &p,
+            a.titles.get(&n).map(String::as_str).unwrap_or("Notes"),
+            a.states.get(&n).map(String::as_str).unwrap_or("active"),
+        ))
+        .into_response()
     }
     async fn threads(State(s): State<AdoS>) -> Json<Value> {
         let a = s.lock().unwrap();
@@ -417,6 +561,7 @@ fn fake_ado(state: AdoS) -> Router {
     Router::new()
         .route("/org/_apis/connectionData", get(connection))
         .route(PRS, get(list).post(create))
+        .route(&format!("{PRS}/{{n}}"), get(get_pull).patch(update_pull))
         .route(
             &format!("{PRS}/{{n}}/threads"),
             get(threads).post(add_thread),
@@ -453,6 +598,178 @@ fn seed(l: &Leader) {
         sort: 1,
         data: json!({"id": "th_1", "title": "Notes"}),
     });
+}
+
+struct SeedPrDescription<'a> {
+    host: GitHost,
+    repo: &'a str,
+    branch: &'a str,
+    number: u64,
+    old_body: &'a str,
+    title: &'a str,
+    text: &'a str,
+    marker_key: &'a str,
+}
+
+fn seed_pr_description(l: &Leader, p: SeedPrDescription<'_>) {
+    let SeedPrDescription {
+        host,
+        repo,
+        branch,
+        number,
+        old_body,
+        title,
+        text,
+        marker_key,
+    } = p;
+    let pr = json!({
+        "host": serde_json::to_value(host).unwrap(), "repo": repo, "number": number,
+        "url": format!("https://example.test/{repo}/pull/{number}"), "title": "Notes",
+        "branch": branch, "state": "open", "checks": "pending", "failed_checks": [],
+        "review_comments": 0, "outside_comments": 0, "review": "none", "auto_fix": true,
+        "head": null, "outside_push": false, "branch_deleted": false, "private": true,
+        "ci_fixed": null, "check_counts": null, "merged_at": null
+    });
+    let mut prs = l.get("thread", "th_1")["prs"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    prs.push(pr);
+    l.write(Cmd::Patch {
+        kind: "thread".into(),
+        id: "th_1".into(),
+        patch: json!({
+            "space": SPACE, "project": "prj_1", "repos": [], "created_by": "per_ana",
+            "worker": "Agent", "state": "done", "run": null, "work_item": null,
+            "prs": prs, "created": T, "updated": T, "quick": false,
+            "expires": null, "context": null, "agent": null, "imported": null,
+            "local": null, "helper": null
+        }),
+    });
+    l.write(Cmd::Put {
+        kind: "prdescription".into(),
+        id: ether_data::effects::pr_description_id("th_1", host, repo),
+        parent: Some("th_1".into()),
+        sort: T as i64,
+        data: json!({
+            "id": ether_data::effects::pr_description_id("th_1", host, repo),
+            "thread": "th_1", "host": host, "repo": repo, "title": title, "text": text,
+            "updated": T, "written_title": "Notes", "written_text": old_body,
+            "footer": "Opened by Agent in Ether (run `run_1`).", "marker_key": marker_key
+        }),
+    });
+}
+
+fn update_effect(
+    host: GitHost,
+    repo: &str,
+    branch: &str,
+    number: u64,
+    title: &str,
+    text: &str,
+) -> NewEffect {
+    effects::update_pr(
+        &ether_data::effects::UpdatePr {
+            host,
+            acts_as: acts(),
+            repo: repo.into(),
+            branch: branch.into(),
+            number,
+            thread: "th_1".into(),
+            run: "run_1".into(),
+            title: title.into(),
+            text: text.into(),
+            chosen: T,
+        },
+        SPACE,
+        T,
+    )
+}
+
+/// One choice is one effect, also when a later run sends it again. The same
+/// words chosen again (A, then B, then A) are a new choice.
+#[test]
+fn each_choice_of_a_pr_text_is_one_effect() {
+    let first = update_effect(
+        GitHost::Github,
+        "team/app",
+        "ether/notes-abc123",
+        1,
+        "A title",
+        "A description",
+    );
+    let mut next: UpdatePr = serde_json::from_value(first.payload.clone()).unwrap();
+    next.run = "run_2".into();
+    assert_eq!(first.key, effects::update_pr(&next, SPACE, T).key);
+    next.chosen = T + 1;
+    let later = effects::update_pr(&next, SPACE, T);
+    assert_ne!(first.key, later.key);
+    assert_ne!(first.target, later.target);
+}
+
+/// A PR that Ether opened with no text of an agent (also one from before the
+/// tool): the text is Ether's, so the agent's text takes its place. The host
+/// may change the line ends. A line that a person added makes it theirs.
+#[tokio::test(start_paused = true)]
+async fn the_first_text_of_an_agent_replaces_only_the_text_that_ether_made() {
+    let made = outbox::with_marker(
+        "Notes\n\n---\nOpened by Agent in Ether (run `run_1`).",
+        "marker-id",
+    );
+    let crlf = made.replace('\n', "\r\n");
+    let person = made.replace("---", "See the plan.\n\n---");
+    for (body, ours) in [(&made, true), (&crlf, true), (&person, false)] {
+        let tmp = TempDir::new().unwrap();
+        let gh: GhS = Arc::default();
+        let fake = Fake::Github(serve(fake_github(gh.clone())).await);
+        let l = Leader::open(&MemStore::new(), 1, tmp.path()).await;
+        seed(&l);
+        seed_pr_description(
+            &l,
+            SeedPrDescription {
+                host: GitHost::Github,
+                repo: "team/app",
+                branch: "ether/notes-abc123",
+                number: 1,
+                old_body: body,
+                title: "Chosen title",
+                text: "Chosen text",
+                marker_key: "marker-id",
+            },
+        );
+        // Nothing is remembered of what Ether wrote.
+        l.write(Cmd::Patch {
+            kind: "prdescription".into(),
+            id: effects::pr_description_id("th_1", GitHost::Github, "team/app"),
+            patch: json!({"written_title": null, "written_text": null, "footer": null}),
+        });
+        l.write(Cmd::Patch {
+            kind: "thread".into(),
+            id: "th_1".into(),
+            patch: json!({"title": "Notes"}),
+        });
+        {
+            let mut g = gh.lock().unwrap();
+            g.pulls.push((1, "ether/notes-abc123".into(), body.clone()));
+            g.repos.push("team/app".into());
+        }
+        let fx = update_effect(
+            GitHost::Github,
+            "team/app",
+            "ether/notes-abc123",
+            1,
+            "Chosen title",
+            "Chosen text",
+        );
+        enqueue(&l, vec![fx]).await;
+        assert_eq!(outbox::drain(&l, &fake, T, "node-1").await.unwrap().done, 1);
+        let g = gh.lock().unwrap();
+        assert_eq!(g.titles[&1], "Chosen title");
+        let want = effects::pr_body("Chosen text", "Agent", "run_1", "marker-id");
+        assert_eq!(&g.pulls[0].2, if ours { &want } else { body });
+        let kept = step_titles(&l).iter().any(|t| t.starts_with("Kept the PR"));
+        assert_eq!(kept, !ours, "the thread says what stayed");
+    }
 }
 
 fn open_pr(host: GitHost, repo: &str, source: Option<SourceRef>) -> NewEffect {
@@ -1007,4 +1324,279 @@ async fn the_prs_of_two_repositories_link_to_each_other_once() {
     assert_eq!(l2.get("thread", "th_1")["prs"].as_array().unwrap().len(), 2);
     let t = step_titles(&l2);
     assert_eq!(t, ["Opened PR #1 in team/app", "Opened PR #2 in team/site"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pr_descriptions_are_per_repository_and_retries_preserve_each_host_owned_field() {
+    let tmp = TempDir::new().unwrap();
+    let gh: GhS = Arc::default();
+    let fake = Fake::Github(serve(fake_github(gh.clone())).await);
+    let l = Leader::open(&MemStore::new(), 1, tmp.path()).await;
+    seed(&l);
+    let old1 = ether_data::effects::pr_body("Old app description", "Agent", "run_1", "marker-id");
+    let old2 =
+        ether_data::effects::pr_body("Old site description", "Agent", "run_1", "marker-site");
+    seed_pr_description(
+        &l,
+        SeedPrDescription {
+            host: GitHost::Github,
+            repo: "team/app",
+            branch: "ether/notes-abc123",
+            number: 1,
+            old_body: &old1,
+            title: "Chosen app title",
+            text: "New app description\n\n<!-- ether:marker-id -->",
+            marker_key: "marker-id",
+        },
+    );
+    seed_pr_description(
+        &l,
+        SeedPrDescription {
+            host: GitHost::Github,
+            repo: "team/site",
+            branch: "ether/notes-abc123",
+            number: 2,
+            old_body: &old2,
+            title: "Chosen site title",
+            text: "New site description",
+            marker_key: "marker-site",
+        },
+    );
+    {
+        let mut g = gh.lock().unwrap();
+        g.pulls = vec![
+            (1, "ether/notes-abc123".into(), old1),
+            (2, "ether/notes-abc123".into(), old2),
+        ];
+        g.repos = vec!["team/app".into(), "team/site".into()];
+        g.titles.insert(1, "A human-edited title".into());
+        g.titles.insert(2, "Notes".into());
+        g.fail_updates_after_write = 1;
+    }
+    let fx1 = update_effect(
+        GitHost::Github,
+        "team/app",
+        "ether/notes-abc123",
+        1,
+        "stale app title",
+        "stale app text",
+    );
+    let fx2 = update_effect(
+        GitHost::Github,
+        "team/site",
+        "ether/notes-abc123",
+        2,
+        "stale site title",
+        "stale site text",
+    );
+    enqueue(&l, vec![fx1, fx2]).await;
+
+    let first = outbox::drain(&l, &fake, T, "node-1").await.unwrap();
+    assert_eq!((first.done, first.failed), (1, 1));
+    {
+        let g = gh.lock().unwrap();
+        assert_eq!(g.titles[&1], "A human-edited title");
+        assert_eq!(
+            g.pulls[0].2,
+            ether_data::effects::pr_body(
+                "New app description\n\n<!-- ether:marker-id -->",
+                "Agent",
+                "run_1",
+                "marker-id"
+            )
+        );
+        assert_eq!(g.titles[&2], "Chosen site title");
+        assert_eq!(
+            g.pulls[1].2,
+            ether_data::effects::pr_body("New site description", "Agent", "run_1", "marker-site")
+        );
+    }
+    let pending = l.rows().into_iter().find(|e| e.state == "to_do").unwrap();
+    let retried = outbox::drain(&l, &fake, pending.next_try, "node-1")
+        .await
+        .unwrap();
+    assert_eq!(retried.done, 1);
+    let g = gh.lock().unwrap();
+    assert_eq!(
+        g.updates, 2,
+        "retry sees the successful write and does not PATCH again"
+    );
+    drop(g);
+    let app = l.get(
+        "prdescription",
+        &ether_data::effects::pr_description_id("th_1", GitHost::Github, "team/app"),
+    );
+    assert_eq!(
+        app["written_title"], "Notes",
+        "Ether did not claim the host-edited title"
+    );
+    assert_eq!(
+        app["written_text"],
+        ether_data::effects::pr_body(
+            "New app description\n\n<!-- ether:marker-id -->",
+            "Agent",
+            "run_1",
+            "marker-id"
+        )
+    );
+    let site = l.get(
+        "prdescription",
+        &ether_data::effects::pr_description_id("th_1", GitHost::Github, "team/site"),
+    );
+    assert_eq!(site["written_title"], "Chosen site title");
+}
+
+#[tokio::test(start_paused = true)]
+async fn azure_updates_only_the_title_when_the_host_owns_the_description() {
+    let tmp = TempDir::new().unwrap();
+    let ado: AdoS = Arc::default();
+    let fake = Fake::Ado(serve(fake_ado(ado.clone())).await);
+    let l = Leader::open(&MemStore::new(), 1, tmp.path()).await;
+    seed(&l);
+    let old = ether_data::effects::pr_body("Old text", "Agent", "run_1", "ado-marker");
+    let human = "A description edited on Azure DevOps";
+    seed_pr_description(
+        &l,
+        SeedPrDescription {
+            host: GitHost::AzureDevops,
+            repo: "proj/app",
+            branch: "ether/notes-abc123",
+            number: 1,
+            old_body: &old,
+            title: "Chosen title",
+            text: "New text",
+            marker_key: "ado-marker",
+        },
+    );
+    {
+        let mut a = ado.lock().unwrap();
+        a.pulls.push((1, "ether/notes-abc123".into(), human.into()));
+        a.titles.insert(1, "Notes".into());
+        a.states.insert(1, "active".into());
+    }
+    enqueue(
+        &l,
+        vec![update_effect(
+            GitHost::AzureDevops,
+            "proj/app",
+            "ether/notes-abc123",
+            1,
+            "stale",
+            "stale",
+        )],
+    )
+    .await;
+    let done = outbox::drain(&l, &fake, T, "node-1").await.unwrap();
+    assert_eq!(done.done, 1);
+    let a = ado.lock().unwrap();
+    assert_eq!(a.titles[&1], "Chosen title");
+    assert_eq!(a.pulls[0].2, human);
+    assert_eq!(a.updates, 1);
+    drop(a);
+    let description = l.get(
+        "prdescription",
+        &ether_data::effects::pr_description_id("th_1", GitHost::AzureDevops, "proj/app"),
+    );
+    assert_eq!(description["written_title"], "Chosen title");
+    assert_eq!(
+        description["written_text"], old,
+        "the host-owned description is not claimed"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_leader_revives_an_update_that_an_old_leader_did_not_understand() {
+    let tmp = TempDir::new().unwrap();
+    let gh: GhS = Arc::default();
+    let fake = Fake::Github(serve(fake_github(gh.clone())).await);
+    let l = Leader::open(&MemStore::new(), 1, tmp.path()).await;
+    seed(&l);
+    let old = ether_data::effects::pr_body("Old", "Agent", "run_1", "marker-id");
+    seed_pr_description(
+        &l,
+        SeedPrDescription {
+            host: GitHost::Github,
+            repo: "team/app",
+            branch: "ether/notes-abc123",
+            number: 1,
+            old_body: &old,
+            title: "New title",
+            text: "New text",
+            marker_key: "marker-id",
+        },
+    );
+    {
+        let mut g = gh.lock().unwrap();
+        g.pulls.push((1, "ether/notes-abc123".into(), old));
+        g.repos.push("team/app".into());
+        g.titles.insert(1, "Notes".into());
+    }
+    let fx = update_effect(
+        GitHost::Github,
+        "team/app",
+        "ether/notes-abc123",
+        1,
+        "New title",
+        "New text",
+    );
+    enqueue(&l, vec![fx.clone()]).await;
+    l.write(Cmd::OutboxFailed {
+        key: fx.key.clone(),
+        error: "unknown effect kind update_pr".into(),
+        now: T,
+        next_try: None,
+    });
+    assert_eq!(l.rows()[0].state, "failed");
+    assert_eq!(
+        outbox::drain(&l, &fake, T, "node-new").await.unwrap().done,
+        1
+    );
+    assert_eq!(l.rows()[0].state, "done");
+    assert_eq!(gh.lock().unwrap().titles[&1], "New title");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_closed_pr_is_never_updated() {
+    let tmp = TempDir::new().unwrap();
+    let gh: GhS = Arc::default();
+    let fake = Fake::Github(serve(fake_github(gh.clone())).await);
+    let l = Leader::open(&MemStore::new(), 1, tmp.path()).await;
+    seed(&l);
+    let old = ether_data::effects::pr_body("Old", "Agent", "run_1", "closed-marker");
+    seed_pr_description(
+        &l,
+        SeedPrDescription {
+            host: GitHost::Github,
+            repo: "team/app",
+            branch: "ether/notes-abc123",
+            number: 1,
+            old_body: &old,
+            title: "New title",
+            text: "New text",
+            marker_key: "closed-marker",
+        },
+    );
+    {
+        let mut g = gh.lock().unwrap();
+        g.pulls.push((1, "ether/notes-abc123".into(), old.clone()));
+        g.repos.push("team/app".into());
+        g.titles.insert(1, "Notes".into());
+        g.states.insert(1, "closed".into());
+    }
+    enqueue(
+        &l,
+        vec![update_effect(
+            GitHost::Github,
+            "team/app",
+            "ether/notes-abc123",
+            1,
+            "New title",
+            "New text",
+        )],
+    )
+    .await;
+    assert_eq!(outbox::drain(&l, &fake, T, "node-1").await.unwrap().done, 1);
+    let g = gh.lock().unwrap();
+    assert_eq!(g.updates, 0);
+    assert_eq!(g.pulls[0].2, old);
 }

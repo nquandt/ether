@@ -545,7 +545,8 @@ export async function run(s: Settings): Promise<number> {
           const done: ShippedRepo[] = [];
           for (const { folder, dir, git, points } of repos) {
             const gone = folder && !existsSync(join(dir, ".git"));
-            const r = gone ? { ...none, error: `the folder ${folder} is gone, or it is no repository any more` } : await ship(dir, d.message, git, forward.url, points.start);
+            const message = d.messages?.[folder] ?? d.message;
+            const r = gone ? { ...none, error: `the folder ${folder} is gone, or it is no repository any more` } : await ship(dir, message, git, forward.url, points.start);
             done.push({ folder, ...r });
           }
           // With no turn nobody else says that kept changes were not there to ship.

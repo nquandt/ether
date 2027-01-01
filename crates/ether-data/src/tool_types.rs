@@ -376,6 +376,18 @@ pub struct WriteOut {
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct PrDescribeIn {
+    /// A one-line pull request title: up to 256 characters on GitHub and 255
+    /// on Azure DevOps.
+    pub title: String,
+    /// The pull request description (at most 20,000 characters on GitHub and
+    /// 4,000 on Azure DevOps after Ether's footer and marker).
+    pub description: String,
+    /// The repository in this run. Required when it has more than one.
+    pub repository: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct FileSaveIn {
     /// The path of the file in the sandbox: from the work folder, or a full
     /// path in the work folder or in the folder for temporary files.

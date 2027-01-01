@@ -374,6 +374,10 @@ pub enum Down {
     Park,
     Ship {
         message: String,
+        /// Per-repository commit messages. Older runners ignore this optional
+        /// field and keep using `message`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        messages: Option<std::collections::BTreeMap<String, String>>,
     },
     Cancel,
     Stop,
@@ -1014,6 +1018,10 @@ mod tests {
             Down::Park,
             Down::Ship {
                 message: "m".into(),
+                messages: Some(std::collections::BTreeMap::from([(
+                    "app".into(),
+                    "PR title".into(),
+                )])),
             },
             Down::Cancel,
             Down::Stop,

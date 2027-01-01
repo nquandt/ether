@@ -168,7 +168,7 @@ impl Job {
         }
         let ws = &ws.join(&now.folder);
         let (url, header) = g.ctx.auth(&g.repo.name);
-        let msg = self.commit_message().await?;
+        let msg = self.commit_message_for(g.repo.host, &g.repo.name).await?;
         let status = git(ws, &["status", "--porcelain"]).await?;
         if !status.trim().is_empty() {
             git(
@@ -336,21 +336,46 @@ impl Job {
         self.commit_with(None, patch, None, effects).await
     }
 
-    /// The commit message of the run's changes: the thread's title.
-    pub(super) async fn commit_message(&self) -> Result<String, String> {
+    /// The commit message of the run's changes: the agent's PR title when
+    /// set for this repository, otherwise the thread's title.
+    pub(super) async fn commit_message_for(
+        &self,
+        host: GitHost,
+        repo: &str,
+    ) -> Result<String, String> {
         let thread = self
             .app()
             .spaces
             .get::<Thread>(&self.space, &self.run.thread)
             .await
             .map_err(|e| e.to_string())?;
-        let title = thread
-            .map(|t| t.title)
+        let title = self
+            .app()
+            .spaces
+            .get::<PrDescription>(
+                &self.space,
+                &ether_data::effects::pr_description_id(&self.run.thread, host, repo),
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .map(|d| d.title)
+            .or_else(|| thread.map(|t| t.title))
             .unwrap_or_else(|| "Changes from Ether".into());
         Ok(format!(
             "{title}\n\nRun {} by {} in Ether.",
             self.run.id, self.run.worker
         ))
+    }
+
+    async fn commit_messages(&self) -> Result<std::collections::BTreeMap<String, String>, String> {
+        let mut messages = std::collections::BTreeMap::new();
+        for repo in &self.run.repos {
+            messages.insert(
+                repo.folder.clone(),
+                self.commit_message_for(repo.host, &repo.name).await?,
+            );
+        }
+        Ok(messages)
     }
 
     /// Ship through the runner: it commits and pushes the run branch of each
@@ -394,13 +419,19 @@ impl Job {
             return self.settle(Vec::new(), &stay).await;
         }
         let several = self.run.repos.len() > 1;
-        let msg = self.commit_message().await?;
+        let messages = self.commit_messages().await?;
+        let default_message = messages.values().next().cloned().unwrap_or_else(|| {
+            format!(
+                "Changes from Ether\n\nRun {} by {} in Ether.",
+                self.run.id, self.run.worker
+            )
+        });
         let mut failed: Vec<(String, String)> = Vec::new();
         let mut kept_out = Vec::new();
         let mut done = Vec::new();
         // The kept changes that no push takes now stay kept.
         let mut stay: Vec<String> = self.run.repos.iter().map(RunRepo::key).collect();
-        for s in r.ship(&msg).await? {
+        for s in r.ship(&default_message, &messages).await? {
             let Some(repo) = repo_in(&self.run, &s.folder).cloned() else {
                 continue;
             };
@@ -522,35 +553,94 @@ impl Job {
                 .repos
                 .iter()
                 .find(|r| r.key() == git.repo.key())
-                .and_then(|r| r.open_pr().cloned());
+                .and_then(|r| r.open_pr().cloned())
+                .or_else(|| {
+                    thread
+                        .as_ref()?
+                        .prs
+                        .iter()
+                        .find(|pr| {
+                            pr.host == host
+                                && pr.repo.eq_ignore_ascii_case(&repo)
+                                && pr.branch == branch
+                                && pr.state == "open"
+                        })
+                        .cloned()
+                })
+                .map(|mut pr| {
+                    if let Some(current) = thread.as_ref().and_then(|thread| {
+                        thread.prs.iter().find(|current| {
+                            current.host == pr.host
+                                && current.repo.eq_ignore_ascii_case(&pr.repo)
+                                && current.number == pr.number
+                                && current.branch == pr.branch
+                        })
+                    }) {
+                        pr.title.clone_from(&current.title);
+                    }
+                    pr
+                });
+            let description = self
+                .app()
+                .spaces
+                .get::<PrDescription>(
+                    &self.space,
+                    &ether_data::effects::pr_description_id(&self.run.thread, host, &repo),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let pr_title = description
+                .as_ref()
+                .map(|d| d.title.clone())
+                .unwrap_or_else(|| title.clone());
+            let pr_text = description
+                .as_ref()
+                .map(|d| d.text.clone())
+                .unwrap_or_else(|| title.clone());
             let mut effects = Vec::new();
             match &pr_open {
-                Some(pr) if pushed => {
-                    let c = ether_data::effects::AddComment {
-                        host,
-                        acts_as: self.run.acts_as.clone(),
-                        repo: repo.clone(),
-                        on: ether_data::effects::CommentOn::Pr { number: pr.number },
-                        body: format!(
-                            "{} pushed `{}` to this PR (run `{}`).",
-                            self.run.worker,
-                            head.chars().take(12).collect::<String>(),
-                            self.run.id
-                        ),
-                    };
-                    effects.push(ether_data::effects::comment(
-                        &c,
-                        &space,
-                        format!("pr:{repo}:{branch}"),
-                        &head,
-                        now,
-                    ));
+                Some(pr) => {
+                    if pushed {
+                        let c = ether_data::effects::AddComment {
+                            host,
+                            acts_as: self.run.acts_as.clone(),
+                            repo: repo.clone(),
+                            on: ether_data::effects::CommentOn::Pr { number: pr.number },
+                            body: format!(
+                                "{} pushed `{}` to this PR (run `{}`).",
+                                self.run.worker,
+                                head.chars().take(12).collect::<String>(),
+                                self.run.id
+                            ),
+                        };
+                        effects.push(ether_data::effects::comment(
+                            &c,
+                            &space,
+                            format!("pr:{repo}:{branch}"),
+                            &head,
+                            now,
+                        ));
+                    }
+                    if let Some(description) = &description {
+                        let p = ether_data::effects::UpdatePr {
+                            host,
+                            acts_as: self.run.acts_as.clone(),
+                            repo: repo.clone(),
+                            branch: branch.clone(),
+                            number: pr.number,
+                            thread: self.run.thread.clone(),
+                            run: self.run.id.clone(),
+                            title: description.title.clone(),
+                            text: description.text.clone(),
+                            chosen: description.updated,
+                        };
+                        effects.push(ether_data::effects::update_pr(&p, &space, now));
+                    }
                 }
-                Some(_) => {}
                 None => {
                     let body = format!(
-                        "{title}\n\n---\nOpened by {} in Ether (run `{}`).",
-                        self.run.worker, self.run.id
+                        "{pr_text}\n\n---\n{}",
+                        ether_data::effects::pr_footer(&self.run.worker, &self.run.id)
                     );
                     let p = ether_data::effects::OpenPr {
                         host,
@@ -558,7 +648,7 @@ impl Job {
                         repo: repo.clone(),
                         branch: branch.clone(),
                         base: git.repo.base.clone().unwrap_or_else(|| "main".into()),
-                        title: title.clone(),
+                        title: pr_title,
                         body,
                         run: self.run.id.clone(),
                         thread: self.run.thread.clone(),

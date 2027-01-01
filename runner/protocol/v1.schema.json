@@ -609,7 +609,11 @@
       "type": "object",
       "required": ["type", "message"],
       "additionalProperties": false,
-      "properties": { "type": { "const": "ship" }, "message": { "type": "string" } }
+      "properties": {
+        "type": { "const": "ship" },
+        "message": { "type": "string" },
+        "messages": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
     },
     "cancel": {
       "description": "Abort the running turn.",

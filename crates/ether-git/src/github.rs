@@ -394,6 +394,31 @@ impl Github {
         serde_json::from_value(v).map_err(|e| GhError(e.to_string()))
     }
 
+    /// Changes only the PR fields that Ether still owns.
+    pub async fn update_pull(
+        &self,
+        repo: &str,
+        number: u64,
+        title: Option<&str>,
+        body: Option<&str>,
+    ) -> Res<Pull> {
+        let mut patch = serde_json::Map::new();
+        if let Some(title) = title {
+            patch.insert("title".into(), json!(title));
+        }
+        if let Some(body) = body {
+            patch.insert("body".into(), json!(body));
+        }
+        let v = self
+            .call(
+                reqwest::Method::PATCH,
+                &format!("/repos/{repo}/pulls/{number}"),
+                Some(Value::Object(patch)),
+            )
+            .await?;
+        serde_json::from_value(v).map_err(|e| GhError(e.to_string()))
+    }
+
     /// Opens a PR for the branch, or returns the one that exists.
     pub async fn open_pull(
         &self,
