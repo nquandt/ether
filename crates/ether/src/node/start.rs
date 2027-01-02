@@ -381,6 +381,7 @@ impl Node {
                     gate.clone(),
                     Arc::new(crate::threads::Terminals(local_sessions.clone())),
                     Arc::new(crate::threads::RefusedHosts(private_feeds.clone())),
+                    Arc::new(crate::threads::MovedSandboxes(sandboxes.clone())),
                     wake_runs.clone(),
                     outbox.kick.clone(),
                 ),

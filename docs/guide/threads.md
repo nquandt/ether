@@ -57,6 +57,14 @@ The panel also shows who changed a detail and when. It shows which field changed
 
 An agent can add tags to the thread that it works in, and to no other thread. It does not ask first. A subagent and a quick chat cannot add tags. The agent sees the 20 most used tags of the project, or of your own space, and uses one of them when it fits. An agent can add at most 3 tags to a thread; a thread has at most 20. If you remove a tag of an agent, no agent can add it to this thread again. If you add it yourself, it is your tag. The list of changes names the agent.
 
+## Move a thread to another project
+
+You can move a root thread, with all its subagent sessions, between projects in the same team space. You need to be able to change both projects, and neither can be archived. Before you confirm, Ether shows who can read the thread after the move, any repositories the destination project does not have, and how many subagent sessions move with it.
+
+You cannot move a thread or any of its subagents while a run is queued, works, waits for an answer or is paused, or while a local session is still open. First finish changes that are not pushed: open a pull request, or let the agent remove them. Then merge or close each open pull request. A thread attached to a work item or started from an issue or pull request cannot move, because those stay with their project.
+
+The kept sandbox and its saved snapshots are removed. The conversation, files and history stay, and the next run starts in a new sandbox with the destination project's repositories and settings. Old links still open the same thread, but people need access to its new project. Old run numbers are cleared; costs already counted stay charged to the old project, and new costs count against the destination project. If the last run failed before the move, **Retry** does not start it again: send a message.
+
 How to start, steer and stop a thread is still to write.
 
 ## How much detail you see

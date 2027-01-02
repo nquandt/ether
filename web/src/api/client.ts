@@ -26,6 +26,7 @@ export type Thread = S['Thread'];
 /** A thread in this person's lists: `archived` is theirs alone. */
 export type ListedThread = S['ListedThread'];
 export type ThreadView = S['ThreadView'];
+export type MoveDetails = S['MoveDetails'];
 export type HelperInfo = S['HelperInfo'];
 export type ParentThread = S['ParentThread'];
 /** One version of a file that a run saved for people. */

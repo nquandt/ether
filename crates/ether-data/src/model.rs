@@ -73,6 +73,21 @@ pub enum Cmd {
         patch: Value,
         events: Vec<Value>,
     },
+    /// Moves a root project thread and its helper tree to another project in
+    /// this space. Checks and every change happen in this transaction.
+    ThreadMove {
+        id: String,
+        to: String,
+        person: String,
+        at: u64,
+        event_id: String,
+    },
+    /// A compare used at the start of a run, in the same transaction as the
+    /// run write, so a stale read cannot start a run in the old project.
+    CheckThreadProject {
+        id: String,
+        project: Option<String>,
+    },
     Delete {
         kind: String,
         id: String,
@@ -223,6 +238,8 @@ pub type Out = Value;
 /// The start of the refusal of an [`Cmd::Edit`] whose version is old: the
 /// API answers 409 `changed` with the current object.
 pub const CHANGED: &str = "changed since you opened it";
+/// A run was built from the project of a thread before it moved.
+pub const THREAD_MOVED: &str = "the thread moved to another project";
 
 /// How the tag update was made.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -312,6 +329,11 @@ pub enum Query {
         tags: Vec<String>,
         limit: i64,
     },
+    /// The current reasons and affected counts for moving a thread.
+    ThreadMove {
+        id: String,
+        to: String,
+    },
     /// The rows of the outbox, newest first. With `due`, only the effects
     /// to carry out at that time: the first `to_do` row of each target
     /// whose next try has come, oldest first.
@@ -370,6 +392,7 @@ impl ether_store::Machine for Model {
     }
 }
 
+#[derive(Debug)]
 struct Refuse(String);
 
 impl From<rusqlite::Error> for Refuse {
@@ -544,6 +567,23 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
             set_data(tx, kind, id, &data)?;
         }
         Cmd::ThreadTags { .. } => return update_thread_tags(tx, cmd),
+        Cmd::ThreadMove {
+            id,
+            to,
+            person,
+            at,
+            event_id,
+        } => {
+            return move_thread(tx, id, to, person, *at, event_id);
+        }
+        Cmd::CheckThreadProject { id, project } => {
+            let Some(thread) = get_raw(tx, "thread", id)? else {
+                return refuse("the thread changed; reload it before starting a run");
+            };
+            if thread["project"].as_str() != project.as_deref() {
+                return refuse(format!("{THREAD_MOVED}; reload it before starting a run"));
+            }
+        }
         Cmd::Delete { kind, id } => {
             tx.execute(
                 "DELETE FROM obj WHERE kind = ?1 AND id = ?2",
@@ -1099,6 +1139,295 @@ fn fenced(tx: &Connection, id: &str, epoch: u64) -> Result<Value, Refuse> {
     Ok(run)
 }
 
+/// The thread and its subagents at any depth, those of an imported thread
+/// too.
+fn thread_move_rows(conn: &Connection, id: &str) -> rusqlite::Result<Vec<(String, Value)>> {
+    let mut statement = conn.prepare(
+        "WITH RECURSIVE tree(id) AS (
+             SELECT ?1
+             UNION
+             SELECT child.id FROM obj child JOIN tree parent
+               ON parent.id IN (json_extract(child.data, '$.helper.parent'),
+                                json_extract(child.data, '$.imported.parent'))
+              WHERE child.kind = 'thread'
+         )
+         SELECT obj.id, obj.data FROM obj JOIN tree USING (id)
+          WHERE obj.kind = 'thread' ORDER BY obj.id",
+    )?;
+    statement
+        .query_map([id], |row| {
+            let id: String = row.get(0)?;
+            let data: String = row.get(1)?;
+            Ok((id, serde_json::from_str(&data).unwrap_or(Value::Null)))
+        })?
+        .collect()
+}
+
+struct ThreadMovePlan {
+    from: Option<String>,
+    threads: Vec<(String, Value)>,
+    runs: Vec<(String, Value)>,
+    kept: Vec<(String, Value)>,
+    reasons: Vec<String>,
+}
+
+fn thread_move_plan_inner(
+    conn: &Connection,
+    id: &str,
+    to: &str,
+) -> rusqlite::Result<ThreadMovePlan> {
+    let threads = thread_move_rows(conn, id)?;
+    let root = threads.iter().find(|(thread_id, _)| thread_id == id);
+    let mut reasons = Vec::new();
+    let mut reason = |text: &str| {
+        if !reasons.iter().any(|existing| existing == text) {
+            reasons.push(text.to_string());
+        }
+    };
+    let from = root.and_then(|(_, data)| data["project"].as_str().map(str::to_string));
+    if let Some((_, thread)) = root {
+        if thread["helper"].is_object() || thread["imported"]["parent"].is_string() {
+            reason("Only a root session can move; move its parent instead.");
+        }
+        if thread["quick"].as_bool() == Some(true) {
+            reason("Keep a quick chat in place; it cannot move.");
+        }
+        if from.is_none() {
+            reason("Only a session in a project can move.");
+        }
+        if from.as_deref() == Some(to) {
+            reason("Choose a different project.");
+        }
+    } else {
+        reason("This thread no longer exists; reload it.");
+    }
+    let source = from
+        .as_deref()
+        .map(|project| get_raw(conn, "project", project))
+        .transpose()
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.0.into()))?
+        .flatten();
+    let target = get_raw(conn, "project", to)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.0.into()))?;
+    if source.is_none() || target.is_none() {
+        reason("Choose a project that you can read.");
+    }
+    if source
+        .as_ref()
+        .is_some_and(|project| !project["archived"].is_null())
+        || target
+            .as_ref()
+            .is_some_and(|project| !project["archived"].is_null())
+    {
+        reason("Unarchive both projects before moving this thread.");
+    }
+    for (_, thread) in &threads {
+        if thread["local"]["open"].as_bool() == Some(true)
+            || thread["local"]["working"].as_bool() == Some(true)
+        {
+            reason("End the local session before moving this thread.");
+        }
+        if thread["work_item"].is_string() {
+            reason("Remove this thread from its work item before moving it.");
+        }
+        if !thread["source"].is_null() {
+            reason("A thread started by an issue or pull request must stay in its project.");
+        }
+        if thread["prs"]
+            .as_array()
+            .is_some_and(|prs| prs.iter().any(|pr| pr["state"].as_str() == Some("open")))
+            || thread["pr"]["state"].as_str() == Some("open")
+        {
+            reason("Close or merge the open pull request before moving this thread.");
+        }
+    }
+    let runs = rows_of_threads(conn, "run", &threads)?;
+    for (_, run) in &runs {
+        if let Some("queued" | "running" | "needs_input" | "paused") = run["state"].as_str() {
+            reason("Wait for every run and subagent to finish before moving this thread.");
+        }
+    }
+    // Only the newest run of the root says what waits now: an older run keeps
+    // the marks that it ended with, and the changes of a subagent are its
+    // parent's.
+    let newest = root
+        .and_then(|(_, thread)| thread["run"].as_str())
+        .and_then(|newest| runs.iter().find(|(run, _)| run == newest));
+    if let Some((_, run)) = newest {
+        let any = |is: &dyn Fn(&Value) -> bool| {
+            run["repos"]
+                .as_array()
+                .is_some_and(|repos| repos.iter().any(is))
+        };
+        let waits = |repo: &Value| {
+            repo["kept"].as_bool() == Some(true) || repo["unpushed"].as_bool() == Some(true)
+        };
+        if run["kept"].is_object() || any(&waits) {
+            reason(
+                "This session has changes that are not pushed. Open a pull request for them, or let the agent remove them, before moving this thread.",
+            );
+        }
+        if any(&|repo| repo["pr"]["state"].as_str() == Some("open")) {
+            reason("Close or merge the open pull request before moving this thread.");
+        }
+    }
+    let opens: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM outbox WHERE kind = ?1 AND state = 'to_do'
+            AND json_extract(payload, '$.thread') IN (SELECT value FROM json_each(?2)))",
+        params![crate::effects::OPEN_PR, ids_json(&threads)],
+        |row| row.get(0),
+    )?;
+    if opens {
+        reason("A pull request of this thread opens just now. Try again in a moment.");
+    }
+    let kept = rows_of_threads(conn, "kept", &threads)?;
+    Ok(ThreadMovePlan {
+        from,
+        threads,
+        runs,
+        kept,
+        reasons,
+    })
+}
+
+/// The rows of a kind whose `thread` is one of these, with one scan.
+fn rows_of_threads(
+    conn: &Connection,
+    kind: &str,
+    threads: &[(String, Value)],
+) -> rusqlite::Result<Vec<(String, Value)>> {
+    let mut statement = conn.prepare(
+        "SELECT id, data FROM obj WHERE kind = ?1
+            AND json_extract(data, '$.thread') IN (SELECT value FROM json_each(?2)) ORDER BY id",
+    )?;
+    statement
+        .query_map(params![kind, ids_json(threads)], |row| {
+            let id: String = row.get(0)?;
+            let data: String = row.get(1)?;
+            Ok((id, serde_json::from_str(&data).unwrap_or(Value::Null)))
+        })?
+        .collect()
+}
+
+fn ids_json(rows: &[(String, Value)]) -> String {
+    Value::from(rows.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>()).to_string()
+}
+
+fn thread_move_plan(conn: &Connection, id: &str, to: &str) -> rusqlite::Result<Value> {
+    let plan = thread_move_plan_inner(conn, id, to)?;
+    Ok(serde_json::json!({
+        "from": plan.from,
+        "to": to,
+        "threads": plan.threads.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+        "subagents": plan.threads.len().saturating_sub(1),
+        "runs": plan.runs.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+        "sandboxes": plan.kept.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+        "reasons": plan.reasons,
+    }))
+}
+
+fn move_thread(
+    tx: &Connection,
+    id: &str,
+    to: &str,
+    person: &str,
+    at: u64,
+    event_id: &str,
+) -> Result<Value, Refuse> {
+    let plan = thread_move_plan_inner(tx, id, to)?;
+    if !plan.reasons.is_empty() {
+        return Ok(serde_json::json!({"moved": false, "reasons": plan.reasons}));
+    }
+    let from = plan.from.as_deref().expect("validated source project");
+    let target = get_raw(tx, "project", to)?.expect("validated target project");
+    let agent_works = |agent: &str| {
+        get_raw(tx, "agent", agent)
+            .ok()
+            .flatten()
+            .is_some_and(|agent| {
+                agent["projects"]
+                    .as_array()
+                    .is_some_and(|projects| projects.iter().any(|p| p.as_str() == Some(to)))
+            })
+    };
+    for (thread_id, mut thread) in plan.threads.iter().cloned() {
+        thread["project"] = Value::String(to.to_string());
+        if thread["agent"]
+            .as_str()
+            .is_some_and(|agent| !agent_works(agent))
+        {
+            thread["agent"] = Value::Null;
+        }
+        tx.execute(
+            "UPDATE obj SET data = ?2 WHERE kind = 'thread' AND id = ?1",
+            params![thread_id, thread.to_string()],
+        )?;
+    }
+    let run_ids: Vec<String> = plan.runs.iter().map(|(id, _)| id.clone()).collect();
+    for (run_id, mut run) in plan.runs.iter().cloned() {
+        run["project"] = Value::String(to.to_string());
+        run["number"] = Value::Null;
+        tx.execute(
+            "UPDATE obj SET data = ?2, parent = ?3 WHERE kind = 'run' AND id = ?1",
+            params![run_id, run.to_string(), to],
+        )?;
+    }
+    for (inbox_id, mut inbox) in rows_of_threads(tx, "inbox", &plan.threads)? {
+        inbox["project"] = Value::String(to.to_string());
+        set_data(tx, "inbox", &inbox_id, &inbox)?;
+    }
+    // A pull request that failed to open can start again later: what it says
+    // then goes to the people of the new project.
+    tx.execute(
+        "UPDATE outbox SET payload = json_set(payload, '$.project', ?3)
+          WHERE kind = ?1 AND state != 'done'
+            AND json_extract(payload, '$.thread') IN (SELECT value FROM json_each(?2))",
+        params![crate::effects::OPEN_PR, ids_json(&plan.threads), to],
+    )?;
+    for (sandbox, _) in &plan.kept {
+        tx.execute("DELETE FROM obj WHERE kind = 'kept' AND id = ?1", [sandbox])?;
+    }
+    // These records derive their project from their parent thread or run.
+    // Rewriting them fires the recall triggers in this same transaction.
+    for (thread_id, _) in &plan.threads {
+        tx.execute(
+            "UPDATE obj SET data = data WHERE kind = 'message' AND parent = ?1",
+            [thread_id],
+        )?;
+    }
+    for run_id in &run_ids {
+        tx.execute(
+            "UPDATE obj SET data = data WHERE kind = 'step' AND parent = ?1",
+            [run_id],
+        )?;
+    }
+    let event = serde_json::json!({
+        "id": event_id,
+        "thread": id,
+        "who": person,
+        "at": at,
+        "field": "project",
+        "added": [to],
+        "removed": [from],
+    });
+    put(
+        tx,
+        "threadevent",
+        event_id,
+        &Some(id.to_string()),
+        at as i64,
+        &event,
+        true,
+    )?;
+    Ok(serde_json::json!({
+        "moved": true,
+        "reasons": [],
+        "threads": plan.threads.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+        "sandboxes": plan.kept.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+        "project": target,
+    }))
+}
+
 /// Runs a query on a space file.
 pub fn query(conn: &Connection, q: &Query, seq: u64) -> Result<Value, String> {
     let r: rusqlite::Result<Value> = (|| match q {
@@ -1123,6 +1452,7 @@ pub fn query(conn: &Connection, q: &Query, seq: u64) -> Result<Value, String> {
                 limit: (*limit).clamp(1, 200),
             },
         ),
+        Query::ThreadMove { id, to } => thread_move_plan(conn, id, to),
         Query::Get { kind, id } => Ok(get_raw(conn, kind, id)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.0.into()))?
             .unwrap_or(Value::Null)),
@@ -1274,11 +1604,675 @@ mod tests {
             .unwrap_or_else(|| panic!("missing {kind} {id}"))
     }
 
+    fn put_object(c: &Connection, kind: &str, id: &str, parent: Option<&str>, data: Value) {
+        put(c, kind, id, &parent.map(str::to_string), 1, &data, false).unwrap();
+    }
+
+    fn move_cmd(id: &str) -> Cmd {
+        Cmd::ThreadMove {
+            id: id.into(),
+            to: "p-new".into(),
+            person: "person-1".into(),
+            at: 20,
+            event_id: "move-event".into(),
+        }
+    }
+
+    fn move_projects(c: &Connection) {
+        put_object(
+            c,
+            "project",
+            "p-old",
+            None,
+            serde_json::json!({"id":"p-old", "members":["person-1"], "repos":[]}),
+        );
+        put_object(
+            c,
+            "project",
+            "p-new",
+            None,
+            serde_json::json!({"id":"p-new", "members":["person-2"], "repos":[]}),
+        );
+    }
+
     fn apply(c: &mut Connection, cmd: &Cmd) -> Out {
         let tx = c.transaction().unwrap();
         let result = Model::apply(&tx, cmd).unwrap();
         tx.commit().unwrap();
         result
+    }
+
+    #[test]
+    fn thread_move_updates_the_tree_runs_inbox_kept_sandbox_and_recall_atomically() {
+        let mut c = db();
+        move_projects(&c);
+        put_object(
+            &c,
+            "agent",
+            "ag-old",
+            None,
+            serde_json::json!({"id":"ag-old", "projects":["p-old"]}),
+        );
+        let root = serde_json::json!({
+            "id":"root", "space":"default", "project":"p-old", "title":"Moved session title",
+            "created_by":"person-1", "worker":"Agent", "state":"done", "run":"run-root",
+            "updated":77, "agent":"ag-old", "helper":null, "quick":false, "source":null, "work_item":null
+        });
+        let child = serde_json::json!({
+            "id":"child", "space":"default", "project":"p-old", "title":"Child",
+            "created_by":"person-1", "worker":"Agent", "state":"done", "updated":78,
+            "helper":{"parent":"root", "parent_run":"run-root"}, "quick":false
+        });
+        let grandchild = serde_json::json!({
+            "id":"grandchild", "space":"default", "project":"p-old", "title":"Grandchild",
+            "created_by":"person-1", "worker":"Agent", "state":"done", "updated":79,
+            "helper":{"parent":"child", "parent_run":"run-child"}, "quick":false
+        });
+        put_object(&c, "thread", "root", None, root);
+        put_object(&c, "thread", "child", None, child);
+        put_object(&c, "thread", "grandchild", None, grandchild);
+        for (run_id, thread, number) in [
+            ("run-root", "root", 3),
+            ("run-child", "child", 4),
+            ("run-grandchild", "grandchild", 5),
+        ] {
+            put_object(
+                &c,
+                "run",
+                run_id,
+                Some("p-old"),
+                serde_json::json!({
+                    "id":run_id,"thread":thread,"project":"p-old","state":"done","number":number,
+                    "spent_cents":41,"tokens":99,"worker":"Agent","acts_as":{"kind":"agent","agent":"ag-old"},
+                    "repos":[],"started":1,"updated":2,"kept":null
+                }),
+            );
+        }
+        put_object(
+            &c,
+            "runcount",
+            "p-old",
+            None,
+            serde_json::json!({"id":"p-old","next":6}),
+        );
+        put_object(
+            &c,
+            "runcount",
+            "p-new",
+            None,
+            serde_json::json!({"id":"p-new","next":10}),
+        );
+        put_object(
+            &c,
+            "message",
+            "msg-root",
+            Some("root"),
+            serde_json::json!({
+                "id":"msg-root","thread":"root","body":"movedmessageword","created":3,"author_name":"Ana"
+            }),
+        );
+        put_object(
+            &c,
+            "step",
+            "step-root",
+            Some("run-root"),
+            serde_json::json!({
+                "id":"step-root","run":"run-root","kind":"question","title":"movedquestionword","created":4
+            }),
+        );
+        put_object(
+            &c,
+            "inbox",
+            "inbox-root",
+            None,
+            serde_json::json!({
+                "id":"inbox-root","thread":"root","project":"p-old","title":"Question"
+            }),
+        );
+        put_object(
+            &c,
+            "kept",
+            "sandbox-child",
+            Some("child"),
+            serde_json::json!({
+                "id":"sandbox-child","thread":"child","project":"p-old","origin":"run-child"
+            }),
+        );
+
+        let preview = query(
+            &c,
+            &Query::ThreadMove {
+                id: "root".into(),
+                to: "p-new".into(),
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(preview["reasons"], serde_json::json!([]));
+        assert_eq!(preview["subagents"], 2);
+        let moved = apply(&mut c, &move_cmd("root"));
+        assert_eq!(moved["moved"], true);
+        assert_eq!(moved["sandboxes"], serde_json::json!(["sandbox-child"]));
+        for id in ["root", "child", "grandchild"] {
+            let thread = object(&c, "thread", id);
+            assert_eq!(thread["project"], "p-new");
+            assert_eq!(
+                thread["updated"],
+                if id == "root" {
+                    77
+                } else if id == "child" {
+                    78
+                } else {
+                    79
+                }
+            );
+            assert!(thread["agent"].is_null());
+        }
+        for id in ["run-root", "run-child", "run-grandchild"] {
+            let run = object(&c, "run", id);
+            assert_eq!(run["project"], "p-new");
+            assert!(run["number"].is_null());
+            assert_eq!(
+                (run["spent_cents"].as_i64(), run["tokens"].as_u64()),
+                (Some(41), Some(99))
+            );
+            assert_eq!(run["worker"], "Agent");
+            assert_eq!(run["acts_as"]["agent"], "ag-old");
+            let parent: String = c
+                .query_row(
+                    "SELECT parent FROM obj WHERE kind='run' AND id=?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(parent, "p-new");
+        }
+        assert_eq!(object(&c, "inbox", "inbox-root")["project"], "p-new");
+        assert!(get_raw(&c, "kept", "sandbox-child").unwrap().is_none());
+        assert_eq!(object(&c, "runcount", "p-old")["next"], 6);
+        assert_eq!(object(&c, "runcount", "p-new")["next"], 10);
+        let event = object(&c, "threadevent", "move-event");
+        assert_eq!(event["field"], "project");
+        assert_eq!(event["who"], "person-1");
+        assert_eq!(event["removed"], serde_json::json!(["p-old"]));
+        assert_eq!(event["added"], serde_json::json!(["p-new"]));
+
+        let search = |project: &str, word: &str| {
+            query(
+                &c,
+                &Query::Search {
+                    expr: crate::recall::match_expr(word),
+                    from: None,
+                    to: None,
+                    kinds: None,
+                    projects: Some(vec![project.into()]),
+                    tags: Vec::new(),
+                    limit: 20,
+                },
+                0,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            search("p-old", "movedmessageword")
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            search("p-old", "movedquestionword")
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            search("p-new", "movedmessageword")
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            search("p-new", "movedquestionword")
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_run_start_and_thread_move_cannot_cross() {
+        let mut c = db();
+        move_projects(&c);
+        put_object(
+            &c,
+            "thread",
+            "root",
+            None,
+            serde_json::json!({"id":"root","project":"p-old","quick":false,"helper":null}),
+        );
+        apply(&mut c, &move_cmd("root"));
+        let stale_start = Cmd::Batch {
+            cmds: vec![
+                Cmd::CheckThreadProject {
+                    id: "root".into(),
+                    project: Some("p-old".into()),
+                },
+                Cmd::Insert {
+                    kind: "run".into(),
+                    id: "stale-run".into(),
+                    parent: Some("p-old".into()),
+                    sort: 1,
+                    data: serde_json::json!({"id":"stale-run","thread":"root","project":"p-old","state":"queued"}),
+                },
+            ],
+            effects: Vec::new(),
+        };
+        let tx = c.transaction().unwrap();
+        assert!(Model::apply(&tx, &stale_start).is_err());
+        drop(tx);
+        assert!(get_raw(&c, "run", "stale-run").unwrap().is_none());
+        assert_eq!(object(&c, "thread", "root")["project"], "p-new");
+
+        let mut c = db();
+        move_projects(&c);
+        put_object(
+            &c,
+            "thread",
+            "root",
+            None,
+            serde_json::json!({"id":"root","project":"p-old","quick":false,"helper":null}),
+        );
+        apply(
+            &mut c,
+            &Cmd::Batch {
+                cmds: vec![
+                    Cmd::CheckThreadProject {
+                        id: "root".into(),
+                        project: Some("p-old".into()),
+                    },
+                    Cmd::Insert {
+                        kind: "run".into(),
+                        id: "run-first".into(),
+                        parent: Some("p-old".into()),
+                        sort: 1,
+                        data: serde_json::json!({"id":"run-first","thread":"root","project":"p-old","state":"queued"}),
+                    },
+                ],
+                effects: Vec::new(),
+            },
+        );
+        let blocked = apply(&mut c, &move_cmd("root"));
+        assert_eq!(blocked["moved"], false);
+        assert!(
+            blocked["reasons"][0]
+                .as_str()
+                .unwrap()
+                .contains("every run and subagent")
+        );
+        assert_eq!(object(&c, "run", "run-first")["project"], "p-old");
+    }
+
+    #[test]
+    fn marks_of_an_older_run_do_not_hold_a_thread() {
+        let mut c = db();
+        move_projects(&c);
+        put_object(
+            &c,
+            "thread",
+            "root",
+            None,
+            serde_json::json!({"id":"root","project":"p-old","run":"run-2","quick":false,
+                "prs":[{"state":"merged"}]}),
+        );
+        for (id, kept, pr) in [
+            ("run-1", serde_json::json!({"reason":null}), "open"),
+            ("run-2", Value::Null, "merged"),
+        ] {
+            put_object(
+                &c,
+                "run",
+                id,
+                Some("p-old"),
+                serde_json::json!({"id":id,"thread":"root","project":"p-old","state":"done",
+                    "kept":kept,"repos":[{"kept":!kept.is_null(),"pr":{"state":pr}}]}),
+            );
+        }
+        assert_eq!(apply(&mut c, &move_cmd("root"))["moved"], true);
+    }
+
+    #[test]
+    fn a_pull_request_that_still_has_to_open_holds_the_thread() {
+        let mut c = db();
+        move_projects(&c);
+        put_object(
+            &c,
+            "thread",
+            "root",
+            None,
+            serde_json::json!({"id":"root","project":"p-old","quick":false}),
+        );
+        let row = |c: &Connection, state: &str| {
+            c.execute("DELETE FROM outbox", []).unwrap();
+            c.execute(
+                "INSERT INTO outbox (key, kind, target, payload, state, created, updated)
+                 VALUES ('k', 'open_pr', 't', '{\"thread\":\"root\",\"project\":\"p-old\"}', ?1, 1, 1)",
+                [state],
+            )
+            .unwrap();
+        };
+        row(&c, "to_do");
+        let held = apply(&mut c, &move_cmd("root"));
+        assert_eq!(held["moved"], false);
+        assert!(
+            held["reasons"][0]
+                .as_str()
+                .unwrap()
+                .contains("opens just now")
+        );
+        // One that failed does not hold it, and a later try is of the new project.
+        row(&c, "failed");
+        assert_eq!(apply(&mut c, &move_cmd("root"))["moved"], true);
+        let project: String = c
+            .query_row(
+                "SELECT json_extract(payload, '$.project') FROM outbox",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(project, "p-new");
+    }
+
+    #[test]
+    fn the_subagents_of_an_imported_thread_move_with_it() {
+        let mut c = db();
+        move_projects(&c);
+        for (id, parent) in [
+            ("root", Value::Null),
+            ("sub", "root".into()),
+            ("sub-2", "sub".into()),
+        ] {
+            put_object(
+                &c,
+                "thread",
+                id,
+                None,
+                serde_json::json!({"id":id,"project":"p-old","quick":false,
+                    "imported":{"kind":"Claude Code","source":id,"parent":parent}}),
+            );
+        }
+        assert_eq!(apply(&mut c, &move_cmd("root"))["moved"], true);
+        for id in ["root", "sub", "sub-2"] {
+            assert_eq!(object(&c, "thread", id)["project"], "p-new");
+        }
+    }
+
+    #[test]
+    fn a_local_session_or_open_pull_request_in_a_nested_subagent_refuses_the_move() {
+        for (field, child_patch, expected) in [
+            (
+                "local",
+                serde_json::json!({"local":{"open":true}}),
+                "End the local session",
+            ),
+            (
+                "pull request",
+                serde_json::json!({"prs":[{"state":"open"}]}),
+                "Close or merge the open pull request",
+            ),
+        ] {
+            let mut c = db();
+            move_projects(&c);
+            put_object(
+                &c,
+                "thread",
+                "root",
+                None,
+                serde_json::json!({"id":"root","project":"p-old","helper":null,"quick":false}),
+            );
+            put_object(
+                &c,
+                "thread",
+                "child",
+                None,
+                serde_json::json!({
+                    "id":"child","project":"p-old","helper":{"parent":"root","parent_run":"run-root"},"quick":false
+                }),
+            );
+            put_object(
+                &c,
+                "thread",
+                "grandchild",
+                None,
+                serde_json::json!({
+                    "id":"grandchild","project":"p-old","helper":{"parent":"child","parent_run":"run-child"},"quick":false
+                }),
+            );
+            let child = object(&c, "thread", "child");
+            let mut child = child;
+            merge(&mut child, &child_patch);
+            set_data(&c, "thread", "child", &child).unwrap();
+            let preview = query(
+                &c,
+                &Query::ThreadMove {
+                    id: "root".into(),
+                    to: "p-new".into(),
+                },
+                0,
+            )
+            .unwrap();
+            assert!(
+                preview["reasons"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|reason| reason.as_str().unwrap().contains(expected)),
+                "{field}: {preview}"
+            );
+            assert_eq!(apply(&mut c, &move_cmd("root"))["moved"], false);
+            assert_eq!(object(&c, "thread", "grandchild")["project"], "p-old");
+        }
+    }
+
+    #[test]
+    fn thread_move_refuses_every_unsafe_state_without_writing() {
+        let cases = [
+            (
+                "subagent",
+                serde_json::json!({"helper":{"parent":"elsewhere"}}),
+                Value::Null,
+                None,
+                None,
+                "Only a root session",
+            ),
+            (
+                "quick",
+                serde_json::json!({"quick":true}),
+                Value::Null,
+                None,
+                None,
+                "quick chat",
+            ),
+            (
+                "personal",
+                serde_json::json!({"project":null}),
+                Value::Null,
+                None,
+                None,
+                "Only a session in a project",
+            ),
+            (
+                "same",
+                serde_json::json!({"project":"p-new"}),
+                Value::Null,
+                None,
+                None,
+                "different project",
+            ),
+            (
+                "local",
+                serde_json::json!({"local":{"open":true}}),
+                Value::Null,
+                None,
+                None,
+                "End the local session",
+            ),
+            (
+                "work",
+                serde_json::json!({"work_item":"work-1"}),
+                Value::Null,
+                None,
+                None,
+                "work item",
+            ),
+            (
+                "source",
+                serde_json::json!({"source":{"kind":"issue"}}),
+                Value::Null,
+                None,
+                None,
+                "issue or pull request",
+            ),
+            (
+                "thread-pr",
+                serde_json::json!({"prs":[{"state":"open"}]}),
+                Value::Null,
+                None,
+                None,
+                "open pull request",
+            ),
+            (
+                "queued",
+                Value::Null,
+                serde_json::json!({"state":"queued"}),
+                None,
+                None,
+                "every run and subagent",
+            ),
+            (
+                "running",
+                Value::Null,
+                serde_json::json!({"state":"running"}),
+                None,
+                None,
+                "every run and subagent",
+            ),
+            (
+                "waiting",
+                Value::Null,
+                serde_json::json!({"state":"needs_input"}),
+                None,
+                None,
+                "every run and subagent",
+            ),
+            (
+                "paused",
+                Value::Null,
+                serde_json::json!({"state":"paused"}),
+                None,
+                None,
+                "every run and subagent",
+            ),
+            (
+                "run-pr",
+                serde_json::json!({"run":"run"}),
+                serde_json::json!({"state":"done","repos":[{"pr":{"state":"open"}}]}),
+                None,
+                None,
+                "open pull request",
+            ),
+            (
+                "kept",
+                serde_json::json!({"run":"run"}),
+                serde_json::json!({"state":"done","kept":{"reason":null}}),
+                None,
+                None,
+                "not pushed",
+            ),
+            (
+                "unpushed",
+                serde_json::json!({"run":"run"}),
+                serde_json::json!({"state":"stopped","repos":[{"unpushed":true}]}),
+                None,
+                None,
+                "not pushed",
+            ),
+            (
+                "imported-subagent",
+                serde_json::json!({"imported":{"parent":"elsewhere"}}),
+                Value::Null,
+                None,
+                None,
+                "Only a root session",
+            ),
+            (
+                "source-archived",
+                Value::Null,
+                Value::Null,
+                Some(true),
+                None,
+                "Unarchive both projects",
+            ),
+            (
+                "target-archived",
+                Value::Null,
+                Value::Null,
+                None,
+                Some(true),
+                "Unarchive both projects",
+            ),
+        ];
+        for (name, thread_patch, run_patch, archive_old, archive_new, expected) in cases {
+            let mut c = db();
+            move_projects(&c);
+            if archive_old == Some(true) {
+                set_data(&c, "project", "p-old", &serde_json::json!({"id":"p-old","members":["person-1"],"repos":[],"archived":1})).unwrap();
+            }
+            if archive_new == Some(true) {
+                set_data(&c, "project", "p-new", &serde_json::json!({"id":"p-new","members":["person-2"],"repos":[],"archived":1})).unwrap();
+            }
+            let mut thread = serde_json::json!({"id":"root","project":"p-old","title":"T","quick":false,"helper":null,"local":null,"work_item":null,"source":null,"prs":[]});
+            merge(&mut thread, &thread_patch);
+            put_object(&c, "thread", "root", None, thread);
+            if !run_patch.is_null() {
+                let mut run = serde_json::json!({"id":"run","thread":"root","project":"p-old","state":"done","kept":null,"repos":[]});
+                merge(&mut run, &run_patch);
+                put_object(&c, "run", "run", Some("p-old"), run);
+            }
+            let preview = query(
+                &c,
+                &Query::ThreadMove {
+                    id: "root".into(),
+                    to: "p-new".into(),
+                },
+                0,
+            )
+            .unwrap();
+            assert!(
+                preview["reasons"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.as_str().unwrap().contains(expected)),
+                "{name}: {preview}"
+            );
+            let result = apply(&mut c, &move_cmd("root"));
+            assert_eq!(result["moved"], false, "{name}: {result}");
+            assert_eq!(
+                object(&c, "thread", "root")["project"],
+                if name == "personal" {
+                    Value::Null
+                } else if name == "same" {
+                    "p-new".into()
+                } else {
+                    "p-old".into()
+                }
+            );
+            assert!(get_raw(&c, "threadevent", "move-event").unwrap().is_none());
+        }
     }
 
     #[test]

@@ -70,6 +70,77 @@ fn counts(v: &Value) -> [u64; 3] {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_second_import_keeps_a_moved_session_in_its_current_project() {
+    let mut w = world("import-moved-thread").await;
+    let request =
+        thread(json!([{"id":"m","author":"person","name":"","text":"same history","at":2}]));
+    let first = w
+        .ben
+        .ok("POST", &at(HOUSE, "threads"), Some(request.clone()))
+        .await;
+    let id = first["id"].as_str().unwrap();
+    w.core
+        .spaces
+        .patch::<Thread>(TEAM, id, json!({"project": GARDEN}))
+        .await
+        .unwrap();
+
+    let (status, _) = w
+        .ben
+        .send("POST", &at(HOUSE, "threads"), Some(request.clone()))
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a person without access to the moved project cannot re-import into it"
+    );
+    let again = w.ana.ok("POST", &at(HOUSE, "threads"), Some(request)).await;
+    assert_eq!(counts(&again), [0, 0, 1]);
+    let saved = w
+        .core
+        .spaces
+        .get::<Thread>(TEAM, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.project.as_deref(), Some(GARDEN));
+    assert_eq!(
+        w.core
+            .spaces
+            .every::<Thread>(TEAM, None)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|thread| thread
+                .imported
+                .as_ref()
+                .is_some_and(|imported| imported.source == "a"))
+            .count(),
+        1,
+    );
+
+    // A subagent that comes now goes where its parent is, and a file of the
+    // thread needs the same access.
+    let mut sub = thread(json!([]));
+    sub["id"] = json!("sub");
+    sub["parent"] = json!("a");
+    let new_file = Some(file("notes.txt", "aGk=", b"hi"));
+    for (what, body) in [("threads", Some(sub.clone())), ("files", new_file.clone())] {
+        let (status, _) = w.ben.send("POST", &at(HOUSE, what), body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{what}");
+    }
+    let sub = w.ana.ok("POST", &at(HOUSE, "threads"), Some(sub)).await;
+    let saved = w
+        .core
+        .spaces
+        .get::<Thread>(TEAM, sub["id"].as_str().unwrap());
+    let saved = saved.await.unwrap().unwrap();
+    assert_eq!(saved.project.as_deref(), Some(GARDEN));
+    let done = w.ana.ok("POST", &at(HOUSE, "files"), new_file).await;
+    assert_eq!(counts(&done), [1, 0, 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_the_people_of_an_open_project_import() {
     let mut w = world("import-people").await;
     let item =

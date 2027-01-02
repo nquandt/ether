@@ -5,7 +5,7 @@ use ether_core::Core;
 use ether_core::facts::refused;
 use ether_core::spaces::{Res, SpaceError};
 use ether_core::work::agent_of;
-use ether_data::model::{Cmd, DEPLOYMENT, Obj, Query, patch_cmd};
+use ether_data::model::{Cmd, DEPLOYMENT, Obj, Query, THREAD_MOVED, patch_cmd};
 use ether_data::sandbox_settings::MoreRoom;
 use ether_data::types::*;
 use ether_data::util::{is_seed, key_id, month_of, new_id, now_ms};
@@ -336,6 +336,36 @@ async fn start_run_as(
     key: Option<String>,
     why: Why,
 ) -> Res<Run> {
+    loop {
+        match start_run_as_once(
+            app,
+            starter,
+            space,
+            thread_id,
+            backend.clone(),
+            model.clone(),
+            key.clone(),
+            why,
+        )
+        .await
+        {
+            Err(SpaceError::Refused(message)) if message.contains(THREAD_MOVED) => continue,
+            result => return result,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_run_as_once(
+    app: &Core,
+    starter: Option<&Person>,
+    space: &str,
+    thread_id: &str,
+    backend: Option<String>,
+    model: Option<String>,
+    key: Option<String>,
+    why: Why,
+) -> Res<Run> {
     if is_seed(thread_id) {
         return Err(refused(
             "this is a demo thread (seed data): start a new thread to run work",
@@ -558,6 +588,19 @@ pub async fn retry(app: &Core, person: &Person, space: &str, run: &str, more: bo
         .ok_or_else(|| refused("no such thread"))?;
     if thread.run.as_deref() != Some(run) {
         return Err(refused("the thread has a newer run: send a message there"));
+    }
+    // This run has the repositories and the agent of the project of before.
+    let events = app
+        .spaces
+        .every::<ThreadEvent>(space, Some(&r.thread))
+        .await?;
+    if events
+        .iter()
+        .any(|e| e.field == "project" && e.at >= r.started)
+    {
+        return Err(refused(
+            "the thread moved to another project after this run: send a message there",
+        ));
     }
     actor(
         app,

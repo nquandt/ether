@@ -2150,6 +2150,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/s/{space}/threads/{id}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["preview"];
+        put?: never;
+        post: operations["move_thread"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/s/{space}/threads/{id}/pr": {
         parameters: {
             query?: never;
@@ -4124,6 +4140,23 @@ export interface components {
             disk_gb?: number | null;
             /** Format: int32 */
             memory_gb?: number | null;
+        };
+        /** @description What a move will change, and whether it can happen now. */
+        MoveDetails: {
+            /** @description Repositories used by the session that are not in the destination. */
+            missing_repositories: components["schemas"]["ThreadRepo"][];
+            /** @description People who can read the thread in the destination project. */
+            readers: string[];
+            /** @description Short reasons why the move cannot happen now. */
+            reasons: string[];
+            /** @description Number of subagent sessions that move with the thread. */
+            subagents: number;
+            to: string;
+            to_name: string;
+        };
+        MoveRequest: {
+            /** @description The project to move the thread to. */
+            to: string;
         };
         /** @description The state of a move of the store, for polling. */
         MoveState: {
@@ -10438,6 +10471,97 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+        };
+    };
+    preview: {
+        parameters: {
+            query: {
+                /** @description The project to move the thread to. */
+                to: string;
+            };
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveDetails"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    move_thread: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveDetails"];
                 };
             };
         };

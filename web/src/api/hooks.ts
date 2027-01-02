@@ -21,6 +21,7 @@ export const keys = {
   quick: ['quick'] as const,
   computers: ['computers'] as const,
   thread: (space: string, id: string) => ['thread', space, id] as const,
+  threadMove: (space: string, id: string, to: string) => ['thread-move', space, id, to] as const,
   threadTags: (place: string) => ['thread-tags', place] as const,
   diff: (space: string, run: string) => ['diff', space, run] as const,
   files: (space: string, thread: string) => ['files', space, thread] as const,

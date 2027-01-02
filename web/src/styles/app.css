@@ -1429,7 +1429,9 @@ body {
   color: var(--muted-foreground);
   font-size: 12px;
 }
-.o .tp-detail form {
+.o .tp-detail form,
+.o .tp-move,
+.o .tp-move-preview {
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -1438,6 +1440,17 @@ body {
 .o .tp-event small {
   color: var(--muted-foreground);
   font-size: 11px;
+}
+.o .tp-move .inp {
+  width: 100%;
+}
+.o .tp-move p,
+.o .tp-move ul {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.o .tp-move ul {
+  padding-left: 18px;
 }
 .o .tp-detail-actions {
   display: flex;
