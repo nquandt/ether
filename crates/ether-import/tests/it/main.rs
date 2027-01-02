@@ -70,6 +70,57 @@ fn counts(v: &Value) -> [u64; 3] {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_second_import_keeps_a_moved_session_in_its_current_project() {
+    let mut w = world("import-moved-thread").await;
+    let request =
+        thread(json!([{"id":"m","author":"person","name":"","text":"same history","at":2}]));
+    let first = w
+        .ben
+        .ok("POST", &at(HOUSE, "threads"), Some(request.clone()))
+        .await;
+    let id = first["id"].as_str().unwrap();
+    w.core
+        .spaces
+        .patch::<Thread>(TEAM, id, json!({"project": GARDEN}))
+        .await
+        .unwrap();
+
+    let (status, _) = w
+        .ben
+        .send("POST", &at(HOUSE, "threads"), Some(request.clone()))
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a person without access to the moved project cannot re-import into it"
+    );
+    let again = w.ana.ok("POST", &at(HOUSE, "threads"), Some(request)).await;
+    assert_eq!(counts(&again), [0, 0, 1]);
+    let saved = w
+        .core
+        .spaces
+        .get::<Thread>(TEAM, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.project.as_deref(), Some(GARDEN));
+    assert_eq!(
+        w.core
+            .spaces
+            .every::<Thread>(TEAM, None)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|thread| thread
+                .imported
+                .as_ref()
+                .is_some_and(|imported| imported.source == "a"))
+            .count(),
+        1,
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_the_people_of_an_open_project_import() {
     let mut w = world("import-people").await;
     let item =

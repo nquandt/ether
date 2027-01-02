@@ -11,7 +11,9 @@ use ether_data::model::{DEFAULT_SPACE as TEAM, DEPLOYMENT};
 use ether_data::types::*;
 use ether_testkit::{Client, TestCore, core, gate, person};
 use ether_threads::testing::FakeTerminals;
-use ether_threads::{RefusedHostStatus, RefusedHostStatusProvider, Threads, routes};
+use ether_threads::{
+    MovedSandboxDestroyer, RefusedHostStatus, RefusedHostStatusProvider, Threads, routes,
+};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -52,10 +54,22 @@ impl RefusedHostStatusProvider for RefusedHosts {
     }
 }
 
+#[derive(Default)]
+pub struct MovedSandboxes {
+    pub destroyed: std::sync::Mutex<Vec<String>>,
+}
+
+impl MovedSandboxDestroyer for MovedSandboxes {
+    fn destroy<'a>(&'a self, id: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move { self.destroyed.lock().unwrap().push(id.to_string()) })
+    }
+}
+
 pub struct World {
     pub core: TestCore,
     pub terminals: Arc<FakeTerminals>,
     pub refused_hosts: Arc<RefusedHosts>,
+    pub moved_sandboxes: Arc<MovedSandboxes>,
     pub wake_runs: Arc<Notify>,
     pub wake_outbox: Arc<Notify>,
     pub ana: Client,
@@ -63,6 +77,7 @@ pub struct World {
     pub cy: Client,
     pub ana_id: String,
     pub ben_id: String,
+    pub cy_id: String,
     pub ana_space: String,
     /// The agent, which works in each project that a test makes.
     pub rook: String,
@@ -91,12 +106,14 @@ pub async fn world_on(core: TestCore) -> World {
     core.spaces.put(DEPLOYMENT, &model).await.unwrap();
     let terminals = Arc::new(FakeTerminals::default());
     let refused_hosts = Arc::new(RefusedHosts::default());
+    let moved_sandboxes = Arc::new(MovedSandboxes::default());
     let (wake_runs, wake_outbox) = (Arc::<Notify>::default(), Arc::<Notify>::default());
     let state = Threads::new(
         core.clone(),
         gate(&core),
         terminals.clone(),
         refused_hosts.clone(),
+        moved_sandboxes.clone(),
         wake_runs.clone(),
         wake_outbox.clone(),
     );
@@ -107,11 +124,13 @@ pub async fn world_on(core: TestCore) -> World {
         cy: Client::direct(router).signed_in(&cy),
         ana_id: ana.id.clone(),
         ben_id: ben.id.clone(),
+        cy_id: cy.id.clone(),
         ana_space: ana.space.clone(),
         rook: "ag-rook".into(),
         core,
         terminals,
         refused_hosts,
+        moved_sandboxes,
         wake_runs,
         wake_outbox,
     };

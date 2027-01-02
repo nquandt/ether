@@ -8,13 +8,24 @@ use ether_api::local::Order;
 use ether_data::types::LocalSession;
 use ether_http::Fail;
 use ether_local_sessions::LocalSessions;
-use ether_threads::{RefusedHostStatus, RefusedHostStatusProvider, Terminal};
+use ether_threads::{
+    MovedSandboxDestroyer, RefusedHostStatus, RefusedHostStatusProvider, Terminal,
+};
 
 /// The [`ether_threads::Terminals`] of a node.
 pub struct Terminals(pub Arc<LocalSessions>);
 
 /// The refused-host settings lookup for a thread, composed with the feed feature.
 pub struct RefusedHosts(pub Arc<ether_feeds::PrivateFeeds>);
+
+/// Destroy a kept sandbox after its move command committed.
+pub struct MovedSandboxes(pub Arc<ether_run_sandboxes::RunSandboxes>);
+
+impl MovedSandboxDestroyer for MovedSandboxes {
+    fn destroy<'a>(&'a self, id: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move { self.0.keeper.destroy_moved(id).await })
+    }
+}
 
 impl RefusedHostStatusProvider for RefusedHosts {
     fn status<'a>(

@@ -24,7 +24,7 @@ use ether_http::projects::{in_readable, member_project, readable_ids, readable_p
 use ether_http::threads::{RefusedPublicHost, ThreadView, place_of};
 use ether_http::{Fail, Me, R, bad, writable};
 
-async fn thread_view(
+pub(crate) async fn thread_view(
     app: &Threads,
     p: &ether_data::types::Person,
     space: &str,

@@ -5,6 +5,7 @@
 mod inbox;
 mod items;
 mod messages;
+mod move_thread;
 mod quick;
 mod runs;
 mod search;

@@ -95,10 +95,23 @@ async fn import_thread(
     let now = now_ms();
     let tid = thread_id(&pr.id, &b.id);
     let old = app.spaces.get::<Thread>(&space, &tid).await?;
+    if let Some(old_project) = old
+        .as_ref()
+        .and_then(|thread| thread.project.as_deref())
+        .filter(|old_project| *old_project != pr.id)
+    {
+        // A re-import follows the session after a move, but cannot write to a
+        // project the importer may no longer read.
+        readable_project(app, &p, old_project).await?;
+    }
     let thread = Thread {
         id: tid.clone(),
         space: space.clone(),
-        project: Some(pr.id.clone()),
+        project: old
+            .as_ref()
+            .and_then(|thread| thread.project.clone())
+            .or_else(|| Some(pr.id.clone())),
+
         repos: Vec::new(),
         title: old
             .as_ref()

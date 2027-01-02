@@ -3,10 +3,11 @@
  * belongs to, and the facts of the run. On a phone it is a sheet.
  */
 import { useState, type FormEvent, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import type { HelperInfo, ThreadFile, ThreadView } from '../api/client';
+import type { HelperInfo, MoveDetails, ThreadFile, ThreadView } from '../api/client';
 import { api, call, errorText } from '../api/client';
-import { keys, useAgents, useCompany, useNodes, usePeople, useThreadTags } from '../api/hooks';
+import { keys, useAgents, useCompany, useNodes, usePeople, useProjects, useThreadTags } from '../api/hooks';
 import { useQueryClient } from '@tanstack/react-query';
 import { pushedText } from '../lib/branch';
 import { shownName, type Shelf } from '../lib/canvas';
@@ -150,9 +151,23 @@ type DetailField = 'title' | 'note' | 'tags' | 'links';
 
 type ThreadLink = NonNullable<ThreadView['thread']['links']>[number];
 
-function ThreadDetails({ v }: { v: ThreadView }) {
+export function ThreadDetails({ v }: { v: ThreadView }) {
   const query = useQueryClient();
   const people = usePeople().data ?? [];
+  const projectQuery = useProjects();
+  const projects = projectQuery.data ?? [];
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveTo, setMoveTo] = useState('');
+  const [moveBusy, setMoveBusy] = useState(false);
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const moveChoices = projects.filter((project) => project.id !== v.thread.project && project.archived == null);
+  const movePreview = useQuery({
+    enabled: moveOpen && moveTo.length > 0,
+    queryKey: keys.threadMove(v.thread.space, v.thread.id, moveTo),
+    queryFn: () => call(api.GET('/s/{space}/threads/{id}/move', {
+      params: { path: { space: v.thread.space, id: v.thread.id }, query: { to: moveTo } },
+    })),
+  });
   const tagListId = `thread-tags-${v.thread.id}`;
   const [editing, setEditing] = useState<DetailField | null>(null);
   const tagSuggestions = useThreadTags(v.thread.space, v.project?.id, editing === 'tags').data ?? [];
@@ -202,6 +217,41 @@ function ThreadDetails({ v }: { v: ThreadView }) {
     <button className="f-btn" type="button" onClick={() => start(field)} aria-label={`Edit ${label.toLowerCase()}`}>Edit</button>
   );
   const names = new Map(people.map((person) => [person.id, person.name]));
+  const projectNames = new Map(projects.map((project) => [project.id, project.name]));
+  const canMove = !!v.thread.project && !v.thread.helper && moveChoices.length > 0;
+  const openMove = () => {
+    setMoveError(null);
+    setMoveTo(moveChoices[0]?.id ?? '');
+    setMoveOpen(true);
+  };
+  const move = async () => {
+    if (!moveTo) return;
+    setMoveBusy(true);
+    setMoveError(null);
+    try {
+      const next = await call(api.POST('/s/{space}/threads/{id}/move', {
+        params: { path: { space: v.thread.space, id: v.thread.id } },
+        body: { to: moveTo },
+      }));
+      query.setQueryData(keys.thread(v.thread.space, v.thread.id), next);
+      await Promise.all([
+        query.invalidateQueries({ queryKey: keys.thread(v.thread.space, v.thread.id) }),
+        query.invalidateQueries({ queryKey: keys.threads }),
+        query.invalidateQueries({ queryKey: keys.projects }),
+        query.invalidateQueries({ queryKey: ['search'] }),
+        query.invalidateQueries({ queryKey: keys.inbox }),
+      ]);
+      setMoveOpen(false);
+      setMoveTo('');
+    } catch (e) {
+      setMoveError(errorText(e));
+      if ('status' in (e as object) && (e as { status?: number }).status === 409) {
+        await query.invalidateQueries({ queryKey: keys.threadMove(v.thread.space, v.thread.id, moveTo) });
+      }
+    } finally {
+      setMoveBusy(false);
+    }
+  };
   return (
     <Section title="Title, note and tags">
       <div className="tp-detail">
@@ -268,14 +318,43 @@ function ThreadDetails({ v }: { v: ThreadView }) {
           </a>
         )) : <span className="faint">No links</span>}
       </div>
+      {canMove && (
+        <div className="tp-detail">
+          <div className="tp-detail-head"><b>Move to another project</b></div>
+          {!moveOpen ? (
+            <button type="button" className="f-btn" onClick={openMove}>Move to another project</button>
+          ) : (
+            <div>
+              <label className="tp-move-label" htmlFor={`move-project-${v.thread.id}`}>Project</label>
+              <select
+                className="inp"
+                id={`move-project-${v.thread.id}`}
+                value={moveTo}
+                disabled={moveBusy}
+                onChange={(event) => { setMoveTo(event.target.value); setMoveError(null); }}
+              >
+                {moveChoices.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+              </select>
+              {movePreview.isLoading && <p>Checking this move…</p>}
+              {movePreview.data && <MovePreview details={movePreview.data} />}
+              {movePreview.isError && <p role="alert">Could not check the move: {errorText(movePreview.error)}</p>}
+              {moveError && <p role="alert">Could not move this session: {moveError}</p>}
+              <div className="tp-detail-actions">
+                <button type="button" className="f-btn pri" disabled={moveBusy || !movePreview.data || movePreview.data.reasons.length > 0} onClick={() => void move()}>{moveBusy ? 'Moving…' : 'Move'}</button>
+                <button type="button" className="f-btn" disabled={moveBusy} onClick={() => { setMoveOpen(false); setMoveError(null); }}>Cancel</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       {(v.events ?? []).length > 0 && (
         <details className="tp-detail tp-events">
           <summary>Changes</summary>
           {(v.events ?? []).map((event) => (
             <div className="tp-event" key={event.id}>
-              <span>{threadEventText(event, names)}</span>
+              <span>{threadEventText(event, names, projectNames)}</span>
               <time>{new Date(event.at).toLocaleString()}</time>
-              {!event.worker && ((event.added ?? []).length > 0 || (event.removed ?? []).length > 0) && <small>{[...(event.added ?? []).map((value) => `+ ${changeText(value)}`), ...(event.removed ?? []).map((value) => `− ${changeText(value)}`)].join(' · ')}</small>}
+              {event.field !== 'project' && !event.worker && ((event.added ?? []).length > 0 || (event.removed ?? []).length > 0) && <small>{[...(event.added ?? []).map((value) => `+ ${changeText(value)}`), ...(event.removed ?? []).map((value) => `− ${changeText(value)}`)].join(' · ')}</small>}
             </div>
           ))}
         </details>
@@ -285,7 +364,30 @@ function ThreadDetails({ v }: { v: ThreadView }) {
   );
 }
 
-export function threadEventText(event: NonNullable<ThreadView['events']>[number], names: ReadonlyMap<string, string>): string {
+export function MovePreview({ details }: { details: MoveDetails }) {
+  return (
+    <div className="tp-move-preview">
+      <p><b>People who can read this session after the move:</b> {details.readers.join(', ') || 'No one listed'}</p>
+      {details.missing_repositories.length > 0 && (
+        <p><b>Repositories the new project does not have:</b> {details.missing_repositories.map((repo) => `${repo.host}: ${repo.name}`).join(', ')}</p>
+      )}
+      {details.subagents > 0 && <p>{details.subagents} subagent {details.subagents === 1 ? 'session moves' : 'sessions move'} too.</p>}
+      <p>The kept sandbox is deleted.</p>
+      {details.reasons.length > 0 && <ul role="alert">{details.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
+    </div>
+  );
+}
+
+export function threadEventText(
+  event: NonNullable<ThreadView['events']>[number],
+  names: ReadonlyMap<string, string>,
+  projects: ReadonlyMap<string, string> = new Map(),
+): string {
+  if (event.field === 'project') {
+    const from = String((event.removed ?? [])[0] ?? '');
+    const to = String((event.added ?? [])[0] ?? '');
+    return `${names.get(event.who ?? '') ?? 'Someone'} moved this session from ${projects.get(from) ?? 'another project'} to ${projects.get(to) ?? 'another project'}`;
+  }
   return event.worker
     ? `${event.worker} added ${(event.added ?? []).map(changeText).join(', ')}`
     : `${names.get(event.who ?? '') ?? 'Someone'} changed ${event.field}`;

@@ -8,6 +8,7 @@
 
 mod inbox;
 mod items;
+mod move_thread;
 mod progress;
 pub mod quick;
 mod runs;
@@ -68,12 +69,18 @@ pub trait RefusedHostStatusProvider: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RefusedHostStatus>, Fail>> + Send + 'a>>;
 }
 
+/// Destroys a kept sandbox after its record is removed by a thread move.
+pub trait MovedSandboxDestroyer: Send + Sync {
+    fn destroy<'a>(&'a self, id: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+}
+
 /// The state of the routes.
 pub struct Threads {
     core: Arc<Core>,
     gate: Arc<Gate>,
     terminals: Arc<dyn Terminals>,
     refused_hosts: Arc<dyn RefusedHostStatusProvider>,
+    moved_sandboxes: Arc<dyn MovedSandboxDestroyer>,
     wake_runs: Arc<Notify>,
     wake_outbox: Arc<Notify>,
 }
@@ -88,6 +95,7 @@ impl Threads {
         gate: Arc<Gate>,
         terminals: Arc<dyn Terminals>,
         refused_hosts: Arc<dyn RefusedHostStatusProvider>,
+        moved_sandboxes: Arc<dyn MovedSandboxDestroyer>,
         wake_runs: Arc<Notify>,
         wake_outbox: Arc<Notify>,
     ) -> Arc<Threads> {
@@ -96,6 +104,7 @@ impl Threads {
             gate,
             terminals,
             refused_hosts,
+            moved_sandboxes,
             wake_runs,
             wake_outbox,
         })
@@ -118,6 +127,7 @@ impl HasGate for Threads {
 /// The routes, with their part of the API document.
 pub fn routes() -> OpenApiRouter<Arc<Threads>> {
     threads::routes()
+        .merge(move_thread::routes())
         .merge(quick::routes())
         .merge(runs::routes())
         .merge(search::routes())

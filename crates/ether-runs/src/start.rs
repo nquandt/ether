@@ -5,7 +5,7 @@ use ether_core::Core;
 use ether_core::facts::refused;
 use ether_core::spaces::{Res, SpaceError};
 use ether_core::work::agent_of;
-use ether_data::model::{Cmd, DEPLOYMENT, Obj, Query, patch_cmd};
+use ether_data::model::{Cmd, DEPLOYMENT, Obj, Query, THREAD_MOVED, patch_cmd};
 use ether_data::sandbox_settings::MoreRoom;
 use ether_data::types::*;
 use ether_data::util::{is_seed, key_id, month_of, new_id, now_ms};
@@ -327,6 +327,36 @@ pub async fn start_fix(
 
 #[allow(clippy::too_many_arguments)]
 async fn start_run_as(
+    app: &Core,
+    starter: Option<&Person>,
+    space: &str,
+    thread_id: &str,
+    backend: Option<String>,
+    model: Option<String>,
+    key: Option<String>,
+    why: Why,
+) -> Res<Run> {
+    loop {
+        match start_run_as_once(
+            app,
+            starter,
+            space,
+            thread_id,
+            backend.clone(),
+            model.clone(),
+            key.clone(),
+            why,
+        )
+        .await
+        {
+            Err(SpaceError::Refused(message)) if message.contains(THREAD_MOVED) => continue,
+            result => return result,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_run_as_once(
     app: &Core,
     starter: Option<&Person>,
     space: &str,

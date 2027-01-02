@@ -670,6 +670,23 @@ impl Keeper {
         }
     }
 
+    /// Destroys a sandbox after a transactional thread move already removed
+    /// its record. If the node stops first, the missing-record sweep does it.
+    pub async fn destroy_moved(&self, id: &str) {
+        if let Some(item) = self.item(id) {
+            let mut held = item.held.lock().await;
+            if let Some(mut h) = held.take() {
+                h.keepalive = None;
+                if let Some(connection) = &h.conn {
+                    connection.send(&Down::Stop);
+                }
+            }
+            self.forget_one(id);
+        }
+        self.destroy(id, "its thread moved to another project")
+            .await;
+    }
+
     /// Suspends an idle sandbox (its look says so already).
     async fn suspend(&self, app: &RunSandboxes, item: &Item) {
         let Some(p) = self.group() else { return };

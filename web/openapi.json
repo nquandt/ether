@@ -5783,6 +5783,142 @@
         }
       }
     },
+    "/s/{space}/threads/{id}/move": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "operationId": "preview",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The project to move the thread to.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoveDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "operationId": "move_thread",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadView"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoveDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/s/{space}/threads/{id}/pr": {
       "post": {
         "tags": [
@@ -10852,6 +10988,64 @@
             ],
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "MoveDetails": {
+        "type": "object",
+        "description": "What a move will change, and whether it can happen now.",
+        "required": [
+          "to",
+          "to_name",
+          "readers",
+          "missing_repositories",
+          "subagents",
+          "reasons"
+        ],
+        "properties": {
+          "missing_repositories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ThreadRepo"
+            },
+            "description": "Repositories used by the session that are not in the destination."
+          },
+          "readers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "People who can read the thread in the destination project."
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Short reasons why the move cannot happen now."
+          },
+          "subagents": {
+            "type": "integer",
+            "description": "Number of helper sessions that move with the root thread.",
+            "minimum": 0
+          },
+          "to": {
+            "type": "string"
+          },
+          "to_name": {
+            "type": "string"
+          }
+        }
+      },
+      "MoveRequest": {
+        "type": "object",
+        "required": [
+          "to"
+        ],
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "The project to move the thread to."
           }
         }
       },

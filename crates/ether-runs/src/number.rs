@@ -69,6 +69,10 @@ pub async fn save_new_run(
         };
         run.number = Some(count.next);
         let mut cmds = vec![
+            Cmd::CheckThreadProject {
+                id: run.thread.clone(),
+                project: run.project.clone(),
+            },
             Cmd::Ensure {
                 kind: RunCount::KIND.into(),
                 id: scope.clone(),
