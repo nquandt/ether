@@ -740,6 +740,7 @@ async fn start(
         context: None,
         imported: None,
         local: None,
+        from_chat: false,
         helper: Some(HelperOf {
             parent: own.id.clone(),
             parent_run: parent.id.clone(),

@@ -2,7 +2,7 @@
 
 use axum::http::StatusCode;
 use ether_data::model::{Cmd, DEFAULT_SPACE as TEAM};
-use ether_data::types::{EgressCall, Run, Step, StepKind, ThreadState};
+use ether_data::types::{ChatLink, EgressCall, Run, Step, StepKind, ThreadState};
 use ether_testkit::{Client, core_grouped};
 use serde_json::{Value, json};
 
@@ -49,6 +49,7 @@ async fn get_threads_keeps_the_newest_200_threads() {
                 agent: None,
                 imported: None,
                 local: None,
+                from_chat: false,
                 helper: None,
             };
             ether_data::model::put_cmd(&thread)
@@ -503,9 +504,288 @@ async fn a_reader_who_is_not_an_owner_sees_no_allow_action() {
     assert_eq!(member["refused_public_hosts"][0]["can_allow"], false);
 }
 
-/// Ben is no member: the lists leave the project out, and each read or change
-/// of it is refused.
+/// The source is in Ana's private space. Ben may read the project thread, but
+/// its complete answer reveals no private-chat identifiers.
 #[tokio::test]
+async fn a_handover_link_is_private_and_resolved_from_both_sides() {
+    let mut w = world("threads-chat-link").await;
+    let project = w.project("House", &[&w.ben_id]).await;
+    let source = w
+        .ana
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"text": "Private chat title"})),
+        )
+        .await;
+    let source_id = s(&source["thread"]["id"]);
+    let source_path = format!("/s/{}/threads/{source_id}", w.ana_space);
+    let destination = w
+        .ana
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"project": project, "text": "Start from findings"})),
+        )
+        .await;
+    let destination_id = s(&destination["thread"]["id"]);
+    w.core
+        .spaces
+        .patch::<ether_data::types::Thread>(TEAM, &destination_id, json!({"from_chat": true}))
+        .await
+        .unwrap();
+    w.core
+        .spaces
+        .put(
+            &w.ana_space,
+            &ChatLink {
+                id: destination_id.clone(),
+                parent: source_id.clone(),
+                space: TEAM.into(),
+                created: 5,
+            },
+        )
+        .await
+        .unwrap();
+    let newer = w
+        .ana
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"project": project, "text": "Newest related thread"})),
+        )
+        .await;
+    let newer_id = s(&newer["thread"]["id"]);
+    w.core
+        .spaces
+        .patch::<ether_data::types::Thread>(TEAM, &newer_id, json!({"from_chat": true}))
+        .await
+        .unwrap();
+    w.core
+        .spaces
+        .put(
+            &w.ana_space,
+            &ChatLink {
+                id: newer_id.clone(),
+                parent: source_id.clone(),
+                space: TEAM.into(),
+                created: 9,
+            },
+        )
+        .await
+        .unwrap();
+    let destination_path = format!("/s/{TEAM}/threads/{destination_id}");
+
+    let source_view = w.ana.ok("GET", &source_path, None).await;
+    assert_eq!(source_view["started"].as_array().unwrap().len(), 2);
+    assert_eq!(source_view["started"][0]["id"], newer_id);
+    assert_eq!(source_view["started"][0]["title"], "Newest related thread");
+    assert_eq!(source_view["started"][1]["id"], destination_id);
+    assert_eq!(source_view["started"][1]["space"], TEAM);
+    assert_eq!(source_view["started"][1]["title"], "Start from findings");
+    assert_eq!(
+        source_view["started"][1]["state"],
+        destination["thread"]["state"]
+    );
+
+    let destination_view = w.ana.ok("GET", &destination_path, None).await;
+    assert_eq!(destination_view["started_from"]["private"], false);
+    assert_eq!(destination_view["started_from"]["space"], w.ana_space);
+    assert_eq!(destination_view["started_from"]["id"], source_id);
+    assert_eq!(
+        destination_view["started_from"]["title"],
+        "Private chat title"
+    );
+
+    assert!(
+        w.core
+            .spaces
+            .every::<ChatLink>(TEAM, None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "private-chat links stay out of the team store"
+    );
+    let member_view = w.ben.ok("GET", &destination_path, None).await;
+    assert_eq!(member_view["started_from"], json!({"private": true}));
+    let answer = member_view.to_string();
+    assert!(!answer.contains(&source_id), "{answer}");
+    assert!(!answer.contains("Private chat title"), "{answer}");
+    assert!(!answer.contains(&w.ana_space), "{answer}");
+
+    // A deleted or closed source is indistinguishable from an unreadable one.
+    w.core
+        .spaces
+        .delete::<ether_data::types::Thread>(&w.ana_space, &source_id)
+        .await
+        .unwrap();
+    let after_delete = w.ana.ok("GET", &destination_path, None).await;
+    assert_eq!(after_delete["started_from"], json!({"private": true}));
+
+    let closed = w
+        .ana
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"text": "Closed quick chat"})),
+        )
+        .await;
+    let closed_id = s(&closed["thread"]["id"]);
+    w.core
+        .spaces
+        .patch::<ether_data::types::Thread>(
+            &w.ana_space,
+            &closed_id,
+            json!({"quick": true, "expires": w.core.now().saturating_sub(1)}),
+        )
+        .await
+        .unwrap();
+    let closed_destination = w
+        .ana
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"project": project.clone(), "text": "Closed source"})),
+        )
+        .await;
+    let closed_destination_id = s(&closed_destination["thread"]["id"]);
+    w.core
+        .spaces
+        .patch::<ether_data::types::Thread>(
+            TEAM,
+            &closed_destination_id,
+            json!({"from_chat": true}),
+        )
+        .await
+        .unwrap();
+    w.core
+        .spaces
+        .put(
+            &w.ana_space,
+            &ChatLink {
+                id: closed_destination_id.clone(),
+                parent: closed_id,
+                space: TEAM.into(),
+                created: 6,
+            },
+        )
+        .await
+        .unwrap();
+    let closed_path = format!("/s/{TEAM}/threads/{closed_destination_id}");
+    assert_eq!(
+        w.ana.ok("GET", &closed_path, None).await["started_from"],
+        json!({"private": true})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_started_thread_disappears_when_its_reader_loses_access() {
+    let mut w = world("threads-chat-link-revoked").await;
+    let project = w.project("Access", &[&w.ben_id]).await;
+    let source = w
+        .ben
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"text": "Ben's private chat"})),
+        )
+        .await;
+    let source_id = s(&source["thread"]["id"]);
+    let destination = w
+        .ana
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"project": project.clone(), "text": "Accessible destination"})),
+        )
+        .await;
+    let destination_id = s(&destination["thread"]["id"]);
+    w.core
+        .spaces
+        .patch::<ether_data::types::Thread>(TEAM, &destination_id, json!({"from_chat": true}))
+        .await
+        .unwrap();
+    w.core
+        .spaces
+        .put(
+            &s(&source["thread"]["space"]),
+            &ChatLink {
+                id: destination_id,
+                parent: source_id.clone(),
+                space: TEAM.into(),
+                created: 5,
+            },
+        )
+        .await
+        .unwrap();
+    let source_path = format!("/s/{}/threads/{source_id}", s(&source["thread"]["space"]));
+    assert_eq!(
+        w.ben.ok("GET", &source_path, None).await["started"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    w.members(&project, &[&w.ana_id]).await;
+    assert_eq!(
+        w.ben.ok("GET", &source_path, None).await["started"],
+        json!([])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handover_from_an_unreadable_project_chat_is_private() {
+    let mut w = world("threads-chat-link-project").await;
+    let source_project = w.project("Private", &[]).await;
+    let target_project = w.project("Shared", &[&w.ben_id]).await;
+    w.assign(&w.rook, &[&source_project, &target_project]).await;
+    let source = w
+        .ana
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"project": source_project, "text": "Hidden project chat"})),
+        )
+        .await;
+    let source_id = s(&source["thread"]["id"]);
+    let destination = w
+        .ana
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"project": target_project, "text": "Shared thread"})),
+        )
+        .await;
+    let destination_id = s(&destination["thread"]["id"]);
+    w.core
+        .spaces
+        .patch::<ether_data::types::Thread>(TEAM, &destination_id, json!({"from_chat": true}))
+        .await
+        .unwrap();
+    w.core
+        .spaces
+        .put(
+            TEAM,
+            &ChatLink {
+                id: destination_id.clone(),
+                parent: source_id.clone(),
+                space: TEAM.into(),
+                created: 5,
+            },
+        )
+        .await
+        .unwrap();
+
+    let path = format!("/s/{TEAM}/threads/{destination_id}");
+    let answer = w.ben.ok("GET", &path, None).await;
+    assert_eq!(answer["started_from"], json!({"private": true}));
+    let answer = answer.to_string();
+    assert!(!answer.contains(&source_id), "{answer}");
+    assert!(!answer.contains("Hidden project chat"), "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_thread_is_only_for_those_who_may_read_its_project() {
     let mut w = world("threads-access").await;
     let p = w.project("Billing", &[]).await;

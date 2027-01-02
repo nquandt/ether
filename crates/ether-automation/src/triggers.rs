@@ -582,6 +582,7 @@ pub(crate) async fn fire(
         agent: None,
         imported: None,
         local: None,
+        from_chat: false,
         helper: None,
     };
     match app.spaces.insert(team, &thread).await {

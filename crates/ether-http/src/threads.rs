@@ -6,8 +6,8 @@ use ether_core::Core;
 use ether_core::spaces::SpaceError;
 use ether_core::work;
 use ether_data::types::{
-    ArchivedThread, HelperInfo, Message, ParentThread, Person, Project, Run, Step, Thread,
-    ThreadRepo, WorkItem, check_repos,
+    ArchivedThread, ChatLink, HelperInfo, Message, ParentThread, Person, Project, Run, Step,
+    Thread, ThreadRepo, ThreadState, WorkItem, check_repos,
 };
 use ether_data::util::repo_name;
 use serde::Serialize;
@@ -67,9 +67,34 @@ pub struct ThreadView {
     /// For the thread of a subagent: the thread that it works for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<ParentThread>,
+    /// The Assistant chat that started this thread. When it cannot be read,
+    /// only `private` is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_from: Option<StartedFrom>,
+    /// Threads started from this chat, newest first and readable now.
+    pub started: Vec<StartedThread>,
     /// Public hosts refused by the node when this run failed.
     #[serde(default)]
     pub refused_public_hosts: Vec<RefusedPublicHost>,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct StartedFrom {
+    pub private: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct StartedThread {
+    pub id: String,
+    pub space: String,
+    pub title: String,
+    pub state: ThreadState,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -84,6 +109,86 @@ pub struct RefusedPublicHost {
     pub project_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+}
+
+/// Resolve the private source link only after checking that the reader can
+/// still open the source chat. Missing, closed and unreadable chats all have
+/// the same opaque result.
+async fn started_from(
+    app: &Core,
+    p: &Person,
+    thread: &Thread,
+) -> Result<Option<StartedFrom>, Fail> {
+    if !thread.from_chat {
+        return Ok(None);
+    }
+    let team_space = team(app).await?;
+    let mut spaces = vec![p.space.as_str()];
+    if team_space != p.space {
+        spaces.push(&team_space);
+    }
+    for source_space in spaces {
+        let Ok(Some(link)) = app.spaces.get::<ChatLink>(source_space, &thread.id).await else {
+            continue;
+        };
+        if link.space != thread.space {
+            continue;
+        }
+        let Ok(source) = readable_thread(app, p, source_space, &link.parent).await else {
+            continue;
+        };
+        if source.space != source_space {
+            continue;
+        }
+        if source.quick && !source.expires.is_some_and(|expires| expires > app.now()) {
+            continue;
+        }
+        return Ok(Some(StartedFrom {
+            private: false,
+            space: Some(source.space),
+            id: Some(source.id),
+            title: Some(source.title),
+        }));
+    }
+    Ok(Some(StartedFrom {
+        private: true,
+        space: None,
+        id: None,
+        title: None,
+    }))
+}
+
+/// The links out of a chat are resolved at read time. A link remains in the
+/// source space, but disappears from this answer as soon as its destination
+/// is deleted or no longer readable.
+async fn started(app: &Core, p: &Person, thread: &Thread) -> Vec<StartedThread> {
+    if thread.quick && !thread.expires.is_some_and(|expires| expires > app.now()) {
+        return Vec::new();
+    }
+    let Ok(mut links) = app
+        .spaces
+        .every::<ChatLink>(&thread.space, Some(&thread.id))
+        .await
+    else {
+        return Vec::new();
+    };
+    links.sort_by_key(|link| std::cmp::Reverse((link.created, link.id.clone())));
+    let mut out = Vec::new();
+    for link in links {
+        let Ok(target) = readable_thread(app, p, &link.space, &link.id).await else {
+            continue;
+        };
+        if target.space != link.space {
+            continue;
+        }
+        out.push(StartedThread {
+            id: target.id,
+            space: target.space,
+            title: target.title,
+            state: target.state,
+        });
+    }
+    out
 }
 
 pub async fn thread_view(
@@ -140,9 +245,13 @@ pub async fn thread_view(
     };
     let helpers = work::helper_infos(app, space, id).await?;
     let parent = work::parent_of(app, &thread).await?;
+    let started_from = started_from(app, p, &thread).await?;
+    let started = started(app, p, &thread).await;
     Ok(ThreadView {
         helpers,
         parent,
+        started_from,
+        started,
         archived,
         thread,
         messages,

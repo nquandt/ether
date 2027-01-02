@@ -317,7 +317,16 @@ pub async fn decide(
     }
     let action: act::Action = serde_json::from_value(card.action.clone())
         .map_err(|_| bad("a newer version of Ether made this card: update this computer first"))?;
-    let did = act::run(app, &Actor::Person(person.clone()), &action, &card.id).await;
+    let from_thread =
+        matches!(&action, act::Action::Handover { .. }).then_some(card.thread.as_str());
+    let did = act::run(
+        app,
+        &Actor::Person(person.clone()),
+        &action,
+        &card.id,
+        from_thread,
+    )
+    .await;
     let patch = match &did {
         Ok(d) => json!({"result": d.text, "link": d.link}),
         Err(e) => {

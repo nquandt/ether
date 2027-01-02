@@ -34,7 +34,7 @@ Read the text before you approve. It goes from your own space to people who can 
 Quick chat only reads. Under an answer you can see:
 
 - up to three buttons with what the Assistant proposes. A button opens a card, and only **Approve** does it.
-- **Start a thread with** the agent of the project. The card shows the text of the chat, which goes into the new thread.
+- **Start a thread with** the agent of the project. The card shows the text of the chat, which goes into the new thread. The new project thread links back to the chat in **Related**. If the chat is private, the project thread says only **Started from a private chat** and does not show a link or its title.
 - **Keep as thread**, which keeps the chat in your own space.
 
 ## Agents in a project

@@ -4,7 +4,7 @@
 use axum::http::StatusCode;
 use ether_data::model::Cmd;
 use ether_data::tool_types::{CardState, ToolCall, ToolCard, ToolResult};
-use ether_data::types::{Agent, AuthorKind, Message, Person, Project, Run, Thread};
+use ether_data::types::{Agent, AuthorKind, ChatLink, Message, Person, Project, Run, Thread};
 use ether_testkit::core_grouped;
 use serde_json::{Value, json};
 
@@ -296,8 +296,8 @@ async fn a_run_cannot_approve_its_own_card() {
     assert_eq!(w.ben.ok("GET", "/cards", None).await, json!([]));
     assert_eq!(w.threads().await.len(), before);
 
-    // Ana approves it: one thread, as Ana, with only that text, and no way
-    // back to her own thread.
+    // Ana approves it: one root thread, as Ana, with only that text. Its
+    // private relationship lives in the source chat's space.
     let path = format!("/cards/{id}");
     let c = w
         .ana
@@ -319,8 +319,19 @@ async fn a_run_cannot_approve_its_own_card() {
     );
     assert_eq!(v["messages"][0]["author_name"], "Ana");
     assert_eq!(v["run"]["worker"], "Rook");
+    assert_eq!(v["thread"]["from_chat"], true);
     assert!(!v.to_string().contains(&run.thread), "{v}");
     assert!(!v.to_string().contains(&w.ana_space), "{v}");
+    let links = w
+        .core
+        .spaces
+        .every::<ChatLink>(&w.ana_space, Some(&run.thread))
+        .await
+        .unwrap();
+    assert_eq!(links.len(), 1, "approval and replay make one relationship");
+    assert_eq!(links[0].id, made);
+    assert_eq!(links[0].parent, run.thread);
+    assert_eq!(links[0].space, w.team);
     // The run hears it when it asks again, and the thread has the line.
     let v = run.ok("ether_handover", hand).await;
     assert_eq!((&v["result"], &v["link"]), (&json!("ok"), &c["link"]));
@@ -335,6 +346,57 @@ async fn a_run_cannot_approve_its_own_card() {
         .send("POST", &path, Some(json!({"approve": false})))
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+/// Losing the source chat does not turn a successful handover into a failure;
+/// the new thread keeps only its opaque source mark.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handover_succeeds_when_its_source_chat_is_gone() {
+    let mut w = world("tools-handover-source-gone").await;
+    let run = w.ana_run.clone();
+    let hand = json!({"project": "House", "brief": "Fix the gutter"});
+    assert_eq!(run.ok("ether_handover", hand).await["result"], "waiting");
+    let card = w.ana.ok("GET", "/cards", None).await[0].clone();
+    let before = w.threads().await.len();
+    w.core
+        .spaces
+        .delete::<Thread>(&w.ana_space, &run.thread)
+        .await
+        .unwrap();
+
+    let path = format!("/cards/{}", s(&card["id"]));
+    let approved = w
+        .ana
+        .ok("POST", &path, Some(json!({"approve": true})))
+        .await;
+    assert_eq!(approved["state"], "approved", "{approved}");
+    assert_eq!(w.threads().await.len(), before + 1);
+    let id = s(&approved["link"]).rsplit('/').next().unwrap().to_string();
+    let thread = w
+        .core
+        .spaces
+        .get::<Thread>(&w.team, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(thread.from_chat);
+    assert!(!thread.unlisted());
+    assert!(
+        w.core
+            .spaces
+            .every::<ChatLink>(&w.team, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        w.core
+            .spaces
+            .every::<ChatLink>(&w.ana_space, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// A project can have more agents than its own one: the hand-over goes to
@@ -631,7 +693,11 @@ async fn a_quick_chat_proposes_and_the_person_acts() {
     let mut w = world("tools-11").await;
     let own = w.ana_space.clone();
     let chat = w.thread(&w.ana_id, &own, None, "Why does it leak?").await;
-    let quick = json!({"quick": true, "context": "House · Work board"});
+    let quick = json!({
+        "quick": true,
+        "context": "House · Work board",
+        "expires": w.core.now() + 60_000
+    });
     let sp = &w.core.spaces;
     sp.patch::<Thread>(&own, &chat.thread, quick).await.unwrap();
     // It reads, and writes nothing by itself.
@@ -732,6 +798,23 @@ async fn a_quick_chat_proposes_and_the_person_acts() {
         .await;
     assert_eq!(c["state"], "approved");
     assert_eq!(w.threads().await.len(), n + 2);
+    let made = s(&c["link"]).rsplit('/').next().unwrap().to_string();
+    let thread = w
+        .core
+        .spaces
+        .get::<Thread>(&w.team, &made)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(thread.from_chat, "quick-chat handovers carry the same mark");
+    let links = w
+        .core
+        .spaces
+        .every::<ChatLink>(&own, Some(&chat.thread))
+        .await
+        .unwrap();
+    assert_eq!(links.len(), 2);
+    assert!(links.iter().any(|link| link.id == made));
 }
 
 /// People comment on a work item too, and only those who read the project.

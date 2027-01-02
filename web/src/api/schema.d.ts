@@ -5536,6 +5536,18 @@ export interface components {
         };
         /** @enum {string} */
         StartWhat: "create" | "wake" | "connect" | "clone" | "tools" | "command" | "other";
+        StartedFrom: {
+            id?: string | null;
+            private: boolean;
+            space?: string | null;
+            title?: string | null;
+        };
+        StartedThread: {
+            id: string;
+            space: string;
+            state: components["schemas"]["ThreadState"];
+            title: string;
+        };
         Step: {
             /**
              * @description The whole shell command of the step (the title has its start), cut at
@@ -5652,6 +5664,11 @@ export interface components {
              * @description For a quick chat: when it closes (ms), 24 h after its last message.
              */
             expires?: number | null;
+            /**
+             * @description An Assistant chat started this thread. The private link is stored only
+             *     in the chat's space, never here.
+             */
+            from_chat?: boolean;
             helper?: components["schemas"]["HelperOf"] | null;
             id: string;
             imported?: components["schemas"]["Imported"] | null;
@@ -5738,6 +5755,9 @@ export interface components {
             run?: components["schemas"]["Run"] | null;
             /** @description The sandbox location line, which may be older than the visible steps. */
             setup_location?: string | null;
+            /** @description Threads started from this chat, newest first and readable now. */
+            started: components["schemas"]["StartedThread"][];
+            started_from?: components["schemas"]["StartedFrom"] | null;
             /** @description The newest 500 steps; older steps are counted in `older_steps`. */
             steps: components["schemas"]["Step"][];
             thread: components["schemas"]["Thread"];

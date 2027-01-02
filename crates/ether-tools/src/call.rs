@@ -187,7 +187,7 @@ async fn go(app: &Tools, c: &Caller, row: &'static Row, args: &Value, key: &str)
     if needs_card(row, c.who, plan.private) {
         return cards::wait(app, c, row, plan, key).await;
     }
-    let did = act::run(app, &c.actor()?, &plan.action, key).await?;
+    let did = act::run(app, &c.actor()?, &plan.action, key, None).await?;
     // The folded line in the thread: what was made, with a link.
     act::say(app, &c.run.space, &c.run.thread, key, &did).await?;
     Ok(done(ToolResult::Ok, did.text, Some(did.link)))
