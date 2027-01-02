@@ -817,7 +817,7 @@ function Conversation({
 
   const item = (i: FeedItem) => {
     if (i.type === 'line') return <p className="sys-msg">{i.text}</p>;
-    if (i.type === 'start') return <StartBlock key={level} start={i.start} where={i.where} level={level} />;
+    if (i.type === 'start') return <StartBlock key={level} start={i.start} where={i.where} level={level} runs={v.run?.state === 'running' && v.run.start?.at === i.start.at} />;
     if (i.type === 'file') return <FileCard space={v.thread.space} f={i.f} name={shownName(i.f, shelf)} text={savedText(saved, i.f, shelf, i.newest)} canvas={shelf.canvases.has(i.f.id)} newest={i.newest} />;
     if (i.type !== 'message') return <StepGroup key={level} g={i} level={level} space={v.thread.space} />;
     const { m } = i;
@@ -873,7 +873,7 @@ function Conversation({
           <QuietBox v={v} run={run} />
           {run.state === 'stopped' && <p className="sys-msg">{v.parent ? 'Stopped.' : 'Stopped. The work so far is saved on the branch.'}</p>}
           {/* While the sandbox starts, its block says what the run does. */}
-          {(run.state === 'running' || run.state === 'queued' || waitsText(run)) && !(run.start && isStarting(run.start)) && (
+          {(run.state === 'running' || run.state === 'queued' || waitsText(run)) && !(run.start && isStarting(run.start, run.state === 'running')) && (
             <div className="live-line">
               <span className="f-live" />
               <span>
