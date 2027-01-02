@@ -433,6 +433,8 @@ async fn new_thread(State(app): S, p: Me, Json(b): Json<NewThread>) -> R<ThreadV
         past_titles: Vec::new(),
         note: String::new(),
         tags: Vec::new(),
+        agent_tags: Vec::new(),
+        rejected_agent_tags: Vec::new(),
         links: Vec::new(),
         created_by: p.id.clone(),
         worker: String::new(),
@@ -476,7 +478,7 @@ async fn get_thread(
     Ok(Json(thread_view(&app, &p, &space, &id).await?))
 }
 
-#[derive(Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct ThreadDetailsPatch {
     /// A one-line title of 1 to 200 characters.
     pub title: Option<String>,
@@ -542,24 +544,7 @@ fn clean_links(links: Vec<ThreadLink>) -> Result<Vec<ThreadLink>, Fail> {
 }
 
 fn clean_tags(tags: &[String]) -> Result<Vec<String>, Fail> {
-    if tags.len() > 20 {
-        return Err(bad("a thread can have at most 20 tags"));
-    }
-    let mut clean = Vec::with_capacity(tags.len());
-    let mut folded = std::collections::HashSet::new();
-    for tag in tags {
-        let tag = tag.trim();
-        let key = tag.to_lowercase();
-        let count = tag.chars().count();
-        if count == 0 || count > 40 || tag.contains(char::is_control) {
-            return Err(bad("each tag must have 1 to 40 characters"));
-        }
-        if !folded.insert(key) {
-            return Err(bad("tags must not repeat, without regard to case"));
-        }
-        clean.push(tag.to_string());
-    }
-    Ok(clean)
+    ether_data::types::clean_thread_tags(tags).map_err(bad)
 }
 
 fn has_tag(tags: &[String], wanted: &str) -> bool {
@@ -581,111 +566,135 @@ async fn patch_thread(
     Path((space, id)): Path<(String, String)>,
     Json(b): Json<ThreadDetailsPatch>,
 ) -> R<ThreadView> {
-    let thread = ether_http::threads::readable_thread(&app, &p, &space, &id).await?;
-    if let Some(project) = &thread.project {
-        member_project(&app, &p, project).await?;
-    }
-    let mut patch = serde_json::Map::new();
-    let mut events = Vec::new();
+    let mut thread = ether_http::threads::readable_thread(&app, &p, &space, &id).await?;
     let now = now_ms();
-    if let Some(title) = b.title {
-        let title = title.trim();
-        let len = title.chars().count();
-        if len == 0 || len > 200 || title.contains(char::is_control) {
-            return Err(bad("the title must be one line of 1 to 200 characters"));
+    for attempt in 0..=1 {
+        if let Some(project) = &thread.project {
+            member_project(&app, &p, project).await?;
         }
-        if title != thread.title {
-            patch.insert("title".into(), serde_json::json!(title));
-            patch.insert(
-                "past_titles".into(),
-                serde_json::json!(past_titles(&thread)),
-            );
-            events.push(thread_event(
-                &thread,
-                &p,
-                now,
-                "title",
-                Vec::new(),
-                Vec::new(),
-            ));
+        let mut patch = serde_json::Map::new();
+        let mut events = Vec::new();
+        if let Some(title) = &b.title {
+            let title = title.trim();
+            let len = title.chars().count();
+            if len == 0 || len > 200 || title.contains(char::is_control) {
+                return Err(bad("the title must be one line of 1 to 200 characters"));
+            }
+            if title != thread.title {
+                patch.insert("title".into(), serde_json::json!(title));
+                patch.insert(
+                    "past_titles".into(),
+                    serde_json::json!(past_titles(&thread)),
+                );
+                events.push(thread_event(
+                    &thread,
+                    &p,
+                    now,
+                    "title",
+                    Vec::new(),
+                    Vec::new(),
+                ));
+            }
         }
-    }
-    if let Some(note) = b.note {
-        if note.chars().count() > 4_000 {
-            return Err(bad("a note can have at most 4,000 characters"));
+        if let Some(note) = &b.note {
+            if note.chars().count() > 4_000 {
+                return Err(bad("a note can have at most 4,000 characters"));
+            }
+            if *note != thread.note {
+                patch.insert("note".into(), serde_json::json!(note));
+                events.push(thread_event(
+                    &thread,
+                    &p,
+                    now,
+                    "note",
+                    Vec::new(),
+                    Vec::new(),
+                ));
+            }
         }
-        if note != thread.note {
-            patch.insert("note".into(), serde_json::json!(note));
-            events.push(thread_event(
-                &thread,
-                &p,
-                now,
-                "note",
-                Vec::new(),
-                Vec::new(),
-            ));
+        let tags = b.tags.as_ref().map(|tags| clean_tags(tags)).transpose()?;
+        if let Some(links) = &b.links {
+            let links = clean_links(links.clone())?;
+            if links != thread.links {
+                let added: Vec<_> = links
+                    .iter()
+                    .filter(|link| !thread.links.contains(link))
+                    .map(|link| serde_json::to_value(link).expect("a link serializes"))
+                    .collect();
+                let removed: Vec<_> = thread
+                    .links
+                    .iter()
+                    .filter(|link| !links.contains(link))
+                    .map(|link| serde_json::to_value(link).expect("a link serializes"))
+                    .collect();
+                patch.insert("links".into(), serde_json::json!(links));
+                events.push(thread_event(&thread, &p, now, "links", added, removed));
+            }
         }
-    }
-    if let Some(tags) = b.tags {
-        let tags = clean_tags(&tags)?;
-        if tags != thread.tags {
-            let added = tags
+        let event_data: Vec<_> = events
+            .iter()
+            .map(|event| serde_json::to_value(event).expect("a thread event serializes"))
+            .collect();
+        if let Some(tags) = tags {
+            let added_by_person: Vec<_> = tags
                 .iter()
                 .filter(|tag| !has_tag(&thread.tags, tag))
                 .cloned()
-                .map(serde_json::Value::String)
                 .collect();
-            let removed = thread
-                .tags
-                .iter()
-                .filter(|tag| !has_tag(&tags, tag))
-                .cloned()
-                .map(serde_json::Value::String)
-                .collect();
-            patch.insert("tags".into(), serde_json::json!(tags));
-            events.push(thread_event(&thread, &p, now, "tags", added, removed));
+            let result = app
+                .spaces
+                .write(
+                    &space,
+                    ether_data::model::Cmd::ThreadTags {
+                        id: id.clone(),
+                        expected: thread.tags.clone(),
+                        tags,
+                        editor: ether_data::model::ThreadTagEditor::Person {
+                            person: p.id.clone(),
+                            added: added_by_person,
+                        },
+                        at: now,
+                        event_id: new_id("the"),
+                        patch: serde_json::Value::Object(patch),
+                        events: event_data,
+                    },
+                )
+                .await?;
+            if result["state"] == "changed" {
+                if attempt == 1 {
+                    return Err(Fail::new(
+                        StatusCode::CONFLICT,
+                        "changed",
+                        "The tags changed while you were saving; try again.",
+                    ));
+                }
+                thread = ether_http::threads::readable_thread(&app, &p, &space, &id).await?;
+                continue;
+            }
+        } else if !patch.is_empty() {
+            let mut cmds = vec![ether_data::model::Cmd::Patch {
+                kind: Thread::KIND.into(),
+                id: id.clone(),
+                patch: serde_json::Value::Object(patch),
+            }];
+            cmds.extend(events.iter().map(|event| ether_data::model::Cmd::Insert {
+                kind: ThreadEvent::KIND.into(),
+                id: event.id.clone(),
+                parent: Some(id.clone()),
+                sort: event.at as i64,
+                data: serde_json::to_value(event).expect("a thread event serializes"),
+            }));
+            app.spaces
+                .write(
+                    &space,
+                    ether_data::model::Cmd::Batch {
+                        cmds,
+                        effects: Vec::new(),
+                    },
+                )
+                .await?;
         }
-    }
-    if let Some(links) = b.links {
-        let links = clean_links(links)?;
-        if links != thread.links {
-            let added: Vec<_> = links
-                .iter()
-                .filter(|link| !thread.links.contains(link))
-                .map(|link| serde_json::to_value(link).expect("a link serializes"))
-                .collect();
-            let removed: Vec<_> = thread
-                .links
-                .iter()
-                .filter(|link| !links.contains(link))
-                .map(|link| serde_json::to_value(link).expect("a link serializes"))
-                .collect();
-            patch.insert("links".into(), serde_json::json!(links));
-            events.push(thread_event(&thread, &p, now, "links", added, removed));
-        }
-    }
-    if !patch.is_empty() {
-        let mut cmds = vec![ether_data::model::Cmd::Patch {
-            kind: Thread::KIND.into(),
-            id: id.clone(),
-            patch: serde_json::Value::Object(patch),
-        }];
-        cmds.extend(events.iter().map(|event| ether_data::model::Cmd::Insert {
-            kind: ThreadEvent::KIND.into(),
-            id: event.id.clone(),
-            parent: Some(id.clone()),
-            sort: event.at as i64,
-            data: serde_json::to_value(event).expect("a thread event serializes"),
-        }));
-        app.spaces
-            .write(
-                &space,
-                ether_data::model::Cmd::Batch {
-                    cmds,
-                    effects: Vec::new(),
-                },
-            )
-            .await?;
+        break;
     }
     Ok(Json(thread_view(&app, &p, &space, &id).await?))
 }
@@ -704,6 +713,8 @@ fn thread_event(
         who: person.id.clone(),
         at,
         field: field.into(),
+        run: None,
+        worker: None,
         added,
         removed,
     }

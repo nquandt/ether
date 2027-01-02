@@ -441,6 +441,8 @@ async fn a_run_goes_on_after_its_node_dies_mid_turn() {
         past_titles: Vec::new(),
         note: String::new(),
         tags: Vec::new(),
+        agent_tags: Vec::new(),
+        rejected_agent_tags: Vec::new(),
         links: Vec::new(),
         created_by: me.id.clone(),
         worker: String::new(),

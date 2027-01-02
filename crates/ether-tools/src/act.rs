@@ -688,6 +688,119 @@ impl Did {
 
 /// Does the write, once for each `key`. The permission check is the one of
 /// the API route, on what the node knows now.
+/// Adds tags to the thread of the current run. The store compares the tags
+/// read here and changes the thread and its event in one transaction.
+pub async fn add_thread_tags(app: &Core, c: &Caller, wanted: &[String]) -> Out<String> {
+    let wanted = ether_data::types::clean_thread_tags(wanted).map_err(no)?;
+    if !(1..=3).contains(&wanted.len()) {
+        return Err(no("Give one to three tags in this call."));
+    }
+    if !c.run.state.active() {
+        return Err(no("This run has ended; start a new run to add tags."));
+    }
+    if c.run.helper.is_some() {
+        return Err(no(
+            "Subagents cannot add tags; ask the project agent to add them.",
+        ));
+    }
+    match c.who {
+        Who::Project
+            if c.run.project.is_some()
+                && matches!(c.run.acts_as, ActsAs::Agent { .. })
+                && c.agent.is_some() => {}
+        Who::Assistant
+            if c.run.project.is_none()
+                && matches!(
+                    (&c.run.acts_as, &c.person),
+                    (ActsAs::Owner { person }, Some(owner)) if person == &owner.id
+                ) => {}
+        _ => return Err(no("Only a project agent or the Assistant can add tags.")),
+    }
+    let space = &c.run.space;
+    let thread_id = &c.run.thread;
+    for attempt in 0..=1 {
+        let thread = app
+            .spaces
+            .get::<Thread>(space, thread_id)
+            .await?
+            .ok_or_else(|| no("This run's thread is gone."))?;
+        if thread.quick || thread.helper.is_some() || thread.project != c.run.project {
+            return Err(no("Use this tool only for the thread of this run."));
+        }
+        if let Some(project_id) = &c.run.project {
+            let project = app
+                .spaces
+                .get::<Project>(&c.team, project_id)
+                .await?
+                .ok_or_else(|| no("This project is no longer available."))?;
+            if project.archived.is_some() {
+                return Err(no(
+                    "This project is archived; ask a person to add the tags.",
+                ));
+            }
+            if !c
+                .agent
+                .as_ref()
+                .is_some_and(|agent| agent.projects.contains(project_id))
+            {
+                return Err(no("This agent no longer works in the project."));
+            }
+        } else if c
+            .person
+            .as_ref()
+            .is_none_or(|person| person.space != space.as_str())
+        {
+            return Err(no("This Assistant can tag only its person's own thread."));
+        }
+        let result = app
+            .spaces
+            .write(
+                space,
+                ether_data::model::Cmd::ThreadTags {
+                    id: thread_id.clone(),
+                    expected: thread.tags.clone(),
+                    tags: wanted.clone(),
+                    editor: ether_data::model::ThreadTagEditor::Agent {
+                        run: c.run.id.clone(),
+                        worker: c.run.worker.clone(),
+                    },
+                    at: now_ms(),
+                    event_id: ether_data::util::new_id("the"),
+                    patch: serde_json::json!({}),
+                    events: Vec::new(),
+                },
+            )
+            .await?;
+        match result["state"].as_str() {
+            Some("changed") if attempt == 0 => continue,
+            Some("changed") => {
+                return Err(no(
+                    "Tags changed while I was adding them; ask the person to try again.",
+                ));
+            }
+            Some("refused") => {
+                return Err(no(result["reason"]
+                    .as_str()
+                    .unwrap_or("Ask the person to change the tags.")));
+            }
+            Some("unchanged") => return Ok("These tags are already on this thread.".into()),
+            Some("added") => {
+                let added: Vec<String> =
+                    serde_json::from_value(result["added"].clone()).unwrap_or_default();
+                return Ok(format!("Added tags: {}.", added.join(", ")));
+            }
+            _ => {
+                return Err(no(
+                    "The tags could not be saved; ask the person to try again.",
+                ));
+            }
+        }
+    }
+    Err(no(
+        "Tags changed while I was adding them; ask the person to try again.",
+    ))
+}
+
 pub async fn run(
     app: &Core,
     who: &Actor,
@@ -1068,6 +1181,8 @@ async fn start(
             past_titles: Vec::new(),
             note: String::new(),
             tags: Vec::new(),
+            agent_tags: Vec::new(),
+            rejected_agent_tags: Vec::new(),
             links: Vec::new(),
             created_by: p.id.clone(),
             worker: String::new(),

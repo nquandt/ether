@@ -8,7 +8,9 @@ import { ago, useIsPhone } from '../lib/format';
 import { localState, localText } from '../lib/local';
 import { ciText, stepText, type Progress } from '../lib/progress';
 import { prsText } from '../lib/repos';
+import { isAgentTag } from '../lib/threadTags';
 import { spaceName, useCtx } from '../shell/me';
+import { AgentTagMark } from './AgentTagMark';
 import { Dot } from './bits';
 import { ArchiveIc, UnarchiveIc } from './icons';
 
@@ -95,7 +97,7 @@ export function ThreadRow({ t, projects, phone, here, subagent = false, onTag }:
         </span>
         <span className="w">{ago(t.updated)}</span>
       </Link>
-      {(t.tags ?? []).length > 0 && <div className="th-row-tags">{(t.tags ?? []).map((tag) => <button key={tag} type="button" className="th-tag" onClick={() => onTag ? onTag(tag) : void navigate({ to: '/threads', search: { tag: [tag] } })}>{tag}</button>)}</div>}
+      {(t.tags ?? []).length > 0 && <div className="th-row-tags">{(t.tags ?? []).map((tag) => <span className="th-row-tag-item" key={tag}><button type="button" className="th-tag" onClick={() => onTag ? onTag(tag) : void navigate({ to: '/threads', search: { tag: [tag] } })}>{tag}</button>{isAgentTag(t.agent_tags ?? [], tag) && <AgentTagMark />}</span>)}</div>}
       <ArchiveButton t={t} />
     </div>
   );

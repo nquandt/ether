@@ -1090,6 +1090,13 @@ pub struct Thread {
     /// Tags shared by readers of this thread.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Current tags that an agent added, rather than a person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_tags: Vec<String>,
+    /// Tags that a person removed after an agent added them. Agents cannot
+    /// add these again until a person adds them back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected_agent_tags: Vec<String>,
     /// Plain links saved with this thread.
     #[serde(default)]
     pub links: Vec<ThreadLink>,
@@ -1152,14 +1159,42 @@ pub struct ThreadLink {
     pub text: Option<String>,
 }
 
+/// Trims and checks thread tags for both people and agents.
+pub fn clean_thread_tags(tags: &[String]) -> Result<Vec<String>, String> {
+    if tags.len() > 20 {
+        return Err("a thread can have at most 20 tags".into());
+    }
+    let mut clean = Vec::with_capacity(tags.len());
+    let mut folded = std::collections::HashSet::new();
+    for tag in tags {
+        let tag = tag.trim();
+        let key = tag.to_lowercase();
+        let count = tag.chars().count();
+        if count == 0 || count > 40 || tag.contains(char::is_control) {
+            return Err("each tag must have 1 to 40 characters".into());
+        }
+        if !folded.insert(key) {
+            return Err("tags must not repeat, without regard to case".into());
+        }
+        clean.push(tag.to_string());
+    }
+    Ok(clean)
+}
+
 /// One change to a thread's editable details. Notes are never copied here.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct ThreadEvent {
     pub id: String,
     pub thread: String,
+    /// A person ID. Agent events leave this empty and name their worker below.
     pub who: String,
     pub at: u64,
     pub field: String,
+    /// The run and worker that made an agent change. Older events have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3010,6 +3045,22 @@ mod tests {
         .unwrap();
         assert_eq!(item.agent, None);
         assert_eq!(item.resolved_by_pr, None);
+        let old_thread: Thread = serde_json::from_value(json!({
+            "id": "th-old", "space": "default", "project": null, "repos": [],
+            "title": "Old thread", "created_by": "p1", "worker": "Assistant",
+            "state": "idle", "run": null, "work_item": null, "prs": [],
+            "created": 1, "updated": 1, "tags": ["Review"]
+        }))
+        .unwrap();
+        assert!(old_thread.agent_tags.is_empty());
+        assert!(old_thread.rejected_agent_tags.is_empty());
+        let old_event: ThreadEvent = serde_json::from_value(json!({
+            "id": "ev-old", "thread": "th-old", "who": "p1", "at": 1,
+            "field": "tags", "added": ["Review"], "removed": []
+        }))
+        .unwrap();
+        assert_eq!(old_event.run, None);
+        assert_eq!(old_event.worker, None);
         assert_eq!(
             serde_json::to_value(ReviewState::ChangesRequested).unwrap(),
             json!("changes_requested")

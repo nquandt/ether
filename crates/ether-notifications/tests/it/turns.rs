@@ -51,6 +51,8 @@ impl World {
             past_titles: Vec::new(),
             note: String::new(),
             tags: vec![],
+            agent_tags: vec![],
+            rejected_agent_tags: vec![],
             links: vec![],
             created_by: self.ana_is.id.clone(),
             worker: "Assistant".into(),

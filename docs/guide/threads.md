@@ -53,7 +53,9 @@ Open **About this thread** and go to **Title, note and tags** to change its titl
 
 A note is plain text; line breaks stay. A link has an address and optional text. Ether opens a link in a new tab only when you select it. Tags are shared with the people who can read the thread. They show in its row: select one to filter the list. You can use more than one tag; the thread must have them all. Search can find the note and links, and can search by tags alone. Changing details does not move a thread in the list or take it out of your archive.
 
-The panel also shows who changed a detail and when. It shows which field changed, and what tags or links were added or removed; note text is not kept in this history.
+The panel also shows who changed a detail and when. It shows which field changed, and what tags or links were added or removed; note text is not kept in this history. A tag proposed by an agent is marked **Agent** in the list and the details. You can remove it with the × button beside it.
+
+A project agent can propose tags for the thread it is running in; the Assistant can do this only in its person's own thread. Helpers and quick chats cannot use this tool, and it cannot name or tag another thread. This happens without an approval card. The run gets suggestions from tags already used in its readable project or personal space, but may add a new tag if none fits or add no tag when unsure. An agent may add at most three tags to a thread, and a thread has at most 20 tags total. If you remove a tag an agent added, it will not silently add it again. Adding it back yourself clears that block and makes it your tag. The history names the agent and run that proposed each tag.
 
 How to start, steer and stop a thread is still to write.
 

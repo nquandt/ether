@@ -109,6 +109,7 @@ pub fn title(name: &str, args: &Value, done: bool) -> Option<String> {
             "Looked at the threads",
             of("project"),
         ),
+        "ether_thread_tag" => ("Adding tags", "Added tags", String::new()),
         "ether_thread_read" | "recall_read_thread" => {
             ("Reading a thread", "Read a thread", String::new())
         }

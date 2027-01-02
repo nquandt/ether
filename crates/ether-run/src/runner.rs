@@ -1048,6 +1048,9 @@ impl Job {
         };
         let tools = remote.is_some().then_some(who);
         let mut instructions = self.instructions(recall, tools, quick.as_deref());
+        if tools.is_some() {
+            instructions.push_str(&self.thread_tag_rules(who).await);
+        }
         let mut run_tools = (app.tools.list)(who, !self.run.repos.is_empty());
         // Only through the runner: a wait must last over a stop of the node.
         if remote.is_some()

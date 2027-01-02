@@ -320,7 +320,10 @@ fn each_row_wraps_a_route_of_the_api() {
             // These tools run through the tool engine rather than wrapping
             // an HTTP route; PR descriptions are persisted by the run action.
             assert!(
-                matches!(r.name, SEARCH | CALL | "ether_pr_describe"),
+                matches!(
+                    r.name,
+                    SEARCH | CALL | "ether_pr_describe" | "ether_thread_tag"
+                ),
                 "{} has no route",
                 r.name
             );

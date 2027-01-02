@@ -109,6 +109,10 @@ async fn import_thread(
             .map_or_else(Vec::new, |t| t.past_titles.clone()),
         note: old.as_ref().map_or_else(String::new, |t| t.note.clone()),
         tags: old.as_ref().map_or_else(Vec::new, |t| t.tags.clone()),
+        agent_tags: old.as_ref().map_or_else(Vec::new, |t| t.agent_tags.clone()),
+        rejected_agent_tags: old
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.rejected_agent_tags.clone()),
         links: old.as_ref().map_or_else(Vec::new, |t| t.links.clone()),
         created_by: old
             .as_ref()

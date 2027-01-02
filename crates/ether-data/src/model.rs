@@ -61,6 +61,18 @@ pub enum Cmd {
         id: String,
         patch: Value,
     },
+    /// Adds agent tags or replaces a person's tags, comparing and changing
+    /// them in one transaction. Other detail fields and events share it.
+    ThreadTags {
+        id: String,
+        expected: Vec<String>,
+        tags: Vec<String>,
+        editor: ThreadTagEditor,
+        at: u64,
+        event_id: String,
+        patch: Value,
+        events: Vec<Value>,
+    },
     Delete {
         kind: String,
         id: String,
@@ -212,8 +224,24 @@ pub type Out = Value;
 /// API answers 409 `changed` with the current object.
 pub const CHANGED: &str = "changed since you opened it";
 
+/// How the tag update was made.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum ThreadTagEditor {
+    Person {
+        person: String,
+        /// Tags the person explicitly added relative to the form they opened.
+        #[serde(default)]
+        added: Vec<String>,
+    },
+    Agent {
+        run: String,
+        worker: String,
+    },
+}
+
 /// An outside effect to add to the outbox of the space (see
-/// `ether::outbox`). A key that is in the outbox already adds nothing: the
+/// [`ether::outbox`]). A key that is in the outbox already adds nothing: the
 /// same effect is carried out once.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NewEffect {
@@ -515,6 +543,7 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
             merge_obj(kind, &mut data, patch);
             set_data(tx, kind, id, &data)?;
         }
+        Cmd::ThreadTags { .. } => return update_thread_tags(tx, cmd),
         Cmd::Delete { kind, id } => {
             tx.execute(
                 "DELETE FROM obj WHERE kind = ?1 AND id = ?2",
@@ -821,6 +850,177 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
 
 /// The number of a new step of `run`: `want`, or the one after the run's
 /// last step if that is taken.
+fn has_thread_tag(tags: &[String], wanted: &str) -> bool {
+    tags.iter().any(|tag| tag.eq_ignore_ascii_case(wanted))
+}
+
+fn update_thread_tags(tx: &Connection, cmd: &Cmd) -> Result<Out, Refuse> {
+    let Cmd::ThreadTags {
+        id,
+        expected,
+        tags: wanted,
+        editor,
+        at,
+        event_id,
+        patch,
+        events,
+    } = cmd
+    else {
+        unreachable!("update_thread_tags is called for a ThreadTags command")
+    };
+    let Some(mut thread) = get_raw(tx, "thread", id)? else {
+        return refuse(format!("no thread {id}"));
+    };
+    let old: Vec<String> = serde_json::from_value(thread["tags"].clone()).unwrap_or_default();
+    if old.as_slice() != expected.as_slice() {
+        return Ok(serde_json::json!({"state": "changed"}));
+    }
+    let mut tag_event = None;
+    let added: Vec<String>;
+    let mut removed = Vec::new();
+    match editor {
+        ThreadTagEditor::Agent { run, worker } => {
+            let new: Vec<String> = wanted
+                .iter()
+                .filter(|tag| !has_thread_tag(&old, tag))
+                .cloned()
+                .collect();
+            if new.is_empty() {
+                return Ok(serde_json::json!({"state": "unchanged"}));
+            }
+            let rejected: Vec<String> =
+                serde_json::from_value(thread["rejected_agent_tags"].clone()).unwrap_or_default();
+            if let Some(tag) = new.iter().find(|tag| has_thread_tag(&rejected, tag)) {
+                return Ok(serde_json::json!({
+                    "state": "refused",
+                    "reason": format!("A person removed the tag '{tag}'; ask them to add it back if it fits.")
+                }));
+            }
+            let current_agent: Vec<String> =
+                serde_json::from_value(thread["agent_tags"].clone()).unwrap_or_default();
+            let current_agent: Vec<String> = current_agent
+                .into_iter()
+                .filter(|tag| has_thread_tag(&old, tag))
+                .collect();
+            if current_agent.len() + new.len() > 3 {
+                return Ok(serde_json::json!({
+                    "state": "refused",
+                    "reason": "This thread already has three agent-added tags; ask the person to add any more.",
+                }));
+            }
+            if old.len() + new.len() > 20 {
+                return Ok(serde_json::json!({
+                    "state": "refused",
+                    "reason": "This thread already has 20 tags; ask the person to remove one before adding another.",
+                }));
+            }
+            let mut all = old.clone();
+            all.extend(new.iter().cloned());
+            let mut agent_tags = current_agent;
+            agent_tags.extend(new.iter().cloned());
+            thread["tags"] = serde_json::json!(all);
+            thread["agent_tags"] = serde_json::json!(agent_tags);
+            added = new;
+            tag_event = Some(serde_json::json!({
+                "id": event_id,
+                "thread": id,
+                "who": "",
+                "at": at,
+                "field": "tags",
+                "run": run,
+                "worker": worker,
+                "added": added,
+                "removed": [],
+            }));
+        }
+        ThreadTagEditor::Person {
+            person,
+            added: person_added,
+        } => {
+            let old_agent: Vec<String> =
+                serde_json::from_value(thread["agent_tags"].clone()).unwrap_or_default();
+            let agent_tags: Vec<String> = old_agent
+                .iter()
+                .filter(|tag| has_thread_tag(wanted, tag) && !has_thread_tag(person_added, tag))
+                .cloned()
+                .collect();
+            let rejected: Vec<String> =
+                serde_json::from_value(thread["rejected_agent_tags"].clone()).unwrap_or_default();
+            let mut rejected: Vec<String> = rejected
+                .into_iter()
+                .filter(|tag| !has_thread_tag(wanted, tag))
+                .collect();
+            for tag in old
+                .iter()
+                .filter(|tag| !has_thread_tag(wanted, tag) && has_thread_tag(&old_agent, tag))
+            {
+                if !has_thread_tag(&rejected, tag) {
+                    rejected.push(tag.clone());
+                }
+            }
+            if rejected.len() > 20 {
+                rejected.drain(..rejected.len() - 20);
+            }
+            added = wanted
+                .iter()
+                .filter(|tag| !has_thread_tag(&old, tag))
+                .cloned()
+                .collect();
+            removed = old
+                .iter()
+                .filter(|tag| !has_thread_tag(wanted, tag))
+                .cloned()
+                .collect();
+            if !added.is_empty() || !removed.is_empty() {
+                tag_event = Some(serde_json::json!({
+                    "id": event_id,
+                    "thread": id,
+                    "who": person,
+                    "at": at,
+                    "field": "tags",
+                    "added": added,
+                    "removed": removed,
+                }));
+            }
+            thread["tags"] = serde_json::json!(wanted);
+            thread["agent_tags"] = serde_json::json!(agent_tags);
+            thread["rejected_agent_tags"] = serde_json::json!(rejected);
+        }
+    }
+    merge_obj("thread", &mut thread, patch);
+    set_data(tx, "thread", id, &thread)?;
+    for event in events {
+        let event_id = event["id"].as_str().unwrap_or_default();
+        let at = event["at"].as_u64().unwrap_or_default();
+        put(
+            tx,
+            "threadevent",
+            event_id,
+            &Some(id.into()),
+            at as i64,
+            event,
+            true,
+        )?;
+    }
+    if let Some(event) = tag_event {
+        put(
+            tx,
+            "threadevent",
+            event_id,
+            &Some(id.into()),
+            *at as i64,
+            &event,
+            true,
+        )?;
+    }
+    let state = match editor {
+        ThreadTagEditor::Agent { .. } if !added.is_empty() => "added",
+        ThreadTagEditor::Agent { .. } => "unchanged",
+        ThreadTagEditor::Person { .. } => "saved",
+    };
+    Ok(serde_json::json!({"state": state, "added": added, "removed": removed}))
+}
+
 fn next_step(run: &Value, want: i64) -> u64 {
     let last = run["step"].as_u64().unwrap_or(0);
     (want.max(0) as u64).max(last + 1)
@@ -1065,6 +1265,148 @@ mod tests {
         let r = Model::apply(&tx, &cmd);
         tx.commit().unwrap();
         r
+    }
+
+    fn object(c: &Connection, kind: &str, id: &str) -> Value {
+        get_raw(c, kind, id)
+            .unwrap_or_else(|_| panic!("could not read {kind} {id}"))
+            .unwrap_or_else(|| panic!("missing {kind} {id}"))
+    }
+
+    fn apply(c: &mut Connection, cmd: &Cmd) -> Out {
+        let tx = c.transaction().unwrap();
+        let result = Model::apply(&tx, cmd).unwrap();
+        tx.commit().unwrap();
+        result
+    }
+
+    #[test]
+    fn thread_tags_are_atomic_and_a_removed_agent_tag_stays_rejected() {
+        let mut c = db();
+        apply(
+            &mut c,
+            &Cmd::Put {
+                kind: "thread".into(),
+                id: "th1".into(),
+                parent: Some("space".into()),
+                sort: 1,
+                data: serde_json::json!({"id": "th1", "tags": []}),
+            },
+        );
+        let agent =
+            |expected: Vec<String>, tags: Vec<String>, at: u64, event_id: &str| Cmd::ThreadTags {
+                id: "th1".into(),
+                expected,
+                tags,
+                editor: ThreadTagEditor::Agent {
+                    run: "run1".into(),
+                    worker: "Rook".into(),
+                },
+                at,
+                event_id: event_id.into(),
+                patch: Value::Null,
+                events: Vec::new(),
+            };
+        assert_eq!(
+            apply(&mut c, &agent(vec![], vec!["Home".into()], 2, "ev1"))["state"],
+            "added"
+        );
+        let saved = object(&c, "thread", "th1");
+        assert_eq!(saved["tags"], serde_json::json!(["Home"]));
+        assert_eq!(saved["agent_tags"], serde_json::json!(["Home"]));
+        let event = object(&c, "threadevent", "ev1");
+        assert_eq!(event["worker"], "Rook");
+        assert_eq!(event["run"], "run1");
+
+        let person = Cmd::ThreadTags {
+            id: "th1".into(),
+            expected: vec!["Home".into()],
+            tags: vec![],
+            editor: ThreadTagEditor::Person {
+                person: "p1".into(),
+                added: vec![],
+            },
+            at: 3,
+            event_id: "ev2".into(),
+            patch: Value::Null,
+            events: Vec::new(),
+        };
+        apply(&mut c, &person);
+        let saved = object(&c, "thread", "th1");
+        assert_eq!(saved["tags"], serde_json::json!([]));
+        assert_eq!(saved["agent_tags"], serde_json::json!([]));
+        assert_eq!(saved["rejected_agent_tags"], serde_json::json!(["Home"]));
+        assert_eq!(
+            apply(&mut c, &agent(vec![], vec!["Home".into()], 4, "ev3"))["state"],
+            "refused"
+        );
+
+        let person_adds_back = Cmd::ThreadTags {
+            id: "th1".into(),
+            expected: vec![],
+            tags: vec!["Home".into()],
+            editor: ThreadTagEditor::Person {
+                person: "p1".into(),
+                added: vec!["Home".into()],
+            },
+            at: 5,
+            event_id: "ev4".into(),
+            patch: Value::Null,
+            events: Vec::new(),
+        };
+        apply(&mut c, &person_adds_back);
+        assert_eq!(
+            apply(
+                &mut c,
+                &agent(vec!["Home".into()], vec!["Home".into()], 6, "ev5")
+            )["state"],
+            "unchanged"
+        );
+        let saved = object(&c, "thread", "th1");
+        assert_eq!(saved["agent_tags"], serde_json::json!([]));
+        assert_eq!(saved["rejected_agent_tags"], serde_json::json!([]));
+        assert_eq!(
+            apply(&mut c, &agent(vec![], vec!["Other".into()], 7, "ev6"))["state"],
+            "changed"
+        );
+    }
+
+    #[test]
+    fn removed_agent_tag_history_keeps_only_the_newest_twenty() {
+        let mut c = db();
+        let tags: Vec<String> = (0..21).map(|i| format!("tag-{i}")).collect();
+        apply(
+            &mut c,
+            &Cmd::Put {
+                kind: "thread".into(),
+                id: "th2".into(),
+                parent: Some("space".into()),
+                sort: 1,
+                data: serde_json::json!({"id": "th2", "tags": tags, "agent_tags": tags}),
+            },
+        );
+        apply(
+            &mut c,
+            &Cmd::ThreadTags {
+                id: "th2".into(),
+                expected: (0..21).map(|i| format!("tag-{i}")).collect(),
+                tags: Vec::new(),
+                editor: ThreadTagEditor::Person {
+                    person: "p1".into(),
+                    added: Vec::new(),
+                },
+                at: 2,
+                event_id: "ev-history".into(),
+                patch: Value::Null,
+                events: Vec::new(),
+            },
+        );
+        let thread = object(&c, "thread", "th2");
+        let rejected: Vec<String> =
+            serde_json::from_value(thread["rejected_agent_tags"].clone()).unwrap();
+        assert_eq!(rejected.len(), 20);
+        assert_eq!(rejected.first().map(String::as_str), Some("tag-1"));
+        assert_eq!(rejected.last().map(String::as_str), Some("tag-20"));
     }
 
     #[test]

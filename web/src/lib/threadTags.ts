@@ -16,3 +16,11 @@ export function hasThreadTags(have: readonly string[], wanted: readonly string[]
 export function withThreadTag(have: readonly string[], tag: string): string[] {
   return have.some((old) => old.toLocaleLowerCase() === tag.toLocaleLowerCase()) ? [...have] : [...have, tag];
 }
+
+export function isAgentTag(agentTags: readonly string[], tag: string): boolean {
+  return agentTags.some((added) => added.toLocaleLowerCase() === tag.toLocaleLowerCase());
+}
+
+export function withoutThreadTag(tags: readonly string[], tag: string): string[] {
+  return tags.filter((old) => old.toLocaleLowerCase() !== tag.toLocaleLowerCase());
+}
