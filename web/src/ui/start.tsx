@@ -18,9 +18,9 @@ function useNow(on: boolean): number {
   return now;
 }
 
-/** `where`: what the thread calls the place of the sandbox ("Set up on mini-1"). */
-export function StartBlock({ start, where, level }: { start: Start; where: string | null; level: Level }) {
-  const live = isStarting(start);
+/** `where`: what the thread calls the place of the sandbox ("Set up on mini-1"). `runs`: its run works now. */
+export function StartBlock({ start, where, level, runs }: { start: Start; where: string | null; level: Level; runs: boolean }) {
+  const live = isStarting(start, runs);
   const now = useNow(live);
   const problem = startProblem(start);
   // Open while it starts, and when it did not get ready; a click wins.
@@ -43,7 +43,7 @@ export function StartBlock({ start, where, level }: { start: Start; where: strin
             </span>
           )
         )}
-        <span className="l">{startLine(start, where, now)}</span>
+        <span className="l">{startLine(start, where, now, runs)}</span>
         {failed > 0 && start.ready != null && <span className="f">{failed} failed</span>}
         <span className="ch">
           <ChevRight />
