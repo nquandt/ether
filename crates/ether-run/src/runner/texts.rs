@@ -19,7 +19,7 @@ pub(super) const FIRST_PROMPT: usize = 400_000;
 /// note first. With nothing new: [`CONTINUE_MOVED`] for a run that moved, or
 /// [`CONTINUE_RETRY`] for one that goes on from its saved session. With no
 /// session and no messages, nothing (a thread has its first message). With no
-/// session, the oldest messages above [`FIRST_PROMPT`] stay out.
+/// session, the oldest messages above `FIRST_PROMPT` stay out.
 pub fn prompt_text(
     msgs: &[Message],
     seen: u64,
