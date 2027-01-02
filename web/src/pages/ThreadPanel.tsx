@@ -517,7 +517,7 @@ export function CopyPreview({ space, id, preview }: { space: string; id: string;
       </div>
       <p>Commands and their output do not go along. Your original stays private.</p>
       {preview.kept_changes && <p>Changes that are not pushed do not go along.</p>}
-      {preview.not_going.length > 0 && <p><b>Not copied:</b> {preview.not_going.join(', ')}</p>}
+      {preview.not_going.length > 0 && <p><b>Also not copied:</b> {preview.not_going.join(', ')}</p>}
       {preview.reasons.length > 0 && <ul role="alert">{preview.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
     </div>
   );
@@ -547,6 +547,7 @@ export function threadEventText(
     const to = String((event.added ?? [])[0] ?? '');
     return `${names.get(event.who ?? '') ?? 'Someone'} moved this session from ${projects.get(from) ?? 'another project'} to ${projects.get(to) ?? 'another project'}`;
   }
+  if (event.field === 'copied') return `${names.get(event.who ?? '') ?? 'Someone'} copied this session from their own space`;
   return event.worker
     ? `${event.worker} added ${(event.added ?? []).map(changeText).join(', ')}`
     : `${names.get(event.who ?? '') ?? 'Someone'} changed ${event.field}`;

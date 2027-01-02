@@ -405,7 +405,7 @@ async fn source_and_destination_access_are_opaque_and_archived_projects_are_refu
         .ana
         .send(
             "POST",
-            &path.split('?').next().unwrap().to_string(),
+            path.split('?').next().unwrap(),
             Some(json!({"to":archived,"print":preview["print"],"key":"archived-copy"})),
         )
         .await;
@@ -668,6 +668,57 @@ async fn copy_refusals_cover_queued_runs_subagents_quick_chats_empty_threads_and
             .any(|reason| reason == "The saved files are too large to copy together.")
     );
     assert_eq!(preview["content"]["files"][0]["name"], "large.bin");
+
+    let (long_path, long_space, long) = source(&mut w, "Long session").await;
+    let mut message = w
+        .core
+        .spaces
+        .every::<Message>(&long_space, Some(&s(&long["thread"]["id"])))
+        .await
+        .unwrap()
+        .remove(0);
+    message.body = "x".repeat((6 << 20) + 1);
+    w.core.spaces.put(&long_space, &message).await.unwrap();
+    let preview = w
+        .ana
+        .ok("GET", &format!("{long_path}/copy?to={project}"), None)
+        .await;
+    assert_eq!(
+        preview["reasons"],
+        json!(["The messages are too long to copy together."])
+    );
+
+    // A file whose bytes are gone or changed: no copy, and nothing stays.
+    let (bad_path, bad_space, bad) = source(&mut w, "Lost file").await;
+    let bad_id = s(&bad["thread"]["id"]);
+    saved_file(&w, &bad_space, &bad_id, "lost-file", 1, b"bytes").await;
+    w.core
+        .spaces
+        .patch::<SavedFile>(&bad_space, "lost-file", json!({"sha256":"00".repeat(32)}))
+        .await
+        .unwrap();
+    let preview = w
+        .ana
+        .ok("GET", &format!("{bad_path}/copy?to={project}"), None)
+        .await;
+    let (status, _) = w
+        .ana
+        .send(
+            "POST",
+            &format!("{bad_path}/copy"),
+            Some(json!({"to":project,"print":preview["print"],"key":"lost-file-copy"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let none = key_id("th", &[&w.ana_id, &bad_id, "lost-file-copy"]);
+    assert!(
+        w.core
+            .spaces
+            .get::<Thread>("default", &none)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let (local_path, local_space, local) = source(&mut w, "Local session").await;
     w.core

@@ -71,7 +71,7 @@ In your own space, open a root chat and choose **Copy to a project**. Pick a pro
 
 A copy includes messages and saved files, but not runs, tool output, subagents, local sessions, or kept sandboxes. Ether checks again when you confirm. If the source content or project readers changed, review the new preview before trying again. Your original stays in your space; project readers can see only the copy. A private marker points back to the original for you, not for other project readers. Search in the project finds the copied messages.
 
-A session with no messages, an open local session, a queued or running run, or too many saved-file bytes cannot be copied. Finish the run or local session first, or reduce the files. A copied session has no previous run to retry: send a message to start its first project run.
+A session with no messages, an open local session, a queued or running run, messages that are too long together, or too many saved-file bytes cannot be copied. Finish the run or local session first. A copied session has no previous run to retry: send a message to start its first project run.
 
 How to start, steer and stop a thread is still to write.
 

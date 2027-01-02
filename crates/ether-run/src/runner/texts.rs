@@ -10,11 +10,16 @@ pub const CONTINUE_MOVED: &str = "Ether moved this run to another node after a s
 /// saved session with nothing new to say.
 pub const CONTINUE_RETRY: &str = "Ether started this run again from where it stopped. Your files are as you left them. Continue the task from where you stopped; if it is done, say so and end with the summary.";
 
+/// The most bytes of earlier messages in a prompt with no session: about
+/// 100,000 tokens, half of the context that Ether assumes for a model.
+pub(super) const FIRST_PROMPT: usize = 400_000;
+
 /// The text of the first turn of a run: the messages after `seen` (with a
 /// saved session, the person's only: the session has the agent's own), the
 /// note first. With nothing new: [`CONTINUE_MOVED`] for a run that moved, or
 /// [`CONTINUE_RETRY`] for one that goes on from its saved session. With no
-/// session and no messages, nothing (a thread has its first message).
+/// session and no messages, nothing (a thread has its first message). With no
+/// session, the oldest messages above [`FIRST_PROMPT`] stay out.
 pub fn prompt_text(
     msgs: &[Message],
     seen: u64,
@@ -22,7 +27,7 @@ pub fn prompt_text(
     resumed: bool,
     note: Option<String>,
 ) -> String {
-    let mut new: Vec<String> = note.into_iter().collect();
+    let mut new: Vec<String> = Vec::new();
     new.extend(
         msgs.iter()
             .filter(|m| m.created > seen)
@@ -32,6 +37,26 @@ pub fn prompt_text(
                 _ => m.body.clone(),
             }),
     );
+    // A long thread with no session: a first prompt above the context of the
+    // model would fail each run of the thread.
+    let mut size: usize = new.iter().map(String::len).sum();
+    let mut left_out = 0;
+    while !has_session && size > FIRST_PROMPT && left_out + 1 < new.len() {
+        size -= new[left_out].len();
+        left_out += 1;
+    }
+    if left_out > 0 {
+        new.drain(..left_out);
+        new.insert(
+            0,
+            format!(
+                "(Ether left out the {left_out} oldest messages of this thread: it is too long.)"
+            ),
+        );
+    }
+    if let Some(note) = note {
+        new.insert(0, note);
+    }
     if new.is_empty() {
         if resumed {
             return CONTINUE_MOVED.into();
@@ -423,6 +448,29 @@ mod tag_tests {
             prompt_text(&messages, 0, false, false, None),
             "Earlier copied message\n\n(Your earlier answer) Earlier copied answer\n\nNew project message"
         );
+    }
+
+    #[test]
+    fn a_first_prompt_keeps_the_newest_messages_of_a_long_thread() {
+        let messages: Vec<Message> = (1..=5)
+            .map(|n| {
+                let body = format!("{n}{}", "x".repeat(FIRST_PROMPT / 3));
+                serde_json::from_value(
+                    json!({"id":n.to_string(),"thread":"t","author":"person","author_id":"p1",
+                    "author_name":"Sam","body":body,"created":n}),
+                )
+                .unwrap()
+            })
+            .collect();
+        let text = prompt_text(&messages, 0, false, false, None);
+        assert!(text.starts_with("(Ether left out the 3 oldest messages"));
+        assert!(!text.contains("3x") && text.contains("4x") && text.contains("5x"));
+        let text = prompt_text(&messages, 0, false, false, Some("The note".into()));
+        assert!(text.starts_with("The note\n\n(Ether left out"));
+        // A saved session has the messages before: nothing is left out.
+        assert!(!prompt_text(&messages, 0, true, false, None).contains("left out"));
+        // One message alone always goes along.
+        assert!(!prompt_text(&messages[..1], 0, false, false, None).contains("left out"));
     }
 
     #[test]

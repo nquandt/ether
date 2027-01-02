@@ -28,11 +28,15 @@ use utoipa_axum::routes;
 use crate::move_thread::{project_access, project_readers};
 use crate::{S, Threads};
 
+/// The most text of messages in a copy. All of it goes in one write, and a
+/// node reads at most 16 MiB from another node, with the JSON around it.
+const MAX_TEXT: usize = 6 << 20;
+
 const NOT_GOING: &[&str] = &[
-    "Commands and their output",
-    "Runs, steps, diffs and model session",
-    "Checkpoints, sandboxes, costs and inbox items",
-    "Pull requests, subagents and changes lists",
+    "runs and their changes",
+    "pull requests",
+    "subagent sessions",
+    "older versions of files",
 ];
 
 #[derive(Deserialize, IntoParams)]
@@ -96,7 +100,7 @@ struct CopyPlan {
     details: CopyDetails,
     source: Thread,
     messages: Vec<Message>,
-    files: Vec<(SavedFile, Option<Vec<u8>>)>,
+    files: Vec<SavedFile>,
 }
 
 pub fn routes() -> OpenApiRouter<Arc<Threads>> {
@@ -157,6 +161,9 @@ async fn plan(
     if messages.is_empty() {
         reasons.push("A session with no messages cannot be copied.".into());
     }
+    if messages.iter().map(|m| m.body.len()).sum::<usize>() > MAX_TEXT {
+        reasons.push("The messages are too long to copy together.".into());
+    }
     let files = newest_files(app, space, &source, &mut reasons).await?;
     let kept_changes = run.as_ref().is_some_and(|run| run.kept.is_some())
         || !app
@@ -182,7 +189,7 @@ async fn plan(
             .collect(),
         files: files
             .iter()
-            .map(|(file, _)| CopyFile {
+            .map(|file| CopyFile {
                 source_id: file.file.id.clone(),
                 name: file.file.name.clone(),
                 size: file.file.size,
@@ -199,16 +206,9 @@ async fn plan(
         reasons,
         print: String::new(),
     };
-    let file_hashes: Vec<(String, String)> = files
+    let file_hashes: Vec<(&str, &str)> = files
         .iter()
-        .map(|(file, data)| {
-            (
-                file.file.id.clone(),
-                data.as_deref()
-                    .map(sha)
-                    .unwrap_or_else(|| file.file.sha256.clone()),
-            )
-        })
+        .map(|file| (file.file.id.as_str(), file.file.sha256.as_str()))
         .collect();
     let print_data = json!({
         "details": details,
@@ -225,12 +225,14 @@ async fn plan(
     })
 }
 
+/// The records of the newest version of each file. The bytes are read only
+/// when the copy is made, one file at a time.
 async fn newest_files(
     app: &Core,
     space: &str,
     thread: &Thread,
     reasons: &mut Vec<String>,
-) -> Result<Vec<(SavedFile, Option<Vec<u8>>)>, Fail> {
+) -> Result<Vec<SavedFile>, Fail> {
     let mut latest = HashMap::<String, SavedFile>::new();
     for file in app
         .spaces
@@ -252,25 +254,26 @@ async fn newest_files(
         .fold(0_u64, |total, file| total.saturating_add(file.file.size));
     if total > MAX_THREAD {
         reasons.push("The saved files are too large to copy together.".into());
-        return Ok(latest.into_iter().map(|file| (file, None)).collect());
     }
-    let mut files = Vec::with_capacity(latest.len());
-    for file in latest {
-        let bytes = pieces::read_out(app, space, &thread.id, &file.pieces)
-            .await
-            .map_err(|error| {
-                eprintln!("a private file of {}: {error}", thread.id);
-                ether_core::spaces::SpaceError::Unavailable(
-                    "Ether cannot read a saved file now".into(),
-                )
-            })?
-            .ok_or_else(|| not_found("file"))?;
-        if bytes.len() as u64 != file.file.size {
-            return Err(not_found("file"));
+    Ok(latest)
+}
+
+/// The bytes of a file, if they are what its record says.
+async fn file_bytes(app: &Core, space: &str, file: &SavedFile) -> Result<Vec<u8>, Fail> {
+    let unreadable = || {
+        ether_core::spaces::SpaceError::Unavailable(format!(
+            "Ether cannot read the saved file {} now",
+            file.file.name
+        ))
+    };
+    match pieces::read_out(app, space, &file.file.thread, &file.pieces).await {
+        Ok(Some(bytes)) if sha(&bytes) == file.file.sha256 => Ok(bytes),
+        Ok(_) => Err(unreadable().into()),
+        Err(error) => {
+            eprintln!("a private file of {}: {error}", file.file.thread);
+            Err(unreadable().into())
         }
-        files.push((file, Some(bytes)));
     }
-    Ok(files)
 }
 
 fn merged_tags(thread: &Thread) -> Vec<String> {
@@ -380,23 +383,23 @@ async fn copy_thread(
     );
     let mut commands = records(&initial_plan, &copied, &person.id, at)?;
     let mut stored_pieces: Vec<(String, Vec<String>)> = Vec::new();
-    for (source_file, data) in &initial_plan.files {
-        let Some(data) = data.as_deref() else {
-            unreachable!("an oversized file list is refused before writing");
+    for source_file in &initial_plan.files {
+        let refs = match file_bytes(&app, &space, source_file).await {
+            Ok(data) => pieces::save_out(&app, &team, &thread_id, &data)
+                .await
+                .map_err(|error| {
+                    eprintln!("a copied file of {thread_id}: {error}");
+                    Fail::from(ether_core::spaces::SpaceError::Unavailable(
+                        "Ether cannot store a copied file now".into(),
+                    ))
+                }),
+            Err(error) => Err(error),
         };
-        let refs = pieces::save_out(&app, &team, &thread_id, data)
-            .await
-            .map_err(|error| {
-                eprintln!("a copied file of {thread_id}: {error}");
-                ether_core::spaces::SpaceError::Unavailable(
-                    "Ether cannot store a copied file now".into(),
-                )
-            });
         match refs {
             Ok(refs) => stored_pieces.push((source_file.file.id.clone(), refs)),
             Err(error) => {
                 discard_staged(&app, &team, &thread_id, &stored_pieces).await;
-                return Err(error.into());
+                return Err(error);
             }
         }
     }
@@ -414,9 +417,9 @@ async fn copy_thread(
             return Err(error);
         }
     };
-    for ((source, _), (_, refs)) in fresh.files.iter().zip(&stored_pieces) {
+    for (source, (_, refs)) in fresh.files.iter().zip(&stored_pieces) {
         let mut saved = source.clone();
-        saved.file = copied_file(&fresh, &copied, source);
+        saved.file = copied_file(&copied, source);
         saved.pieces = refs.clone();
         saved.call = None;
         match insert(&saved) {
@@ -449,7 +452,6 @@ async fn copy_thread(
         return Err(error.into());
     }
     save_link(&app, &person, &space, &id, &team, &thread_id).await?;
-    app.wake_runs.notify_one();
     let view = crate::threads::thread_view(&app, &person, &team, &thread_id).await?;
     Ok((no_store(), Json(view)).into_response())
 }
@@ -475,7 +477,7 @@ fn copied_thread(
         rejected_agent_tags: Vec::new(),
         links: source.links.clone(),
         created_by: person.into(),
-        worker: "Assistant".into(),
+        worker: String::new(),
         state: ThreadState::Idle,
         run: None,
         work_item: None,
@@ -526,13 +528,7 @@ fn records(plan: &CopyPlan, copied: &Thread, person: &str, at: u64) -> Result<Ve
     Ok(commands)
 }
 
-fn copied_file(plan: &CopyPlan, copied: &Thread, source: &SavedFile) -> ThreadFile {
-    let bytes = plan
-        .files
-        .iter()
-        .find(|(candidate, _)| candidate.file.id == source.file.id)
-        .and_then(|(_, bytes)| bytes.as_deref())
-        .expect("a writable copy has bytes for every preview file");
+fn copied_file(copied: &Thread, source: &SavedFile) -> ThreadFile {
     ThreadFile {
         id: key_id("sf", &["copy", &copied.id, &source.file.id]),
         thread: copied.id.clone(),
@@ -542,8 +538,8 @@ fn copied_file(plan: &CopyPlan, copied: &Thread, source: &SavedFile) -> ThreadFi
         version: 1,
         kind: source.file.kind,
         content_type: source.file.content_type.clone(),
-        size: bytes.len() as u64,
-        sha256: sha(bytes),
+        size: source.file.size,
+        sha256: source.file.sha256.clone(),
         created: source.file.created,
     }
 }
