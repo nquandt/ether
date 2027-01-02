@@ -1561,6 +1561,56 @@ async fn a_new_leader_revives_an_update_that_an_old_leader_did_not_understand() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_person_changed_thread_title_does_not_break_legacy_pr_updates() {
+    let tmp = TempDir::new().unwrap();
+    let gh: GhS = Arc::default();
+    let fake = Fake::Github(serve(fake_github(gh.clone())).await);
+    let l = Leader::open(&MemStore::new(), 1, tmp.path()).await;
+    seed(&l);
+    let body = "Notes\n\n---\nOpened by Agent in Ether (run `run_1`).";
+    let pr = json!({
+        "host": "github", "repo": "team/app", "number": 1,
+        "url": "https://example.test/team/app/pull/1", "title": "Notes",
+        "branch": "ether/notes-abc123", "state": "open", "checks": "pending",
+        "failed_checks": [], "review_comments": 0, "outside_comments": 0, "review": "none",
+        "auto_fix": true, "head": null, "outside_push": false, "branch_deleted": false,
+        "private": true, "ci_fixed": null, "check_counts": null, "merged_at": null
+    });
+    l.write(Cmd::Patch {
+        kind: "thread".into(),
+        id: "th_1".into(),
+        patch: json!({
+            "space": SPACE, "project": "prj_1", "repos": [], "title": "Edited title",
+            "original_title": "Notes", "created_by": "per_ana", "worker": "Agent",
+            "state": "done", "run": "run_1", "work_item": null, "prs": [pr],
+            "created": T, "updated": T
+        }),
+    });
+    {
+        let mut g = gh.lock().unwrap();
+        g.pulls.push((1, "ether/notes-abc123".into(), body.into()));
+        g.repos.push("team/app".into());
+        g.titles.insert(1, "Notes".into());
+    }
+    enqueue(
+        &l,
+        vec![update_effect(
+            GitHost::Github,
+            "team/app",
+            "ether/notes-abc123",
+            1,
+            "Edited title",
+            "Updated text",
+        )],
+    )
+    .await;
+    assert_eq!(outbox::drain(&l, &fake, T, "node-1").await.unwrap().done, 1);
+    let g = gh.lock().unwrap();
+    assert_eq!(g.titles[&1], "Edited title");
+    assert!(g.pulls[0].2.starts_with("Updated text\n\n---\n"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_closed_pr_is_never_updated() {
     let tmp = TempDir::new().unwrap();
     let gh: GhS = Arc::default();

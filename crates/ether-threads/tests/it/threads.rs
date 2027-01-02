@@ -2,7 +2,7 @@
 
 use axum::http::StatusCode;
 use ether_data::model::{Cmd, DEFAULT_SPACE as TEAM};
-use ether_data::types::{ChatLink, EgressCall, Run, Step, StepKind, ThreadState};
+use ether_data::types::{ChatLink, EgressCall, Run, Step, StepKind, Thread, ThreadState};
 use ether_testkit::{Client, core_grouped};
 use serde_json::{Value, json};
 
@@ -34,6 +34,10 @@ async fn get_threads_keeps_the_newest_200_threads() {
                 project: None,
                 repos: Vec::new(),
                 title: format!("Thread {n}"),
+                original_title: None,
+                note: String::new(),
+                tags: Vec::new(),
+                links: Vec::new(),
                 created_by: w.ana_id.clone(),
                 worker: "Assistant".into(),
                 state: ThreadState::Idle,
@@ -1010,6 +1014,130 @@ async fn the_runs_of_a_project_have_their_own_numbers() {
 
 /// A run of an older version has no number. The numbers start after such
 /// runs, so that a new run does not look like the first one.
+#[tokio::test]
+async fn people_edit_thread_details_without_moving_or_unarchiving_it() {
+    let mut w = world("thread-details-edit").await;
+    let project = w.project("Details", &[]).await;
+    let (path, view) = w.thread(Some(&project), "Original title").await;
+    let id = s(&view["thread"]["id"]);
+    w.core
+        .spaces
+        .patch::<Thread>(TEAM, &id, json!({"state": "done", "run": null}))
+        .await
+        .unwrap();
+    let _ = w.ana.ok("POST", &format!("{path}/archive"), None).await;
+    let before = w
+        .core
+        .spaces
+        .get::<Thread>(TEAM, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    let edited = w
+        .ana
+        .ok(
+            "PATCH",
+            &path,
+            Some(json!({
+                "title": "Updated title",
+                "note": "Remember this\nplain text",
+                "tags": [" Home ", "Review"],
+                "links": [{"url": "https://example.com/pr/4", "text": "Pull request"}]
+            })),
+        )
+        .await;
+    assert_eq!(edited["thread"]["title"], "Updated title");
+    assert_eq!(edited["thread"]["original_title"], "Original title");
+    assert_eq!(edited["thread"]["note"], "Remember this\nplain text");
+    assert_eq!(edited["thread"]["tags"], json!(["Home", "Review"]));
+    assert_eq!(
+        edited["thread"]["links"][0]["url"],
+        "https://example.com/pr/4"
+    );
+    assert_eq!(edited["thread"]["updated"], before.updated);
+    let events = edited["events"].as_array().unwrap();
+    assert_eq!(events.len(), 4);
+    let fields: std::collections::BTreeSet<_> = events
+        .iter()
+        .map(|event| event["field"].as_str().unwrap())
+        .collect();
+    assert_eq!(fields, ["links", "note", "tags", "title"].into());
+    assert!(events.iter().all(|event| event["who"] == w.ana_id));
+    assert!(
+        events
+            .iter()
+            .all(|event| !event.to_string().contains("Remember this"))
+    );
+    let listed = w.ana.ok("GET", "/threads?tag=home&tag=REVIEW", None).await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == id && row["archived"] == true)
+    );
+    let tags = w
+        .ana
+        .ok("GET", &format!("/projects/{project}/tags"), None)
+        .await;
+    assert_eq!(
+        tags,
+        json!([{"tag": "Home", "count": 1}, {"tag": "Review", "count": 1}])
+    );
+
+    for body in [
+        json!({"title": "two\nlines"}),
+        json!({"title": "x".repeat(201)}),
+        json!({"note": "x".repeat(4001)}),
+        json!({"tags": ["same", " SAME "]}),
+        json!({"tags": [" "]}),
+        json!({"links": [{"url": "javascript:alert(1)"}]}),
+        json!({"links": [{"url": "data:text/html,no"}]}),
+        json!({"links": vec![json!({"url": "https://example.com"}); 21]}),
+    ] {
+        let (status, answer) = w.ana.send("PATCH", &path, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    }
+
+    let (status, _) = w
+        .ben
+        .send("PATCH", &path, Some(json!({"note": "not allowed"})))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    w.archive(&project).await;
+    let (status, _) = w
+        .ana
+        .send("PATCH", &path, Some(json!({"tags": ["blocked"]})))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_thread_details_patch_keeps_a_concurrent_run_write() {
+    let mut w = world("thread-details-run-race").await;
+    let (path, view) = w.thread(None, "Concurrent thread").await;
+    let id = s(&view["thread"]["id"]);
+    let (patch, run) = tokio::join!(
+        w.ana.ok("PATCH", &path, Some(json!({"note": "kept"}))),
+        w.core.spaces.patch::<Thread>(
+            &w.ana_space,
+            &id,
+            json!({"state": "done", "worker": "Rook"})
+        )
+    );
+    run.unwrap();
+    let got = w
+        .core
+        .spaces
+        .get::<Thread>(&w.ana_space, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.note, "kept");
+    assert_eq!(got.worker, "Rook");
+    assert_eq!(patch["thread"]["note"], "kept");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_numbers_start_after_the_runs_of_an_older_version() {
     let mut w = world("threads-old-runs").await;

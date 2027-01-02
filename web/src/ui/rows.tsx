@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { Link } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { errorText, type ListedThread, type Project, type Thread } from '../api/client';
 import { isActive, useArchive, usePeople } from '../api/hooks';
 import { groupSubagents, threadKey } from '../lib/subagents';
@@ -68,8 +68,9 @@ export function ArchiveButton({ t, size }: { t: Thread & { archived?: boolean };
 }
 
 /** `here`: the page is the place of the thread, so the row does not name it. */
-export function ThreadRow({ t, projects, phone, here, subagent = false }: { t: Thread & { archived?: boolean }; projects?: Project[]; phone?: boolean; here?: boolean; subagent?: boolean }) {
+export function ThreadRow({ t, projects, phone, here, subagent = false, onTag }: { t: Thread & { archived?: boolean }; projects?: Project[]; phone?: boolean; here?: boolean; subagent?: boolean; onTag?: (tag: string) => void }) {
   const { me } = useCtx();
+  const navigate = useNavigate();
   const where = useWhere()(t, projects);
   const people = usePeople();
   const by = people.data?.find((p) => p.id === t.created_by)?.name.split(' ')[0];
@@ -94,6 +95,7 @@ export function ThreadRow({ t, projects, phone, here, subagent = false }: { t: T
         </span>
         <span className="w">{ago(t.updated)}</span>
       </Link>
+      {(t.tags ?? []).length > 0 && <div className="th-row-tags">{(t.tags ?? []).map((tag) => <button key={tag} type="button" className="th-tag" onClick={() => onTag ? onTag(tag) : void navigate({ to: '/threads', search: { tag: [tag] } })}>{tag}</button>)}</div>}
       <ArchiveButton t={t} />
     </div>
   );
@@ -104,7 +106,16 @@ export function ThreadRow({ t, projects, phone, here, subagent = false }: { t: T
  * Recent, then a line that opens the archived ones. `max`: how many recent
  * ones show before "All threads".
  */
-export function ThreadList({ threads, projects, here, max }: { threads: ListedThread[]; projects?: Project[]; here?: boolean; max?: number }) {
+export function ThreadTagFilter({ tags, onChange }: { tags: string[]; onChange: (tags: string[]) => void }) {
+  if (tags.length === 0) return null;
+  return <div className="th-filter" aria-label="Thread tag filters">
+    <span>Tags:</span>
+    {tags.map((tag) => <button key={tag} type="button" className="th-tag" onClick={() => onChange(tags.filter((old) => old.toLocaleLowerCase() !== tag.toLocaleLowerCase()))} aria-label={`Remove tag filter ${tag}`}>{tag} ×</button>)}
+    <button type="button" className="f-btn" onClick={() => onChange([])}>Clear</button>
+  </div>;
+}
+
+export function ThreadList({ threads, projects, here, max, onTag }: { threads: ListedThread[]; projects?: Project[]; here?: boolean; max?: number; onTag?: (tag: string) => void }) {
   const phone = useIsPhone();
   const [all, setAll] = useState(false);
   const [old, setOld] = useState(false);
@@ -119,9 +130,9 @@ export function ThreadList({ threads, projects, here, max }: { threads: ListedTh
         </p>
         {rows.map((t) => (
           <Fragment key={threadKey(t)}>
-            <ThreadRow t={t} projects={projects} phone={phone} here={here} />
+            <ThreadRow t={t} projects={projects} phone={phone} here={here} onTag={onTag} />
             {(grouped.children.get(threadKey(t)) ?? []).map((child) => (
-              <ThreadRow key={threadKey(child)} t={child} projects={projects} phone={phone} here={here} subagent />
+              <ThreadRow key={threadKey(child)} t={child} projects={projects} phone={phone} here={here} subagent onTag={onTag} />
             ))}
           </Fragment>
         ))}

@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { canArchive, hasWords, hitLine, kindLabel, searchQuery, splitArchived } from './search';
 
 describe('searchQuery', () => {
-  it('needs a word', () => {
+  it('needs a word or a tag', () => {
     expect(searchQuery({ q: '' })).toBeNull();
     expect(searchQuery({ q: '  -- ' })).toBeNull();
+    expect(searchQuery({ tag: ['review'] })).toEqual({ tag: ['review'] });
+    expect(searchQuery({ tag: [' '] })).toBeNull();
     expect(hasWords('roof')).toBe(true);
     expect(hasWords('2024')).toBe(true);
   });
@@ -13,10 +15,11 @@ describe('searchQuery', () => {
       q: 'roof cost',
       from: '2026-01-01',
     });
-    expect(searchQuery({ q: 'roof', kind: 'decision', space: 'prj-1' })).toEqual({
+    expect(searchQuery({ q: 'roof', kind: 'decision', space: 'prj-1', tag: ['home', 'review'] })).toEqual({
       q: 'roof',
       kind: 'decision',
       space: 'prj-1',
+      tag: ['home', 'review'],
     });
   });
 });

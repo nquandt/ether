@@ -12,13 +12,13 @@ use utoipa::ToSchema;
 
 /// The version of the index schema. A higher version drops the index and
 /// fills it again from the data.
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 3;
 
 /// The object kinds that the index follows.
 const KINDS: &str = "('message', 'thread', 'run', 'step', 'workitem')";
 
 /// The parts of each object, as rows to index. One object can give more than
-/// one part (a thread: its title and its PR).
+/// one part (a thread: its title, details and PR).
 const SOURCE: &str = "CREATE VIEW recall_src AS
 SELECT o.kind AS okind, o.id AS oid, 'body' AS part, 'message' AS skind,
        json_extract(o.data, '$.body') AS body,
@@ -31,6 +31,15 @@ SELECT o.kind AS okind, o.id AS oid, 'body' AS part, 'message' AS skind,
 UNION ALL
 SELECT o.kind, o.id, 'title', 'thread', json_extract(o.data, '$.title'), o.id,
        json_extract(o.data, '$.project'), json_extract(o.data, '$.created'), NULL
+  FROM obj o WHERE o.kind = 'thread'
+UNION ALL
+SELECT o.kind, o.id, 'details', 'thread',
+       trim(coalesce(json_extract(o.data, '$.note'), '') || ' ' ||
+            coalesce((SELECT group_concat(j.value, ' ') FROM json_each(o.data, '$.tags') j), '') || ' ' ||
+            coalesce((SELECT group_concat(trim(coalesce(json_extract(j.value, '$.text'), '') || ' ' ||
+                                                   coalesce(json_extract(j.value, '$.url'), '')), ' ')
+                        FROM json_each(o.data, '$.links') j), '')),
+       o.id, json_extract(o.data, '$.project'), json_extract(o.data, '$.updated'), NULL
   FROM obj o WHERE o.kind = 'thread'
 UNION ALL
 SELECT o.kind, o.id, 'pr', 'pr',
@@ -220,33 +229,63 @@ pub struct Row {
     pub score: f64,
 }
 
+/// The filters of one search on a space file.
+#[derive(Clone, Copy)]
+pub struct Search<'a> {
+    pub expr: Option<&'a str>,
+    pub from: Option<u64>,
+    pub to: Option<u64>,
+    pub kinds: Option<&'a [String]>,
+    pub projects: Option<&'a [String]>,
+    pub tags: &'a [String],
+    pub limit: i64,
+}
+
 /// Runs a search on one space file (on the leader of the space).
-pub fn query(
-    conn: &Connection,
-    expr: &str,
-    from: Option<u64>,
-    to: Option<u64>,
-    kinds: Option<&[String]>,
-    projects: Option<&[String]>,
-    limit: i64,
-) -> rusqlite::Result<Value> {
+pub fn query(conn: &Connection, search: &Search<'_>) -> rusqlite::Result<Value> {
+    let Search {
+        expr,
+        from,
+        to,
+        kinds,
+        projects,
+        tags,
+        limit,
+    } = *search;
     let kinds = kinds.map(|k| json!(k).to_string());
     let projects = projects.map(|p| json!(p).to_string());
-    let mut st = conn.prepare_cached(
+    let (matches, snippet, order) = match expr {
+        Some(_) => (
+            "recall MATCH ?1",
+            "snippet(recall, 0, char(2), char(3), '…', 24)",
+            "bm25(recall), CAST(r.at AS INTEGER) DESC, m.rid",
+        ),
+        None => (
+            "r.kind = 'thread' AND m.part = 'details'",
+            "substr(r.body, 1, 160)",
+            "CAST(r.at AS INTEGER) DESC, m.rid",
+        ),
+    };
+    let sql = format!(
         "SELECT r.kind, m.okind, m.oid, r.thread, json_extract(t.data, '$.title'), r.project,
-                CAST(r.at AS INTEGER), r.who,
-                snippet(recall, 0, char(2), char(3), '…', 24), bm25(recall)
+                CAST(r.at AS INTEGER), r.who, {snippet}, bm25(recall)
            FROM recall r
            JOIN recall_map m ON m.rid = r.rowid
            LEFT JOIN obj t ON t.kind = 'thread' AND t.id = r.thread
-          WHERE recall MATCH ?1
+          WHERE {matches}
             AND (?2 IS NULL OR CAST(r.at AS INTEGER) >= ?2)
             AND (?3 IS NULL OR CAST(r.at AS INTEGER) < ?3)
             AND (?4 IS NULL OR r.kind IN (SELECT value FROM json_each(?4)))
             AND (?5 IS NULL OR r.project IN (SELECT value FROM json_each(?5)))
-          ORDER BY bm25(recall), CAST(r.at AS INTEGER) DESC, m.rid
-          LIMIT ?6",
-    )?;
+            AND NOT EXISTS (
+                SELECT 1 FROM json_each(?6) wanted
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM json_each(t.data, '$.tags') actual
+                      WHERE lower(actual.value) = lower(wanted.value)))
+          ORDER BY {order}
+          LIMIT ?7"
+    );
+    let mut st = conn.prepare_cached(&sql)?;
     let rows = st.query_map(
         params![
             expr,
@@ -254,6 +293,7 @@ pub fn query(
             to.map(|v| v as i64),
             kinds,
             projects,
+            json!(tags).to_string(),
             limit
         ],
         |r| {
@@ -322,15 +362,37 @@ mod tests {
     ) -> Vec<Row> {
         let v = query(
             c,
-            &match_expr(q).unwrap(),
-            range.map(|r| r.0),
-            range.map(|r| r.1),
-            kinds,
-            projects,
-            50,
+            &Search {
+                expr: Some(&match_expr(q).unwrap()),
+                from: range.map(|r| r.0),
+                to: range.map(|r| r.1),
+                kinds,
+                projects,
+                tags: &[],
+                limit: 50,
+            },
         )
         .unwrap();
         serde_json::from_value(v).unwrap()
+    }
+
+    fn tagged(c: &Connection, tags: &[String]) -> Vec<Row> {
+        serde_json::from_value(
+            query(
+                c,
+                &Search {
+                    expr: None,
+                    from: None,
+                    to: None,
+                    kinds: None,
+                    projects: None,
+                    tags,
+                    limit: 50,
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap()
     }
 
     fn house(c: &mut Connection) {
@@ -481,6 +543,41 @@ mod tests {
         let mut k: Vec<_> = r.into_iter().map(|r| r.kind).collect();
         k.sort();
         assert_eq!(k, ["decision", "plan"]);
+    }
+
+    #[test]
+    fn thread_details_are_searchable_and_tags_filter_without_words() {
+        let mut c = db();
+        house(&mut c);
+        write(
+            &mut c,
+            Cmd::Patch {
+                kind: "thread".into(),
+                id: "th-1".into(),
+                patch: json!({
+                    "note": "Remember the cedar estimate",
+                    "tags": ["Home", "Urgent"],
+                    "links": [{"url": "https://example.com/roof", "text": "Roof plan"}]
+                }),
+            },
+        );
+        assert_eq!(find(&c, "estimate")[0].kind, "thread");
+        assert_eq!(find(&c, "example roof")[0].kind, "thread");
+        assert_eq!(find(&c, "roof plan")[0].kind, "thread");
+        let rows = tagged(&c, &["home".into()]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "th-1");
+        assert!(tagged(&c, &["home".into(), "missing".into()]).is_empty());
+        write(
+            &mut c,
+            Cmd::Patch {
+                kind: "thread".into(),
+                id: "th-1".into(),
+                patch: json!({"note": "A changed note", "tags": ["Home"]}),
+            },
+        );
+        assert!(find(&c, "estimate").is_empty());
+        assert!(tagged(&c, &["urgent".into()]).is_empty());
     }
 
     #[test]

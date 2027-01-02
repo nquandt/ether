@@ -5,6 +5,7 @@ import { api, call } from '../api/client';
 import { useAct, useAgents, usePeople, useProjects, useSchedules, useListedThreads, useThreads, useTriggers, useWork, useWorkSource } from '../api/hooks';
 import { ago, plural, useIsPhone } from '../lib/format';
 import { allRepos, reposText } from '../lib/repos';
+import { hasThreadTags, threadTags, withThreadTag } from '../lib/threadTags';
 import { capTodo, foldedOnPhone, itemTone, needsYou, phoneWorkLine, workGroups, workLine } from '../lib/work';
 import { syncLine } from '../lib/workSource';
 import { PhoneTop } from '../shell/Shell';
@@ -14,7 +15,7 @@ import { useAssigned, WhoAv } from '../ui/assignee';
 import { Dot, Empty, ErrorLine, Field, Seg } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
 import { AskIc, Close, FilterIc, Plus } from '../ui/icons';
-import { ThreadList, ThreadRow } from '../ui/rows';
+import { ThreadList, ThreadRow, ThreadTagFilter } from '../ui/rows';
 import { AgentRow } from './Agents';
 import { ProjectSettings } from './settings/Project';
 import { Peek, threadOf } from './WorkItem';
@@ -249,8 +250,11 @@ function ProjectAgents({ p }: { p: Project }) {
 function ProjectThreads({ p }: { p: Project }) {
   const phone = useIsPhone();
   const search = useSearch({ from: '/projects/$id/$tab' });
+  const tags = threadTags(search.tag);
+  const navigate = useNavigate();
   const threads = useListedThreads();
-  const list = (threads.data ?? []).filter((t) => t.project === p.id);
+  const list = (threads.data ?? []).filter((t) => t.project === p.id && hasThreadTags(t.tags ?? [], tags));
+  const changeTags = (next: string[]) => void navigate({ to: '/projects/$id/$tab', params: { id: p.id, tab: 'threads' }, search: { ...search, tag: next.length ? next : undefined }, replace: true });
   const after = search.after ? list.find((t) => t.id === search.after) : undefined;
   return (
     <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
@@ -263,7 +267,8 @@ function ProjectThreads({ p }: { p: Project }) {
             placeholder={search.ask ? `Ask about ${p.name}: the code, the work, the PRs` : `Start a thread in ${p.name}`}
           />
         )}
-        <ThreadList threads={list} here />
+        <ThreadTagFilter tags={tags} onChange={changeTags} />
+        <ThreadList threads={list} here onTag={(tag) => changeTags(withThreadTag(tags, tag))} />
         {threads.data && list.length === 0 && <Empty title="No threads in this project yet" />}
       </div>
     </div>

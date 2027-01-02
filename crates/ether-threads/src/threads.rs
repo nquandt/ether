@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Path, Query as Q, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ use ether_core::spaces::SpaceError;
 use ether_data::model::{Obj, Query};
 use ether_data::types::*;
 use ether_data::util::{new_id, now_ms};
-use ether_http::projects::{in_readable, readable_ids};
+use ether_http::projects::{in_readable, member_project, readable_ids, readable_project};
 use ether_http::threads::{RefusedPublicHost, ThreadView, place_of};
 use ether_http::{Fail, Me, R, bad, writable};
 
@@ -125,6 +125,9 @@ pub fn routes() -> OpenApiRouter<Arc<Threads>> {
     OpenApiRouter::new()
         .routes(routes!(threads, new_thread))
         .routes(routes!(get_thread))
+        .routes(routes!(patch_thread))
+        .routes(routes!(project_tags))
+        .routes(routes!(space_tags))
         .routes(routes!(post_message))
         .routes(routes!(archive_thread))
         .routes(routes!(unarchive_thread))
@@ -132,14 +135,38 @@ pub fn routes() -> OpenApiRouter<Arc<Threads>> {
         .routes(routes!(open_thread_pr))
 }
 
-#[derive(Deserialize, IntoParams)]
+#[derive(IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ThreadFilter {
     /// Only the threads of this project (or a personal space ID).
     pub project: Option<String>,
     /// Include subagents whose parent is in the list. Older clients omit this.
-    #[serde(default)]
-    pub subagents: bool,
+    pub subagents: Option<bool>,
+    /// Require every listed tag (may be repeated).
+    pub tag: Option<Vec<String>>,
+}
+
+fn thread_filter(raw: Option<&str>) -> Result<ThreadFilter, Fail> {
+    let (mut project, mut subagents, mut tag) = (None, None, Vec::new());
+    for (key, value) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        match key.as_ref() {
+            "project" => project = Some(value.into_owned()),
+            "subagents" => {
+                subagents = Some(
+                    value
+                        .parse()
+                        .map_err(|_| bad("subagents must be true or false"))?,
+                )
+            }
+            "tag" => tag.push(value.into_owned()),
+            _ => {}
+        }
+    }
+    Ok(ThreadFilter {
+        project,
+        subagents,
+        tag: (!tag.is_empty()).then_some(tag),
+    })
 }
 
 /// A thread as one person sees it in a list.
@@ -201,7 +228,8 @@ async fn listed(app: &Core, space: &str) -> Result<(Vec<Thread>, Option<Vec<Thre
 
 #[utoipa::path(get, path = "/threads", tag = "threads", params(ThreadFilter),
     responses((status = 200, body = Vec<ListedThread>)))]
-async fn threads(State(app): S, p: Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThread>> {
+async fn threads(State(app): S, p: Me, RawQuery(raw): RawQuery) -> R<Vec<ListedThread>> {
+    let f = thread_filter(raw.as_deref())?;
     let ids = readable_ids(&app, &p).await?;
     let mut out = Vec::new();
     let mut subagents = std::collections::HashMap::new();
@@ -229,6 +257,8 @@ async fn threads(State(app): S, p: Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThr
     }
     // Only the threads of the projects that the person may read.
     out.retain(|t| in_readable(t.project.as_deref(), &ids));
+    let tags = clean_tags(f.tag.as_deref().unwrap_or_default())?;
+    out.retain(|thread| has_tags(&thread.tags, &tags));
     out.sort_by_key(|t| std::cmp::Reverse(t.updated));
 
     let marks: std::collections::BTreeMap<String, ArchivedThread> =
@@ -246,7 +276,7 @@ async fn threads(State(app): S, p: Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThr
             )
         })
         .collect();
-    if f.subagents {
+    if f.subagents.unwrap_or(false) {
         // Only those of the threads that are in the list: one whose parent
         // the person cannot read is in no list.
         let mut children = Vec::new();
@@ -400,6 +430,10 @@ async fn new_thread(State(app): S, p: Me, Json(b): Json<NewThread>) -> R<ThreadV
         project: project.as_ref().map(|x| x.id.clone()),
         repos,
         title,
+        original_title: None,
+        note: String::new(),
+        tags: Vec::new(),
+        links: Vec::new(),
         created_by: p.id.clone(),
         worker: String::new(),
         state: ThreadState::Idle,
@@ -440,6 +474,235 @@ async fn get_thread(
     Path((space, id)): Path<(String, String)>,
 ) -> R<ThreadView> {
     Ok(Json(thread_view(&app, &p, &space, &id).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ThreadDetailsPatch {
+    /// A one-line title of 1 to 200 characters.
+    pub title: Option<String>,
+    /// Plain text, at most 4,000 characters.
+    pub note: Option<String>,
+    /// Replaces the tags; at most 20 unique tags of 1 to 40 characters.
+    pub tags: Option<Vec<String>>,
+    /// Replaces the links; at most 20 HTTP or HTTPS addresses.
+    pub links: Option<Vec<ThreadLink>>,
+}
+
+fn clean_tags(tags: &[String]) -> Result<Vec<String>, Fail> {
+    if tags.len() > 20 {
+        return Err(bad("a thread can have at most 20 tags"));
+    }
+    let mut clean = Vec::with_capacity(tags.len());
+    let mut folded = std::collections::HashSet::new();
+    for tag in tags {
+        let tag = tag.trim();
+        let key = tag.to_lowercase();
+        let count = tag.chars().count();
+        if count == 0 || count > 40 {
+            return Err(bad("each tag must have 1 to 40 characters"));
+        }
+        if !folded.insert(key) {
+            return Err(bad("tags must not repeat, without regard to case"));
+        }
+        clean.push(tag.to_string());
+    }
+    Ok(clean)
+}
+
+fn has_tags(thread: &[String], wanted: &[String]) -> bool {
+    wanted
+        .iter()
+        .all(|wanted| thread.iter().any(|tag| tag.eq_ignore_ascii_case(wanted)))
+}
+
+#[utoipa::path(patch, path = "/s/{space}/threads/{id}", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)), request_body = ThreadDetailsPatch,
+    responses((status = 200, body = ThreadView), (status = 400, body = ApiError),
+        (status = 403, body = ApiError), (status = 404, body = ApiError)))]
+async fn patch_thread(
+    State(app): S,
+    p: Me,
+    Path((space, id)): Path<(String, String)>,
+    Json(b): Json<ThreadDetailsPatch>,
+) -> R<ThreadView> {
+    let thread = ether_http::threads::readable_thread(&app, &p, &space, &id).await?;
+    if let Some(project) = &thread.project {
+        member_project(&app, &p, project).await?;
+    }
+    let mut patch = serde_json::Map::new();
+    let mut events = Vec::new();
+    let now = now_ms();
+    if let Some(title) = b.title {
+        let title = title.trim();
+        let len = title.chars().count();
+        if len == 0 || len > 200 || title.contains(['\n', '\r']) {
+            return Err(bad("the title must be one line of 1 to 200 characters"));
+        }
+        if title != thread.title {
+            patch.insert("title".into(), serde_json::json!(title));
+            patch.insert(
+                "original_title".into(),
+                serde_json::json!(thread.original_title.as_deref().unwrap_or(&thread.title)),
+            );
+            events.push(thread_event(
+                &thread,
+                &p,
+                now,
+                "title",
+                Vec::new(),
+                Vec::new(),
+            ));
+        }
+    }
+    if let Some(note) = b.note {
+        if note.chars().count() > 4_000 {
+            return Err(bad("a note can have at most 4,000 characters"));
+        }
+        if note != thread.note {
+            patch.insert("note".into(), serde_json::json!(note));
+            events.push(thread_event(
+                &thread,
+                &p,
+                now,
+                "note",
+                Vec::new(),
+                Vec::new(),
+            ));
+        }
+    }
+    if let Some(tags) = b.tags {
+        let tags = clean_tags(&tags)?;
+        if tags != thread.tags {
+            let added = tags
+                .iter()
+                .filter(|tag| !thread.tags.iter().any(|old| old.eq_ignore_ascii_case(tag)))
+                .cloned()
+                .map(serde_json::Value::String)
+                .collect();
+            let removed = thread
+                .tags
+                .iter()
+                .filter(|tag| !tags.iter().any(|new| new.eq_ignore_ascii_case(tag)))
+                .cloned()
+                .map(serde_json::Value::String)
+                .collect();
+            patch.insert("tags".into(), serde_json::json!(tags));
+            events.push(thread_event(&thread, &p, now, "tags", added, removed));
+        }
+    }
+    if let Some(links) = b.links {
+        if links.len() > 20 {
+            return Err(bad("a thread can have at most 20 links"));
+        }
+        for link in &links {
+            let url = url::Url::parse(&link.url)
+                .map_err(|_| bad("each link must be an HTTP or HTTPS address"))?;
+            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+                return Err(bad("each link must be an HTTP or HTTPS address"));
+            }
+        }
+        if links != thread.links {
+            let added: Vec<_> = links
+                .iter()
+                .filter(|link| !thread.links.contains(link))
+                .map(|link| serde_json::to_value(link).expect("a link serializes"))
+                .collect();
+            let removed: Vec<_> = thread
+                .links
+                .iter()
+                .filter(|link| !links.contains(link))
+                .map(|link| serde_json::to_value(link).expect("a link serializes"))
+                .collect();
+            patch.insert("links".into(), serde_json::json!(links));
+            events.push(thread_event(&thread, &p, now, "links", added, removed));
+        }
+    }
+    if !patch.is_empty() {
+        let mut cmds = vec![ether_data::model::Cmd::Patch {
+            kind: Thread::KIND.into(),
+            id: id.clone(),
+            patch: serde_json::Value::Object(patch),
+        }];
+        cmds.extend(events.iter().map(|event| ether_data::model::Cmd::Insert {
+            kind: ThreadEvent::KIND.into(),
+            id: event.id.clone(),
+            parent: Some(id.clone()),
+            sort: event.at as i64,
+            data: serde_json::to_value(event).expect("a thread event serializes"),
+        }));
+        app.spaces
+            .write(
+                &space,
+                ether_data::model::Cmd::Batch {
+                    cmds,
+                    effects: Vec::new(),
+                },
+            )
+            .await?;
+    }
+    Ok(Json(thread_view(&app, &p, &space, &id).await?))
+}
+
+fn thread_event(
+    thread: &Thread,
+    person: &Person,
+    at: u64,
+    field: &str,
+    added: Vec<serde_json::Value>,
+    removed: Vec<serde_json::Value>,
+) -> ThreadEvent {
+    ThreadEvent {
+        id: new_id("the"),
+        thread: thread.id.clone(),
+        who: person.id.clone(),
+        at,
+        field: field.into(),
+        added,
+        removed,
+    }
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct TagCount {
+    pub tag: String,
+    pub count: usize,
+}
+
+async fn tags_of(app: &Core, space: &str, project: Option<&str>) -> Result<Vec<TagCount>, Fail> {
+    let threads = app.spaces.every::<Thread>(space, None).await?;
+    let mut tags = std::collections::BTreeMap::<String, (String, usize)>::new();
+    for thread in threads
+        .into_iter()
+        .filter(|thread| project.is_none_or(|project| thread.project.as_deref() == Some(project)))
+    {
+        for tag in thread.tags {
+            let key = tag.to_lowercase();
+            let entry = tags.entry(key).or_insert_with(|| (tag.clone(), 0));
+            entry.1 += 1;
+        }
+    }
+    Ok(tags
+        .into_values()
+        .map(|(tag, count)| TagCount { tag, count })
+        .collect())
+}
+
+#[utoipa::path(get, path = "/projects/{id}/tags", tag = "threads",
+    params(("id" = String, Path)), responses((status = 200, body = Vec<TagCount>), (status = 403, body = ApiError)))]
+async fn project_tags(State(app): S, p: Me, Path(id): Path<String>) -> R<Vec<TagCount>> {
+    let (space, project) = readable_project(&app, &p, &id).await?;
+    Ok(Json(tags_of(&app, &space, Some(&project.id)).await?))
+}
+
+#[utoipa::path(get, path = "/s/{space}/tags", tag = "threads",
+    params(("space" = String, Path)), responses((status = 200, body = Vec<TagCount>), (status = 403, body = ApiError)))]
+async fn space_tags(State(app): S, p: Me, Path(space): Path<String>) -> R<Vec<TagCount>> {
+    if space != p.space {
+        return Err(ether_http::forbidden(
+            "you can read tags only in your own space",
+        ));
+    }
+    Ok(Json(tags_of(&app, &space, None).await?))
 }
 
 #[derive(Deserialize, ToSchema)]

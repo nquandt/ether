@@ -25,9 +25,10 @@ const home = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
   /** `agent`: "Ask <agent>", the composer starts with that agent. `github_app`: back from GitHub (`GithubAppNote`). */
-  validateSearch: (s: Record<string, unknown>): { agent?: string; github_app?: string } => ({
+  validateSearch: (s: Record<string, unknown>): { agent?: string; github_app?: string; tag?: string[] } => ({
     agent: str(s.agent),
     github_app: str(s.github_app),
+    tag: Array.isArray(s.tag) ? s.tag.filter((x): x is string => typeof x === 'string') : str(s.tag) ? [str(s.tag)!] : undefined,
   }),
   component: Home,
 });
@@ -55,7 +56,10 @@ const threads = createRoute({
   getParentRoute: () => rootRoute,
   path: '/threads',
   /** `in`: one place only, a project's ID or "space". */
-  validateSearch: (s: Record<string, unknown>): { in?: string } => ({ in: str(s.in) }),
+  validateSearch: (s: Record<string, unknown>): { in?: string; tag?: string[] } => ({
+    in: str(s.in),
+    tag: Array.isArray(s.tag) ? s.tag.filter((x): x is string => typeof x === 'string') : str(s.tag) ? [str(s.tag)!] : undefined,
+  }),
   component: ThreadsPage,
 });
 
@@ -85,8 +89,9 @@ export const projectRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/projects/$id/$tab',
   /** `after`: the imported thread that a new thread goes on from. */
-  validateSearch: (s: Record<string, unknown>): { item?: string; view?: string; new?: string; ask?: string; after?: string } => ({
+  validateSearch: (s: Record<string, unknown>): { item?: string; view?: string; new?: string; ask?: string; after?: string; tag?: string[] } => ({
     item: str(s.item),
+    tag: Array.isArray(s.tag) ? s.tag.filter((x): x is string => typeof x === 'string') : str(s.tag) ? [str(s.tag)!] : undefined,
     view: str(s.view),
     new: str(s.new),
     ask: str(s.ask),
@@ -115,8 +120,9 @@ const projectIndex = createRoute({
 export const searchRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/search',
-  validateSearch: (s: Record<string, unknown>): { q?: string; kind?: string; from?: string; to?: string } => ({
+  validateSearch: (s: Record<string, unknown>): { q?: string; kind?: string; from?: string; to?: string; tag?: string[] } => ({
     q: str(s.q),
+    tag: Array.isArray(s.tag) ? s.tag.filter((x): x is string => typeof x === 'string') : str(s.tag) ? [str(s.tag)!] : undefined,
     kind: str(s.kind),
     from: str(s.from),
     to: str(s.to),

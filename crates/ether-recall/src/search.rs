@@ -6,9 +6,9 @@
 //!   it in step with every write, so it is part of the space file, of its
 //!   snapshots and of every restore. [`migrate`] builds it for a space file
 //!   that has none yet (it runs when the space opens).
-//! - What is indexed: messages, thread titles, the PR title of a thread, the
-//!   plan of a run, the questions and answers of a run (decisions), and work
-//!   items.
+//! - What is indexed: messages, thread titles and details, the PR title of a
+//!   thread, the plan of a run, the questions and answers of a run (decisions),
+//!   and work items.
 //! - [`search`] asks the leader of each space that the person reads now: their
 //!   own space, and the team space limited to the projects that they are a
 //!   member of (archived projects included). There is no central copy.
@@ -31,7 +31,9 @@ use ether_http::{Fail, bad, forbidden};
 /// A search, as the API and the Assistant's tool give it.
 #[derive(Clone, Debug, Default)]
 pub struct Filter {
-    pub q: String,
+    pub q: Option<String>,
+    /// A thread must have every tag; matching ignores case and surrounding spaces.
+    pub tags: Vec<String>,
     /// From this time (ms), included.
     pub from: Option<u64>,
     /// Up to this time (ms), not included.
@@ -183,7 +185,24 @@ pub async fn search(app: &Core, person: &Person, f: &Filter) -> Result<SearchRes
 
 /// [`search`] within `reach`, and nothing else.
 pub async fn search_in(app: &Core, reach: &Reach, f: &Filter) -> Result<SearchResult, RecallError> {
-    let expr = match_expr(&f.q).ok_or_else(|| RecallError::Bad("type a word to search".into()))?;
+    let expr = match f.q.as_deref().and_then(match_expr) {
+        Some(expr) => Some(expr),
+        None if !f.tags.is_empty() => None,
+        None => {
+            return Err(RecallError::Bad(
+                "type a word or choose a tag to search".into(),
+            ));
+        }
+    };
+    if f.tags.len() > 20
+        || f.tags
+            .iter()
+            .any(|tag| tag.trim().is_empty() || tag.trim().chars().count() > 40)
+    {
+        return Err(RecallError::Bad(
+            "each search tag must have 1 to 40 characters".into(),
+        ));
+    }
     if let (Some(a), Some(b)) = (f.from, f.to)
         && a >= b
     {
@@ -237,6 +256,7 @@ pub async fn search_in(app: &Core, reach: &Reach, f: &Filter) -> Result<SearchRe
             to: f.to,
             kinds: kinds.clone(),
             projects: projects.clone(),
+            tags: f.tags.iter().map(|tag| tag.trim().to_string()).collect(),
             limit: limit as i64,
         };
         match app.spaces.first_q::<Row>(&space, q).await {

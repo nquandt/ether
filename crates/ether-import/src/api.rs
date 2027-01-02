@@ -100,7 +100,14 @@ async fn import_thread(
         space: space.clone(),
         project: Some(pr.id.clone()),
         repos: Vec::new(),
-        title: title(&b.title)?,
+        title: old
+            .as_ref()
+            .filter(|t| t.original_title.is_some())
+            .map_or(title(&b.title)?, |t| t.title.clone()),
+        original_title: old.as_ref().and_then(|t| t.original_title.clone()),
+        note: old.as_ref().map_or_else(String::new, |t| t.note.clone()),
+        tags: old.as_ref().map_or_else(Vec::new, |t| t.tags.clone()),
+        links: old.as_ref().map_or_else(Vec::new, |t| t.links.clone()),
         created_by: old
             .as_ref()
             .map_or_else(|| p.id.clone(), |t| t.created_by.clone()),

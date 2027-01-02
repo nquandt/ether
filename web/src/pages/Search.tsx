@@ -22,10 +22,11 @@ export function SearchPage() {
   const s = useSearch({ from: '/search' });
   const navigate = useNavigate();
   const [text, setText] = useState(s.q ?? '');
+  const [tags, setTags] = useState<string[]>(s.tag ?? []);
   const query = searchQuery(s);
   const res = useQuery({
     queryKey: keys.search(query ?? {}),
-    queryFn: () => call(api.GET('/search', { params: { query: query as { q: string } } })),
+    queryFn: () => call(api.GET('/search', { params: { query: query! } })),
     enabled: query != null,
     staleTime: 0,
   });
@@ -37,7 +38,7 @@ export function SearchPage() {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        go({ q: text });
+        go({ q: text, tag: tags.map((tag) => tag.trim()).filter(Boolean) });
       }}
       style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
     >
@@ -50,6 +51,14 @@ export function SearchPage() {
         onChange={(e) => setText(e.target.value)}
         autoFocus
       />
+      <div className="s-tag-filters" aria-label="Filter by tags">
+        {tags.map((tag, index) => <div className="s-tag-filter" key={index}>
+          <input className="inp" aria-label={`Tag filter ${index + 1}`} maxLength={40} value={tag} onChange={(e) => setTags((old) => old.map((value, i) => i === index ? e.target.value : value))} />
+          <button type="button" className="f-btn" aria-label={`Remove tag filter ${index + 1}`} onClick={() => setTags((old) => old.filter((_, i) => i !== index))}>Remove</button>
+        </div>)}
+        {tags.length < 20 && <button type="button" className="f-btn" onClick={() => setTags((old) => [...old, ''])}>Add tag</button>}
+        <small>All tags must match. Leave the word search empty to find only by tag.</small>
+      </div>
       <div className="s-kinds">
         <Seg<Kind>
           label="Kind"

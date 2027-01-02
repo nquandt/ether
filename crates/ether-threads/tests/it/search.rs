@@ -26,6 +26,65 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
+#[tokio::test]
+async fn search_finds_notes_links_and_tags_and_tag_only_is_newest_first() {
+    let mut w = world("threads-search-details").await;
+    let (old_path, old) = w.thread(None, "Old details record").await;
+    let (new_path, new) = w.thread(None, "New details record").await;
+    let old_id = s(&old["thread"]["id"]);
+    let new_id = s(&new["thread"]["id"]);
+    w.core
+        .spaces
+        .patch::<ether_data::types::Thread>(&w.ana_space, &old_id, json!({"updated": 10}))
+        .await
+        .unwrap();
+    w.ana
+        .ok(
+            "PATCH",
+            &old_path,
+            Some(json!({"note": "blueprint cipher", "tags": ["Budget"]})),
+        )
+        .await;
+    w.ana
+        .ok(
+            "PATCH",
+            &new_path,
+            Some(json!({
+                "note": "invoice memo",
+                "tags": ["Budget", "Private"],
+                "links": [{"url": "https://example.com/launch", "text": "Launch ticket"}]
+            })),
+        )
+        .await;
+
+    assert_eq!(
+        search(&mut w.ana, "q=cipher").await,
+        pairs(&[("thread", "Old details record")])
+    );
+    assert_eq!(
+        search(&mut w.ana, "q=launch").await,
+        pairs(&[("thread", "New details record")])
+    );
+    assert_eq!(
+        search(&mut w.ana, "q=ticket").await,
+        pairs(&[("thread", "New details record")])
+    );
+    let hits = w.ana.ok("GET", "/search?tag=budget", None).await;
+    let ids: Vec<_> = hits["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| s(&hit["thread"]))
+        .collect();
+    assert_eq!(ids, [new_id, old_id]);
+    let all = w
+        .ana
+        .ok("GET", "/search?tag=budget&tag=private", None)
+        .await;
+    assert_eq!(all["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(all["hits"][0]["thread"], new["thread"]["id"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn search_finds_only_what_a_person_reads_now() {
     let mut w = world("threads-search").await;

@@ -23,7 +23,7 @@ use crate::{S, Threads};
 use ether_api::setup::ApiError;
 use ether_core::Core;
 use ether_core::spaces::{Res, SpaceError};
-use ether_data::model::{Cmd, DEPLOYMENT};
+use ether_data::model::{Cmd, DEPLOYMENT, Obj};
 use ether_data::tool_types::{ToolCall, ToolCard};
 use ether_data::types::*;
 use ether_data::util::new_id;
@@ -127,6 +127,9 @@ async fn delete(app: &Core, space: &str, kind: &str, id: &str) -> Res<()> {
 }
 
 async fn close(app: &Core, space: &str, t: &Thread, runs: &[&Run]) -> Res<()> {
+    for event in app.spaces.every::<ThreadEvent>(space, Some(&t.id)).await? {
+        delete(app, space, ThreadEvent::KIND, &event.id).await?;
+    }
     for m in app.spaces.every::<Message>(space, Some(&t.id)).await? {
         delete(app, space, "message", &m.id).await?;
     }
@@ -222,6 +225,10 @@ async fn new_quick_chat(State(app): S, p: Me, Json(b): Json<NewQuickChat>) -> R<
         project: None,
         repos: Vec::new(),
         title: ether_data::util::title_of(text),
+        original_title: None,
+        note: String::new(),
+        tags: Vec::new(),
+        links: Vec::new(),
         created_by: p.id.clone(),
         worker: String::new(),
         state: ThreadState::Idle,
@@ -285,6 +292,10 @@ mod tests {
             project: None,
             repos: Vec::new(),
             title: "What is stuck?".into(),
+            original_title: None,
+            note: String::new(),
+            tags: Vec::new(),
+            links: Vec::new(),
             created_by: "p-ana".into(),
             worker: "Assistant".into(),
             state: ThreadState::Idle,

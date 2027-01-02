@@ -1382,6 +1382,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{id}/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["project_tags"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{id}/triggers": {
         parameters: {
             query?: never;
@@ -2021,6 +2037,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/s/{space}/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["space_tags"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/s/{space}/threads/{id}": {
         parameters: {
             query?: never;
@@ -2034,7 +2066,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        patch: operations["patch_thread"];
         trace?: never;
     };
     "/s/{space}/threads/{id}/archive": {
@@ -5636,6 +5668,10 @@ export interface components {
             services: components["schemas"]["SystemService"][];
             store: components["schemas"]["SystemStore"];
         };
+        TagCount: {
+            count: number;
+            tag: string;
+        };
         /**
          * @description The theme of the web client, per person.
          * @enum {string}
@@ -5672,7 +5708,13 @@ export interface components {
             helper?: components["schemas"]["HelperOf"] | null;
             id: string;
             imported?: components["schemas"]["Imported"] | null;
+            /** @description Plain links saved with this thread. */
+            links?: components["schemas"]["ThreadLink"][];
             local?: components["schemas"]["LocalSession"] | null;
+            /** @description A person's notes about this thread. */
+            note?: string;
+            /** @description The title from before the first edit, for legacy pull request matching. */
+            original_title?: string | null;
             project?: string | null;
             /** @description The newest PR of each repository that the thread changed. */
             prs: components["schemas"]["PrRef"][];
@@ -5688,12 +5730,35 @@ export interface components {
             source?: components["schemas"]["SourceRef"] | null;
             space: string;
             state: components["schemas"]["ThreadState"];
+            /** @description Tags shared by readers of this thread. */
+            tags?: string[];
             title: string;
             /** Format: int64 */
             updated: number;
             work_item?: string | null;
             /** @description The name of who works in it: an agent, or "Assistant". */
             worker: string;
+        };
+        ThreadDetailsPatch: {
+            /** @description Replaces the links; at most 20 HTTP or HTTPS addresses. */
+            links?: components["schemas"]["ThreadLink"][] | null;
+            /** @description Plain text, at most 4,000 characters. */
+            note?: string | null;
+            /** @description Replaces the tags; at most 20 unique tags of 1 to 40 characters. */
+            tags?: string[] | null;
+            /** @description A one-line title of 1 to 200 characters. */
+            title?: string | null;
+        };
+        /** @description One change to a thread's editable details. Notes are never copied here. */
+        ThreadEvent: {
+            added?: unknown[];
+            /** Format: int64 */
+            at: number;
+            field: string;
+            id: string;
+            removed?: unknown[];
+            thread: string;
+            who: string;
         };
         /** @description One version of a file that a run saved for people. */
         ThreadFile: {
@@ -5720,6 +5785,11 @@ export interface components {
             /** @description The name of who saved it: the agent, or the Assistant. */
             worker: string;
         };
+        /** @description A link saved with a thread. Ether does not open it on its own. */
+        ThreadLink: {
+            text?: string | null;
+            url: string;
+        };
         /** @description A repository of a personal thread. */
         ThreadRepo: {
             host: components["schemas"]["GitHost"];
@@ -5734,6 +5804,8 @@ export interface components {
         ThreadView: {
             /** @description The person who asks archived it, and nothing happened in it since. */
             archived: boolean;
+            /** @description Metadata changes, newest first. */
+            events?: components["schemas"]["ThreadEvent"][];
             /**
              * @description The agents that help the one of this thread, in the order of their
              *     start.
@@ -8918,6 +8990,35 @@ export interface operations {
             };
         };
     };
+    project_tags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagCount"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     triggers: {
         parameters: {
             query?: never;
@@ -10076,6 +10177,35 @@ export interface operations {
             };
         };
     };
+    space_tags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagCount"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     get_thread: {
         parameters: {
             query?: never;
@@ -10094,6 +10224,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+        };
+    };
+    patch_thread: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThreadDetailsPatch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -10323,9 +10503,11 @@ export interface operations {
     };
     search: {
         parameters: {
-            query: {
-                /** @description The words to find: every word must match (a word or its start). */
-                q: string;
+            query?: {
+                /** @description The words to find: every word must match (a word or its start). Omit to find only by tag. */
+                q?: string;
+                /** @description Require every listed tag (may be repeated). */
+                tag?: string[];
                 /** @description From this day (`YYYY-MM-DD`, UTC) or time (ms), included. */
                 from?: string;
                 /** @description Up to this day (`YYYY-MM-DD`, the whole day included) or time (ms). */
@@ -10667,6 +10849,8 @@ export interface operations {
                 project?: string;
                 /** @description Include subagents whose parent is in the list. Older clients omit this. */
                 subagents?: boolean;
+                /** @description Require every listed tag (may be repeated). */
+                tag?: string[];
             };
             header?: never;
             path?: never;

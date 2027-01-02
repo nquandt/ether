@@ -1080,6 +1080,18 @@ pub struct Thread {
     /// For a personal thread: the repositories to work on.
     pub repos: Vec<ThreadRepo>,
     pub title: String,
+    /// The title from before the first edit, for legacy pull request matching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_title: Option<String>,
+    /// A person's notes about this thread.
+    #[serde(default)]
+    pub note: String,
+    /// Tags shared by readers of this thread.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Plain links saved with this thread.
+    #[serde(default)]
+    pub links: Vec<ThreadLink>,
     /// The person who started it. Empty when the project did: a schedule or a
     /// trigger of a project that acts as an agent.
     pub created_by: String,
@@ -1130,6 +1142,29 @@ pub struct Thread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper: Option<HelperOf>,
 }
+
+/// A link saved with a thread. Ether does not open it on its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ThreadLink {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// One change to a thread's editable details. Notes are never copied here.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ThreadEvent {
+    pub id: String,
+    pub thread: String,
+    pub who: String,
+    pub at: u64,
+    pub field: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<Value>,
+}
+obj!(ThreadEvent, "threadevent", parent: thread, sort: at);
 
 /// A subagent, as the thread of its parent shows it. The API type name stays
 /// unchanged for compatibility.
@@ -1244,7 +1279,7 @@ pub struct Imported {
 }
 
 impl Thread {
-    /// Why nobody can write in the thread from Ether, if that is so.
+    /// Why nobody can continue the thread in Ether, if that is so.
     pub fn read_only(&self) -> Option<&'static str> {
         match &self.helper {
             Some(_) => Some(crate::parts::FOR_ITS_PARENT),
@@ -2767,6 +2802,9 @@ mod tests {
             !t.from_chat,
             "an old record defaults to no Assistant source"
         );
+        assert_eq!(t.note, "");
+        assert!(t.tags.is_empty() && t.links.is_empty());
+        assert!(t.original_title.is_none());
         assert_eq!(t.repos[0].name, "o/r");
         assert_eq!(
             (t.prs[0].host, t.prs[0].repo.as_str()),
