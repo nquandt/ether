@@ -15,9 +15,14 @@ export function lasted(ms: number): string {
   return m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 60)}h`;
 }
 
-/** Whether the agent still waits for the sandbox: the times then go on. */
-export function isStarting(s: Start): boolean {
-  return s.ready == null && s.steps.some((x) => x.state === 'running');
+/**
+ * Whether the agent still waits for the sandbox: the times then go on.
+ * `runs`: its run works now. Between two steps, and before it is ready, no
+ * step runs, and the start still goes on.
+ */
+export function isStarting(s: Start, runs: boolean): boolean {
+  if (s.ready != null) return false;
+  return s.steps.some((x) => x.state === 'running') || (runs && !s.steps.some((x) => x.state === 'stopped'));
 }
 
 /** How long a step took, or takes until now. A step of less than a second says so. */
@@ -35,9 +40,9 @@ export function startProblem(s: Start): StartStep | null {
  * The line of the start. `where`: what the thread calls it once it is ready
  * ("Set up on mini-1"), if a step of the run says it.
  */
-export function startLine(s: Start, where: string | null, now: number): string {
+export function startLine(s: Start, where: string | null, now: number, runs: boolean): string {
   const first = s.steps[0]?.started ?? now;
-  if (isStarting(s)) return `Starting the sandbox · ${stepTime({ started: first } as StartStep, now)}`;
+  if (isStarting(s, runs)) return `Starting the sandbox · ${stepTime({ started: first } as StartStep, now)}`;
   if (s.ready == null) {
     return s.steps.some((x) => x.state === 'stopped') ? 'Stopped while the sandbox started' : 'The sandbox did not start';
   }
