@@ -55,7 +55,11 @@ pub fn routes() -> OpenApiRouter<std::sync::Arc<Threads>> {
         .routes(routes!(move_thread))
 }
 
-async fn project_access(app: &Core, person: &Person, id: &str) -> Result<(String, Project), Fail> {
+pub(super) async fn project_access(
+    app: &Core,
+    person: &Person,
+    id: &str,
+) -> Result<(String, Project), Fail> {
     let team = app
         .deployment()
         .await?
@@ -110,15 +114,7 @@ async fn details(
     } else {
         missing_repositories(app, &team, &thread, &target, &plan).await?
     };
-    let people = app.spaces.every::<Person>(DEPLOYMENT, None).await?;
-    let reader_ids: HashSet<&str> = target.members.iter().map(String::as_str).collect();
-    let mut readers: Vec<String> = people
-        .into_iter()
-        .filter(|member| !member.removed && !member.inactive)
-        .filter(|member| member.owner || reader_ids.contains(member.id.as_str()))
-        .map(|member| member.name)
-        .collect();
-    readers.sort();
+    let (readers, _) = project_readers(app, &target).await?;
     Ok(MoveDetails {
         to: target.id,
         to_name: target.name,
@@ -127,6 +123,23 @@ async fn details(
         subagents,
         reasons,
     })
+}
+
+pub(super) async fn project_readers(
+    app: &Core,
+    target: &Project,
+) -> Result<(Vec<String>, Vec<(String, String)>), Fail> {
+    let people = app.spaces.every::<Person>(DEPLOYMENT, None).await?;
+    let reader_ids: HashSet<&str> = target.members.iter().map(String::as_str).collect();
+    let audience: Vec<(String, String)> = people
+        .into_iter()
+        .filter(|member| !member.removed && !member.inactive)
+        .filter(|member| member.owner || reader_ids.contains(member.id.as_str()))
+        .map(|member| (member.id, member.name))
+        .collect();
+    let mut readers: Vec<String> = audience.iter().map(|(_, name)| name.clone()).collect();
+    readers.sort();
+    Ok((readers, audience))
 }
 
 async fn missing_repositories(

@@ -65,6 +65,14 @@ You cannot move a thread or any of its subagents while a run is queued, works, w
 
 The kept sandbox and its saved snapshots are removed. The conversation, files and history stay, and the next run starts in a new sandbox with the destination project's repositories and settings. Old links still open the same thread, but people need access to its new project. Old run numbers are cleared; costs already counted stay charged to the old project, and new costs count against the destination project. If the last run failed before the move, **Retry** does not start it again: send a message.
 
+## Copy a session from your own space into a project
+
+In your own space, open a root chat and choose **Copy to a project**. Pick a project you can change. Before copying, check the preview: it names the project and its readers, shows the title, note, tags, links, messages and the newest saved file of each name, and says what will not come along. The preview is private to you and is not saved in browser storage.
+
+A copy includes messages and saved files, but not runs, tool output, subagents, local sessions, or kept sandboxes. Ether checks again when you confirm. If the source content or project readers changed, review the new preview before trying again. Your original stays in your space; project readers can see only the copy. A private marker points back to the original for you, not for other project readers. Search in the project finds the copied messages.
+
+A session with no messages, an open local session, a queued or running run, or too many saved-file bytes cannot be copied. Finish the run or local session first, or reduce the files. A copied session has no previous run to retry: send a message to start its first project run.
+
 How to start, steer and stop a thread is still to write.
 
 ## How much detail you see

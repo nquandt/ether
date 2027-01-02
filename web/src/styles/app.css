@@ -1431,7 +1431,8 @@ body {
 }
 .o .tp-detail form,
 .o .tp-move,
-.o .tp-move-preview {
+.o .tp-move-preview,
+.o .tp-copy-preview {
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -1449,8 +1450,80 @@ body {
   margin: 0;
   overflow-wrap: anywhere;
 }
-.o .tp-move ul {
+.o .tp-move ul,
+.o .tp-copy-preview ul {
+  margin: 0;
   padding-left: 18px;
+}
+.o .tp-copy-content {
+  max-height: 340px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--background);
+}
+.o .tp-copy-content:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.o .tp-copy-section + .tp-copy-section {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.o .tp-copy-section h4 {
+  margin: 0 0 6px;
+  color: var(--faint);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.o .tp-copy-section p {
+  margin: 5px 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.o .tp-copy-links {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.o .tp-copy-links a,
+.o .tp-copy-file a {
+  color: var(--link);
+  overflow-wrap: anywhere;
+}
+.o .tp-copy-links a {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.o .tp-copy-message {
+  padding: 7px 0;
+  overflow-wrap: anywhere;
+}
+.o .tp-copy-message + .tp-copy-message {
+  border-top: 1px solid var(--border);
+}
+.o .tp-copy-message time {
+  margin-left: 7px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.o .tp-copy-file {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+}
+.o .tp-copy-file span {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.o .tp-copy-changed {
+  font-weight: 600;
 }
 .o .tp-detail-actions {
   display: flex;

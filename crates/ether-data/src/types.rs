@@ -1363,6 +1363,9 @@ pub struct ChatLink {
     /// The space of the destination thread.
     pub space: String,
     pub created: u64,
+    /// The destination is a copy of this private thread, not a thread started from it.
+    #[serde(default)]
+    pub copy: bool,
 }
 obj!(ChatLink, "chatlink", parent: parent, sort: created);
 

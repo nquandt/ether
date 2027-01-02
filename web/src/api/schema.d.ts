@@ -2090,6 +2090,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/s/{space}/threads/{id}/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["copy_preview"];
+        put?: never;
+        post: operations["copy_thread"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/s/{space}/threads/{id}/files": {
         parameters: {
             query?: never;
@@ -3028,6 +3044,48 @@ export interface components {
             user_code: string;
             /** @description Where the person enters the code. */
             verification_uri: string;
+        };
+        CopyContent: {
+            files: components["schemas"]["CopyFile"][];
+            links: components["schemas"]["ThreadLink"][];
+            messages: components["schemas"]["CopyMessage"][];
+            note: string;
+            tags: string[];
+            title: string;
+        };
+        /** @description The exact safe content to copy, who can read it, and why it may not happen. */
+        CopyDetails: {
+            content: components["schemas"]["CopyContent"];
+            kept_changes: boolean;
+            not_going: string[];
+            /** @description SHA-256 of the safe content, destination, and stable reader identities. */
+            print: string;
+            readers: string[];
+            reasons: string[];
+            to: string;
+            to_name: string;
+        };
+        CopyFile: {
+            name: string;
+            /** Format: int64 */
+            size: number;
+            /** @description The source file ID, used only to open this file in the private preview. */
+            source_id: string;
+        };
+        CopyMessage: {
+            author: components["schemas"]["AuthorKind"];
+            author_name: string;
+            /** Format: int64 */
+            created: number;
+            text: string;
+        };
+        CopyRequest: {
+            /** @description A client-generated key, unique to this open copy form. */
+            key: string;
+            /** @description The preview fingerprint. */
+            print: string;
+            /** @description The project to copy the thread to. */
+            to: string;
         };
         /** @description What a request did, or would do. */
         Counts: {
@@ -5602,13 +5660,19 @@ export interface components {
         /** @enum {string} */
         StartWhat: "create" | "wake" | "connect" | "clone" | "tools" | "command" | "other";
         StartedFrom: {
+            /** @description Whether this thread was copied from the private source. */
+            copy?: boolean;
             id?: string | null;
             private: boolean;
             space?: string | null;
             title?: string | null;
         };
         StartedThread: {
+            /** @description This destination is a copy rather than a thread started from the chat. */
+            copy?: boolean;
             id: string;
+            /** @description The project name for a copy, only when its reader can still open it. */
+            project_name?: string | null;
             space: string;
             state: components["schemas"]["ThreadState"];
             title: string;
@@ -10352,6 +10416,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    copy_preview: {
+        parameters: {
+            query: {
+                /** @description The project to copy the thread to. */
+                to: string;
+            };
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopyDetails"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    copy_thread: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CopyRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             409: {

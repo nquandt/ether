@@ -4,16 +4,18 @@
  */
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import type { HelperInfo, MoveDetails, ThreadFile, ThreadView } from '../api/client';
 import { api, ApiError, call, errorText } from '../api/client';
+import { copyThreadToProject, readThreadCopyPreview, type ThreadCopyPreview } from '../api/threadCopy';
 import { keys, useAgents, useCompany, useNodes, usePeople, useProjects, useThreadTags } from '../api/hooks';
 import { useQueryClient } from '@tanstack/react-query';
 import { pushedText } from '../lib/branch';
 import { shownName, type Shelf } from '../lib/canvas';
-import { savedText } from '../lib/files';
+import { savedText, sizeText } from '../lib/files';
 import { LEVELS, nextLevel, type Level } from '../lib/feed';
 import { agoWords, capital, money, plural } from '../lib/format';
+import { newCid } from '../lib/outbox';
 import { helperLine, helperState, helpersSpend } from '../lib/helpers';
 import { hostName } from '../lib/host';
 import { outputsOf, type Output } from '../lib/outputs';
@@ -153,6 +155,8 @@ type ThreadLink = NonNullable<ThreadView['thread']['links']>[number];
 
 export function ThreadDetails({ v }: { v: ThreadView }) {
   const query = useQueryClient();
+  const navigate = useNavigate();
+  const { me } = useCtx();
   const people = usePeople().data ?? [];
   const projectQuery = useProjects();
   const projects = projectQuery.data ?? [];
@@ -161,6 +165,21 @@ export function ThreadDetails({ v }: { v: ThreadView }) {
   const [moveBusy, setMoveBusy] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
   const moveChoices = projects.filter((project) => project.id !== v.thread.project && project.archived == null);
+  const [copyOpen, setCopyOpen] = useState(false);
+  const [copyTo, setCopyTo] = useState('');
+  const [copyKey, setCopyKey] = useState('');
+  const [copyVersion, setCopyVersion] = useState(0);
+  const [copyBusy, setCopyBusy] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const [copyChanged, setCopyChanged] = useState(false);
+  const copyChoices = projects.filter((project) => project.archived == null);
+  const copyPreview = useQuery({
+    enabled: copyOpen && copyTo.length > 0,
+    staleTime: 0,
+    gcTime: 0,
+    queryKey: [...keys.threadCopy(v.thread.space, v.thread.id), copyTo, copyVersion],
+    queryFn: () => readThreadCopyPreview(v.thread.space, v.thread.id, copyTo),
+  });
   const movePreview = useQuery({
     enabled: moveOpen && moveTo.length > 0,
     // What holds a session changes with its runs: always ask again.
@@ -222,6 +241,55 @@ export function ThreadDetails({ v }: { v: ThreadView }) {
   const names = new Map(people.map((person) => [person.id, person.name]));
   const projectNames = new Map(projects.map((project) => [project.id, project.name]));
   const canMove = !!v.thread.project && !v.thread.helper && moveChoices.length > 0;
+  const canCopy = v.thread.space === me.person.space && !v.thread.project && !v.thread.helper && copyChoices.length > 0;
+  const openCopy = () => {
+    setCopyError(null);
+    setCopyChanged(false);
+    setCopyTo(copyChoices[0]?.id ?? '');
+    setCopyKey(newCid());
+    setCopyVersion((version) => version + 1);
+    setCopyOpen(true);
+  };
+  const closeCopy = () => {
+    query.removeQueries({ queryKey: keys.threadCopy(v.thread.space, v.thread.id) });
+    setCopyOpen(false);
+    setCopyTo('');
+    setCopyKey('');
+    setCopyError(null);
+    setCopyChanged(false);
+    setCopyVersion((version) => version + 1);
+  };
+  const copy = async () => {
+    const preview = copyPreview.data;
+    if (!preview || preview.to !== copyTo || preview.reasons.length > 0 || !copyKey || copyPreview.isFetching) return;
+    setCopyBusy(true);
+    setCopyError(null);
+    setCopyChanged(false);
+    try {
+      const next = await copyThreadToProject(v.thread.space, v.thread.id, { to: copyTo, print: preview.print, key: copyKey });
+      query.setQueryData(keys.thread(next.thread.space, next.thread.id), next);
+      query.removeQueries({ queryKey: keys.threadCopy(v.thread.space, v.thread.id) });
+      await Promise.all([
+        query.invalidateQueries({ queryKey: keys.thread(v.thread.space, v.thread.id), exact: true }),
+        query.invalidateQueries({ queryKey: keys.threads }),
+        query.invalidateQueries({ queryKey: keys.projects }),
+        query.invalidateQueries({ queryKey: ['search'] }),
+      ]);
+      setCopyOpen(false);
+      setCopyTo('');
+      setCopyKey('');
+      await navigate({ to: '/threads/$space/$id', params: { space: next.thread.space, id: next.thread.id } });
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        setCopyChanged(true);
+        setCopyVersion((version) => version + 1);
+      } else {
+        setCopyError(errorText(e));
+      }
+    } finally {
+      setCopyBusy(false);
+    }
+  };
   const openMove = () => {
     setMoveError(null);
     setMoveTo(moveChoices[0]?.id ?? '');
@@ -352,6 +420,49 @@ export function ThreadDetails({ v }: { v: ThreadView }) {
           )}
         </div>
       )}
+      {canCopy && (
+        <div className="tp-detail">
+          <div className="tp-detail-head"><b>Copy to a project</b></div>
+          {!copyOpen ? (
+            <button type="button" className="f-btn" onClick={openCopy}>Copy to a project</button>
+          ) : (
+            <div className="tp-move tp-copy">
+              <label htmlFor={`copy-project-${v.thread.id}`}>Project</label>
+              <select
+                className="inp"
+                id={`copy-project-${v.thread.id}`}
+                value={copyTo}
+                disabled={copyBusy}
+                onChange={(event) => {
+                  setCopyTo(event.target.value);
+                  setCopyKey(newCid());
+                  setCopyError(null);
+                  setCopyChanged(false);
+                  setCopyVersion((version) => version + 1);
+                }}
+              >
+                {copyChoices.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+              </select>
+              {copyChanged && <p className="tp-copy-changed" role="status" aria-live="polite">{copyPreview.isError ? 'The session changed, but the updated preview could not be loaded.' : copyPreview.isFetching ? 'The session changed. Loading a new preview…' : 'The session changed. Review the refreshed preview before copying.'}</p>}
+              {copyPreview.isLoading && <p>Preparing the private preview…</p>}
+              {copyPreview.data && copyPreview.data.to === copyTo && <CopyPreview space={v.thread.space} id={v.thread.id} preview={copyPreview.data} />}
+              {copyPreview.isError && <p role="alert">Could not prepare the preview: {errorText(copyPreview.error)}</p>}
+              {copyError && <p role="alert">Could not copy this session: {copyError}</p>}
+              <div className="tp-detail-actions">
+                <button
+                  type="button"
+                  className="f-btn pri"
+                  disabled={copyBusy || copyPreview.isFetching || !copyPreview.data || copyPreview.data.to !== copyTo || copyPreview.data.reasons.length > 0}
+                  onClick={() => void copy()}
+                >
+                  {copyBusy ? 'Copying…' : `Copy to ${copyPreview.data?.to === copyTo ? copyPreview.data.to_name : (copyChoices.find((project) => project.id === copyTo)?.name ?? 'project')}`}
+                </button>
+                <button type="button" className="f-btn" disabled={copyBusy} onClick={closeCopy}>Cancel</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       {(v.events ?? []).length > 0 && (
         <details className="tp-detail tp-events">
           <summary>Changes</summary>
@@ -366,6 +477,49 @@ export function ThreadDetails({ v }: { v: ThreadView }) {
       )}
       {error && <p role="alert">Could not save the details: {error}</p>}
     </Section>
+  );
+}
+
+export function CopyPreview({ space, id, preview }: { space: string; id: string; preview: ThreadCopyPreview }) {
+  const content = preview.content;
+  return (
+    <div className="tp-copy-preview">
+      <p><b>People who can read this copy:</b> {preview.readers.join(', ') || 'No one listed'}</p>
+      <div className="tp-copy-content" role="region" aria-label="Content that will be copied" tabIndex={0}>
+        <section className="tp-copy-section">
+          <h4>Details</h4>
+          <b>{content.title}</b>
+          <p>{content.note || <span className="faint">No note</span>}</p>
+          <p><b>Tags:</b> {content.tags.join(', ') || 'None'}</p>
+          <div className="tp-copy-links">
+            {content.links.map((link, index) => <a key={`${link.url}-${index}`} href={link.url} target="_blank" rel="noopener noreferrer">{link.text || link.url}<External /></a>)}
+          </div>
+        </section>
+        <section className="tp-copy-section">
+          <h4>Messages</h4>
+          {content.messages.map((message, index) => (
+            <article className="tp-copy-message" key={`${message.created}-${index}`}>
+              <b>{message.author_name}</b><time>{new Date(message.created).toLocaleString()}</time>
+              <p>{message.text}</p>
+            </article>
+          ))}
+        </section>
+        <section className="tp-copy-section">
+          <h4>Saved files</h4>
+          {content.files.map((file) => (
+            <div className="tp-copy-file" key={file.source_id}>
+              <Link to="/threads/$space/$id/files/$file" params={{ space, id, file: file.source_id }}>{file.name}</Link>
+              <span>{sizeText(file.size)}</span>
+            </div>
+          ))}
+          {content.files.length === 0 && <p>No saved files</p>}
+        </section>
+      </div>
+      <p>Commands and their output do not go along. Your original stays private.</p>
+      {preview.kept_changes && <p>Changes that are not pushed do not go along.</p>}
+      {preview.not_going.length > 0 && <p><b>Not copied:</b> {preview.not_going.join(', ')}</p>}
+      {preview.reasons.length > 0 && <ul role="alert">{preview.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
+    </div>
   );
 }
 
@@ -560,20 +714,36 @@ export function Related({ v, phone = false }: { v: ThreadView; phone?: boolean }
       {v.started_from &&
         (v.started_from.private ? (
           <span className="tp-r one">
-            <RelatedText icon={<FolderIc size={16} />} text="Started from a private chat" note="" />
+            <RelatedText
+              icon={<FolderIc size={16} />}
+              text={v.started_from.copy ? 'Copied from a private session' : 'Started from a private chat'}
+              note=""
+            />
           </span>
         ) : v.started_from.space && v.started_from.id ? (
           <Link className="tp-r one" to="/threads/$space/$id" params={{ space: v.started_from.space, id: v.started_from.id }}>
-            <RelatedText icon={<ChevRight />} text={`Started from ${v.started_from.title ?? 'chat'}`} note="" />
+            <RelatedText
+              icon={<ChevRight />}
+              text={`${v.started_from.copy ? 'Copied from' : 'Started from'} ${v.started_from.title ?? 'chat'}`}
+              note=""
+            />
           </Link>
         ) : (
           <span className="tp-r one">
-            <RelatedText icon={<FolderIc size={16} />} text={`Started from ${v.started_from.title ?? 'chat'}`} note="" />
+            <RelatedText
+              icon={<FolderIc size={16} />}
+              text={`${v.started_from.copy ? 'Copied from' : 'Started from'} ${v.started_from.title ?? 'chat'}`}
+              note=""
+            />
           </span>
         ))}
       {v.started?.map((started) => (
         <Link key={`${started.space}/${started.id}`} className="tp-r one" to="/threads/$space/$id" params={{ space: started.space, id: started.id }}>
-          <RelatedText icon={<ChevRight />} text={`Started ${started.title}`} note={THREAD_STATE[started.state]} />
+          <RelatedText
+            icon={<ChevRight />}
+            text={started.copy ? `Copied to ${started.project_name ?? started.title}` : `Started ${started.title}`}
+            note={THREAD_STATE[started.state]}
+          />
         </Link>
       ))}
       {branch && !phone && (

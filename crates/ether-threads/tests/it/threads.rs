@@ -549,6 +549,7 @@ async fn a_handover_link_is_private_and_resolved_from_both_sides() {
                 parent: source_id.clone(),
                 space: TEAM.into(),
                 created: 5,
+                copy: false,
             },
         )
         .await
@@ -576,6 +577,7 @@ async fn a_handover_link_is_private_and_resolved_from_both_sides() {
                 parent: source_id.clone(),
                 space: TEAM.into(),
                 created: 9,
+                copy: false,
             },
         )
         .await
@@ -673,6 +675,7 @@ async fn a_handover_link_is_private_and_resolved_from_both_sides() {
                 parent: closed_id,
                 space: TEAM.into(),
                 created: 6,
+                copy: false,
             },
         )
         .await
@@ -720,6 +723,7 @@ async fn a_started_thread_disappears_when_its_reader_loses_access() {
                 parent: source_id.clone(),
                 space: TEAM.into(),
                 created: 5,
+                copy: false,
             },
         )
         .await
@@ -778,6 +782,7 @@ async fn a_handover_from_an_unreadable_project_chat_is_private() {
                 parent: source_id.clone(),
                 space: TEAM.into(),
                 created: 5,
+                copy: false,
             },
         )
         .await

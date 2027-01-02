@@ -27,6 +27,8 @@ export type Thread = S['Thread'];
 export type ListedThread = S['ListedThread'];
 export type ThreadView = S['ThreadView'];
 export type MoveDetails = S['MoveDetails'];
+export type ThreadCopyPreview = S['CopyDetails'];
+export type ThreadCopyRequest = S['CopyRequest'];
 export type HelperInfo = S['HelperInfo'];
 export type ParentThread = S['ParentThread'];
 /** One version of a file that a run saved for people. */

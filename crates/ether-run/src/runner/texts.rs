@@ -412,6 +412,20 @@ mod tag_tests {
     }
 
     #[test]
+    fn a_first_run_of_a_copied_thread_gets_its_history_and_new_message() {
+        let messages: Vec<Message> = serde_json::from_value(json!([
+            {"id":"copy-1","thread":"copy","author":"person","author_id":"p1","author_name":"Sam","body":"Earlier copied message","created":1,"tools":[]},
+            {"id":"copy-2","thread":"copy","author":"agent","author_id":"assistant","author_name":"Assistant","body":"Earlier copied answer","created":2,"tools":[]},
+            {"id":"new-1","thread":"copy","author":"person","author_id":"p1","author_name":"Sam","body":"New project message","created":3,"tools":[]}
+        ]))
+        .unwrap();
+        assert_eq!(
+            prompt_text(&messages, 0, false, false, None),
+            "Earlier copied message\n\n(Your earlier answer) Earlier copied answer\n\nNew project message"
+        );
+    }
+
+    #[test]
     fn tag_suggestions_are_readable_counted_sorted_and_limited() {
         let project = project(&["p1"]);
         let reader = person("p1");
