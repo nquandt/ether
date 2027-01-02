@@ -5759,6 +5759,12 @@ export interface components {
             note?: string | null;
             /** @description Replaces the tags; at most 20 unique tags of 1 to 40 characters. */
             tags?: string[] | null;
+            /**
+             * @description The tags when the person opened the form. A tag that came after that,
+             *     from an agent or another person, stays. Without it, `tags` is the whole
+             *     list.
+             */
+            tags_before?: string[] | null;
             /** @description A one-line title of 1 to 200 characters. */
             title?: string | null;
         };

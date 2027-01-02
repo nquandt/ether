@@ -159,6 +159,7 @@ function ThreadDetails({ v }: { v: ThreadView }) {
   const [title, setTitle] = useState(v.thread.title);
   const [note, setNote] = useState(v.thread.note ?? '');
   const [tags, setTags] = useState<string[]>(v.thread.tags ?? []);
+  const [tagsBefore, setTagsBefore] = useState<string[]>([]);
   const [links, setLinks] = useState<ThreadLink[]>(v.thread.links ?? []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -166,11 +167,14 @@ function ThreadDetails({ v }: { v: ThreadView }) {
     setError(null);
     if (field === 'title') setTitle(v.thread.title);
     if (field === 'note') setNote(v.thread.note ?? '');
-    if (field === 'tags') setTags(v.thread.tags ?? []);
+    if (field === 'tags') {
+      setTags(v.thread.tags ?? []);
+      setTagsBefore(v.thread.tags ?? []);
+    }
     if (field === 'links') setLinks(v.thread.links ?? []);
     setEditing(field);
   };
-  const save = async (body: { title?: string; note?: string; tags?: string[]; links?: ThreadLink[] }) => {
+  const save = async (body: { title?: string; note?: string; tags?: string[]; tags_before?: string[]; links?: ThreadLink[] }) => {
     setBusy(true);
     setError(null);
     try {
@@ -190,7 +194,7 @@ function ThreadDetails({ v }: { v: ThreadView }) {
       setBusy(false);
     }
   };
-  const submit = (event: FormEvent, body: { title?: string; note?: string; tags?: string[]; links?: ThreadLink[] }) => {
+  const submit = (event: FormEvent, body: { title?: string; note?: string; tags?: string[]; tags_before?: string[]; links?: ThreadLink[] }) => {
     event.preventDefault();
     void save(body);
   };
@@ -221,7 +225,7 @@ function ThreadDetails({ v }: { v: ThreadView }) {
       <div className="tp-detail">
         <div className="tp-detail-head"><b>Tags</b>{editing !== 'tags' && editButton('tags', 'tags')}</div>
         {editing === 'tags' ? (
-          <form onSubmit={(event) => submit(event, { tags: tags.map((tag) => tag.trim()).filter(Boolean) })}>
+          <form onSubmit={(event) => submit(event, { tags: tags.map((tag) => tag.trim()).filter(Boolean), tags_before: tagsBefore })}>
             {tags.map((tag, index) => (
               <div className="tp-tag-edit" key={index}>
                 <input className="inp" aria-label={`Thread tag ${index + 1}`} list={tagListId} maxLength={40} value={tag} onChange={(event) => setTags((old) => old.map((item, i) => i === index ? event.target.value : item))} />
@@ -239,7 +243,7 @@ function ThreadDetails({ v }: { v: ThreadView }) {
             <span className="th-tag">{tag}</span>
             {agentAdded && <>
               <AgentTagMark />
-              <button className="f-btn tp-agent-remove" type="button" disabled={busy} aria-label={`Remove agent-added tag ${tag}`} onClick={() => void save({ tags: withoutThreadTag(v.thread.tags ?? [], tag) })}>×</button>
+              <button className="f-btn tp-agent-remove" type="button" disabled={busy} aria-label={`Remove agent-added tag ${tag}`} onClick={() => void save({ tags: withoutThreadTag(v.thread.tags ?? [], tag), tags_before: v.thread.tags ?? [] })}>×</button>
             </>}
           </span>;
         }) : <span className="faint">No tags</span>}</div>}
@@ -271,7 +275,7 @@ function ThreadDetails({ v }: { v: ThreadView }) {
             <div className="tp-event" key={event.id}>
               <span>{threadEventText(event, names)}</span>
               <time>{new Date(event.at).toLocaleString()}</time>
-              {((event.added ?? []).length > 0 || (event.removed ?? []).length > 0) && <small>{[...(event.added ?? []).map((value) => `+ ${changeText(value)}`), ...(event.removed ?? []).map((value) => `− ${changeText(value)}`)].join(' · ')}</small>}
+              {!event.worker && ((event.added ?? []).length > 0 || (event.removed ?? []).length > 0) && <small>{[...(event.added ?? []).map((value) => `+ ${changeText(value)}`), ...(event.removed ?? []).map((value) => `− ${changeText(value)}`)].join(' · ')}</small>}
             </div>
           ))}
         </details>

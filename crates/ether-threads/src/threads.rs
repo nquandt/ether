@@ -486,6 +486,10 @@ pub struct ThreadDetailsPatch {
     pub note: Option<String>,
     /// Replaces the tags; at most 20 unique tags of 1 to 40 characters.
     pub tags: Option<Vec<String>>,
+    /// The tags when the person opened the form. A tag that came after that,
+    /// from an agent or another person, stays. Without it, `tags` is the whole
+    /// list.
+    pub tags_before: Option<Vec<String>>,
     /// Replaces the links; at most 20 HTTP or HTTPS addresses of 2,000
     /// characters, each with a text of at most 200 characters.
     pub links: Option<Vec<ThreadLink>>,
@@ -567,6 +571,7 @@ async fn patch_thread(
     Json(b): Json<ThreadDetailsPatch>,
 ) -> R<ThreadView> {
     let mut thread = ether_http::threads::readable_thread(&app, &p, &space, &id).await?;
+    let tags_before = b.tags_before.clone().unwrap_or_else(|| thread.tags.clone());
     let now = now_ms();
     for attempt in 0..=1 {
         if let Some(project) = &thread.project {
@@ -638,9 +643,16 @@ async fn patch_thread(
         if let Some(tags) = tags {
             let added_by_person: Vec<_> = tags
                 .iter()
-                .filter(|tag| !has_tag(&thread.tags, tag))
+                .filter(|tag| !has_tag(&tags_before, tag))
                 .cloned()
                 .collect();
+            let mut all = tags;
+            for tag in &thread.tags {
+                if !has_tag(&tags_before, tag) && !has_tag(&all, tag) {
+                    all.push(tag.clone());
+                }
+            }
+            let tags = clean_tags(&all)?;
             let result = app
                 .spaces
                 .write(

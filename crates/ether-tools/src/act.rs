@@ -686,8 +686,6 @@ impl Did {
     }
 }
 
-/// Does the write, once for each `key`. The permission check is the one of
-/// the API route, on what the node knows now.
 /// Adds tags to the thread of the current run. The store compares the tags
 /// read here and changes the thread and its event in one transaction.
 pub async fn add_thread_tags(app: &Core, c: &Caller, wanted: &[String]) -> Out<String> {
@@ -703,18 +701,20 @@ pub async fn add_thread_tags(app: &Core, c: &Caller, wanted: &[String]) -> Out<S
             "Subagents cannot add tags; ask the project agent to add them.",
         ));
     }
-    match c.who {
-        Who::Project
-            if c.run.project.is_some()
-                && matches!(c.run.acts_as, ActsAs::Agent { .. })
-                && c.agent.is_some() => {}
-        Who::Assistant
-            if c.run.project.is_none()
-                && matches!(
-                    (&c.run.acts_as, &c.person),
-                    (ActsAs::Owner { person }, Some(owner)) if person == &owner.id
-                ) => {}
-        _ => return Err(no("Only a project agent or the Assistant can add tags.")),
+    if !matches!(c.who, Who::Project | Who::Assistant) {
+        return Err(no(
+            "Only an agent of a project or the Assistant can add tags.",
+        ));
+    }
+    // `caller` refused the call already if the person or the agent of the run
+    // has no access any more. A project can act as an agent or as its owner.
+    if let Some(id) = &c.run.project {
+        let Some(project) = c.reach.projects.iter().find(|p| &p.id == id) else {
+            return Err(no("This run has no access to its project."));
+        };
+        if project.archived.is_some() {
+            return Err(no("This project is archived, so its tags cannot change."));
+        }
     }
     let space = &c.run.space;
     let thread_id = &c.run.thread;
@@ -726,31 +726,6 @@ pub async fn add_thread_tags(app: &Core, c: &Caller, wanted: &[String]) -> Out<S
             .ok_or_else(|| no("This run's thread is gone."))?;
         if thread.quick || thread.helper.is_some() || thread.project != c.run.project {
             return Err(no("Use this tool only for the thread of this run."));
-        }
-        if let Some(project_id) = &c.run.project {
-            let project = app
-                .spaces
-                .get::<Project>(&c.team, project_id)
-                .await?
-                .ok_or_else(|| no("This project is no longer available."))?;
-            if project.archived.is_some() {
-                return Err(no(
-                    "This project is archived; ask a person to add the tags.",
-                ));
-            }
-            if !c
-                .agent
-                .as_ref()
-                .is_some_and(|agent| agent.projects.contains(project_id))
-            {
-                return Err(no("This agent no longer works in the project."));
-            }
-        } else if c
-            .person
-            .as_ref()
-            .is_none_or(|person| person.space != space.as_str())
-        {
-            return Err(no("This Assistant can tag only its person's own thread."));
         }
         let result = app
             .spaces
@@ -801,6 +776,8 @@ pub async fn add_thread_tags(app: &Core, c: &Caller, wanted: &[String]) -> Out<S
     ))
 }
 
+/// Does the write, once for each `key`. The permission check is the one of
+/// the API route, on what the node knows now.
 pub async fn run(
     app: &Core,
     who: &Actor,

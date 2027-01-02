@@ -213,6 +213,23 @@ async fn assistant_tags_only_its_own_thread_and_runs_do_not_expose_the_tool_to_h
 }
 
 #[tokio::test]
+async fn a_project_that_acts_as_its_owner_can_add_tags() {
+    let w = world("thread-agent-tag-owner").await;
+    let sp = &w.core.spaces;
+    let owner = json!({"acts_as": {"kind": "owner", "person": w.ana_id}});
+    sp.patch::<Project>(TEAM, &w.house, owner).await.unwrap();
+    let run = w
+        .thread(&w.ana_id, TEAM, Some(&w.house), "As the owner")
+        .await;
+    let answer = run
+        .ok("ether_thread_tag", json!({"tags": ["Review"]}))
+        .await;
+    assert_eq!(answer["text"], "Added tags: Review.");
+    let t = sp.get::<Thread>(TEAM, &run.thread).await.unwrap().unwrap();
+    assert_eq!(t.agent_tags, ["Review"]);
+}
+
+#[tokio::test]
 async fn a_project_agent_must_still_have_access_and_the_project_must_be_open() {
     let w = world("thread-agent-tag-access").await;
     let sp = &w.core.spaces;

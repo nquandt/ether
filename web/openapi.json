@@ -15188,6 +15188,16 @@
             },
             "description": "Replaces the tags; at most 20 unique tags of 1 to 40 characters."
           },
+          "tags_before": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The tags when the person opened the form. A tag that came after that,\nfrom an agent or another person, stays. Without it, `tags` is the whole\nlist."
+          },
           "title": {
             "type": [
               "string",

@@ -1202,6 +1202,26 @@ async fn the_numbers_start_after_the_runs_of_an_older_version() {
 }
 
 #[tokio::test]
+async fn an_old_form_keeps_a_tag_that_came_after_it_opened() {
+    let mut w = world("thread-tag-old-form").await;
+    let (path, view) = w.thread(None, "Old form").await;
+    let id = s(&view["thread"]["id"]);
+    let now = json!({"tags": ["Home", "New", "Same"], "agent_tags": ["New", "Same"]});
+    let space = w.ana_space.clone();
+    w.core
+        .spaces
+        .patch::<Thread>(&space, &id, now)
+        .await
+        .unwrap();
+    // The form opened with "Home" only. The person removes it and adds "Same".
+    let body = json!({"tags": ["Same"], "tags_before": ["Home"]});
+    let v = w.ana.ok("PATCH", &path, Some(body)).await;
+    assert_eq!(v["thread"]["tags"], json!(["Same", "New"]));
+    assert_eq!(v["thread"]["agent_tags"], json!(["New"]));
+    assert!(v["thread"]["rejected_agent_tags"].is_null(), "{v}");
+}
+
+#[tokio::test]
 async fn a_person_removing_a_tag_at_the_same_time_as_an_agent_is_not_overwritten() {
     let mut w = world("thread-agent-tag-race").await;
     let project = w.project("Tags", &[]).await;

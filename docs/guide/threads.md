@@ -55,7 +55,7 @@ A note is plain text; line breaks stay. A link has an address and optional text.
 
 The panel also shows who changed a detail and when. It shows which field changed, and what tags or links were added or removed; note text is not kept in this history. A tag proposed by an agent is marked **Agent** in the list and the details. You can remove it with the × button beside it.
 
-A project agent can propose tags for the thread it is running in; the Assistant can do this only in its person's own thread. Helpers and quick chats cannot use this tool, and it cannot name or tag another thread. This happens without an approval card. The run gets suggestions from tags already used in its readable project or personal space, but may add a new tag if none fits or add no tag when unsure. An agent may add at most three tags to a thread, and a thread has at most 20 tags total. If you remove a tag an agent added, it will not silently add it again. Adding it back yourself clears that block and makes it your tag. The history names the agent and run that proposed each tag.
+An agent can add tags to the thread that it works in, and to no other thread. It does not ask first. A subagent and a quick chat cannot add tags. The agent sees the 20 most used tags of the project, or of your own space, and uses one of them when it fits. An agent can add at most 3 tags to a thread; a thread has at most 20. If you remove a tag of an agent, no agent can add it to this thread again. If you add it yourself, it is your tag. The list of changes names the agent.
 
 How to start, steer and stop a thread is still to write.
 

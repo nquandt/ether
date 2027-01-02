@@ -241,7 +241,7 @@ pub enum ThreadTagEditor {
 }
 
 /// An outside effect to add to the outbox of the space (see
-/// [`ether::outbox`]). A key that is in the outbox already adds nothing: the
+/// `ether::outbox`). A key that is in the outbox already adds nothing: the
 /// same effect is carried out once.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NewEffect {
@@ -848,10 +848,9 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
     Ok(Value::Null)
 }
 
-/// The number of a new step of `run`: `want`, or the one after the run's
-/// last step if that is taken.
 fn has_thread_tag(tags: &[String], wanted: &str) -> bool {
-    tags.iter().any(|tag| tag.eq_ignore_ascii_case(wanted))
+    let wanted = wanted.to_lowercase();
+    tags.iter().any(|tag| tag.to_lowercase() == wanted)
 }
 
 fn update_thread_tags(tx: &Connection, cmd: &Cmd) -> Result<Out, Refuse> {
@@ -1021,6 +1020,8 @@ fn update_thread_tags(tx: &Connection, cmd: &Cmd) -> Result<Out, Refuse> {
     Ok(serde_json::json!({"state": state, "added": added, "removed": removed}))
 }
 
+/// The number of a new step of `run`: `want`, or the one after the run's
+/// last step if that is taken.
 fn next_step(run: &Value, want: i64) -> u64 {
     let last = run["step"].as_u64().unwrap_or(0);
     (want.max(0) as u64).max(last + 1)
