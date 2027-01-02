@@ -30,7 +30,8 @@ export function panelContent(v: ThreadView, files: readonly ThreadFile[], shelf:
     v.thread.source != null ||
     v.helpers.length > 0 ||
     v.started_from != null ||
-    v.started.length > 0
+    // A view that the browser kept from an older version has no list.
+    (v.started?.length ?? 0) > 0
   );
 }
 
@@ -95,7 +96,7 @@ export function ThreadPanel({
             </Section>
           )}
           <Subagents space={v.thread.space} helpers={v.helpers} />
-          <Related v={v} />
+          <Related v={v} phone />
           <SheetRows v={v} level={level} setLevel={setLevel} />
           {(files > 0 || stop) && (
             <div className="rs-f">
@@ -251,8 +252,8 @@ const THREAD_STATE: Record<StartedThread['state'], string> = {
   done: 'Done',
 };
 
-/** What the thread belongs to, came from, or started. */
-export function Related({ v }: { v: ThreadView }) {
+/** What the thread belongs to, came from, or started. On a phone, the rows of the run show the branch. */
+export function Related({ v, phone = false }: { v: ThreadView; phone?: boolean }) {
   const { me } = useCtx();
   const branch = runBranch(v.run);
   const src = v.thread.source;
@@ -306,7 +307,7 @@ export function Related({ v }: { v: ThreadView }) {
           <RelatedText icon={<ChevRight />} text={`Started ${started.title}`} note={THREAD_STATE[started.state]} />
         </Link>
       ))}
-      {branch && (
+      {branch && !phone && (
         <span className="tp-r one" title={branch}>
           <RelatedText icon={<BranchIc size={16} />} text={branch} note="Branch" code />
         </span>
@@ -341,7 +342,7 @@ function SheetRows({ v, level, setLevel }: { v: ThreadView; level: Level; setLev
   const company = useCompany();
   const nodes = useNodes();
   const acts = useActsAs(v);
-  const { run, work_item: item } = v;
+  const { run } = v;
   const branch = runBranch(run);
   const pushed = pushedText(run);
   const node = nodes.data?.nodes.find((n) => n.name === run?.holder_name);
@@ -363,13 +364,6 @@ function SheetRows({ v, level, setLevel }: { v: ThreadView; level: Level; setLev
             </Fact>
           </div>
         ))}
-      {item && (
-        <Link className="rs-r" to="/projects/$id/$tab" params={{ id: item.project, tab: 'work' }} search={{ view: 'list', item: item.id }}>
-          <Fact k="Work item" go>
-            {item.key} · {item.title}
-          </Fact>
-        </Link>
-      )}
       {run && (
         <div className="rs-r">
           <Fact k="Spend" more={helpersSpend(v.helpers ?? []) ?? acts.month}>

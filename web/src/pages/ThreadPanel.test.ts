@@ -79,6 +79,12 @@ describe('ThreadPanel', () => {
     expect(html).toContain('>Done</span>');
   });
 
+  it('reads a view that the browser kept from an older version', () => {
+    const old = view([], { started: undefined });
+    expect(panelContent(old, [], NO_CANVAS)).toBe(false);
+    expect(relatedMarkup(old)).not.toContain('Started');
+  });
+
   it('opens the panel automatically for a thread relationship', () => {
     expect(panelContent(view([], { started_from: { private: true } }), [], NO_CANVAS)).toBe(true);
     expect(panelContent(view([], { started: [{ id: 'child', space: 'project', title: 'Child', state: 'running' }] }), [], NO_CANVAS)).toBe(true);
