@@ -75,7 +75,8 @@ pub async fn run(app: &Tools, c: &Caller, name: &str, args: &Value) -> Out<Value
                 d.map(|d| recall::parse_time(d, end)).transpose()
             };
             let f = recall::Filter {
-                q: i.q,
+                q: Some(i.q),
+                tags: Vec::new(),
                 from: day(&i.from, false).map_err(No::Refused)?,
                 to: day(&i.to, true).map_err(No::Refused)?,
                 space,

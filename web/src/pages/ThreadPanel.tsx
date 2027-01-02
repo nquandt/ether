@@ -2,10 +2,12 @@
  * The side panel of a thread: the plan, what the thread made, what it
  * belongs to, and the facts of the run. On a phone it is a sheet.
  */
-import type { ReactNode } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import type { HelperInfo, ThreadFile, ThreadView } from '../api/client';
-import { useAgents, useCompany, useNodes } from '../api/hooks';
+import { api, call, errorText } from '../api/client';
+import { keys, useAgents, useCompany, useNodes, usePeople, useThreadTags } from '../api/hooks';
+import { useQueryClient } from '@tanstack/react-query';
 import { pushedText } from '../lib/branch';
 import { shownName, type Shelf } from '../lib/canvas';
 import { savedText } from '../lib/files';
@@ -97,6 +99,7 @@ export function ThreadPanel({
           )}
           <Subagents space={v.thread.space} helpers={v.helpers} />
           <Related v={v} phone />
+          <ThreadDetails v={v} />
           <SheetRows v={v} level={level} setLevel={setLevel} />
           {(files > 0 || stop) && (
             <div className="rs-f">
@@ -124,6 +127,7 @@ export function ThreadPanel({
       )}
       <Subagents space={v.thread.space} helpers={v.helpers} />
       <Related v={v} />
+      <ThreadDetails v={v} />
       <Facts v={v} />
     </>
   );
@@ -138,6 +142,143 @@ export function ThreadPanel({
       <div className="scroll tp">{body}</div>
     </aside>
   );
+}
+
+type DetailField = 'title' | 'note' | 'tags' | 'links';
+
+type ThreadLink = NonNullable<ThreadView['thread']['links']>[number];
+
+function ThreadDetails({ v }: { v: ThreadView }) {
+  const query = useQueryClient();
+  const people = usePeople().data ?? [];
+  const tagListId = `thread-tags-${v.thread.id}`;
+  const [editing, setEditing] = useState<DetailField | null>(null);
+  const tagSuggestions = useThreadTags(v.thread.space, v.project?.id, editing === 'tags').data ?? [];
+  const [title, setTitle] = useState(v.thread.title);
+  const [note, setNote] = useState(v.thread.note ?? '');
+  const [tags, setTags] = useState<string[]>(v.thread.tags ?? []);
+  const [links, setLinks] = useState<ThreadLink[]>(v.thread.links ?? []);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const start = (field: DetailField) => {
+    setError(null);
+    if (field === 'title') setTitle(v.thread.title);
+    if (field === 'note') setNote(v.thread.note ?? '');
+    if (field === 'tags') setTags(v.thread.tags ?? []);
+    if (field === 'links') setLinks(v.thread.links ?? []);
+    setEditing(field);
+  };
+  const save = async (body: { title?: string; note?: string; tags?: string[]; links?: ThreadLink[] }) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await call(api.PATCH('/s/{space}/threads/{id}', {
+        params: { path: { space: v.thread.space, id: v.thread.id } },
+        body,
+      }));
+      query.setQueryData(keys.thread(v.thread.space, v.thread.id), next);
+      await Promise.all([
+        query.invalidateQueries({ queryKey: keys.threads }),
+        query.invalidateQueries({ queryKey: keys.threadTags(v.project?.id ?? v.thread.space) }),
+      ]);
+      setEditing(null);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const submit = (event: FormEvent, body: { title?: string; note?: string; tags?: string[]; links?: ThreadLink[] }) => {
+    event.preventDefault();
+    void save(body);
+  };
+  const editButton = (field: DetailField, label: string) => (
+    <button className="f-btn" type="button" onClick={() => start(field)} aria-label={`Edit ${label.toLowerCase()}`}>Edit</button>
+  );
+  const names = new Map(people.map((person) => [person.id, person.name]));
+  return (
+    <Section title="Title, note and tags">
+      <div className="tp-detail">
+        <div className="tp-detail-head"><b>Title</b>{editing !== 'title' && editButton('title', 'title')}</div>
+        {editing === 'title' ? (
+          <form onSubmit={(event) => submit(event, { title })}>
+            <input className="inp" aria-label="Thread title" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
+            <DetailActions busy={busy} cancel={() => setEditing(null)} />
+          </form>
+        ) : <div>{v.thread.title}</div>}
+      </div>
+      <div className="tp-detail">
+        <div className="tp-detail-head"><b>Note</b>{editing !== 'note' && editButton('note', 'note')}</div>
+        {editing === 'note' ? (
+          <form onSubmit={(event) => submit(event, { note })}>
+            <textarea className="inp" aria-label="Thread note" maxLength={4000} rows={4} value={note} onChange={(event) => setNote(event.target.value)} />
+            <DetailActions busy={busy} cancel={() => setEditing(null)} />
+          </form>
+        ) : <div className="tp-detail-note">{v.thread.note || <span className="faint">No note</span>}</div>}
+      </div>
+      <div className="tp-detail">
+        <div className="tp-detail-head"><b>Tags</b>{editing !== 'tags' && editButton('tags', 'tags')}</div>
+        {editing === 'tags' ? (
+          <form onSubmit={(event) => submit(event, { tags: tags.map((tag) => tag.trim()).filter(Boolean) })}>
+            {tags.map((tag, index) => (
+              <div className="tp-tag-edit" key={index}>
+                <input className="inp" aria-label={`Thread tag ${index + 1}`} list={tagListId} maxLength={40} value={tag} onChange={(event) => setTags((old) => old.map((item, i) => i === index ? event.target.value : item))} />
+                <button className="f-btn" type="button" aria-label={`Remove tag ${index + 1}`} onClick={() => setTags((old) => old.filter((_, i) => i !== index))}>Remove</button>
+              </div>
+            ))}
+            <datalist id={tagListId}>{tagSuggestions.map((suggestion) => <option key={suggestion.tag} value={suggestion.tag}>{suggestion.count} threads</option>)}</datalist>
+            {tags.length < 20 && <button className="f-btn" type="button" onClick={() => setTags((old) => [...old, ''])}>Add tag</button>}
+            <small>Up to 20 tags, 40 characters each.</small>
+            <DetailActions busy={busy} cancel={() => setEditing(null)} />
+          </form>
+        ) : <div className="tp-detail-tags">{(v.thread.tags ?? []).length ? (v.thread.tags ?? []).map((tag) => <span className="th-tag" key={tag}>{tag}</span>) : <span className="faint">No tags</span>}</div>}
+      </div>
+      <div className="tp-detail">
+        <div className="tp-detail-head"><b>Links</b>{editing !== 'links' && editButton('links', 'links')}</div>
+        {editing === 'links' ? (
+          <form onSubmit={(event) => submit(event, { links: links.filter((link) => link.url.trim() || link.text) })}>
+            {links.map((link, index) => (
+              <div className="tp-link-edit" key={index}>
+                <input className="inp" aria-label={`Link ${index + 1} address`} placeholder="https://…" value={link.url} onChange={(event) => setLinks((old) => old.map((item, i) => i === index ? { ...item, url: event.target.value } : item))} />
+                <input className="inp" aria-label={`Link ${index + 1} text`} placeholder="Text (optional)" value={link.text ?? ''} onChange={(event) => setLinks((old) => old.map((item, i) => i === index ? { ...item, text: event.target.value || null } : item))} />
+                <button className="f-btn" type="button" aria-label={`Remove link ${index + 1}`} onClick={() => setLinks((old) => old.filter((_, i) => i !== index))}>Remove</button>
+              </div>
+            ))}
+            {links.length < 20 && <button className="f-btn" type="button" onClick={() => setLinks((old) => [...old, { url: '', text: null }])}>Add link</button>}
+            <DetailActions busy={busy} cancel={() => setEditing(null)} />
+          </form>
+        ) : (v.thread.links ?? []).length ? (v.thread.links ?? []).map((link) => (
+          <a className="tp-link" key={`${link.url} ${link.text ?? ''}`} href={link.url} target="_blank" rel="noopener noreferrer">
+            {link.text || link.url}<External />
+          </a>
+        )) : <span className="faint">No links</span>}
+      </div>
+      {(v.events ?? []).length > 0 && (
+        <details className="tp-detail tp-events">
+          <summary>Changes</summary>
+          {(v.events ?? []).map((event) => (
+            <div className="tp-event" key={event.id}>
+              <span>{names.get(event.who) ?? 'Someone'} changed {event.field}</span>
+              <time>{new Date(event.at).toLocaleString()}</time>
+              {((event.added ?? []).length > 0 || (event.removed ?? []).length > 0) && <small>{[...(event.added ?? []).map((value) => `+ ${changeText(value)}`), ...(event.removed ?? []).map((value) => `− ${changeText(value)}`)].join(' · ')}</small>}
+            </div>
+          ))}
+        </details>
+      )}
+      {error && <p role="alert">Could not save the details: {error}</p>}
+    </Section>
+  );
+}
+
+/** A tag, or the text and the address of a link, in the list of changes. */
+export function changeText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  const { url, text } = (value ?? {}) as { url?: string; text?: string | null };
+  return [text, url].filter(Boolean).join(' ');
+}
+
+function DetailActions({ busy, cancel }: { busy: boolean; cancel: () => void }) {
+  return <div className="tp-detail-actions"><button className="f-btn pri" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button><button className="f-btn" type="button" disabled={busy} onClick={cancel}>Cancel</button></div>;
 }
 
 function Subagents({ space, helpers }: { space: string; helpers: HelperInfo[] }) {

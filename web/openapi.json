@@ -3571,6 +3571,47 @@
         }
       }
     },
+    "/projects/{id}/tags": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "operationId": "project_tags",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TagCount"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/projects/{id}/triggers": {
       "get": {
         "tags": [
@@ -5356,6 +5397,47 @@
         }
       }
     },
+    "/s/{space}/tags": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "operationId": "space_tags",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TagCount"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/s/{space}/threads/{id}": {
       "get": {
         "tags": [
@@ -5386,6 +5468,78 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ThreadView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "threads"
+        ],
+        "operationId": "patch_thread",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreadDetailsPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -5771,10 +5925,22 @@
           {
             "name": "q",
             "in": "query",
-            "description": "The words to find: every word must match (a word or its start).",
-            "required": true,
+            "description": "The words to find: every word must match (a word or its start). Omit to find only by tag.",
+            "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "description": "Require every listed tag (may be repeated).",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           {
@@ -6234,6 +6400,18 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "description": "Require every listed tag (may be repeated).",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         ],
@@ -14762,6 +14940,22 @@
           }
         }
       },
+      "TagCount": {
+        "type": "object",
+        "required": [
+          "tag",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tag": {
+            "type": "string"
+          }
+        }
+      },
       "Theme": {
         "type": "string",
         "description": "The theme of the web client, per person.",
@@ -14847,6 +15041,13 @@
               }
             ]
           },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ThreadLink"
+            },
+            "description": "Plain links saved with this thread."
+          },
           "local": {
             "oneOf": [
               {
@@ -14857,6 +15058,17 @@
                 "type": "null"
               }
             ]
+          },
+          "note": {
+            "type": "string",
+            "description": "A person's notes about this thread."
+          },
+          "past_titles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The titles from before each edit, the oldest first. A pull request that\nEther opened under one of them still has its title from Ether."
           },
           "project": {
             "type": [
@@ -14905,6 +15117,13 @@
           "state": {
             "$ref": "#/components/schemas/ThreadState"
           },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tags shared by readers of this thread."
+          },
           "title": {
             "type": "string"
           },
@@ -14922,6 +15141,83 @@
           "worker": {
             "type": "string",
             "description": "The name of who works in it: an agent, or \"Assistant\"."
+          }
+        }
+      },
+      "ThreadDetailsPatch": {
+        "type": "object",
+        "properties": {
+          "links": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ThreadLink"
+            },
+            "description": "Replaces the links; at most 20 HTTP or HTTPS addresses of 2,000\ncharacters, each with a text of at most 200 characters."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Plain text, at most 4,000 characters."
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Replaces the tags; at most 20 unique tags of 1 to 40 characters."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A one-line title of 1 to 200 characters."
+          }
+        }
+      },
+      "ThreadEvent": {
+        "type": "object",
+        "description": "One change to a thread's editable details. Notes are never copied here.",
+        "required": [
+          "id",
+          "thread",
+          "who",
+          "at",
+          "field"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {}
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "field": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "array",
+            "items": {}
+          },
+          "thread": {
+            "type": "string"
+          },
+          "who": {
+            "type": "string"
           }
         }
       },
@@ -14989,6 +15285,24 @@
           }
         }
       },
+      "ThreadLink": {
+        "type": "object",
+        "description": "A link saved with a thread. Ether does not open it on its own.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
       "ThreadRepo": {
         "type": "object",
         "description": "A repository of a personal thread.",
@@ -15031,6 +15345,13 @@
           "archived": {
             "type": "boolean",
             "description": "The person who asks archived it, and nothing happened in it since."
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ThreadEvent"
+            },
+            "description": "The newest 50 metadata changes, newest first."
           },
           "helpers": {
             "type": "array",

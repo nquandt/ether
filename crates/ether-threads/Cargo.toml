@@ -26,6 +26,7 @@ serde_json.workspace = true
 tokio.workspace = true
 utoipa = { version = "6", features = ["axum_extras"] }
 utoipa-axum = "0.3.0"
+url = "2.5"
 
 [dev-dependencies]
 ether-lease = { path = "../ether-lease" }

@@ -7,7 +7,7 @@ use ether_core::spaces::SpaceError;
 use ether_core::work;
 use ether_data::types::{
     ArchivedThread, ChatLink, HelperInfo, Message, ParentThread, Person, Project, Run, Step,
-    Thread, ThreadRepo, ThreadState, WorkItem, check_repos,
+    Thread, ThreadEvent, ThreadRepo, ThreadState, WorkItem, check_repos,
 };
 use ether_data::util::repo_name;
 use serde::Serialize;
@@ -43,6 +43,9 @@ pub struct ThreadView {
     /// The person who asks archived it, and nothing happened in it since.
     pub archived: bool,
     pub messages: Vec<Message>,
+    /// The newest 50 metadata changes, newest first.
+    #[serde(default)]
+    pub events: Vec<ThreadEvent>,
     pub run: Option<Run>,
     /// The newest 500 steps; older steps are counted in `older_steps`.
     pub steps: Vec<Step>,
@@ -200,6 +203,9 @@ pub async fn thread_view(
     let t = team(app).await?;
     let thread = readable_thread(app, p, space, id).await?;
     let messages = app.spaces.every::<Message>(space, Some(id)).await?;
+    let mut events = app.spaces.every::<ThreadEvent>(space, Some(id)).await?;
+    events.sort_by_key(|event| std::cmp::Reverse((event.at, event.id.clone())));
+    events.truncate(50);
     let run = match &thread.run {
         Some(r) => app.spaces.get::<Run>(space, r).await?,
         None => None,
@@ -255,6 +261,7 @@ pub async fn thread_view(
         archived,
         thread,
         messages,
+        events,
         run,
         steps,
         older_steps,

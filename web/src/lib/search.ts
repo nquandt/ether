@@ -9,17 +9,21 @@ export const KINDS = [
   { value: 'pr', label: 'PRs' },
 ] as const;
 
-export type SearchForm = { q?: string; kind?: string; from?: string; to?: string; space?: string };
+export type SearchForm = { q?: string; kind?: string; from?: string; to?: string; space?: string; tag?: string[] };
 
 /** True when the text has a word to search for. */
 export function hasWords(q: string | undefined): boolean {
   return /[\p{L}\p{N}]/u.test(q ?? '');
 }
 
-/** The query of `GET /search`: only the filled fields; null with no words. */
-export function searchQuery(f: SearchForm): Record<string, string> | null {
-  if (!hasWords(f.q)) return null;
-  const out: Record<string, string> = { q: (f.q ?? '').trim() };
+/** The query of `GET /search`: only filled fields; null with no words or tags. */
+export function searchQuery(f: SearchForm): SearchForm | null {
+  const words = hasWords(f.q);
+  const tags = f.tag?.map((tag) => tag.trim()).filter(Boolean) ?? [];
+  if (!words && tags.length === 0) return null;
+  const out: SearchForm = {};
+  if (words) out.q = (f.q ?? '').trim();
+  if (tags.length > 0) out.tag = tags;
   for (const k of ['kind', 'from', 'to', 'space'] as const) {
     const v = f[k]?.trim();
     if (v) out[k] = v;

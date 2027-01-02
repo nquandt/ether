@@ -275,11 +275,13 @@ pub enum Query {
     /// [`crate::recall::match_expr`]. `projects` keeps only rows of these
     /// projects; `kinds` only these kinds.
     Search {
-        expr: String,
+        expr: Option<String>,
         from: Option<u64>,
         to: Option<u64>,
         kinds: Option<Vec<String>>,
         projects: Option<Vec<String>>,
+        #[serde(default)]
+        tags: Vec<String>,
         limit: i64,
     },
     /// The rows of the outbox, newest first. With `due`, only the effects
@@ -906,15 +908,19 @@ pub fn query(conn: &Connection, q: &Query, seq: u64) -> Result<Value, String> {
             to,
             kinds,
             projects,
+            tags,
             limit,
         } => crate::recall::query(
             conn,
-            expr,
-            *from,
-            *to,
-            kinds.as_deref(),
-            projects.as_deref(),
-            (*limit).clamp(1, 200),
+            &crate::recall::Search {
+                expr: expr.as_deref(),
+                from: *from,
+                to: *to,
+                kinds: kinds.as_deref(),
+                projects: projects.as_deref(),
+                tags,
+                limit: (*limit).clamp(1, 200),
+            },
         ),
         Query::Get { kind, id } => Ok(get_raw(conn, kind, id)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.0.into()))?

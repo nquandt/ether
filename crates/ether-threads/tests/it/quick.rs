@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::StatusCode;
 use ether_data::model::Cmd;
-use ether_data::types::{AuthorKind, InboxItem, InboxKind, Message, Run};
+use ether_data::types::{AuthorKind, InboxItem, InboxKind, Message, Run, ThreadEvent};
 use ether_lease::{Cond, ObjectStore};
 use ether_testkit::Client;
 use serde_json::{Value, json};
@@ -173,6 +173,15 @@ async fn a_quick_chat_closes_24_h_after_its_last_message() {
             })
         })
         .collect();
+    commands.push(ether_data::model::put_cmd(&ThreadEvent {
+        id: "quick-event".into(),
+        thread: id.clone(),
+        who: c.w.ana_id.clone(),
+        at: 50,
+        field: "note".into(),
+        added: Vec::new(),
+        removed: Vec::new(),
+    }));
     commands.extend((0..501).map(|n| {
         ether_data::model::put_cmd(&InboxItem {
             id: format!("quick-inbox-{n:04}"),
@@ -210,6 +219,11 @@ async fn a_quick_chat_closes_24_h_after_its_last_message() {
     assert_eq!(c.sweep().await, std::slice::from_ref(&id));
     let (st, _) = c.w.ana.send("GET", &path, None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
+    let events = spaces
+        .every::<ThreadEvent>(&space, Some(&id))
+        .await
+        .unwrap();
+    assert!(events.is_empty(), "{events:?}");
     let msgs = spaces.every::<Message>(&space, Some(&id)).await.unwrap();
     assert!(msgs.is_empty(), "{msgs:?}");
     let inbox = spaces

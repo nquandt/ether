@@ -123,7 +123,7 @@ pub const OWN_MODEL: &str = "a personal chat uses a model of your own, not the s
 /// owner removed.
 pub const INACTIVE: &str = "this person has no access to this Ether any more";
 
-/// Why nothing is written in an imported thread.
+/// Why no message or run is written in an imported thread.
 pub const READ_ONLY: &str =
     "this thread is history from another tool: start a new thread to go on with it";
 

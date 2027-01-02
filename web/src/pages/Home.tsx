@@ -8,6 +8,7 @@ import { onNoAccount } from '../lib/githubApp';
 import { gitAuthLabel } from '../lib/settings';
 import { showNudge } from '../lib/storage';
 import { splitArchived } from '../lib/search';
+import { hasThreadTags, threadTags, withThreadTag } from '../lib/threadTags';
 import { spaceName, useCtx } from '../shell/me';
 import { useSetupList } from '../shell/setup';
 import { PhoneTop } from '../shell/Shell';
@@ -17,7 +18,7 @@ import { GithubAppNote } from '../ui/githubApp';
 import { AgentForm, CopilotSignInButton, GitForm, kindName, ModelForm, ProjectForm } from '../ui/forms';
 import { Check, ChevRight } from '../ui/icons';
 import { OWN_SPACE, PlacePicker } from '../ui/PlacePicker';
-import { ThreadList } from '../ui/rows';
+import { ThreadList, ThreadTagFilter } from '../ui/rows';
 import { PausedView } from './Paused';
 
 /** How many done threads the list of a phone shows before "All threads". */
@@ -29,14 +30,16 @@ export function ThreadsPage() {
   const threads = useListedThreads();
   const projects = useProjects();
   const navigate = useNavigate();
-  const search = useSearch({ strict: false }) as { in?: string };
+  const search = useSearch({ strict: false }) as { in?: string; tag?: string | string[] };
+  const tags = threadTags(search.tag);
   const { me, offline } = useCtx();
   if (phone) return <Home />;
   if (offline && !threads.data) return <PausedView />;
   const active = splitArchived(projects.data).active;
   const list = (threads.data ?? []).filter(
-    (t) => !search.in || (search.in === OWN_SPACE ? !t.project : t.project === search.in),
+    (t) => (!search.in || (search.in === OWN_SPACE ? !t.project : t.project === search.in)) && hasThreadTags(t.tags ?? [], tags),
   );
+  const changeTags = (next: string[]) => void navigate({ to: '/threads', search: { in: search.in, tag: next.length ? next : undefined }, replace: true });
   return (
     <div className="f-col">
       <div className="f-head">
@@ -54,9 +57,10 @@ export function ThreadsPage() {
       <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
         <div className="page" style={{ padding: '12px 24px 40px', gap: 0 }}>
           <QueryState q={threads} what="your threads" />
-          <ThreadList threads={list} projects={projects.data} here={!!search.in} />
+          <ThreadTagFilter tags={tags} onChange={changeTags} />
+          <ThreadList threads={list} projects={projects.data} here={!!search.in} onTag={(tag) => changeTags(withThreadTag(tags, tag))} />
           {threads.data && list.length === 0 && (
-            <Empty title={search.in ? 'No threads here yet' : 'No threads yet'}>Start one with New chat.</Empty>
+            <Empty title={tags.length > 0 ? 'No threads with these tags' : search.in ? 'No threads here yet' : 'No threads yet'}>Start one with New chat.</Empty>
           )}
         </div>
       </div>
@@ -66,7 +70,9 @@ export function ThreadsPage() {
 
 /** The start page: the composer and what needs you. On a phone also the threads, which the sidebar has elsewhere. */
 export function Home() {
-  const { agent } = useSearch({ strict: false }) as { agent?: string };
+  const { agent, tag } = useSearch({ strict: false }) as { agent?: string; tag?: string | string[] };
+  const navigate = useNavigate();
+  const tags = threadTags(tag);
   const { offline } = useCtx();
   const phone = useIsPhone();
   const checklist = useSetupList();
@@ -96,11 +102,14 @@ export function Home() {
     </>
   );
   // Only a phone shows them here.
+  const threadRows = (threads.data ?? []).filter((thread) => hasThreadTags(thread.tags ?? [], tags));
+  const changeTags = (next: string[]) => void navigate({ to: '/', search: { agent, tag: next.length ? next : undefined }, replace: true });
   const lists = (
     <>
       <QueryState q={threads} what="your threads" />
       {needs}
-      <ThreadList threads={threads.data ?? []} projects={projects.data} max={RECENT} />
+      <ThreadTagFilter tags={tags} onChange={changeTags} />
+      <ThreadList threads={threadRows} projects={projects.data} max={RECENT} onTag={(value) => changeTags(withThreadTag(tags, value))} />
     </>
   );
 

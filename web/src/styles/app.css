@@ -1351,6 +1351,106 @@ body {
 .o .tp-s h2 span {
   font-weight: 400;
 }
+.o .tp-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 19px;
+}
+.o .tp-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--faint);
+}
+.o .tp-detail-head .f-btn,
+.o .tp-detail-actions .f-btn,
+.o .tp-detail > form > .f-btn {
+  min-height: 27px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.o .tp-detail-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.o .tp-detail-tags,
+.o .th-row-tags,
+.o .th-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.o .tp-detail .th-tag,
+.o .th-row-tags .th-tag,
+.o .th-filter .th-tag {
+  margin: 0;
+}
+.o .th-row-tags {
+  padding: 0 42px 7px 12px;
+}
+.o .th-row-tags button.th-tag,
+.o .th-filter button.th-tag {
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+.o .th-row-tags button.th-tag:hover,
+.o .th-filter button.th-tag:hover {
+  color: var(--foreground);
+  background: var(--accent);
+}
+.o .th-filter {
+  padding: 8px 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.o .tp-detail form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.o .tp-detail form small,
+.o .tp-event small {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.o .tp-detail-actions {
+  display: flex;
+  gap: 6px;
+}
+.o .tp-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--link);
+  overflow-wrap: anywhere;
+}
+.o .tp-link svg {
+  flex: none;
+}
+.o .tp-link-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 5px;
+}
+.o .tp-event {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 0;
+  border-top: 1px solid var(--border);
+}
+.o .tp-event time {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
 .o .tp .plan .pl {
   font-size: 14px;
   line-height: 20px;
@@ -4104,6 +4204,25 @@ body.resizing * {
   align-items: center;
   gap: 8px;
 }
+.o .s-tag-filters {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.o .s-tag-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: min(100%, 360px);
+}
+.o .s-tag-filter .inp {
+  flex: 1;
+  min-width: 0;
+}
+.o .s-tag-filters small {
+  color: var(--muted-foreground);
+}
 .o .s-dates .inp {
   flex: 0 1 auto;
   width: auto;
@@ -4115,6 +4234,16 @@ body.resizing * {
     flex: 1 1 130px;
     padding: 0 8px;
   }
+}
+.o .tp-tag-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+}
+.o .tp-tag-edit .inp {
+  flex: 1;
+  min-width: 0;
 }
 
 /* The foot of an imported thread, in place of the composer. */

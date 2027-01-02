@@ -826,7 +826,14 @@ async fn ether_tool(app: &Core, route: &Route, op: &str, body: &[u8]) -> Respons
         "recall" => {
             let filter = (|| -> Result<ether_recall::Filter, String> {
                 Ok(ether_recall::Filter {
-                    q: text("q").unwrap_or_default(),
+                    q: text("q"),
+                    tags: args["tag"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect(),
                     from: text("from")
                         .map(|v| ether_recall::parse_time(&v, false))
                         .transpose()?,

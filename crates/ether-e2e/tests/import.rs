@@ -276,6 +276,44 @@ async fn a_second_import_changes_only_what_is_new() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_second_import_keeps_personal_thread_details() {
+    let tmp = TempDir::new().unwrap();
+    let mut w: World = world(&tmp).await;
+    let mut bundle = bundle();
+    apply(&w.api, &bundle, &into(&w.house), &mut |_| {})
+        .await
+        .unwrap();
+    let thread = &listed(&mut w.ana).await[0];
+    let path = format!("/s/{}/threads/{}", s(&thread["space"]), s(&thread["id"]));
+    w.ana
+        .ok(
+            "PATCH",
+            &path,
+            Some(json!({
+                "title": "Person's title",
+                "note": "Keep this note",
+                "tags": ["Review"],
+                "links": [{"url": "https://example.com/change", "text": "Change"}]
+            })),
+        )
+        .await;
+    bundle.threads[0].head.title = "Title from source changed".into();
+    apply(&w.api, &bundle, &into(&w.house), &mut |_| {})
+        .await
+        .unwrap();
+    let thread = &listed(&mut w.ana).await[0];
+    let view = view(&mut w.ana, thread).await;
+    assert_eq!(view["thread"]["title"], "Person's title");
+    assert_eq!(view["thread"]["past_titles"], json!(["Session main"]));
+    assert_eq!(view["thread"]["note"], "Keep this note");
+    assert_eq!(view["thread"]["tags"], json!(["Review"]));
+    assert_eq!(
+        view["thread"]["links"][0]["url"],
+        "https://example.com/change"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_imported_thread_is_history() {
     let tmp = TempDir::new().unwrap();
     let mut w = world(&tmp).await;

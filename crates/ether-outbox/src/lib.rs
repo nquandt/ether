@@ -482,18 +482,24 @@ async fn perform_update<I: SpaceIo>(io: &I, host: &Host, e: &Effect) -> Result<V
         .unwrap_or_else(|| key_id("fx", &[io.space(), OPEN_PR, &p.repo, &p.branch]));
     let mark = marker(&mark_key);
     let current_body = pull.body.clone().unwrap_or_default();
+    // A person can change the title of the thread before or after its pull
+    // request opens: each title that the thread had is from Ether.
+    let titles = || std::iter::once(&thread.title).chain(&thread.past_titles);
+    let old_footer = titles().find_map(|t| legacy_footer(&current_body, t, &mark));
     let footer = description
         .as_ref()
         .and_then(|d| d.footer.clone())
-        .or_else(|| legacy_footer(&current_body, &thread.title, &mark));
+        .or_else(|| old_footer.clone());
     let desired_body = footer
         .as_deref()
         .map(|f| pr_body_with(&p.text, f, &mark_key));
-    let title_baseline = description
+    let title_is_ours = match description
         .as_ref()
         .and_then(|d| d.written_title.as_deref())
-        .unwrap_or(&thread.title);
-    let title_is_ours = same_title(&pull.title, title_baseline);
+    {
+        Some(written) => same_title(&pull.title, written),
+        None => titles().any(|t| same_title(&pull.title, t)),
+    };
     let title_already = same_title(&pull.title, &p.title);
     let body_is_ours = description
         .as_ref()
@@ -503,7 +509,7 @@ async fn perform_update<I: SpaceIo>(io: &I, host: &Host, e: &Effect) -> Result<V
             .as_ref()
             .and_then(|d| d.written_text.as_deref())
             .is_none()
-            && legacy_footer(&current_body, &thread.title, &mark).is_some());
+            && old_footer.is_some());
     let body_already = desired_body
         .as_deref()
         .is_some_and(|body| same_text(&current_body, body));

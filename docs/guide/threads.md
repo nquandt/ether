@@ -41,13 +41,21 @@ You can bring the sessions of a Claude Code project into a project of Ether. The
 
 **Everybody in the project can read what you import.**
 
-An imported thread says where it came from, and nobody can write in it. Select **Go on in a new thread** to continue the work. You can import the same project again later: only what is new changes. [import.md](../import.md) has the details.
+An imported thread says where it came from. You cannot add messages or runs to it, but you can still edit its title and details. Select **Go on in a new thread** to continue the work. You can import the same project again later: new messages are added while your title and details stay. [import.md](../import.md) has the details.
 
 ## What a thread is
 
 A thread is one conversation about one task. You write what you want, an agent or the Assistant works on it, and the thread keeps the messages, the steps and the results together.
 
-This page covers how to read a thread. How to start, steer and stop one is still to write.
+## Edit a thread's details
+
+Open **About this thread** and go to **Title, note and tags** to change its title, note, tags and links. You can do this after a run ends, including on an imported thread or a subagent. In a project, everyone who can read the thread can edit its details. A project that is archived cannot be changed.
+
+A note is plain text; line breaks stay. A link has an address and optional text. Ether opens a link in a new tab only when you select it. Tags are shared with the people who can read the thread. They show in its row: select one to filter the list. You can use more than one tag; the thread must have them all. Search can find the note and links, and can search by tags alone. Changing details does not move a thread in the list or take it out of your archive.
+
+The panel also shows who changed a detail and when. It shows which field changed, and what tags or links were added or removed; note text is not kept in this history.
+
+How to start, steer and stop a thread is still to write.
 
 ## How much detail you see
 
