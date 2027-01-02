@@ -197,7 +197,7 @@ function ThreadDetails({ v }: { v: ThreadView }) {
   );
   const names = new Map(people.map((person) => [person.id, person.name]));
   return (
-    <Section title="Details">
+    <Section title="Title, note and tags">
       <div className="tp-detail">
         <div className="tp-detail-head"><b>Title</b>{editing !== 'title' && editButton('title', 'title')}</div>
         {editing === 'title' ? (
