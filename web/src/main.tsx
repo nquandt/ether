@@ -11,6 +11,7 @@ import { checkForUpdate, startUpdater } from './pwa/updater';
 import { keys } from './api/hooks';
 import { setCompany } from './lib/company';
 import { outbox } from './lib/outbox';
+import { shouldPersistQuery } from './lib/queryPersistence';
 import { eventOfError, reach, reachCaches } from './lib/reach';
 import { router } from './router';
 import './styles/ether.css';
@@ -109,24 +110,7 @@ createRoot(document.getElementById('root')!).render(
         maxAge: WEEK,
         buster: 'v2',
         dehydrateOptions: {
-          shouldDehydrateQuery: (q) =>
-            q.state.status === 'success' &&
-            q.queryKey[0] !== 'diff' &&
-            q.queryKey[0] !== 'repos' &&
-            q.queryKey[0] !== 'file-text' &&
-            // The audit stays on the node.
-            q.queryKey[0] !== 'audit' &&
-            q.queryKey[0] !== 'removal' &&
-            // What this browser says now.
-            q.queryKey[0] !== 'push' &&
-            q.queryKey[0] !== 'copilot-sign-in' &&
-            q.queryKey[0] !== 'github-sign-in' &&
-            // A claim code is a one-time secret: never kept.
-            q.queryKey[0] !== 'claim-check' &&
-            // Pairing requests live 10 minutes: never kept.
-            q.queryKey[0] !== 'pair-start' &&
-            q.queryKey[0] !== 'pairings' &&
-            q.queryKey[0] !== 'pairing',
+          shouldDehydrateQuery: shouldPersistQuery,
         },
       }}
     >

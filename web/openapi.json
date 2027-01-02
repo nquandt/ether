@@ -5594,6 +5594,151 @@
         }
       }
     },
+    "/s/{space}/threads/{id}/copy": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "operationId": "copy_preview",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The project to copy the thread to.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopyDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "operationId": "copy_thread",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadView"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/s/{space}/threads/{id}/files": {
       "get": {
         "tags": [
@@ -8221,6 +8366,168 @@
           "verification_uri": {
             "type": "string",
             "description": "Where the person enters the code."
+          }
+        }
+      },
+      "CopyContent": {
+        "type": "object",
+        "required": [
+          "title",
+          "note",
+          "tags",
+          "links",
+          "messages",
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CopyFile"
+            }
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ThreadLink"
+            }
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CopyMessage"
+            }
+          },
+          "note": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CopyDetails": {
+        "type": "object",
+        "description": "The exact safe content to copy, who can read it, and why it may not happen.",
+        "required": [
+          "to",
+          "to_name",
+          "readers",
+          "content",
+          "not_going",
+          "kept_changes",
+          "reasons",
+          "print"
+        ],
+        "properties": {
+          "content": {
+            "$ref": "#/components/schemas/CopyContent"
+          },
+          "kept_changes": {
+            "type": "boolean"
+          },
+          "not_going": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "print": {
+            "type": "string",
+            "description": "SHA-256 of the safe content, destination, and stable reader identities."
+          },
+          "readers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "to": {
+            "type": "string"
+          },
+          "to_name": {
+            "type": "string"
+          }
+        }
+      },
+      "CopyFile": {
+        "type": "object",
+        "required": [
+          "source_id",
+          "name",
+          "size"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "source_id": {
+            "type": "string",
+            "description": "The source file ID, used only to open this file in the private preview."
+          }
+        }
+      },
+      "CopyMessage": {
+        "type": "object",
+        "required": [
+          "author",
+          "author_name",
+          "text",
+          "created"
+        ],
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/AuthorKind"
+          },
+          "author_name": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "CopyRequest": {
+        "type": "object",
+        "required": [
+          "to",
+          "print",
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "A client-generated key, unique to this open copy form."
+          },
+          "print": {
+            "type": "string",
+            "description": "The preview fingerprint."
+          },
+          "to": {
+            "type": "string",
+            "description": "The project to copy the thread to."
           }
         }
       },
@@ -14825,6 +15132,10 @@
           "private"
         ],
         "properties": {
+          "copy": {
+            "type": "boolean",
+            "description": "Whether this thread was copied from the private source."
+          },
           "id": {
             "type": [
               "string",
@@ -14857,8 +15168,19 @@
           "state"
         ],
         "properties": {
+          "copy": {
+            "type": "boolean",
+            "description": "This destination is a copy rather than a thread started from the chat."
+          },
           "id": {
             "type": "string"
+          },
+          "project_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The project name for a copy, only when its reader can still open it."
           },
           "space": {
             "type": "string"

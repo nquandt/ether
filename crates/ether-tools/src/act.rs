@@ -1236,6 +1236,7 @@ async fn start(
                                 parent: source.id,
                                 space: team.clone(),
                                 created: at,
+                                copy: false,
                             },
                         )
                         .await;

@@ -84,6 +84,9 @@ pub struct ThreadView {
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct StartedFrom {
     pub private: bool,
+    /// Whether this thread was copied from the private source.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copy: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -98,6 +101,12 @@ pub struct StartedThread {
     pub space: String,
     pub title: String,
     pub state: ThreadState,
+    /// This destination is a copy rather than a thread started from the chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copy: bool,
+    /// The project name for a copy, only when its reader can still open it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -125,6 +134,12 @@ async fn started_from(
     if !thread.from_chat {
         return Ok(None);
     }
+    let copied = app
+        .spaces
+        .every::<ThreadEvent>(&thread.space, Some(&thread.id))
+        .await?
+        .iter()
+        .any(|event| event.field == "copied");
     let team_space = team(app).await?;
     let mut spaces = vec![p.space.as_str()];
     if team_space != p.space {
@@ -148,6 +163,7 @@ async fn started_from(
         }
         return Ok(Some(StartedFrom {
             private: false,
+            copy: link.copy || copied,
             space: Some(source.space),
             id: Some(source.id),
             title: Some(source.title),
@@ -155,6 +171,7 @@ async fn started_from(
     }
     Ok(Some(StartedFrom {
         private: true,
+        copy: copied,
         space: None,
         id: None,
         title: None,
@@ -184,11 +201,27 @@ async fn started(app: &Core, p: &Person, thread: &Thread) -> Vec<StartedThread> 
         if target.space != link.space {
             continue;
         }
+        let project_name = if link.copy {
+            match target.project.as_deref() {
+                Some(project) => app
+                    .spaces
+                    .get::<Project>(&target.space, project)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|project| project.name),
+                None => None,
+            }
+        } else {
+            None
+        };
         out.push(StartedThread {
             id: target.id,
             space: target.space,
             title: target.title,
             state: target.state,
+            copy: link.copy,
+            project_name,
         });
     }
     out

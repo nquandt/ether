@@ -2,6 +2,7 @@
 //! the store alone: no node starts and no run works. What needs another feature
 //! is in the tests of the whole node.
 
+mod copy_thread;
 mod inbox;
 mod items;
 mod messages;

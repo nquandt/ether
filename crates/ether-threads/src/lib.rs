@@ -6,6 +6,7 @@
 //! with a free slot takes it. The node (`ether::ticks`) calls
 //! [`quick::sweep`].
 
+mod copy_thread;
 mod inbox;
 mod items;
 mod move_thread;
@@ -128,6 +129,7 @@ impl HasGate for Threads {
 pub fn routes() -> OpenApiRouter<Arc<Threads>> {
     threads::routes()
         .merge(move_thread::routes())
+        .merge(copy_thread::routes())
         .merge(quick::routes())
         .merge(runs::routes())
         .merge(search::routes())
