@@ -112,7 +112,7 @@ fn draft(p: &Person, id: String, title: String, local: LocalSession) -> Thread {
         project: None,
         repos: Vec::new(),
         title,
-        original_title: None,
+        past_titles: Vec::new(),
         note: String::new(),
         tags: Vec::new(),
         links: Vec::new(),

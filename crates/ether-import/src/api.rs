@@ -102,9 +102,11 @@ async fn import_thread(
         repos: Vec::new(),
         title: old
             .as_ref()
-            .filter(|t| t.original_title.is_some())
+            .filter(|t| !t.past_titles.is_empty())
             .map_or(title(&b.title)?, |t| t.title.clone()),
-        original_title: old.as_ref().and_then(|t| t.original_title.clone()),
+        past_titles: old
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.past_titles.clone()),
         note: old.as_ref().map_or_else(String::new, |t| t.note.clone()),
         tags: old.as_ref().map_or_else(Vec::new, |t| t.tags.clone()),
         links: old.as_ref().map_or_else(Vec::new, |t| t.links.clone()),

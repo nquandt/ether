@@ -31,7 +31,7 @@ mod tests {
             project: None,
             repos: Vec::new(),
             title: "What is stuck?".into(),
-            original_title: None,
+            past_titles: Vec::new(),
             note: String::new(),
             tags: Vec::new(),
             links: Vec::new(),

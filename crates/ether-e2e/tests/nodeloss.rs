@@ -438,7 +438,7 @@ async fn a_run_goes_on_after_its_node_dies_mid_turn() {
         project: None,
         repos: Vec::new(),
         title: TASK.into(),
-        original_title: None,
+        past_titles: Vec::new(),
         note: String::new(),
         tags: Vec::new(),
         links: Vec::new(),

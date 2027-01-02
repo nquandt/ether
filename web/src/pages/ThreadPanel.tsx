@@ -89,7 +89,6 @@ export function ThreadPanel({
             <b>{v.run ? (v.run.number != null ? `Run ${v.run.number}` : 'Run') : 'Thread'}</b>
             <span className="rs-st">{state}</span>
           </div>
-          <ThreadDetails v={v} />
           {shownPlan}
           {made.length > 0 && (
             <Section title="Outputs">
@@ -100,6 +99,7 @@ export function ThreadPanel({
           )}
           <Subagents space={v.thread.space} helpers={v.helpers} />
           <Related v={v} phone />
+          <ThreadDetails v={v} />
           <SheetRows v={v} level={level} setLevel={setLevel} />
           {(files > 0 || stop) && (
             <div className="rs-f">
@@ -117,7 +117,6 @@ export function ThreadPanel({
   }
   const body = (
     <>
-      <ThreadDetails v={v} />
       {shownPlan}
       {outputs.length > 0 && (
         <Section title="Outputs">
@@ -128,6 +127,7 @@ export function ThreadPanel({
       )}
       <Subagents space={v.thread.space} helpers={v.helpers} />
       <Related v={v} />
+      <ThreadDetails v={v} />
       <Facts v={v} />
     </>
   );
@@ -151,9 +151,9 @@ type ThreadLink = NonNullable<ThreadView['thread']['links']>[number];
 function ThreadDetails({ v }: { v: ThreadView }) {
   const query = useQueryClient();
   const people = usePeople().data ?? [];
-  const tagSuggestions = useThreadTags(v.thread.space, v.project?.id).data ?? [];
   const tagListId = `thread-tags-${v.thread.id}`;
   const [editing, setEditing] = useState<DetailField | null>(null);
+  const tagSuggestions = useThreadTags(v.thread.space, v.project?.id, editing === 'tags').data ?? [];
   const [title, setTitle] = useState(v.thread.title);
   const [note, setNote] = useState(v.thread.note ?? '');
   const [tags, setTags] = useState<string[]>(v.thread.tags ?? []);
@@ -177,7 +177,10 @@ function ThreadDetails({ v }: { v: ThreadView }) {
         body,
       }));
       query.setQueryData(keys.thread(v.thread.space, v.thread.id), next);
-      await query.invalidateQueries({ queryKey: keys.threads });
+      await Promise.all([
+        query.invalidateQueries({ queryKey: keys.threads }),
+        query.invalidateQueries({ queryKey: keys.threadTags(v.project?.id ?? v.thread.space) }),
+      ]);
       setEditing(null);
     } catch (e) {
       setError(errorText(e));
@@ -211,7 +214,7 @@ function ThreadDetails({ v }: { v: ThreadView }) {
             <textarea className="inp" aria-label="Thread note" maxLength={4000} rows={4} value={note} onChange={(event) => setNote(event.target.value)} />
             <DetailActions busy={busy} cancel={() => setEditing(null)} />
           </form>
-        ) : <div className="tp-detail-note">{v.thread.note || <span className="muted">No note</span>}</div>}
+        ) : <div className="tp-detail-note">{v.thread.note || <span className="faint">No note</span>}</div>}
       </div>
       <div className="tp-detail">
         <div className="tp-detail-head"><b>Tags</b>{editing !== 'tags' && editButton('tags', 'tags')}</div>
@@ -228,14 +231,14 @@ function ThreadDetails({ v }: { v: ThreadView }) {
             <small>Up to 20 tags, 40 characters each.</small>
             <DetailActions busy={busy} cancel={() => setEditing(null)} />
           </form>
-        ) : <div className="tp-detail-tags">{(v.thread.tags ?? []).length ? (v.thread.tags ?? []).map((tag) => <span className="th-tag" key={tag}>{tag}</span>) : <span className="muted">No tags</span>}</div>}
+        ) : <div className="tp-detail-tags">{(v.thread.tags ?? []).length ? (v.thread.tags ?? []).map((tag) => <span className="th-tag" key={tag}>{tag}</span>) : <span className="faint">No tags</span>}</div>}
       </div>
       <div className="tp-detail">
         <div className="tp-detail-head"><b>Links</b>{editing !== 'links' && editButton('links', 'links')}</div>
         {editing === 'links' ? (
-          <form onSubmit={(event) => submit(event, { links })}>
+          <form onSubmit={(event) => submit(event, { links: links.filter((link) => link.url.trim() || link.text) })}>
             {links.map((link, index) => (
-              <div className="tp-link-edit" key={`${index}-${link.url}`}>
+              <div className="tp-link-edit" key={index}>
                 <input className="inp" aria-label={`Link ${index + 1} address`} placeholder="https://…" value={link.url} onChange={(event) => setLinks((old) => old.map((item, i) => i === index ? { ...item, url: event.target.value } : item))} />
                 <input className="inp" aria-label={`Link ${index + 1} text`} placeholder="Text (optional)" value={link.text ?? ''} onChange={(event) => setLinks((old) => old.map((item, i) => i === index ? { ...item, text: event.target.value || null } : item))} />
                 <button className="f-btn" type="button" aria-label={`Remove link ${index + 1}`} onClick={() => setLinks((old) => old.filter((_, i) => i !== index))}>Remove</button>
@@ -245,26 +248,33 @@ function ThreadDetails({ v }: { v: ThreadView }) {
             <DetailActions busy={busy} cancel={() => setEditing(null)} />
           </form>
         ) : (v.thread.links ?? []).length ? (v.thread.links ?? []).map((link) => (
-          <a className="tp-link" key={link.url} href={link.url} target="_blank" rel="noopener noreferrer">
+          <a className="tp-link" key={`${link.url} ${link.text ?? ''}`} href={link.url} target="_blank" rel="noopener noreferrer">
             {link.text || link.url}<External />
           </a>
-        )) : <span className="muted">No links</span>}
+        )) : <span className="faint">No links</span>}
       </div>
       {(v.events ?? []).length > 0 && (
-        <div className="tp-detail">
-          <b>Recent changes</b>
+        <details className="tp-detail tp-events">
+          <summary>Changes</summary>
           {(v.events ?? []).map((event) => (
             <div className="tp-event" key={event.id}>
               <span>{names.get(event.who) ?? 'Someone'} changed {event.field}</span>
               <time>{new Date(event.at).toLocaleString()}</time>
-              {((event.added ?? []).length > 0 || (event.removed ?? []).length > 0) && <small>{[...(event.added ?? []).map((value) => `+ ${JSON.stringify(value)}`), ...(event.removed ?? []).map((value) => `− ${JSON.stringify(value)}`)].join(' · ')}</small>}
+              {((event.added ?? []).length > 0 || (event.removed ?? []).length > 0) && <small>{[...(event.added ?? []).map((value) => `+ ${changeText(value)}`), ...(event.removed ?? []).map((value) => `− ${changeText(value)}`)].join(' · ')}</small>}
             </div>
           ))}
-        </div>
+        </details>
       )}
       {error && <p role="alert">Could not save the details: {error}</p>}
     </Section>
   );
+}
+
+/** A tag, or the text and the address of a link, in the list of changes. */
+export function changeText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  const { url, text } = (value ?? {}) as { url?: string; text?: string | null };
+  return [text, url].filter(Boolean).join(' ');
 }
 
 function DetailActions({ busy, cancel }: { busy: boolean; cancel: () => void }) {

@@ -126,7 +126,7 @@ async fn start_item(
         project: Some(item.project.clone()),
         repos: Vec::new(),
         title: item.title.clone(),
-        original_title: None,
+        past_titles: Vec::new(),
         note: String::new(),
         tags: Vec::new(),
         links: Vec::new(),

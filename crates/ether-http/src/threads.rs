@@ -43,7 +43,7 @@ pub struct ThreadView {
     /// The person who asks archived it, and nothing happened in it since.
     pub archived: bool,
     pub messages: Vec<Message>,
-    /// Metadata changes, newest first.
+    /// The newest 50 metadata changes, newest first.
     #[serde(default)]
     pub events: Vec<ThreadEvent>,
     pub run: Option<Run>,
@@ -205,6 +205,7 @@ pub async fn thread_view(
     let messages = app.spaces.every::<Message>(space, Some(id)).await?;
     let mut events = app.spaces.every::<ThreadEvent>(space, Some(id)).await?;
     events.sort_by_key(|event| std::cmp::Reverse((event.at, event.id.clone())));
+    events.truncate(50);
     let run = match &thread.run {
         Some(r) => app.spaces.get::<Run>(space, r).await?,
         None => None,

@@ -1065,7 +1065,7 @@ async fn start(
             project: Some(pr.id.clone()),
             repos: Vec::new(),
             title: ether_data::util::title_of(brief),
-            original_title: None,
+            past_titles: Vec::new(),
             note: String::new(),
             tags: Vec::new(),
             links: Vec::new(),

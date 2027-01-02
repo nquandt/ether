@@ -141,7 +141,7 @@ fn new_thread(
         project: project.as_ref().map(|x| x.id.clone()),
         repos,
         title: String::new(),
-        original_title: None,
+        past_titles: Vec::new(),
         note: String::new(),
         tags: Vec::new(),
         links: Vec::new(),

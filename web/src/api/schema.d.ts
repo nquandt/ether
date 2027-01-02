@@ -5713,8 +5713,11 @@ export interface components {
             local?: components["schemas"]["LocalSession"] | null;
             /** @description A person's notes about this thread. */
             note?: string;
-            /** @description The title from before the first edit, for legacy pull request matching. */
-            original_title?: string | null;
+            /**
+             * @description The titles from before each edit, the oldest first. A pull request that
+             *     Ether opened under one of them still has its title from Ether.
+             */
+            past_titles?: string[];
             project?: string | null;
             /** @description The newest PR of each repository that the thread changed. */
             prs: components["schemas"]["PrRef"][];
@@ -5740,7 +5743,10 @@ export interface components {
             worker: string;
         };
         ThreadDetailsPatch: {
-            /** @description Replaces the links; at most 20 HTTP or HTTPS addresses. */
+            /**
+             * @description Replaces the links; at most 20 HTTP or HTTPS addresses of 2,000
+             *     characters, each with a text of at most 200 characters.
+             */
             links?: components["schemas"]["ThreadLink"][] | null;
             /** @description Plain text, at most 4,000 characters. */
             note?: string | null;
@@ -5804,7 +5810,7 @@ export interface components {
         ThreadView: {
             /** @description The person who asks archived it, and nothing happened in it since. */
             archived: boolean;
-            /** @description Metadata changes, newest first. */
+            /** @description The newest 50 metadata changes, newest first. */
             events?: components["schemas"]["ThreadEvent"][];
             /**
              * @description The agents that help the one of this thread, in the order of their

@@ -34,7 +34,7 @@ async fn get_threads_keeps_the_newest_200_threads() {
                 project: None,
                 repos: Vec::new(),
                 title: format!("Thread {n}"),
-                original_title: None,
+                past_titles: Vec::new(),
                 note: String::new(),
                 tags: Vec::new(),
                 links: Vec::new(),
@@ -1012,8 +1012,6 @@ async fn the_runs_of_a_project_have_their_own_numbers() {
     );
 }
 
-/// A run of an older version has no number. The numbers start after such
-/// runs, so that a new run does not look like the first one.
 #[tokio::test]
 async fn people_edit_thread_details_without_moving_or_unarchiving_it() {
     let mut w = world("thread-details-edit").await;
@@ -1047,7 +1045,7 @@ async fn people_edit_thread_details_without_moving_or_unarchiving_it() {
         )
         .await;
     assert_eq!(edited["thread"]["title"], "Updated title");
-    assert_eq!(edited["thread"]["original_title"], "Original title");
+    assert_eq!(edited["thread"]["past_titles"], json!(["Original title"]));
     assert_eq!(edited["thread"]["note"], "Remember this\nplain text");
     assert_eq!(edited["thread"]["tags"], json!(["Home", "Review"]));
     assert_eq!(
@@ -1093,6 +1091,9 @@ async fn people_edit_thread_details_without_moving_or_unarchiving_it() {
         json!({"tags": [" "]}),
         json!({"links": [{"url": "javascript:alert(1)"}]}),
         json!({"links": [{"url": "data:text/html,no"}]}),
+        json!({"tags": ["two\nlines"]}),
+        json!({"links": [{"url": format!("https://example.com/{}", "x".repeat(2000))}]}),
+        json!({"links": [{"url": "https://example.com", "text": "x".repeat(201)}]}),
         json!({"links": vec![json!({"url": "https://example.com"}); 21]}),
     ] {
         let (status, answer) = w.ana.send("PATCH", &path, Some(body)).await;
@@ -1138,6 +1139,8 @@ async fn a_thread_details_patch_keeps_a_concurrent_run_write() {
     assert_eq!(patch["thread"]["note"], "kept");
 }
 
+/// A run of an older version has no number. The numbers start after such
+/// runs, so that a new run does not look like the first one.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_numbers_start_after_the_runs_of_an_older_version() {
     let mut w = world("threads-old-runs").await;

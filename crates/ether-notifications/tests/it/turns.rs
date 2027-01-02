@@ -48,7 +48,7 @@ impl World {
             project: None,
             repos: vec![],
             title: format!("Work {name}"),
-            original_title: None,
+            past_titles: Vec::new(),
             note: String::new(),
             tags: vec![],
             links: vec![],

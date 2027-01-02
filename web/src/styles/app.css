@@ -4221,7 +4221,7 @@ body.resizing * {
   min-width: 0;
 }
 .o .s-tag-filters small {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .o .s-dates .inp {
   flex: 0 1 auto;

@@ -3,6 +3,12 @@ export function threadTags(value: unknown): string[] {
   return values.filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0);
 }
 
+/** The tags in the address of a page; none leaves it out of the address. */
+export function tagSearch(value: unknown): string[] | undefined {
+  const tags = threadTags(value);
+  return tags.length > 0 ? tags : undefined;
+}
+
 export function hasThreadTags(have: readonly string[], wanted: readonly string[]): boolean {
   return wanted.every((tag) => have.some((old) => old.toLocaleLowerCase() === tag.toLocaleLowerCase()));
 }

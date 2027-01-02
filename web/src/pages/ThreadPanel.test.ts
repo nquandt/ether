@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { HelperInfo, ThreadView } from '../api/client';
 import { NO_CANVAS } from '../lib/canvas';
 import { MeContext } from '../shell/me';
-import { panelContent, Related } from './ThreadPanel';
+import { changeText, panelContent, Related } from './ThreadPanel';
 
 vi.mock('@tanstack/react-router', async () => {
   const React = await import('react');
@@ -83,6 +83,12 @@ describe('ThreadPanel', () => {
     const old = view([], { started: undefined });
     expect(panelContent(old, [], NO_CANVAS)).toBe(false);
     expect(relatedMarkup(old)).not.toContain('Started');
+  });
+
+  it('says what changed in words', () => {
+    expect(changeText('Review')).toBe('Review');
+    expect(changeText({ url: 'https://example.com', text: 'Plan' })).toBe('Plan https://example.com');
+    expect(changeText({ url: 'https://example.com' })).toBe('https://example.com');
   });
 
   it('opens the panel automatically for a thread relationship', () => {

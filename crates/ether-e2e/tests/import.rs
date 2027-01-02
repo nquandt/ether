@@ -304,7 +304,7 @@ async fn a_second_import_keeps_personal_thread_details() {
     let thread = &listed(&mut w.ana).await[0];
     let view = view(&mut w.ana, thread).await;
     assert_eq!(view["thread"]["title"], "Person's title");
-    assert_eq!(view["thread"]["original_title"], "Session main");
+    assert_eq!(view["thread"]["past_titles"], json!(["Session main"]));
     assert_eq!(view["thread"]["note"], "Keep this note");
     assert_eq!(view["thread"]["tags"], json!(["Review"]));
     assert_eq!(

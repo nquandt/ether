@@ -1562,15 +1562,23 @@ async fn a_new_leader_revives_an_update_that_an_old_leader_did_not_understand() 
 
 #[tokio::test(start_paused = true)]
 async fn a_person_changed_thread_title_does_not_break_legacy_pr_updates() {
+    // The pull request opened before the first change, between two changes, or
+    // after the last one.
+    for opened_as in ["Notes", "Second title", "Edited title"] {
+        update_after_title_changes(opened_as).await;
+    }
+}
+
+async fn update_after_title_changes(opened_as: &str) {
     let tmp = TempDir::new().unwrap();
     let gh: GhS = Arc::default();
     let fake = Fake::Github(serve(fake_github(gh.clone())).await);
     let l = Leader::open(&MemStore::new(), 1, tmp.path()).await;
     seed(&l);
-    let body = "Notes\n\n---\nOpened by Agent in Ether (run `run_1`).";
+    let body = format!("{opened_as}\n\n---\nOpened by Agent in Ether (run `run_1`).");
     let pr = json!({
         "host": "github", "repo": "team/app", "number": 1,
-        "url": "https://example.test/team/app/pull/1", "title": "Notes",
+        "url": "https://example.test/team/app/pull/1", "title": opened_as,
         "branch": "ether/notes-abc123", "state": "open", "checks": "pending",
         "failed_checks": [], "review_comments": 0, "outside_comments": 0, "review": "none",
         "auto_fix": true, "head": null, "outside_push": false, "branch_deleted": false,
@@ -1581,16 +1589,16 @@ async fn a_person_changed_thread_title_does_not_break_legacy_pr_updates() {
         id: "th_1".into(),
         patch: json!({
             "space": SPACE, "project": "prj_1", "repos": [], "title": "Edited title",
-            "original_title": "Notes", "created_by": "per_ana", "worker": "Agent",
+            "past_titles": ["Notes", "Second title"], "created_by": "per_ana", "worker": "Agent",
             "state": "done", "run": "run_1", "work_item": null, "prs": [pr],
             "created": T, "updated": T
         }),
     });
     {
         let mut g = gh.lock().unwrap();
-        g.pulls.push((1, "ether/notes-abc123".into(), body.into()));
+        g.pulls.push((1, "ether/notes-abc123".into(), body));
         g.repos.push("team/app".into());
-        g.titles.insert(1, "Notes".into());
+        g.titles.insert(1, opened_as.into());
     }
     enqueue(
         &l,
@@ -1599,14 +1607,14 @@ async fn a_person_changed_thread_title_does_not_break_legacy_pr_updates() {
             "team/app",
             "ether/notes-abc123",
             1,
-            "Edited title",
+            "From the agent",
             "Updated text",
         )],
     )
     .await;
     assert_eq!(outbox::drain(&l, &fake, T, "node-1").await.unwrap().done, 1);
     let g = gh.lock().unwrap();
-    assert_eq!(g.titles[&1], "Edited title");
+    assert_eq!(g.titles[&1], "From the agent");
     assert!(g.pulls[0].2.starts_with("Updated text\n\n---\n"));
 }
 

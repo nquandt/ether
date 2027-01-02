@@ -430,7 +430,7 @@ async fn new_thread(State(app): S, p: Me, Json(b): Json<NewThread>) -> R<ThreadV
         project: project.as_ref().map(|x| x.id.clone()),
         repos,
         title,
-        original_title: None,
+        past_titles: Vec::new(),
         note: String::new(),
         tags: Vec::new(),
         links: Vec::new(),
@@ -484,8 +484,61 @@ pub struct ThreadDetailsPatch {
     pub note: Option<String>,
     /// Replaces the tags; at most 20 unique tags of 1 to 40 characters.
     pub tags: Option<Vec<String>>,
-    /// Replaces the links; at most 20 HTTP or HTTPS addresses.
+    /// Replaces the links; at most 20 HTTP or HTTPS addresses of 2,000
+    /// characters, each with a text of at most 200 characters.
     pub links: Option<Vec<ThreadLink>>,
+}
+
+/// The most titles of before that a thread keeps: the first one and the newest.
+const PAST_TITLES: usize = 20;
+const LINK_URL: usize = 2_000;
+const LINK_TEXT: usize = 200;
+
+fn past_titles(thread: &Thread) -> Vec<String> {
+    let mut past = thread.past_titles.clone();
+    if !past.contains(&thread.title) {
+        past.push(thread.title.clone());
+    }
+    if past.len() > PAST_TITLES {
+        past.remove(1);
+    }
+    past
+}
+
+fn clean_links(links: Vec<ThreadLink>) -> Result<Vec<ThreadLink>, Fail> {
+    if links.len() > 20 {
+        return Err(bad("a thread can have at most 20 links"));
+    }
+    links
+        .into_iter()
+        .map(|link| {
+            let address = link.url.trim();
+            if address.chars().count() > LINK_URL {
+                return Err(bad(
+                    "the address of a link can have at most 2,000 characters",
+                ));
+            }
+            let ok = url::Url::parse(address)
+                .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
+            if !ok || address.contains(char::is_control) {
+                return Err(bad("each link must be an HTTP or HTTPS address"));
+            }
+            let text = link
+                .text
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty());
+            if text.is_some_and(|t| t.chars().count() > LINK_TEXT || t.contains(char::is_control)) {
+                return Err(bad(
+                    "the text of a link must be one line of at most 200 characters",
+                ));
+            }
+            Ok(ThreadLink {
+                url: address.into(),
+                text: text.map(str::to_string),
+            })
+        })
+        .collect()
 }
 
 fn clean_tags(tags: &[String]) -> Result<Vec<String>, Fail> {
@@ -498,7 +551,7 @@ fn clean_tags(tags: &[String]) -> Result<Vec<String>, Fail> {
         let tag = tag.trim();
         let key = tag.to_lowercase();
         let count = tag.chars().count();
-        if count == 0 || count > 40 {
+        if count == 0 || count > 40 || tag.contains(char::is_control) {
             return Err(bad("each tag must have 1 to 40 characters"));
         }
         if !folded.insert(key) {
@@ -509,10 +562,13 @@ fn clean_tags(tags: &[String]) -> Result<Vec<String>, Fail> {
     Ok(clean)
 }
 
+fn has_tag(tags: &[String], wanted: &str) -> bool {
+    let wanted = wanted.to_lowercase();
+    tags.iter().any(|tag| tag.to_lowercase() == wanted)
+}
+
 fn has_tags(thread: &[String], wanted: &[String]) -> bool {
-    wanted
-        .iter()
-        .all(|wanted| thread.iter().any(|tag| tag.eq_ignore_ascii_case(wanted)))
+    wanted.iter().all(|wanted| has_tag(thread, wanted))
 }
 
 #[utoipa::path(patch, path = "/s/{space}/threads/{id}", tag = "threads",
@@ -535,14 +591,14 @@ async fn patch_thread(
     if let Some(title) = b.title {
         let title = title.trim();
         let len = title.chars().count();
-        if len == 0 || len > 200 || title.contains(['\n', '\r']) {
+        if len == 0 || len > 200 || title.contains(char::is_control) {
             return Err(bad("the title must be one line of 1 to 200 characters"));
         }
         if title != thread.title {
             patch.insert("title".into(), serde_json::json!(title));
             patch.insert(
-                "original_title".into(),
-                serde_json::json!(thread.original_title.as_deref().unwrap_or(&thread.title)),
+                "past_titles".into(),
+                serde_json::json!(past_titles(&thread)),
             );
             events.push(thread_event(
                 &thread,
@@ -575,14 +631,14 @@ async fn patch_thread(
         if tags != thread.tags {
             let added = tags
                 .iter()
-                .filter(|tag| !thread.tags.iter().any(|old| old.eq_ignore_ascii_case(tag)))
+                .filter(|tag| !has_tag(&thread.tags, tag))
                 .cloned()
                 .map(serde_json::Value::String)
                 .collect();
             let removed = thread
                 .tags
                 .iter()
-                .filter(|tag| !tags.iter().any(|new| new.eq_ignore_ascii_case(tag)))
+                .filter(|tag| !has_tag(&tags, tag))
                 .cloned()
                 .map(serde_json::Value::String)
                 .collect();
@@ -591,16 +647,7 @@ async fn patch_thread(
         }
     }
     if let Some(links) = b.links {
-        if links.len() > 20 {
-            return Err(bad("a thread can have at most 20 links"));
-        }
-        for link in &links {
-            let url = url::Url::parse(&link.url)
-                .map_err(|_| bad("each link must be an HTTP or HTTPS address"))?;
-            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-                return Err(bad("each link must be an HTTP or HTTPS address"));
-            }
-        }
+        let links = clean_links(links)?;
         if links != thread.links {
             let added: Vec<_> = links
                 .iter()

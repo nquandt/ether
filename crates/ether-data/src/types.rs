@@ -1080,9 +1080,10 @@ pub struct Thread {
     /// For a personal thread: the repositories to work on.
     pub repos: Vec<ThreadRepo>,
     pub title: String,
-    /// The title from before the first edit, for legacy pull request matching.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub original_title: Option<String>,
+    /// The titles from before each edit, the oldest first. A pull request that
+    /// Ether opened under one of them still has its title from Ether.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub past_titles: Vec<String>,
     /// A person's notes about this thread.
     #[serde(default)]
     pub note: String,
@@ -2804,7 +2805,7 @@ mod tests {
         );
         assert_eq!(t.note, "");
         assert!(t.tags.is_empty() && t.links.is_empty());
-        assert!(t.original_title.is_none());
+        assert!(t.past_titles.is_empty());
         assert_eq!(t.repos[0].name, "o/r");
         assert_eq!(
             (t.prs[0].host, t.prs[0].repo.as_str()),

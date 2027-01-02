@@ -15063,12 +15063,12 @@
             "type": "string",
             "description": "A person's notes about this thread."
           },
-          "original_title": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The title from before the first edit, for legacy pull request matching."
+          "past_titles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The titles from before each edit, the oldest first. A pull request that\nEther opened under one of them still has its title from Ether."
           },
           "project": {
             "type": [
@@ -15155,7 +15155,7 @@
             "items": {
               "$ref": "#/components/schemas/ThreadLink"
             },
-            "description": "Replaces the links; at most 20 HTTP or HTTPS addresses."
+            "description": "Replaces the links; at most 20 HTTP or HTTPS addresses of 2,000\ncharacters, each with a text of at most 200 characters."
           },
           "note": {
             "type": [
@@ -15351,7 +15351,7 @@
             "items": {
               "$ref": "#/components/schemas/ThreadEvent"
             },
-            "description": "Metadata changes, newest first."
+            "description": "The newest 50 metadata changes, newest first."
           },
           "helpers": {
             "type": "array",

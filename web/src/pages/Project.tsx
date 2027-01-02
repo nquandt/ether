@@ -269,7 +269,7 @@ function ProjectThreads({ p }: { p: Project }) {
         )}
         <ThreadTagFilter tags={tags} onChange={changeTags} />
         <ThreadList threads={list} here onTag={(tag) => changeTags(withThreadTag(tags, tag))} />
-        {threads.data && list.length === 0 && <Empty title="No threads in this project yet" />}
+        {threads.data && list.length === 0 && <Empty title={tags.length > 0 ? 'No threads with these tags' : 'No threads in this project yet'} />}
       </div>
     </div>
   );

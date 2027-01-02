@@ -113,15 +113,17 @@ export const useThreadCards = (thread: string, enabled = true) =>
     queryFn: () => call(api.GET('/cards', { params: { query: { thread } } })),
     enabled,
   });
-/** The files that the runs of a thread saved: one entry for each version, the oldest first. */
-export const useThreadTags = (space: string, project?: string) =>
+/** The tags in use in a place, for the suggestions. */
+export const useThreadTags = (space: string, project: string | undefined, enabled: boolean) =>
   useQuery({
+    enabled,
     queryKey: keys.threadTags(project ?? space),
     queryFn: () => project
       ? call(api.GET('/projects/{id}/tags', { params: { path: { id: project } } }))
       : call(api.GET('/s/{space}/tags', { params: { path: { space } } })),
   });
 
+/** The files that the runs of a thread saved: one entry for each version, the oldest first. */
 export const useThreadFiles = (space: string, id: string) =>
   useQuery({
     queryKey: keys.files(space, id),
