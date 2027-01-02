@@ -95,23 +95,28 @@ async fn import_thread(
     let now = now_ms();
     let tid = thread_id(&pr.id, &b.id);
     let old = app.spaces.get::<Thread>(&space, &tid).await?;
-    if let Some(old_project) = old
+    // A thread that moved stays in its project, and a new subagent goes where
+    // its parent is. The person must be able to write there too.
+    let parent = match (&old, &b.parent) {
+        (None, Some(source)) => {
+            app.spaces
+                .get::<Thread>(&space, &thread_id(&pr.id, source))
+                .await?
+        }
+        _ => None,
+    };
+    let project = old
         .as_ref()
-        .and_then(|thread| thread.project.as_deref())
-        .filter(|old_project| *old_project != pr.id)
-    {
-        // A re-import follows the session after a move, but cannot write to a
-        // project the importer may no longer read.
-        readable_project(app, &p, old_project).await?;
+        .or(parent.as_ref())
+        .and_then(|thread| thread.project.clone())
+        .unwrap_or_else(|| pr.id.clone());
+    if project != pr.id {
+        target(app, &p, &project).await?;
     }
     let thread = Thread {
         id: tid.clone(),
         space: space.clone(),
-        project: old
-            .as_ref()
-            .and_then(|thread| thread.project.clone())
-            .or_else(|| Some(pr.id.clone())),
-
+        project: Some(project),
         repos: Vec::new(),
         title: old
             .as_ref()
@@ -169,6 +174,13 @@ async fn import_thread(
     let mut cmds = Vec::new();
     let as_json = |t: &Thread| serde_json::to_value(t).expect("a thread serializes");
     if old.as_ref().map(as_json) != Some(as_json(&thread)) {
+        // A move at the same time is not undone.
+        if let Some(old) = &old {
+            cmds.push(Cmd::CheckThreadProject {
+                id: tid.clone(),
+                project: old.project.clone(),
+            });
+        }
         cmds.push(put_cmd(&thread));
     }
     for m in b.messages {
@@ -253,6 +265,13 @@ async fn import_file(
             },
         }))
     };
+    let thread = app.spaces.get::<Thread>(&space, &tid).await?;
+    // The thread can have moved to a project that the person cannot read.
+    if let Some(now) = thread.as_ref().and_then(|t| t.project.as_deref())
+        && now != pr.id
+    {
+        target(app, &p, now).await?;
+    }
     let all = app.spaces.every::<SavedFile>(&space, Some(&tid)).await?;
     if all.iter().any(|f| f.file.id == fid) {
         return done(0, 1);
@@ -266,12 +285,7 @@ async fn import_file(
     if b.dry_run {
         return done(1, 0);
     }
-    if !app
-        .spaces
-        .get::<Thread>(&space, &tid)
-        .await?
-        .is_some_and(|t| t.imported.is_some())
-    {
+    if !thread.is_some_and(|t| t.imported.is_some()) {
         return Err(not_found("imported thread"));
     }
     let data = BASE64

@@ -589,6 +589,19 @@ pub async fn retry(app: &Core, person: &Person, space: &str, run: &str, more: bo
     if thread.run.as_deref() != Some(run) {
         return Err(refused("the thread has a newer run: send a message there"));
     }
+    // This run has the repositories and the agent of the project of before.
+    let events = app
+        .spaces
+        .every::<ThreadEvent>(space, Some(&r.thread))
+        .await?;
+    if events
+        .iter()
+        .any(|e| e.field == "project" && e.at >= r.started)
+    {
+        return Err(refused(
+            "the thread moved to another project after this run: send a message there",
+        ));
+    }
     actor(
         app,
         Some(person),

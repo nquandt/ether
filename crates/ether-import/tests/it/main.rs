@@ -118,6 +118,26 @@ async fn a_second_import_keeps_a_moved_session_in_its_current_project() {
             .count(),
         1,
     );
+
+    // A subagent that comes now goes where its parent is, and a file of the
+    // thread needs the same access.
+    let mut sub = thread(json!([]));
+    sub["id"] = json!("sub");
+    sub["parent"] = json!("a");
+    let new_file = Some(file("notes.txt", "aGk=", b"hi"));
+    for (what, body) in [("threads", Some(sub.clone())), ("files", new_file.clone())] {
+        let (status, _) = w.ben.send("POST", &at(HOUSE, what), body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{what}");
+    }
+    let sub = w.ana.ok("POST", &at(HOUSE, "threads"), Some(sub)).await;
+    let saved = w
+        .core
+        .spaces
+        .get::<Thread>(TEAM, sub["id"].as_str().unwrap());
+    let saved = saved.await.unwrap().unwrap();
+    assert_eq!(saved.project.as_deref(), Some(GARDEN));
+    let done = w.ana.ok("POST", &at(HOUSE, "files"), new_file).await;
+    assert_eq!(counts(&done), [1, 0, 0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

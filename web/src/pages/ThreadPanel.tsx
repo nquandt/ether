@@ -6,7 +6,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import type { HelperInfo, MoveDetails, ThreadFile, ThreadView } from '../api/client';
-import { api, call, errorText } from '../api/client';
+import { api, ApiError, call, errorText } from '../api/client';
 import { keys, useAgents, useCompany, useNodes, usePeople, useProjects, useThreadTags } from '../api/hooks';
 import { useQueryClient } from '@tanstack/react-query';
 import { pushedText } from '../lib/branch';
@@ -163,6 +163,9 @@ export function ThreadDetails({ v }: { v: ThreadView }) {
   const moveChoices = projects.filter((project) => project.id !== v.thread.project && project.archived == null);
   const movePreview = useQuery({
     enabled: moveOpen && moveTo.length > 0,
+    // What holds a session changes with its runs: always ask again.
+    staleTime: 0,
+    gcTime: 0,
     queryKey: keys.threadMove(v.thread.space, v.thread.id, moveTo),
     queryFn: () => call(api.GET('/s/{space}/threads/{id}/move', {
       params: { path: { space: v.thread.space, id: v.thread.id }, query: { to: moveTo } },
@@ -235,7 +238,8 @@ export function ThreadDetails({ v }: { v: ThreadView }) {
       }));
       query.setQueryData(keys.thread(v.thread.space, v.thread.id), next);
       await Promise.all([
-        query.invalidateQueries({ queryKey: keys.thread(v.thread.space, v.thread.id) }),
+        // Its subagents moved too.
+        query.invalidateQueries({ queryKey: ['thread', v.thread.space] }),
         query.invalidateQueries({ queryKey: keys.threads }),
         query.invalidateQueries({ queryKey: keys.projects }),
         query.invalidateQueries({ queryKey: ['search'] }),
@@ -244,8 +248,9 @@ export function ThreadDetails({ v }: { v: ThreadView }) {
       setMoveOpen(false);
       setMoveTo('');
     } catch (e) {
-      setMoveError(errorText(e));
-      if ('status' in (e as object) && (e as { status?: number }).status === 409) {
+      const held = e instanceof ApiError && e.status === 409;
+      setMoveError(held ? 'it changed. Read the reasons above.' : errorText(e));
+      if (held) {
         await query.invalidateQueries({ queryKey: keys.threadMove(v.thread.space, v.thread.id, moveTo) });
       }
     } finally {
@@ -324,8 +329,8 @@ export function ThreadDetails({ v }: { v: ThreadView }) {
           {!moveOpen ? (
             <button type="button" className="f-btn" onClick={openMove}>Move to another project</button>
           ) : (
-            <div>
-              <label className="tp-move-label" htmlFor={`move-project-${v.thread.id}`}>Project</label>
+            <div className="tp-move">
+              <label htmlFor={`move-project-${v.thread.id}`}>Project</label>
               <select
                 className="inp"
                 id={`move-project-${v.thread.id}`}

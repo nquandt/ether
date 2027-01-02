@@ -43,7 +43,7 @@ pub struct MoveDetails {
     pub readers: Vec<String>,
     /// Repositories used by the session that are not in the destination.
     pub missing_repositories: Vec<ThreadRepo>,
-    /// Number of helper sessions that move with the root thread.
+    /// Number of subagent sessions that move with the thread.
     pub subagents: usize,
     /// Short reasons why the move cannot happen now.
     pub reasons: Vec<String>,
@@ -105,13 +105,7 @@ async fn details(
         serde_json::from_value(plan["reasons"].clone()).unwrap_or_default();
     let subagents = plan["subagents"].as_u64().unwrap_or(0) as usize;
     let missing_repositories = if space != team {
-        reasons.retain(|reason| reason != "Choose a project that you can read.");
-        if !reasons
-            .iter()
-            .any(|reason| reason.contains("person's own space"))
-        {
-            reasons.push("A session in a person's own space cannot move to a project.".into());
-        }
+        reasons = vec!["A session in a person's own space cannot move to a project.".into()];
         Vec::new()
     } else {
         missing_repositories(app, &team, &thread, &target, &plan).await?
@@ -120,6 +114,7 @@ async fn details(
     let reader_ids: HashSet<&str> = target.members.iter().map(String::as_str).collect();
     let mut readers: Vec<String> = people
         .into_iter()
+        .filter(|member| !member.removed && !member.inactive)
         .filter(|member| member.owner || reader_ids.contains(member.id.as_str()))
         .map(|member| member.name)
         .collect();

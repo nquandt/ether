@@ -221,6 +221,31 @@ async fn move_preview_hides_projects_the_person_cannot_read_and_reports_refusals
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_run_does_not_start_again_after_a_move() {
+    let mut w = world("threads-move-retry").await;
+    let old = w.project("Old", &[]).await;
+    let new = w.project("New", &[]).await;
+    w.assign(&w.rook, &[&old, &new]).await;
+    let (path, view) = w.thread(Some(&old), "A session that failed").await;
+    let (team, run) = (s(&view["thread"]["space"]), s(&view["run"]["id"]));
+    w.end_run(&view, 0).await;
+    let failed = json!({"state": "failed"});
+    let sp = &w.core.spaces;
+    sp.patch::<Run>(&team, &run, failed).await.unwrap();
+    let to = Some(json!({"to": new}));
+    w.ana.ok("POST", &format!("{path}/move"), to).await;
+
+    let ana = w.core.spaces.get(ether_data::model::DEPLOYMENT, &w.ana_id);
+    let ana: ether_data::types::Person = ana.await.unwrap().unwrap();
+    let again = ether_runs::retry(&w.core, &ana, &team, &run, false).await;
+    let why = again.expect_err("it has the old repositories").to_string();
+    assert!(why.contains("moved to another project"), "{why}");
+    let text = Some(json!({"text": "Go on"}));
+    let next = w.ana.ok("POST", &format!("{path}/messages"), text).await;
+    assert_eq!(next["run"]["repos"][0]["name"], "acme/New");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_archived_destination_is_explained_by_the_preview() {
     let mut w = world("threads-move-archived").await;
     let old = w.project("Old", &[&w.ben_id]).await;

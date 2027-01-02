@@ -1139,14 +1139,16 @@ fn fenced(tx: &Connection, id: &str, epoch: u64) -> Result<Value, Refuse> {
     Ok(run)
 }
 
-/// Runs a query on a space file.
-pub fn thread_move_rows(conn: &Connection, id: &str) -> rusqlite::Result<Vec<(String, Value)>> {
+/// The thread and its subagents at any depth, those of an imported thread
+/// too.
+fn thread_move_rows(conn: &Connection, id: &str) -> rusqlite::Result<Vec<(String, Value)>> {
     let mut statement = conn.prepare(
         "WITH RECURSIVE tree(id) AS (
              SELECT ?1
              UNION
              SELECT child.id FROM obj child JOIN tree parent
-               ON json_extract(child.data, '$.helper.parent') = parent.id
+               ON parent.id IN (json_extract(child.data, '$.helper.parent'),
+                                json_extract(child.data, '$.imported.parent'))
               WHERE child.kind = 'thread'
          )
          SELECT obj.id, obj.data FROM obj JOIN tree USING (id)
@@ -1184,7 +1186,7 @@ fn thread_move_plan_inner(
     };
     let from = root.and_then(|(_, data)| data["project"].as_str().map(str::to_string));
     if let Some((_, thread)) = root {
-        if thread["helper"].is_object() {
+        if thread["helper"].is_object() || thread["imported"]["parent"].is_string() {
             reason("Only a root session can move; move its parent instead.");
         }
         if thread["quick"].as_bool() == Some(true) {
@@ -1239,25 +1241,46 @@ fn thread_move_plan_inner(
             reason("Close or merge the open pull request before moving this thread.");
         }
     }
-    let runs = thread_run_rows(conn, &threads)?;
+    let runs = rows_of_threads(conn, "run", &threads)?;
     for (_, run) in &runs {
         if let Some("queued" | "running" | "needs_input" | "paused") = run["state"].as_str() {
             reason("Wait for every run and subagent to finish before moving this thread.");
         }
-        if run["kept"].is_object() || run["kept"].is_string() || run["kept"].is_array() {
+    }
+    // Only the newest run of the root says what waits now: an older run keeps
+    // the marks that it ended with, and the changes of a subagent are its
+    // parent's.
+    let newest = root
+        .and_then(|(_, thread)| thread["run"].as_str())
+        .and_then(|newest| runs.iter().find(|(run, _)| run == newest));
+    if let Some((_, run)) = newest {
+        let any = |is: &dyn Fn(&Value) -> bool| {
+            run["repos"]
+                .as_array()
+                .is_some_and(|repos| repos.iter().any(is))
+        };
+        let waits = |repo: &Value| {
+            repo["kept"].as_bool() == Some(true) || repo["unpushed"].as_bool() == Some(true)
+        };
+        if run["kept"].is_object() || any(&waits) {
             reason(
-                "Open, merge or close the pull request for kept changes before moving this thread.",
+                "This session has changes that are not pushed. Open a pull request for them, or let the agent remove them, before moving this thread.",
             );
         }
-        if run["repos"].as_array().is_some_and(|repos| {
-            repos
-                .iter()
-                .any(|repo| repo["pr"]["state"].as_str() == Some("open"))
-        }) {
+        if any(&|repo| repo["pr"]["state"].as_str() == Some("open")) {
             reason("Close or merge the open pull request before moving this thread.");
         }
     }
-    let kept = thread_kept_rows(conn, &threads)?;
+    let opens: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM outbox WHERE kind = ?1 AND state = 'to_do'
+            AND json_extract(payload, '$.thread') IN (SELECT value FROM json_each(?2)))",
+        params![crate::effects::OPEN_PR, ids_json(&threads)],
+        |row| row.get(0),
+    )?;
+    if opens {
+        reason("A pull request of this thread opens just now. Try again in a moment.");
+    }
+    let kept = rows_of_threads(conn, "kept", &threads)?;
     Ok(ThreadMovePlan {
         from,
         threads,
@@ -1267,41 +1290,27 @@ fn thread_move_plan_inner(
     })
 }
 
-fn thread_run_rows(
+/// The rows of a kind whose `thread` is one of these, with one scan.
+fn rows_of_threads(
     conn: &Connection,
+    kind: &str,
     threads: &[(String, Value)],
 ) -> rusqlite::Result<Vec<(String, Value)>> {
-    let mut runs = Vec::new();
-    for (thread, _) in threads {
-        let mut statement = conn.prepare(
-            "SELECT id, data FROM obj WHERE kind = 'run' AND json_extract(data, '$.thread') = ?1 ORDER BY id",
-        )?;
-        let rows = statement.query_map([thread], |row| {
+    let mut statement = conn.prepare(
+        "SELECT id, data FROM obj WHERE kind = ?1
+            AND json_extract(data, '$.thread') IN (SELECT value FROM json_each(?2)) ORDER BY id",
+    )?;
+    statement
+        .query_map(params![kind, ids_json(threads)], |row| {
             let id: String = row.get(0)?;
             let data: String = row.get(1)?;
             Ok((id, serde_json::from_str(&data).unwrap_or(Value::Null)))
-        })?;
-        runs.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
-    }
-    Ok(runs)
+        })?
+        .collect()
 }
 
-fn thread_kept_rows(
-    conn: &Connection,
-    threads: &[(String, Value)],
-) -> rusqlite::Result<Vec<(String, Value)>> {
-    let mut kept = Vec::new();
-    for (thread, _) in threads {
-        let mut statement =
-            conn.prepare("SELECT id, data FROM obj WHERE kind = 'kept' AND parent = ?1")?;
-        let rows = statement.query_map([thread], |row| {
-            let id: String = row.get(0)?;
-            let data: String = row.get(1)?;
-            Ok((id, serde_json::from_str(&data).unwrap_or(Value::Null)))
-        })?;
-        kept.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
-    }
-    Ok(kept)
+fn ids_json(rows: &[(String, Value)]) -> String {
+    Value::from(rows.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>()).to_string()
 }
 
 fn thread_move_plan(conn: &Connection, id: &str, to: &str) -> rusqlite::Result<Value> {
@@ -1363,37 +1372,32 @@ fn move_thread(
             params![run_id, run.to_string(), to],
         )?;
     }
-    for (thread_id, _) in &plan.threads {
-        let mut statement = tx.prepare(
-            "SELECT id, data FROM obj WHERE kind = 'inbox' AND json_extract(data, '$.thread') = ?1",
-        )?;
-        let rows = statement.query_map([thread_id], |row| {
-            let id: String = row.get(0)?;
-            let data: String = row.get(1)?;
-            Ok((
-                id,
-                serde_json::from_str::<Value>(&data).unwrap_or(Value::Null),
-            ))
-        })?;
-        for (inbox_id, mut inbox) in rows.collect::<rusqlite::Result<Vec<_>>>()? {
-            inbox["project"] = Value::String(to.to_string());
-            tx.execute(
-                "UPDATE obj SET data = ?2 WHERE kind = 'inbox' AND id = ?1",
-                params![inbox_id, inbox.to_string()],
-            )?;
-        }
+    for (inbox_id, mut inbox) in rows_of_threads(tx, "inbox", &plan.threads)? {
+        inbox["project"] = Value::String(to.to_string());
+        set_data(tx, "inbox", &inbox_id, &inbox)?;
     }
+    // A pull request that failed to open can start again later: what it says
+    // then goes to the people of the new project.
+    tx.execute(
+        "UPDATE outbox SET payload = json_set(payload, '$.project', ?3)
+          WHERE kind = ?1 AND state != 'done'
+            AND json_extract(payload, '$.thread') IN (SELECT value FROM json_each(?2))",
+        params![crate::effects::OPEN_PR, ids_json(&plan.threads), to],
+    )?;
     for (sandbox, _) in &plan.kept {
         tx.execute("DELETE FROM obj WHERE kind = 'kept' AND id = ?1", [sandbox])?;
     }
     // These records derive their project from their parent thread or run.
     // Rewriting them fires the recall triggers in this same transaction.
     for (thread_id, _) in &plan.threads {
-        tx.execute("UPDATE obj SET data = data WHERE kind = 'message' AND json_extract(data, '$.thread') = ?1", [thread_id])?;
+        tx.execute(
+            "UPDATE obj SET data = data WHERE kind = 'message' AND parent = ?1",
+            [thread_id],
+        )?;
     }
     for run_id in &run_ids {
         tx.execute(
-            "UPDATE obj SET data = data WHERE kind = 'step' AND json_extract(data, '$.run') = ?1",
+            "UPDATE obj SET data = data WHERE kind = 'step' AND parent = ?1",
             [run_id],
         )?;
     }
@@ -1424,6 +1428,7 @@ fn move_thread(
     }))
 }
 
+/// Runs a query on a space file.
 pub fn query(conn: &Connection, q: &Query, seq: u64) -> Result<Value, String> {
     let r: rusqlite::Result<Value> = (|| match q {
         Query::Seq => Ok(Value::from(seq)),
@@ -1912,6 +1917,100 @@ mod tests {
     }
 
     #[test]
+    fn marks_of_an_older_run_do_not_hold_a_thread() {
+        let mut c = db();
+        move_projects(&c);
+        put_object(
+            &c,
+            "thread",
+            "root",
+            None,
+            serde_json::json!({"id":"root","project":"p-old","run":"run-2","quick":false,
+                "prs":[{"state":"merged"}]}),
+        );
+        for (id, kept, pr) in [
+            ("run-1", serde_json::json!({"reason":null}), "open"),
+            ("run-2", Value::Null, "merged"),
+        ] {
+            put_object(
+                &c,
+                "run",
+                id,
+                Some("p-old"),
+                serde_json::json!({"id":id,"thread":"root","project":"p-old","state":"done",
+                    "kept":kept,"repos":[{"kept":!kept.is_null(),"pr":{"state":pr}}]}),
+            );
+        }
+        assert_eq!(apply(&mut c, &move_cmd("root"))["moved"], true);
+    }
+
+    #[test]
+    fn a_pull_request_that_still_has_to_open_holds_the_thread() {
+        let mut c = db();
+        move_projects(&c);
+        put_object(
+            &c,
+            "thread",
+            "root",
+            None,
+            serde_json::json!({"id":"root","project":"p-old","quick":false}),
+        );
+        let row = |c: &Connection, state: &str| {
+            c.execute("DELETE FROM outbox", []).unwrap();
+            c.execute(
+                "INSERT INTO outbox (key, kind, target, payload, state, created, updated)
+                 VALUES ('k', 'open_pr', 't', '{\"thread\":\"root\",\"project\":\"p-old\"}', ?1, 1, 1)",
+                [state],
+            )
+            .unwrap();
+        };
+        row(&c, "to_do");
+        let held = apply(&mut c, &move_cmd("root"));
+        assert_eq!(held["moved"], false);
+        assert!(
+            held["reasons"][0]
+                .as_str()
+                .unwrap()
+                .contains("opens just now")
+        );
+        // One that failed does not hold it, and a later try is of the new project.
+        row(&c, "failed");
+        assert_eq!(apply(&mut c, &move_cmd("root"))["moved"], true);
+        let project: String = c
+            .query_row(
+                "SELECT json_extract(payload, '$.project') FROM outbox",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(project, "p-new");
+    }
+
+    #[test]
+    fn the_subagents_of_an_imported_thread_move_with_it() {
+        let mut c = db();
+        move_projects(&c);
+        for (id, parent) in [
+            ("root", Value::Null),
+            ("sub", "root".into()),
+            ("sub-2", "sub".into()),
+        ] {
+            put_object(
+                &c,
+                "thread",
+                id,
+                None,
+                serde_json::json!({"id":id,"project":"p-old","quick":false,
+                    "imported":{"kind":"Claude Code","source":id,"parent":parent}}),
+            );
+        }
+        assert_eq!(apply(&mut c, &move_cmd("root"))["moved"], true);
+        for id in ["root", "sub", "sub-2"] {
+            assert_eq!(object(&c, "thread", id)["project"], "p-new");
+        }
+    }
+
+    #[test]
     fn a_local_session_or_open_pull_request_in_a_nested_subagent_refuses_the_move() {
         for (field, child_patch, expected) in [
             (
@@ -2079,7 +2178,7 @@ mod tests {
             ),
             (
                 "run-pr",
-                Value::Null,
+                serde_json::json!({"run":"run"}),
                 serde_json::json!({"state":"done","repos":[{"pr":{"state":"open"}}]}),
                 None,
                 None,
@@ -2087,11 +2186,27 @@ mod tests {
             ),
             (
                 "kept",
+                serde_json::json!({"run":"run"}),
+                serde_json::json!({"state":"done","kept":{"reason":null}}),
+                None,
+                None,
+                "not pushed",
+            ),
+            (
+                "unpushed",
+                serde_json::json!({"run":"run"}),
+                serde_json::json!({"state":"stopped","repos":[{"unpushed":true}]}),
+                None,
+                None,
+                "not pushed",
+            ),
+            (
+                "imported-subagent",
+                serde_json::json!({"imported":{"parent":"elsewhere"}}),
                 Value::Null,
-                serde_json::json!({"state":"done","kept":{"sandbox":"s"}}),
                 None,
                 None,
-                "kept changes",
+                "Only a root session",
             ),
             (
                 "source-archived",

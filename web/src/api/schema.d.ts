@@ -4149,7 +4149,7 @@ export interface components {
             readers: string[];
             /** @description Short reasons why the move cannot happen now. */
             reasons: string[];
-            /** @description Number of helper sessions that move with the root thread. */
+            /** @description Number of subagent sessions that move with the thread. */
             subagents: number;
             to: string;
             to_name: string;

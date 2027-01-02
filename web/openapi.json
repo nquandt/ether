@@ -11026,7 +11026,7 @@
           },
           "subagents": {
             "type": "integer",
-            "description": "Number of helper sessions that move with the root thread.",
+            "description": "Number of subagent sessions that move with the thread.",
             "minimum": 0
           },
           "to": {
