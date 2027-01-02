@@ -152,7 +152,7 @@ The panel button at the top right opens a panel next to the thread. It shows:
 
 - **Plan**: the agent's own to-do list, and how much of it is done. In the messages, a plan is only one line; click it to see the plan as it was then.
 - **Outputs**: what the thread made. Each pull request is here with its repository, its state and its checks; click it to open it on GitHub or Azure DevOps. The files that the agent saved for you are here too. "Files changed" opens the changes.
-- **Related**: the project, the work item, the issue or pull request that started the thread, and the branch.
+- **Related**: the project, the work item, the issue or pull request that started the thread, and the branch. A thread made from an Assistant chat links back to that chat unless it was private; for a private chat, it says only **Started from a private chat**. Chats that started threads show **Started <title>** rows, newest first, with each destination thread's state. These links and rows are in the same Related section on a computer and a phone.
 - **Details**: the repositories, the model, the cost and the other facts of the run.
 
 On a wide window the panel opens by itself when it has a plan, an output or a link to show. If you close it, it stays closed in every thread until you open it again.

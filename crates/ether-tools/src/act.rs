@@ -688,7 +688,13 @@ impl Did {
 
 /// Does the write, once for each `key`. The permission check is the one of
 /// the API route, on what the node knows now.
-pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
+pub async fn run(
+    app: &Core,
+    who: &Actor,
+    a: &Action,
+    key: &str,
+    from_thread: Option<&str>,
+) -> Out<Did> {
     // Only a person, by a card, does more than the small writes.
     let person = match who {
         Actor::Person(p) => Some(p),
@@ -855,7 +861,7 @@ pub async fn run(app: &Core, who: &Actor, a: &Action, key: &str) -> Out<Did> {
             brief,
         } => {
             let p = by_card()?;
-            start(app, p, project, agent.as_deref(), brief, key).await
+            start(app, p, project, agent.as_deref(), brief, key, from_thread).await
         }
         Action::ScheduleCreate {
             project,
@@ -1028,6 +1034,7 @@ async fn start(
     agent: Option<&str>,
     brief: &str,
     key: &str,
+    from_thread: Option<&str>,
 ) -> Out<Did> {
     let (team, pr) = readable_project(app, p, project).await?;
     open(&pr)?;
@@ -1072,6 +1079,7 @@ async fn start(
             agent: chosen,
             imported: None,
             local: None,
+            from_chat: true,
             helper: None,
         };
         app.spaces.insert(&team, &thread).await?;
@@ -1094,13 +1102,57 @@ async fn start(
     }
     let run = key_id("run", &[key]);
     match ether_runs::start_run_once(app, Some(p), &team, &id, run).await {
-        Ok(r) => Ok(Did::new(
-            "Started a thread with",
-            &format!("{} in {}", r.worker, pr.name),
-            link,
-            &ether_data::util::title_of(brief),
-            brief.into(),
-        )),
+        Ok(r) => {
+            if let Some(from_thread) = from_thread {
+                // The source is in the person's own space or, for an
+                // Assistant thread in a single-member project, the team
+                // space. The relationship is never copied into the new
+                // thread's store.
+                let mut source_space = p.space.as_str();
+                let mut source = app
+                    .spaces
+                    .get::<Thread>(source_space, from_thread)
+                    .await
+                    .ok()
+                    .flatten();
+                if source.is_none() {
+                    source_space = &team;
+                    source = app
+                        .spaces
+                        .get::<Thread>(source_space, from_thread)
+                        .await
+                        .ok()
+                        .flatten();
+                }
+                if let Some(source) = source
+                    && source.space == source_space
+                    && let Ok(source) =
+                        ether_http::threads::readable_thread(app, p, source_space, from_thread)
+                            .await
+                    && !(source.quick && !source.expires.is_some_and(|expires| expires > app.now()))
+                {
+                    let _ = app
+                        .spaces
+                        .insert(
+                            &source.space,
+                            &ChatLink {
+                                id: id.clone(),
+                                parent: source.id,
+                                space: team.clone(),
+                                created: at,
+                            },
+                        )
+                        .await;
+                }
+            }
+            Ok(Did::new(
+                "Started a thread with",
+                &format!("{} in {}", r.worker, pr.name),
+                link,
+                &ether_data::util::title_of(brief),
+                brief.into(),
+            ))
+        }
         Err(SpaceError::Refused(w)) => {
             // Nothing works in it: no empty thread stays in the project.
             app.spaces.delete::<Message>(&team, &message).await?;
@@ -1113,6 +1165,11 @@ async fn start(
 
 /// Puts the line about a write in the thread, once.
 pub async fn say(app: &Core, space: &str, thread: &str, key: &str, d: &Did) -> Out<()> {
+    // The card can outlive its chat. The approved write stands; there is no
+    // thread to annotate and no orphan message to leave behind.
+    if app.spaces.get::<Thread>(space, thread).await?.is_none() {
+        return Ok(());
+    }
     let body = match d.more.is_empty() {
         true => d.line.clone(),
         false => format!("{}\n\n{}", d.line, d.more),

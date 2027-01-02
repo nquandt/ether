@@ -126,6 +126,7 @@ async fn import_thread(
             parent: b.parent.as_deref().map(|s| thread_id(&pr.id, s)),
         }),
         local: None,
+        from_chat: false,
         helper: None,
     };
     let have: HashMap<String, Message> = match &old {

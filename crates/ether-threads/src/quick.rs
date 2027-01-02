@@ -237,6 +237,7 @@ async fn new_quick_chat(State(app): S, p: Me, Json(b): Json<NewQuickChat>) -> R<
         agent: None,
         imported: None,
         local: None,
+        from_chat: false,
         helper: None,
     };
     app.spaces.put(&space, &thread).await?;
@@ -299,6 +300,7 @@ mod tests {
             agent: None,
             imported: None,
             local: None,
+            from_chat: false,
             helper: None,
         }
     }

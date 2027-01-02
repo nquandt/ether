@@ -156,6 +156,7 @@ fn new_thread(
         agent: b.agent.clone(),
         imported: None,
         local: None,
+        from_chat: false,
         helper: None,
     }
 }

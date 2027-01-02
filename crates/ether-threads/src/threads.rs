@@ -414,6 +414,7 @@ async fn new_thread(State(app): S, p: Me, Json(b): Json<NewThread>) -> R<ThreadV
         agent: b.agent,
         imported: None,
         local: None,
+        from_chat: false,
         helper: None,
     };
     app.spaces.put(&space, &thread).await?;

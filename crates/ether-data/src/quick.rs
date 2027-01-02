@@ -46,6 +46,7 @@ mod tests {
             agent: None,
             imported: None,
             local: None,
+            from_chat: false,
             helper: None,
         }
     }

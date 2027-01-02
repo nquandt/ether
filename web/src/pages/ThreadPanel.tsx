@@ -23,7 +23,15 @@ import { BranchIc, ChevRight, Close, CubeIc, External, FileIc, FolderIc, PrIc, W
 
 /** Whether the panel has more to say than the facts of the run: it then opens by itself. */
 export function panelContent(v: ThreadView, files: readonly ThreadFile[], shelf: Shelf): boolean {
-  return (v.run?.plan.length ?? 0) > 0 || outputsOf(v, files, shelf).length > 0 || v.work_item != null || v.thread.source != null || v.helpers.length > 0;
+  return (
+    (v.run?.plan.length ?? 0) > 0 ||
+    outputsOf(v, files, shelf).length > 0 ||
+    v.work_item != null ||
+    v.thread.source != null ||
+    v.helpers.length > 0 ||
+    v.started_from != null ||
+    v.started.length > 0
+  );
 }
 
 export function ThreadPanel({
@@ -87,6 +95,7 @@ export function ThreadPanel({
             </Section>
           )}
           <Subagents space={v.thread.space} helpers={v.helpers} />
+          <Related v={v} />
           <SheetRows v={v} level={level} setLevel={setLevel} />
           {(files > 0 || stop) && (
             <div className="rs-f">
@@ -232,8 +241,18 @@ function OutputRow({ space, o, about, openDiff }: { space: string; o: Output; ab
 
 const ITEM_STATE: Record<string, string> = { todo: 'Todo', doing: 'In progress', review: 'In review', done: 'Done' };
 
-/** What the thread belongs to: its project, its work item, the issue or PR that started it, its branch. */
-function Related({ v }: { v: ThreadView }) {
+type StartedThread = ThreadView['started'][number];
+
+const THREAD_STATE: Record<StartedThread['state'], string> = {
+  idle: 'Idle',
+  running: 'Running',
+  needs_you: 'Needs you',
+  failed: 'Failed',
+  done: 'Done',
+};
+
+/** What the thread belongs to, came from, or started. */
+export function Related({ v }: { v: ThreadView }) {
   const { me } = useCtx();
   const branch = runBranch(v.run);
   const src = v.thread.source;
@@ -268,6 +287,25 @@ function Related({ v }: { v: ThreadView }) {
           />
         </a>
       )}
+      {v.started_from &&
+        (v.started_from.private ? (
+          <span className="tp-r one">
+            <RelatedText icon={<FolderIc size={16} />} text="Started from a private chat" note="" />
+          </span>
+        ) : v.started_from.space && v.started_from.id ? (
+          <Link className="tp-r one" to="/threads/$space/$id" params={{ space: v.started_from.space, id: v.started_from.id }}>
+            <RelatedText icon={<ChevRight />} text={`Started from ${v.started_from.title ?? 'chat'}`} note="" />
+          </Link>
+        ) : (
+          <span className="tp-r one">
+            <RelatedText icon={<FolderIc size={16} />} text={`Started from ${v.started_from.title ?? 'chat'}`} note="" />
+          </span>
+        ))}
+      {v.started?.map((started) => (
+        <Link key={`${started.space}/${started.id}`} className="tp-r one" to="/threads/$space/$id" params={{ space: started.space, id: started.id }}>
+          <RelatedText icon={<ChevRight />} text={`Started ${started.title}`} note={THREAD_STATE[started.state]} />
+        </Link>
+      ))}
       {branch && (
         <span className="tp-r one" title={branch}>
           <RelatedText icon={<BranchIc size={16} />} text={branch} note="Branch" code />
@@ -304,7 +342,6 @@ function SheetRows({ v, level, setLevel }: { v: ThreadView; level: Level; setLev
   const nodes = useNodes();
   const acts = useActsAs(v);
   const { run, work_item: item } = v;
-  const src = v.thread.source;
   const branch = runBranch(run);
   const pushed = pushedText(run);
   const node = nodes.data?.nodes.find((n) => n.name === run?.holder_name);
@@ -332,13 +369,6 @@ function SheetRows({ v, level, setLevel }: { v: ThreadView; level: Level; setLev
             {item.key} · {item.title}
           </Fact>
         </Link>
-      )}
-      {src && (
-        <a className="rs-r" href={src.url} target="_blank" rel="noreferrer">
-          <Fact k={src.kind === 'issue' ? 'Issue' : 'PR'} go>
-            #{src.number} · {src.repo}
-          </Fact>
-        </a>
       )}
       {run && (
         <div className="rs-r">

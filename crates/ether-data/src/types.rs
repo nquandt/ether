@@ -1120,6 +1120,10 @@ pub struct Thread {
     /// sandbox (see `ether::local_session`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalSession>,
+    /// An Assistant chat started this thread. The private link is stored only
+    /// in the chat's space, never here.
+    #[serde(default)]
+    pub from_chat: bool,
     /// The thread of a subagent: another agent started it, with one task. It
     /// is not in the lists; the thread of that agent shows it (see
     /// `ether::helpers`). The stored/API field name stays `helper` for compatibility.
@@ -1278,6 +1282,18 @@ impl Obj for Thread {
         self.updated as i64
     }
 }
+
+/// A link from an Assistant chat to a thread started from it. Its ID is the
+/// destination thread ID, and the object lives only in the source chat's space.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatLink {
+    pub id: String,
+    pub parent: String,
+    /// The space of the destination thread.
+    pub space: String,
+    pub created: u64,
+}
+obj!(ChatLink, "chatlink", parent: parent, sort: created);
 
 /// A thread that one person archived: it is in that person's own space, under
 /// the ID of the thread, so nobody else loses the thread from their lists.
@@ -2747,6 +2763,10 @@ mod tests {
             .unwrap()
         };
         let t = thread(json!("o/r"), pr_json("https://github.com/o/r/pull/7"));
+        assert!(
+            !t.from_chat,
+            "an old record defaults to no Assistant source"
+        );
         assert_eq!(t.repos[0].name, "o/r");
         assert_eq!(
             (t.prs[0].host, t.prs[0].repo.as_str()),

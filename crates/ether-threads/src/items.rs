@@ -140,6 +140,7 @@ async fn start_item(
         agent: chosen,
         imported: None,
         local: None,
+        from_chat: false,
         helper: None,
     };
     app.spaces.put(t, &thread).await?;

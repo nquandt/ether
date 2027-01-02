@@ -63,6 +63,7 @@ impl World {
             agent: None,
             imported: None,
             local: None,
+            from_chat: false,
             helper: None,
         };
         let acts_as = ActsAs::Owner {
