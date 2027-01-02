@@ -686,6 +686,96 @@ impl Did {
     }
 }
 
+/// Adds tags to the thread of the current run. The store compares the tags
+/// read here and changes the thread and its event in one transaction.
+pub async fn add_thread_tags(app: &Core, c: &Caller, wanted: &[String]) -> Out<String> {
+    let wanted = ether_data::types::clean_thread_tags(wanted).map_err(no)?;
+    if !(1..=3).contains(&wanted.len()) {
+        return Err(no("Give one to three tags in this call."));
+    }
+    if !c.run.state.active() {
+        return Err(no("This run has ended; start a new run to add tags."));
+    }
+    if c.run.helper.is_some() {
+        return Err(no(
+            "Subagents cannot add tags; ask the project agent to add them.",
+        ));
+    }
+    if !matches!(c.who, Who::Project | Who::Assistant) {
+        return Err(no(
+            "Only an agent of a project or the Assistant can add tags.",
+        ));
+    }
+    // `caller` refused the call already if the person or the agent of the run
+    // has no access any more. A project can act as an agent or as its owner.
+    if let Some(id) = &c.run.project {
+        let Some(project) = c.reach.projects.iter().find(|p| &p.id == id) else {
+            return Err(no("This run has no access to its project."));
+        };
+        if project.archived.is_some() {
+            return Err(no("This project is archived, so its tags cannot change."));
+        }
+    }
+    let space = &c.run.space;
+    let thread_id = &c.run.thread;
+    for attempt in 0..=1 {
+        let thread = app
+            .spaces
+            .get::<Thread>(space, thread_id)
+            .await?
+            .ok_or_else(|| no("This run's thread is gone."))?;
+        if thread.quick || thread.helper.is_some() || thread.project != c.run.project {
+            return Err(no("Use this tool only for the thread of this run."));
+        }
+        let result = app
+            .spaces
+            .write(
+                space,
+                ether_data::model::Cmd::ThreadTags {
+                    id: thread_id.clone(),
+                    expected: thread.tags.clone(),
+                    tags: wanted.clone(),
+                    editor: ether_data::model::ThreadTagEditor::Agent {
+                        run: c.run.id.clone(),
+                        worker: c.run.worker.clone(),
+                    },
+                    at: now_ms(),
+                    event_id: ether_data::util::new_id("the"),
+                    patch: serde_json::json!({}),
+                    events: Vec::new(),
+                },
+            )
+            .await?;
+        match result["state"].as_str() {
+            Some("changed") if attempt == 0 => continue,
+            Some("changed") => {
+                return Err(no(
+                    "Tags changed while I was adding them; ask the person to try again.",
+                ));
+            }
+            Some("refused") => {
+                return Err(no(result["reason"]
+                    .as_str()
+                    .unwrap_or("Ask the person to change the tags.")));
+            }
+            Some("unchanged") => return Ok("These tags are already on this thread.".into()),
+            Some("added") => {
+                let added: Vec<String> =
+                    serde_json::from_value(result["added"].clone()).unwrap_or_default();
+                return Ok(format!("Added tags: {}.", added.join(", ")));
+            }
+            _ => {
+                return Err(no(
+                    "The tags could not be saved; ask the person to try again.",
+                ));
+            }
+        }
+    }
+    Err(no(
+        "Tags changed while I was adding them; ask the person to try again.",
+    ))
+}
+
 /// Does the write, once for each `key`. The permission check is the one of
 /// the API route, on what the node knows now.
 pub async fn run(
@@ -1068,6 +1158,8 @@ async fn start(
             past_titles: Vec::new(),
             note: String::new(),
             tags: Vec::new(),
+            agent_tags: Vec::new(),
+            rejected_agent_tags: Vec::new(),
             links: Vec::new(),
             created_by: p.id.clone(),
             worker: String::new(),

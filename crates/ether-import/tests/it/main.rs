@@ -139,6 +139,23 @@ async fn a_request_that_comes_again_changes_nothing() {
     let all: Vec<_> = all.iter().map(|m| (&*m.body, &m.author_id)).collect();
     assert_eq!(all, [("two", &w.ben_id)]);
 
+    // Import updates a thread without discarding Ether's agent-tag history.
+    sp.patch::<Thread>(
+        TEAM,
+        &id,
+        json!({"agent_tags": ["Review"], "rejected_agent_tags": ["No thanks"]}),
+    )
+    .await
+    .unwrap();
+    let v = w
+        .ben
+        .ok("POST", &threads, Some(thread(line("three"))))
+        .await;
+    assert_eq!(counts(&v), [0, 1, 0]);
+    let imported = sp.get::<Thread>(TEAM, &id).await.unwrap().unwrap();
+    assert_eq!(imported.agent_tags, ["Review"]);
+    assert_eq!(imported.rejected_agent_tags, ["No thanks"]);
+
     let files = at(HOUSE, "files");
     let again = [file("a.txt", "aGk=", b"hi"), file("a.txt", "aG8=", b"ho")];
     for (body, want) in again.iter().flat_map(|b| [(b, [1, 0, 0]), (b, [0, 0, 1])]) {

@@ -180,6 +180,15 @@ async fn go(app: &Tools, c: &Caller, row: &'static Row, args: &Value, key: &str)
         let saved = app.files.save(&c.run, args).await?;
         return Ok(done(ToolResult::Ok, saved.text, Some(saved.link)));
     }
+    if row.name == "ether_thread_tag" {
+        let i: ThreadTagIn = input(args)?;
+        let text = act::add_thread_tags(app, c, &i.tags).await?;
+        return Ok(done(
+            ToolResult::Ok,
+            text,
+            Some(format!("/threads/{}/{}", c.run.space, c.run.thread)),
+        ));
+    }
     if !row.write {
         return read::run(app, c, row.name, args).await;
     }

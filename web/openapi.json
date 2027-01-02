@@ -14987,6 +14987,13 @@
             ],
             "description": "The agent that the person chose for the thread. None: the agent of\nits project."
           },
+          "agent_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Current tags that an agent added, rather than a person."
+          },
           "context": {
             "type": [
               "string",
@@ -15087,6 +15094,13 @@
             "type": "boolean",
             "description": "A quick chat: a short chat with the Assistant from any page. It is\nnot in the thread lists, and it closes at `expires` unless the person\nkeeps it as a thread."
           },
+          "rejected_agent_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tags that a person removed after an agent added them. Agents cannot\nadd these again until a person adds them back."
+          },
           "repos": {
             "type": "array",
             "items": {
@@ -15174,6 +15188,16 @@
             },
             "description": "Replaces the tags; at most 20 unique tags of 1 to 40 characters."
           },
+          "tags_before": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The tags when the person opened the form. A tag that came after that,\nfrom an agent or another person, stays. Without it, `tags` is the whole\nlist."
+          },
           "title": {
             "type": [
               "string",
@@ -15213,11 +15237,25 @@
             "type": "array",
             "items": {}
           },
+          "run": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The run and worker that made an agent change. Older events have none."
+          },
           "thread": {
             "type": "string"
           },
           "who": {
-            "type": "string"
+            "type": "string",
+            "description": "A person ID. Agent events leave this empty and name their worker below."
+          },
+          "worker": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

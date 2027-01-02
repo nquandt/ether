@@ -70,6 +70,7 @@ const PERSON: &[Who] = &[Who::Assistant, Who::QuickChat];
 const ASSISTANT: &[Who] = &[Who::Assistant];
 const NOT_QUICK: &[Who] = &[Who::Assistant, Who::Project];
 const PROJECT_ONLY: &[Who] = &[Who::Project];
+const PROJECT_AND_ASSISTANT: &[Who] = &[Who::Project, Who::Assistant];
 const QUICK: &[Who] = &[Who::QuickChat];
 
 macro_rules! row {
@@ -131,6 +132,10 @@ pub const ROWS: &[Row] = &[
     row!(
         "ether_pr_describe", PrDescribeIn => WriteOut, true, PROJECT_ONLY, false, true, "",
         "Set this thread's pull request title and text for one repository. Do this before you finish, and follow that repository's rules."
+    ),
+    row!(
+        "ether_thread_tag", ThreadTagIn => WriteOut, true, PROJECT_AND_ASSISTANT, false, true, "",
+        "Add one to three tags to this thread. You can only add tags, never remove them. Use a project tag when it fits; add a new tag only when none fits. Add none when unsure. Never use a person's name, a secret, or an issue number."
     ),
     row!(
         "ether_thread_list", ThreadListIn => ThreadList, false, ALL, false, true, "GET /threads",
@@ -330,6 +335,10 @@ mod tests {
         assert!(project.contains(&"ether_pr_describe".to_string()));
         assert!(find("ether_pr_describe", Who::Assistant).is_none());
         assert!(find("ether_pr_describe", Who::Helper).is_none());
+        assert!(find("ether_thread_tag", Who::Project).is_some());
+        assert!(find("ether_thread_tag", Who::Assistant).is_some());
+        assert!(find("ether_thread_tag", Who::Helper).is_none());
+        assert!(find("ether_thread_tag", Who::QuickChat).is_none());
         assert!(find("ether_deployment_read", Who::Project).is_none());
         // A quick chat reads, and proposes.
         for t in ROWS.iter().filter(|r| r.who.contains(&Who::QuickChat)) {
@@ -364,6 +373,19 @@ mod tests {
                 .unwrap()
                 .contains(&json!("description"))
         );
+    }
+
+    #[test]
+    fn the_thread_tag_tool_can_only_name_tags_not_a_target_thread() {
+        let input = (find("ether_thread_tag", Who::Project).unwrap().input)();
+        assert!(input["properties"]["tags"].is_object());
+        assert!(
+            !input["properties"]
+                .as_object()
+                .unwrap()
+                .contains_key("thread")
+        );
+        assert_eq!(input["required"], json!(["tags"]));
     }
 
     #[test]

@@ -179,6 +179,8 @@ async fn a_quick_chat_closes_24_h_after_its_last_message() {
         who: c.w.ana_id.clone(),
         at: 50,
         field: "note".into(),
+        run: None,
+        worker: None,
         added: Vec::new(),
         removed: Vec::new(),
     }));

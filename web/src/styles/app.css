@@ -1393,6 +1393,25 @@ body {
 .o .th-row-tags {
   padding: 0 42px 7px 12px;
 }
+.o .th-row-tag-item,
+.o .tp-detail-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.o .th-agent-mark {
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: 9px;
+  line-height: 1.2;
+}
+.o .tp-agent-remove {
+  min-width: 24px;
+  padding: 1px 5px;
+  line-height: 1;
+}
 .o .th-row-tags button.th-tag,
 .o .th-filter button.th-tag {
   background: transparent;

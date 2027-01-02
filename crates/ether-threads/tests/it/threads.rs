@@ -37,6 +37,8 @@ async fn get_threads_keeps_the_newest_200_threads() {
                 past_titles: Vec::new(),
                 note: String::new(),
                 tags: Vec::new(),
+                agent_tags: Vec::new(),
+                rejected_agent_tags: Vec::new(),
                 links: Vec::new(),
                 created_by: w.ana_id.clone(),
                 worker: "Assistant".into(),
@@ -1066,6 +1068,45 @@ async fn people_edit_thread_details_without_moving_or_unarchiving_it() {
             .iter()
             .all(|event| !event.to_string().contains("Remember this"))
     );
+
+    // If a person removes a tag that an agent added, another run must not
+    // silently restore it. Adding it back makes it a person's tag.
+    w.core
+        .spaces
+        .patch::<Thread>(TEAM, &id, json!({"agent_tags": ["Review"]}))
+        .await
+        .unwrap();
+    let removed = w
+        .ana
+        .ok("PATCH", &path, Some(json!({"tags": ["Home"]})))
+        .await;
+    assert!(removed["thread"]["agent_tags"].is_null());
+    assert_eq!(removed["thread"]["rejected_agent_tags"], json!(["Review"]));
+    let removed_state = w
+        .core
+        .spaces
+        .get::<Thread>(TEAM, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(removed_state.agent_tags.is_empty());
+    assert_eq!(removed_state.rejected_agent_tags, ["Review"]);
+    let added_back = w
+        .ana
+        .ok("PATCH", &path, Some(json!({"tags": ["Review", "Home"]})))
+        .await;
+    assert!(added_back["thread"]["agent_tags"].is_null());
+    assert!(added_back["thread"]["rejected_agent_tags"].is_null());
+    let added_back_state = w
+        .core
+        .spaces
+        .get::<Thread>(TEAM, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(added_back_state.agent_tags.is_empty());
+    assert!(added_back_state.rejected_agent_tags.is_empty());
+
     let listed = w.ana.ok("GET", "/threads?tag=home&tag=REVIEW", None).await;
     assert!(
         listed
@@ -1158,4 +1199,70 @@ async fn the_numbers_start_after_the_runs_of_an_older_version() {
     }
     let (_, v) = w.thread(Some(&p), "Fix the totals").await;
     assert_eq!(v["run"]["number"], 3);
+}
+
+#[tokio::test]
+async fn an_old_form_keeps_a_tag_that_came_after_it_opened() {
+    let mut w = world("thread-tag-old-form").await;
+    let (path, view) = w.thread(None, "Old form").await;
+    let id = s(&view["thread"]["id"]);
+    let now = json!({"tags": ["Home", "New", "Same"], "agent_tags": ["New", "Same"]});
+    let space = w.ana_space.clone();
+    w.core
+        .spaces
+        .patch::<Thread>(&space, &id, now)
+        .await
+        .unwrap();
+    // The form opened with "Home" only. The person removes it and adds "Same".
+    let body = json!({"tags": ["Same"], "tags_before": ["Home"]});
+    let v = w.ana.ok("PATCH", &path, Some(body)).await;
+    assert_eq!(v["thread"]["tags"], json!(["Same", "New"]));
+    assert_eq!(v["thread"]["agent_tags"], json!(["New"]));
+    assert!(v["thread"]["rejected_agent_tags"].is_null(), "{v}");
+}
+
+#[tokio::test]
+async fn a_person_removing_a_tag_at_the_same_time_as_an_agent_is_not_overwritten() {
+    let mut w = world("thread-agent-tag-race").await;
+    let project = w.project("Tags", &[]).await;
+    let (path, view) = w.thread(Some(&project), "Tag race").await;
+    let id = s(&view["thread"]["id"]);
+    w.core
+        .spaces
+        .patch::<Thread>(
+            TEAM,
+            &id,
+            json!({"tags": ["Review"], "agent_tags": ["Review"]}),
+        )
+        .await
+        .unwrap();
+    let agent = Cmd::ThreadTags {
+        id: id.clone(),
+        expected: vec!["Review".into()],
+        tags: vec!["Review".into(), "Other".into()],
+        editor: ether_data::model::ThreadTagEditor::Agent {
+            run: "run-agent-race".into(),
+            worker: "Rook".into(),
+        },
+        at: 5,
+        event_id: "agent-tag-race-event".into(),
+        patch: json!({}),
+        events: Vec::new(),
+    };
+    let (person, agent) = tokio::join!(
+        w.ana.send("PATCH", &path, Some(json!({"tags": []}))),
+        w.core.spaces.write(TEAM, agent),
+    );
+    assert_eq!(person.0, StatusCode::OK, "{}", person.1);
+    assert!(agent.is_ok(), "{agent:?}");
+    let thread = w
+        .core
+        .spaces
+        .get::<Thread>(TEAM, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(thread.tags.is_empty(), "{:?}", thread.tags);
+    assert!(thread.agent_tags.is_empty());
+    assert!(thread.rejected_agent_tags.iter().any(|tag| tag == "Review"));
 }

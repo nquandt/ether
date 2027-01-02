@@ -18,7 +18,9 @@ import { hostName } from '../lib/host';
 import { outputsOf, type Output } from '../lib/outputs';
 import { planMarks, planProgress } from '../lib/plan';
 import { allRepos, runBranch, runChanges } from '../lib/repos';
+import { isAgentTag, withoutThreadTag } from '../lib/threadTags';
 import { spaceName, useCtx } from '../shell/me';
+import { AgentTagMark } from '../ui/AgentTagMark';
 import { Delta, Dot, PlanList } from '../ui/bits';
 import { FileKindIc, FileLink } from '../ui/files';
 import { BranchIc, ChevRight, Close, CubeIc, External, FileIc, FolderIc, PrIc, WorkIc } from '../ui/icons';
@@ -157,6 +159,7 @@ function ThreadDetails({ v }: { v: ThreadView }) {
   const [title, setTitle] = useState(v.thread.title);
   const [note, setNote] = useState(v.thread.note ?? '');
   const [tags, setTags] = useState<string[]>(v.thread.tags ?? []);
+  const [tagsBefore, setTagsBefore] = useState<string[]>([]);
   const [links, setLinks] = useState<ThreadLink[]>(v.thread.links ?? []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -164,11 +167,14 @@ function ThreadDetails({ v }: { v: ThreadView }) {
     setError(null);
     if (field === 'title') setTitle(v.thread.title);
     if (field === 'note') setNote(v.thread.note ?? '');
-    if (field === 'tags') setTags(v.thread.tags ?? []);
+    if (field === 'tags') {
+      setTags(v.thread.tags ?? []);
+      setTagsBefore(v.thread.tags ?? []);
+    }
     if (field === 'links') setLinks(v.thread.links ?? []);
     setEditing(field);
   };
-  const save = async (body: { title?: string; note?: string; tags?: string[]; links?: ThreadLink[] }) => {
+  const save = async (body: { title?: string; note?: string; tags?: string[]; tags_before?: string[]; links?: ThreadLink[] }) => {
     setBusy(true);
     setError(null);
     try {
@@ -188,7 +194,7 @@ function ThreadDetails({ v }: { v: ThreadView }) {
       setBusy(false);
     }
   };
-  const submit = (event: FormEvent, body: { title?: string; note?: string; tags?: string[]; links?: ThreadLink[] }) => {
+  const submit = (event: FormEvent, body: { title?: string; note?: string; tags?: string[]; tags_before?: string[]; links?: ThreadLink[] }) => {
     event.preventDefault();
     void save(body);
   };
@@ -219,7 +225,7 @@ function ThreadDetails({ v }: { v: ThreadView }) {
       <div className="tp-detail">
         <div className="tp-detail-head"><b>Tags</b>{editing !== 'tags' && editButton('tags', 'tags')}</div>
         {editing === 'tags' ? (
-          <form onSubmit={(event) => submit(event, { tags: tags.map((tag) => tag.trim()).filter(Boolean) })}>
+          <form onSubmit={(event) => submit(event, { tags: tags.map((tag) => tag.trim()).filter(Boolean), tags_before: tagsBefore })}>
             {tags.map((tag, index) => (
               <div className="tp-tag-edit" key={index}>
                 <input className="inp" aria-label={`Thread tag ${index + 1}`} list={tagListId} maxLength={40} value={tag} onChange={(event) => setTags((old) => old.map((item, i) => i === index ? event.target.value : item))} />
@@ -231,7 +237,16 @@ function ThreadDetails({ v }: { v: ThreadView }) {
             <small>Up to 20 tags, 40 characters each.</small>
             <DetailActions busy={busy} cancel={() => setEditing(null)} />
           </form>
-        ) : <div className="tp-detail-tags">{(v.thread.tags ?? []).length ? (v.thread.tags ?? []).map((tag) => <span className="th-tag" key={tag}>{tag}</span>) : <span className="faint">No tags</span>}</div>}
+        ) : <div className="tp-detail-tags">{(v.thread.tags ?? []).length ? (v.thread.tags ?? []).map((tag) => {
+          const agentAdded = isAgentTag(v.thread.agent_tags ?? [], tag);
+          return <span className="tp-detail-tag" key={tag}>
+            <span className="th-tag">{tag}</span>
+            {agentAdded && <>
+              <AgentTagMark />
+              <button className="f-btn tp-agent-remove" type="button" disabled={busy} aria-label={`Remove agent-added tag ${tag}`} onClick={() => void save({ tags: withoutThreadTag(v.thread.tags ?? [], tag), tags_before: v.thread.tags ?? [] })}>×</button>
+            </>}
+          </span>;
+        }) : <span className="faint">No tags</span>}</div>}
       </div>
       <div className="tp-detail">
         <div className="tp-detail-head"><b>Links</b>{editing !== 'links' && editButton('links', 'links')}</div>
@@ -258,9 +273,9 @@ function ThreadDetails({ v }: { v: ThreadView }) {
           <summary>Changes</summary>
           {(v.events ?? []).map((event) => (
             <div className="tp-event" key={event.id}>
-              <span>{names.get(event.who) ?? 'Someone'} changed {event.field}</span>
+              <span>{threadEventText(event, names)}</span>
               <time>{new Date(event.at).toLocaleString()}</time>
-              {((event.added ?? []).length > 0 || (event.removed ?? []).length > 0) && <small>{[...(event.added ?? []).map((value) => `+ ${changeText(value)}`), ...(event.removed ?? []).map((value) => `− ${changeText(value)}`)].join(' · ')}</small>}
+              {!event.worker && ((event.added ?? []).length > 0 || (event.removed ?? []).length > 0) && <small>{[...(event.added ?? []).map((value) => `+ ${changeText(value)}`), ...(event.removed ?? []).map((value) => `− ${changeText(value)}`)].join(' · ')}</small>}
             </div>
           ))}
         </details>
@@ -268,6 +283,12 @@ function ThreadDetails({ v }: { v: ThreadView }) {
       {error && <p role="alert">Could not save the details: {error}</p>}
     </Section>
   );
+}
+
+export function threadEventText(event: NonNullable<ThreadView['events']>[number], names: ReadonlyMap<string, string>): string {
+  return event.worker
+    ? `${event.worker} added ${(event.added ?? []).map(changeText).join(', ')}`
+    : `${names.get(event.who ?? '') ?? 'Someone'} changed ${event.field}`;
 }
 
 /** A tag, or the text and the address of a link, in the list of changes. */

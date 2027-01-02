@@ -376,6 +376,13 @@ pub struct WriteOut {
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadTagIn {
+    /// One to three tags to add to the thread of this run.
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct PrDescribeIn {
     /// A one-line pull request title: up to 256 characters on GitHub and 255
     /// on Azure DevOps.

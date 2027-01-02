@@ -5,5 +5,6 @@
 //! the tests of `ether-e2e`.
 
 mod seams;
+mod tags;
 mod tools;
 mod world;

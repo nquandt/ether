@@ -5683,6 +5683,8 @@ export interface components {
              *     its project.
              */
             agent?: string | null;
+            /** @description Current tags that an agent added, rather than a person. */
+            agent_tags?: string[];
             /**
              * @description For a quick chat: the page that the person asked from, in words
              *     ("Billing · Work board · 29 items").
@@ -5727,6 +5729,11 @@ export interface components {
              *     keeps it as a thread.
              */
             quick?: boolean;
+            /**
+             * @description Tags that a person removed after an agent added them. Agents cannot
+             *     add these again until a person adds them back.
+             */
+            rejected_agent_tags?: string[];
             /** @description For a personal thread: the repositories to work on. */
             repos: components["schemas"]["ThreadRepo"][];
             run?: string | null;
@@ -5752,6 +5759,12 @@ export interface components {
             note?: string | null;
             /** @description Replaces the tags; at most 20 unique tags of 1 to 40 characters. */
             tags?: string[] | null;
+            /**
+             * @description The tags when the person opened the form. A tag that came after that,
+             *     from an agent or another person, stays. Without it, `tags` is the whole
+             *     list.
+             */
+            tags_before?: string[] | null;
             /** @description A one-line title of 1 to 200 characters. */
             title?: string | null;
         };
@@ -5763,8 +5776,12 @@ export interface components {
             field: string;
             id: string;
             removed?: unknown[];
+            /** @description The run and worker that made an agent change. Older events have none. */
+            run?: string | null;
             thread: string;
+            /** @description A person ID. Agent events leave this empty and name their worker below. */
             who: string;
+            worker?: string | null;
         };
         /** @description One version of a file that a run saved for people. */
         ThreadFile: {

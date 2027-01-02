@@ -596,6 +596,8 @@ async fn post_run(a: &Node, id: &str) -> Posted {
         past_titles: Vec::new(),
         note: String::new(),
         tags: Vec::new(),
+        agent_tags: Vec::new(),
+        rejected_agent_tags: Vec::new(),
         links: Vec::new(),
         created_by: me.id.clone(),
         worker: String::new(),

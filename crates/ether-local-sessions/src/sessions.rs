@@ -115,6 +115,8 @@ fn draft(p: &Person, id: String, title: String, local: LocalSession) -> Thread {
         past_titles: Vec::new(),
         note: String::new(),
         tags: Vec::new(),
+        agent_tags: Vec::new(),
+        rejected_agent_tags: Vec::new(),
         links: Vec::new(),
         created_by: p.id.clone(),
         worker: "Assistant".into(),
